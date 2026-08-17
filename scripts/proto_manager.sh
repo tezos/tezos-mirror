@@ -19,6 +19,23 @@ short_hash=""
 capitalized_label=""
 doc_label=""
 
+## Set to true when stabilising from an already snapshotted protocol
+## (e.g. 025_PsUshuai) rather than from a development one (e.g. alpha).
+## In that case the source directory name, the source label and the source
+## documentation directory are three different things, see
+## compute_source_names().
+source_is_snapshotted=false
+## Label of the source protocol, as used in OCaml identifiers and test tags
+## (e.g. "alpha", "u025").
+## Value of Constants_repr.version_value in the source protocol
+## (e.g. "alpha_current", "u025_025").
+source_version_value=""
+## Documentation directory of the source protocol (e.g. "alpha", "ushuaia").
+source_docs_dir=""
+## Variant used by src/lib_scoru_wasm to designate the source protocol
+## (e.g. "Proto_alpha", "U025").
+scoru_source_variant=""
+
 skip_copy_source=""
 skip_update_protocol_tests=""
 skip_update_source=""
@@ -178,6 +195,9 @@ function usage() {
   pt_stockholm="${red}023_PtStockh${reset}"
   t024="${red}t024${reset}"
   tallinn="${magenta}tallinn${reset}"
+  ps_ushuaia="${red}025_PsUshuai${reset}"
+  ushuaia="${magenta}ushuaia${reset}"
+  ushuaia2_026="${red}ushuaia2_026${reset}"
   script=${blue}$0${reset}
 
   echo -e "
@@ -199,16 +219,24 @@ ${red}Options:${reset}
   ${green}-y${reset}, ${green}--non-interactive${reset}
     Accept all defaults without prompting (for CI/scripted runs).
   ${f}, ${from} ${red}<protocol_source>${reset}
-    The source protocol to stabilise.
+    The source protocol to stabilise. Either a protocol under development
+    (e.g. alpha) or an already snapshotted one (e.g. 025_PsUshuai).
   ${t}, ${to} ${red}<protocol_target>${reset}
     The target protocol (label_NNN format for stabilise).
   ${a}, ${as} ${red}<label>${reset}
+    For stabilise, the documentation directory of the source protocol when it
+    differs from its label, which happens once ${finalize_docs} has renamed it.
 
 ${yellow}tl;dr:${reset}
 - To stabilise protocol alpha into rotuma_022 (single-pass stabilise+snapshot):
   ${script} ${stabilise} ${from} ${alpha} ${to} ${rotuma_022}
   or
   ${script} ${s} ${f} ${alpha} ${t} ${rotuma_022}
+
+- To stabilise a new protocol out of an already snapshotted one, for instance
+  to propose security fixes on top of it rather than the current alpha:
+  ${script} ${stabilise} ${from} ${ps_ushuaia} ${as} ${ushuaia} ${to} ${ushuaia2_026}
+  The new protocol migrates from the source protocol, which is kept.
 
 - To update the hash of a protocol:
   ${script} ${hash} ${f} ${alpha}
@@ -394,16 +422,27 @@ fi
 
 # if stabilise command is used, protocol_target should be of the form [a-z]+_[0-9][0-9][0-9]
 if [[ ${command} == "stabilise" ]]; then
-  if ! [[ ${protocol_source} =~ ^[a-z]+[0-9]*$ ]]; then
-    error "To ${yellow}stabilise${red}, protocol_source should be of the form [a-z]+[0-9]+" 1>&2
+  # The source is either a protocol under development (e.g. alpha) or an
+  # already snapshotted one (e.g. 025_PsUshuai). The latter is used to derive a
+  # new protocol from a released one, typically to propose security fixes on
+  # top of it without inheriting the ongoing development made in alpha.
+  if [[ ${protocol_source} =~ ^[0-9][0-9][0-9]_P[A-Za-z0-9]+$ ]]; then
+    source_is_snapshotted=true
+  elif [[ ${protocol_source} =~ ^[a-z]+[0-9]*$ ]]; then
+    source_is_snapshotted=false
+  else
+    error "To ${yellow}stabilise${red}, protocol_source should be of the form [a-z]+[0-9]* (e.g. alpha) or [0-9][0-9][0-9]_P[A-Za-z0-9]+ (e.g. 025_PsUshuai)" 1>&2
     print_and_exit 1 "${LINENO}"
   fi
-  if ! [[ ${protocol_target} =~ ^[a-z]+_[0-9][0-9][0-9]$ ]]; then
+  # The label may end with a digit to distinguish successive proposals derived
+  # from the same protocol (e.g. ushuaia2_026).
+  if ! [[ ${protocol_target} =~ ^[a-z]+[0-9]*_[0-9][0-9][0-9]$ ]]; then
     error "target must be in label_NNN format (e.g., rotuma_022)" 1>&2
     print_and_exit 1 "${LINENO}"
   fi
-  # warn if source_label is given that it will not be used
-  if [[ -n ${source_label} ]]; then
+  # source_label is only used to disambiguate the documentation directory of a
+  # snapshotted source, see compute_source_names().
+  if [[ -n ${source_label} && ${source_is_snapshotted} == false ]]; then
     warning "source_label will not be used for stabilisation"
   fi
 fi
@@ -503,12 +542,21 @@ function sanity_check_before_script() {
 
   if ! [[ -d "src/proto_${protocol_source}" ]]; then
     error "'src/proto_${protocol_source}'" "does not exist" 1>&2
-    print_and_exgxit 1 "${LINENO}"
+    print_and_exit 1 "${LINENO}"
   fi
 
   if [[ ${command} == "copy" ]] || [[ ${command} == "delete" ]]; then
     if ! [[ -d "docs/${source_label}" ]]; then
       error "'docs/${source_label}'" "does not exist" 1>&2
+      print_and_exit 1 "${LINENO}"
+    fi
+  elif [[ ${command} == "stabilise" ]]; then
+    if ! [[ -d "docs/${source_docs_dir}" ]]; then
+      error "'docs/${source_docs_dir}'" "does not exist" 1>&2
+      if [[ ${source_is_snapshotted} == true ]]; then
+        error "The documentation of ${protocol_source} may have been renamed by --finalize-docs," 1>&2
+        error "in which case its directory must be given with ${yellow}--as${red}." 1>&2
+      fi
       print_and_exit 1 "${LINENO}"
     fi
   else
@@ -552,6 +600,62 @@ function recompute_names() {
   fi
 }
 
+# Compute the names designating the source protocol.
+#
+# For a protocol under development, the directory name, the label used in OCaml
+# identifiers and test tags, and the documentation directory all coincide
+# (e.g. "alpha"). For an already snapshotted protocol they differ: the
+# directory is src/proto_025_PsUshuai, the label is "u025", and the
+# documentation directory may have been renamed to docs/ushuaia by
+# --finalize-docs, in which case it must be given with --as.
+#
+# OUTPUTS (sets global variables):
+#   - source_label: label used in identifiers and tags (e.g. "u025")
+#   - source_version_value: Constants_repr.version_value (e.g. "u025_025")
+#   - source_docs_dir: documentation directory (e.g. "ushuaia")
+#   - scoru_source_variant: src/lib_scoru_wasm variant (e.g. "U025")
+function compute_source_names() {
+  # `--as` is optional for stabilise and only names the documentation directory
+  # of the source protocol. Save it before source_label is overwritten below.
+  local docs_dir_override="${source_label}"
+  local constants_repr="src/proto_${protocol_source}/lib_protocol/constants_repr.ml"
+
+  if [[ ${source_is_snapshotted} == true ]]; then
+    # The label of a snapshotted protocol is the test tag it is registered
+    # with, which is the only place associating a directory to a label.
+    source_label=$(sed -n "s/.*Some \"${protocol_source}\" -> \[\"\([^\"]*\)\"\].*/\1/p" tezt/lib_alcotezt/alcotezt_utils.ml)
+    if [[ -z ${source_label} ]]; then
+      error "Cannot determine the label of ${protocol_source}" 1>&2
+      error "No entry for \"${protocol_source}\" in tezt/lib_alcotezt/alcotezt_utils.ml" 1>&2
+      print_and_exit 1 "${LINENO}"
+    fi
+    # Snapshotted protocols are designated by their capitalized label in
+    # src/lib_scoru_wasm, where alpha is designated by Proto_alpha.
+    scoru_source_variant=$(tr '[:lower:]' '[:upper:]' <<< "${source_label:0:1}")${source_label:1}
+  else
+    source_label="${protocol_source}"
+    scoru_source_variant="Proto_${protocol_source}"
+  fi
+
+  source_version_value=$(sed -n 's/^let version_value = "\(.*\)"$/\1/p' "${constants_repr}")
+  if [[ -z ${source_version_value} ]]; then
+    error "Cannot read version_value from ${constants_repr}" 1>&2
+    print_and_exit 1 "${LINENO}"
+  fi
+
+  if [[ -n ${docs_dir_override} ]]; then
+    source_docs_dir="${docs_dir_override}"
+  else
+    source_docs_dir="${source_label}"
+  fi
+
+  log_blue "=== Source Naming ==="
+  log_blue "Source directory:   src/proto_${protocol_source}"
+  log_blue "Source label:       ${source_label}"
+  log_blue "Source version:     ${source_version_value}"
+  log_blue "Source docs:        docs/${source_docs_dir}"
+}
+
 # Compute all protocol names and paths upfront before any operations.
 # This function centralizes all naming logic to make workflows predictable.
 #
@@ -572,8 +676,12 @@ function compute_protocol_names() {
   # Compute capitalized label
   capitalized_label=$(tr '[:lower:]' '[:upper:]' <<< "${label:0:1}")${label:1}
 
+  if [[ ${command} == "stabilise" ]]; then
+    compute_source_names
+  fi
+
   # Compute capitalized source
-  if [[ ${command} == "copy" ]]; then
+  if [[ ${command} == "copy" || ${command} == "stabilise" ]]; then
     capitalized_source=$(tr '[:lower:]' '[:upper:]' <<< "${source_label:0:1}")${source_label:1}
   else
     capitalized_source=$(tr '[:lower:]' '[:upper:]' <<< "${protocol_source:0:1}")${protocol_source:1}
@@ -647,8 +755,13 @@ function commit_02_set_version() {
   if [[ ${is_snapshot} == true ]]; then
     # Exact match for snapshot
     pattern="s/let version_value = \"${protocol_source}\"/let version_value = \"${protocol_target}\"/"
+  elif [[ ${command} == "stabilise" ]]; then
+    # The version value of the source is not derivable from its directory name
+    # (alpha -> alpha_current, 025_PsUshuai -> u025_025), it is read from the
+    # source protocol itself by compute_source_names().
+    pattern="s/let version_value = \"${source_version_value}\"/let version_value = \"${protocol_target}\"/"
   else
-    # Pattern match for stabilise (handles alpha_current, etc.)
+    # Pattern match for copy (handles alpha_current, etc.)
     pattern="s/let version_value = \"${protocol_source}.*\"/let version_value = \"${protocol_target}\"/"
   fi
 
@@ -868,8 +981,11 @@ function commit_08_update_readme() {
     rm "src/proto_${new_protocol_name}/README.md"
     commit_no_hooks "src: remove README"
   else
+    # The README of a protocol under development mentions its directory name,
+    # the one of a snapshotted protocol does not necessarily mention anything
+    # protocol specific.
     sed -i "s/${protocol_source}/${label}/g" "src/proto_${new_protocol_name}/README.md"
-    commit_no_hooks "src: rename protocol in the README"
+    commit_if_changes "src: rename protocol in the README"
   fi
 }
 
@@ -892,6 +1008,10 @@ function commit_09_link_in_manifest() {
     sed "s/let _${protocol_source} = active .*/  let _${version}_${short_hash} = active (Name.v \"${short_hash}\" ${version})\n/" -i manifest/product_octez.ml
   elif [[ ${command} == "copy" ]]; then
     sed "/let alpha = active (Name.dev \"alpha\")/i \  let _${label} = active (Name.dev \"${label}\")\n" -i manifest/product_octez.ml
+  elif [[ ${source_is_snapshotted} == true ]]; then
+    # The source is already linked with Name.v, the new protocol is inserted
+    # just before alpha, that is right after the source.
+    sed "/let alpha = active (Name.dev \"alpha\")/i \  let _${version}_${short_hash} = active (Name.dev \"${version}_${short_hash}\")\n" -i manifest/product_octez.ml
   else
     sed "/let *${protocol_source} = active (Name.dev \"${protocol_source}\")/i \  let _${version}_${short_hash} = active (Name.dev \"${version}_${short_hash}\")\n" -i manifest/product_octez.ml
   fi
@@ -1007,6 +1127,43 @@ function update_hashes() {
   fi
 }
 
+# COMMIT 3 BIS: Make the source protocol the predecessor of the new one
+#
+# MODE: stabilise from an already snapshotted protocol only
+# MODIFIES: src/proto_${version}/lib_protocol/raw_context.ml/mli,
+#           init_storage.ml, constants_parametric_previous_repr.*
+#
+# DESCRIPTION:
+#   When stabilising from a protocol under development, the new protocol
+#   inherits its predecessor from the source: alpha already declares the
+#   previous protocol it migrates from, and commit_03 only renames alpha into
+#   the new protocol.
+#
+#   When stabilising from an already snapshotted protocol, the new protocol
+#   must instead migrate from the source itself, so the predecessor slot has to
+#   be shifted by one: the predecessor inherited from the source (its own
+#   predecessor) is dropped, and the source becomes the predecessor. The
+#   migration code is derived from the stitching the source holds for itself,
+#   which is exactly what is done to alpha in the usual flow.
+#
+# CREATES: 1 commit: "src: add ${capitalized_source} as ${capitalized_label} previous protocol"
+function commit_03_bis_shift_predecessor() {
+  if [[ ${source_is_snapshotted} != true ]]; then
+    return 0
+  fi
+
+  log_blue "Making ${capitalized_source} the predecessor of ${capitalized_label}"
+
+  # commit_03 has already renamed the source variant into the new one, so the
+  # new protocol designates itself by ${capitalized_label}.
+  source_commit_03_fix_alpha_raw_context_stabilise \
+    "src/proto_${version}" \
+    "${capitalized_label}" \
+    "${capitalized_source}" \
+    "${source_version_value}" \
+    "src: add ${capitalized_source} as ${capitalized_label} previous protocol"
+}
+
 function copy_source() {
 
   commit_01_copy_source
@@ -1022,6 +1179,8 @@ function copy_source() {
   commit_02_set_version
 
   commit_03_adapt_predecessors
+
+  commit_03_bis_shift_predecessor
 
   if [[ ${command} == "copy" ]]; then
     sed -i 's/Vanity nonce: .* /Vanity nonce: TBD /' "src/proto_${version}/lib_protocol/main.ml"
@@ -1125,7 +1284,7 @@ function protocol_tests_commit_03_update_scoru_wasm_migration() {
     if [[ ${command} == "copy" ]]; then
       sed -r "s/\((V.*, V.*,) ${capitalized_source}\);/ \(\1 ${capitalized_source}\); \(\1 ${capitalized_label});/" -i.old src/lib_scoru_wasm/test/test_protocol_migration.ml
     else
-      sed -r "s/\((V.*, V.*,) Proto_${protocol_source}\);/ \(\1 Proto_${protocol_source}\); \(\1 ${capitalized_label});/" -i.old src/lib_scoru_wasm/test/test_protocol_migration.ml
+      sed -r "s/\((V.*, V.*,) ${scoru_source_variant}\);/ \(\1 ${scoru_source_variant}\); \(\1 ${capitalized_label});/" -i.old src/lib_scoru_wasm/test/test_protocol_migration.ml
     fi
     ocamlformat -i src/lib_scoru_wasm/test/test_protocol_migration.ml
 
@@ -1137,10 +1296,10 @@ function protocol_tests_commit_03_update_scoru_wasm_migration() {
       sed -r "s/(Data_encoding.\(Binary.to_string_exn string Constants.proto_${source_label}_name\))/\1 | ${capitalized_label} ->Data_encoding.(Binary.to_string_exn string Constants.proto_${label}_name)/" -i.old src/lib_scoru_wasm/pvm_input_kind.ml
       sed -r "s/${capitalized_source} -> (V.*)/ ${capitalized_source} -> \1 | ${capitalized_label} -> \1/" -i.old src/lib_scoru_wasm/wasm_vm.ml
     else
-      sed "/let proto_${protocol_source}_name = .*/i \let proto_${label}_name = \"${label}_${version}\"" -i.old src/lib_scoru_wasm/constants.ml
-      sed "/| payload when String.equal payload Constants.proto_${protocol_source}_name ->/i \  | payload when String.equal payload Constants.proto_${label}_name -> Some (Protocol_migration $capitalized_label)" -i.old src/lib_scoru_wasm/pvm_input_kind.ml
-      sed -r "s/(Data_encoding.\(Binary.to_string_exn string Constants.proto_${protocol_source}_name\))/\1 | ${capitalized_label} ->Data_encoding.(Binary.to_string_exn string Constants.proto_${label}_name)/" -i.old src/lib_scoru_wasm/pvm_input_kind.ml
-      sed -r "s/Proto_${protocol_source} -> (V.*)/ Proto_${protocol_source} -> \1 | ${capitalized_label} -> \1/" -i.old src/lib_scoru_wasm/wasm_vm.ml
+      sed "/let proto_${source_label}_name = .*/i \let proto_${label}_name = \"${label}_${version}\"" -i.old src/lib_scoru_wasm/constants.ml
+      sed "/| payload when String.equal payload Constants.proto_${source_label}_name ->/i \  | payload when String.equal payload Constants.proto_${label}_name -> Some (Protocol_migration $capitalized_label)" -i.old src/lib_scoru_wasm/pvm_input_kind.ml
+      sed -r "s/(Data_encoding.\(Binary.to_string_exn string Constants.proto_${source_label}_name\))/\1 | ${capitalized_label} ->Data_encoding.(Binary.to_string_exn string Constants.proto_${label}_name)/" -i.old src/lib_scoru_wasm/pvm_input_kind.ml
+      sed -r "s/${scoru_source_variant} -> (V.*)/ ${scoru_source_variant} -> \1 | ${capitalized_label} -> \1/" -i.old src/lib_scoru_wasm/wasm_vm.ml
     fi
     ocamlformat -i src/lib_scoru_wasm/constants.ml
     ocamlformat -i src/lib_scoru_wasm/pvm_input_kind.ml
@@ -1170,9 +1329,9 @@ function protocol_tests_commit_04_update_sc_rollup_test() {
       -e "s/Tezos_scoru_wasm.Constants.proto_${source_label}_name/Tezos_scoru_wasm.Constants.proto_${label}_name/g" \
       -i.old "src/proto_${new_protocol_name}/lib_protocol/test/unit/test_sc_rollup_wasm.ml"
   else
-    sed -e "s/Proto_${protocol_source}/${capitalized_label}/g" \
+    sed -e "s/${scoru_source_variant}/${capitalized_label}/g" \
       -e "s/\(Protocol_migration ${capitalized_source}\)/(Protocol_migration ${capitalized_label})/g" \
-      -e "s/Tezos_scoru_wasm.Constants.proto_${protocol_source}_name/Tezos_scoru_wasm.Constants.proto_${label}_name/g" \
+      -e "s/Tezos_scoru_wasm.Constants.proto_${source_label}_name/Tezos_scoru_wasm.Constants.proto_${label}_name/g" \
       -i.old "src/proto_${new_protocol_name}/lib_protocol/test/unit/test_sc_rollup_wasm.ml"
   fi
   ocamlformat -i "src/proto_${new_protocol_name}/lib_protocol/test/unit/test_sc_rollup_wasm.ml"
@@ -1238,27 +1397,32 @@ function source_commit_01_update_teztale() {
   commit_if_changes "teztale: update teztale_archiver_main.ml"
 }
 
-# SOURCE HELPER: Update alpha constants previous
+# SOURCE HELPER: Update constants previous
 #
 # MODE: stabilise/copy only (not snapshot)
-# MODIFIES: src/proto_alpha/lib_protocol/constants_parametric_previous_repr.*
+# MODIFIES: ${1}/lib_protocol/constants_parametric_previous_repr.*
 #
 # DESCRIPTION:
-#   Copies current alpha parametric constants to previous versions.
-#   Previous parametric constants are the same in Alpha and Beta,
-#   so we replace Alpha previous with Alpha current.
+#   Copies current parametric constants to previous versions.
+#   A protocol whose predecessor has just been carved out of it has the same
+#   parametric constants as that predecessor, so it is correct to replace the
+#   previous ones by the current ones. This holds both for alpha when the new
+#   protocol is stabilised out of it, and for the new protocol itself when it
+#   is stabilised out of an already snapshotted protocol.
 #   Removes protocol-specific comments from .mli using perl multiline regex.
 #   Does not create a commit (changes included in later commits).
 #
+# ARGUMENTS: $1: protocol directory (defaults to src/proto_alpha)
+#
 # CREATES: 0 commits (helper function only)
 function source_helper_update_alpha_constants_previous() {
-  log_blue "update proto_alpha constants_parametric_previous_repr.ml"
-  # Previous parametrics constants are the same in Alpha and Beta, so it is correct to just replace the Alpha previous one by the Alpha current one
-  cp src/proto_alpha/lib_protocol/constants_parametric_repr.ml src/proto_alpha/lib_protocol/constants_parametric_previous_repr.ml
-  cp src/proto_alpha/lib_protocol/constants_parametric_repr.mli src/proto_alpha/lib_protocol/constants_parametric_previous_repr.mli
+  local proto_dir="${1:-src/proto_alpha}"
+  log_blue "update ${proto_dir} constants_parametric_previous_repr.ml"
+  cp "${proto_dir}/lib_protocol/constants_parametric_repr.ml" "${proto_dir}/lib_protocol/constants_parametric_previous_repr.ml"
+  cp "${proto_dir}/lib_protocol/constants_parametric_repr.mli" "${proto_dir}/lib_protocol/constants_parametric_previous_repr.mli"
   # Remove comment that is meant for constants_parametric_repr and should not be copied to constants_parametric_previous_repr.
-  perl -0777 -i -pe 's/\(\*\* Protocol-specific constants\..*?\*\)//s' src/proto_alpha/lib_protocol/constants_parametric_previous_repr.mli
-  ocamlformat -i src/proto_alpha/lib_protocol/constants_parametric_previous_repr.mli
+  perl -0777 -i -pe 's/\(\*\* Protocol-specific constants\..*?\*\)//s' "${proto_dir}/lib_protocol/constants_parametric_previous_repr.mli"
+  ocamlformat -i "${proto_dir}/lib_protocol/constants_parametric_previous_repr.mli"
 }
 
 # SOURCE HELPER: Fix DAL storage migration after constants_previous update
@@ -1274,9 +1438,10 @@ function source_helper_update_alpha_constants_previous() {
 #
 # CREATES: 0 commits (helper function only)
 function source_helper_fix_dal_storage_migration() {
-  local dal_storage="src/proto_alpha/lib_protocol/dal_storage.ml"
-  local dal_test="src/proto_alpha/lib_protocol/test/unit/test_dal_past_parameters_storage.ml"
-  local mli="src/proto_alpha/lib_protocol/constants_parametric_repr.mli"
+  local proto_dir="${1:-src/proto_alpha}"
+  local dal_storage="${proto_dir}/lib_protocol/dal_storage.ml"
+  local dal_test="${proto_dir}/lib_protocol/test/unit/test_dal_past_parameters_storage.ml"
+  local mli="${proto_dir}/lib_protocol/constants_parametric_repr.mli"
 
   log_blue "fix DAL storage migration after constants_previous update"
 
@@ -1375,12 +1540,19 @@ OCAML
 #   These markers control where code is extracted, replaced, or removed.
 #
 # CREATES: 0 commits (helper function only)
+#
+# ARGUMENTS: $1: variant whose stitching is extracted (defaults to
+#                ${capitalized_source})
 function source_helper_define_stitching_markers() {
-  start_source="\(\* Start of ${capitalized_source} stitching. Comment used for automatic snapshot \*\)"
-  end_source="\(\* End of ${capitalized_source} stitching. Comment used for automatic snapshot \*\)"
+  local stitched_variant="${1:-${capitalized_source}}"
+  start_source="\(\* Start of ${stitched_variant} stitching. Comment used for automatic snapshot \*\)"
+  end_source="\(\* End of ${stitched_variant} stitching. Comment used for automatic snapshot \*\)"
   start_predecessor="\(\* Start of alpha predecessor stitching. Comment used for automatic snapshot \*\)"
   end_predecessor="\(\* End of alpha predecessor stitching. Comment used for automatic snapshot \*\)"
-  type_to_remove="\(\* Alpha predecessor \*\)"
+  # The type markers are named after the protocol holding them, which is alpha
+  # in the usual flow and the new protocol when stabilising from a snapshotted
+  # protocol.
+  type_to_remove="\(\* ${stitched_variant} predecessor \*\)"
 
   start_remove="\(\* Start of code to remove at next automatic protocol snapshot \*\)"
   remove_comment="\(\* Please add here any code that should be removed at the next automatic protocol snapshot \*\)"
@@ -1410,6 +1582,10 @@ function source_helper_define_stitching_markers() {
 function source_commit_02_fix_alpha_raw_context_snapshot() {
   source_helper_define_stitching_markers
 
+  # Name of the source as it appears in alpha, and its replacement.
+  local source_in_alpha="${protocol_source}"
+  local label_in_alpha="${label}"
+
   if [[ ${command} == "copy" ]]; then
     protocol_source_original="${protocol_source}"
     #use first part of protocol_source + source_label as new protocol_source (e.g. 023_PtStockholm + stockholm -> stockholm_023)
@@ -1420,18 +1596,25 @@ function source_commit_02_fix_alpha_raw_context_snapshot() {
     sed -i.old -e "s/s = \"${protocol_source}\"/s = \"${label}\"/g" \
       "src/proto_alpha/lib_protocol/raw_context.ml"
     protocol_source="${protocol_source_original}"
+  elif [[ ${command} == "stabilise" ]]; then
+    # The new protocol is a drop-in replacement of the source in alpha's
+    # predecessor slot: the migration code alpha already holds for the source
+    # applies as is, only the names have to be updated.
+    source_in_alpha="${source_label}"
+    sed -i.old -e "s/s = \"${source_version_value}\"/s = \"${protocol_target}\"/g" \
+      "src/proto_alpha/lib_protocol/raw_context.ml"
   else
     sed -i.old -e "s/s = \"${protocol_source}\"/s = \"${label}_${version}\"/g" \
       "src/proto_alpha/lib_protocol/raw_context.ml"
   fi
   sed -i.old -e "s/${capitalized_source}/${capitalized_label}/g" \
-    -e "s/${protocol_source}/${label}/g" "src/proto_alpha/lib_protocol/raw_context.ml"
+    -e "s/${source_in_alpha}/${label_in_alpha}/g" "src/proto_alpha/lib_protocol/raw_context.ml"
   ocamlformat -i "src/proto_alpha/lib_protocol/raw_context.ml"
   sed -i.old -e "s/${capitalized_source}/${capitalized_label}/g" \
-    -e "s/${protocol_source}/${label}/g" "src/proto_alpha/lib_protocol/raw_context.mli"
+    -e "s/${source_in_alpha}/${label_in_alpha}/g" "src/proto_alpha/lib_protocol/raw_context.mli"
   ocamlformat -i "src/proto_alpha/lib_protocol/raw_context.mli"
   sed -i.old -e "s/${capitalized_source}/${capitalized_label}/g" \
-    -e "s/${protocol_source}/${label}/g" "src/proto_alpha/lib_protocol/init_storage.ml"
+    -e "s/${source_in_alpha}/${label_in_alpha}/g" "src/proto_alpha/lib_protocol/init_storage.ml"
   ocamlformat -i "src/proto_alpha/lib_protocol/init_storage.ml"
   commit "alpha: add ${capitalized_label} as Alpha previous protocol"
 }
@@ -1474,22 +1657,38 @@ function source_commit_02_fix_alpha_raw_context_snapshot() {
 #
 # CREATES: 1 commit: "Alpha: add ${capitalized_label} as Alpha previous protocol"
 #          (Note: "Alpha" capitalized, unlike snapshot/copy mode)
+#
+# ARGUMENTS:
+#   $1: protocol directory to update (defaults to src/proto_alpha)
+#   $2: variant of $1 itself, whose stitching is reused as the new predecessor
+#       stitching (defaults to ${capitalized_source})
+#   $3: variant of the new predecessor to install (defaults to
+#       ${capitalized_label})
+#   $4: version_value the new predecessor is recognised by (defaults to
+#       ${protocol_target})
+#   $5: commit message (defaults to the historical alpha one)
 function source_commit_03_fix_alpha_raw_context_stabilise() {
-  # Call helper to update alpha constants (needed for stabilise mode)
-  source_helper_update_alpha_constants_previous
-  source_helper_fix_dal_storage_migration
+  local proto_dir="${1:-src/proto_alpha}"
+  local self_variant="${2:-${capitalized_source}}"
+  local predecessor_variant="${3:-${capitalized_label}}"
+  local predecessor_version="${4:-${protocol_target}}"
+  local commit_message="${5:-Alpha: add ${capitalized_label} as Alpha previous protocol}"
 
-  source_helper_define_stitching_markers
+  # Call helper to update constants (needed for stabilise mode)
+  source_helper_update_alpha_constants_previous "${proto_dir}"
+  source_helper_fix_dal_storage_migration "${proto_dir}"
+
+  source_helper_define_stitching_markers "${self_variant}"
   # === Process raw_context.ml ===
 
   # Step 1: Extract code between source stitching markers
-  prepare_first_block=$(sed -n "/${start_source}/,/${end_source}/p" "src/proto_alpha/lib_protocol/raw_context.ml")
+  prepare_first_block=$(sed -n "/${start_source}/,/${end_source}/p" "${proto_dir}/lib_protocol/raw_context.ml")
 
   # Step 2: Patch extracted code
   # shellcheck disable=SC2001
-  prepare_first_block_patched=$(sed "s/${capitalized_source} stitching/alpha predecessor stitching/g" <<< "${prepare_first_block}")
+  prepare_first_block_patched=$(sed "s/${self_variant} stitching/alpha predecessor stitching/g" <<< "${prepare_first_block}")
   # shellcheck disable=SC2001
-  prepare_first_block_patched=$(sed "s/${capitalized_source}/${capitalized_label}/g" <<< "${prepare_first_block_patched}")
+  prepare_first_block_patched=$(sed "s/${self_variant}/${predecessor_variant}/g" <<< "${prepare_first_block_patched}")
   # shellcheck disable=SC2001
   prepare_first_block_patched=$(sed "s/let module Previous = Constants_parametric_repr in/let module Previous = Constants_parametric_previous_repr in/" <<< "${prepare_first_block_patched}")
   # Remove typechecker placeholder code using perl multiline
@@ -1502,42 +1701,42 @@ function source_commit_03_fix_alpha_raw_context_stabilise() {
   escaped_prepare_first_block=$(printf '%s\n' "$prepare_first_block_patched" | sed 's/[`~!@#$%^&*()-_=+{}\|;:",<.>/?]/\\&/g')
 
   # Step 4: Replace alpha predecessor stitching section with patched code
-  perl -0777 -pe "s/${start_predecessor}.*${end_predecessor}/${escaped_prepare_first_block}/s" -i "src/proto_alpha/lib_protocol/raw_context.ml"
+  perl -0777 -pe "s/${start_predecessor}.*${end_predecessor}/${escaped_prepare_first_block}/s" -i "${proto_dir}/lib_protocol/raw_context.ml"
 
   # Step 5: Clear code marked for removal (between start_remove/end_remove)
-  perl -0777 -pe "s/${start_remove}.*${end_remove}/${start_remove}\n\n${remove_comment}\n\n${end_remove}\n/s" -i "src/proto_alpha/lib_protocol/raw_context.ml"
-  perl -0777 -pe "s/${start_remove}.*${end_remove}/${start_remove}\n\n${remove_comment}\n\n${end_remove}\n/s" -i "src/proto_alpha/lib_protocol/init_storage.ml"
+  perl -0777 -pe "s/${start_remove}.*${end_remove}/${start_remove}\n\n${remove_comment}\n\n${end_remove}\n/s" -i "${proto_dir}/lib_protocol/raw_context.ml"
+  perl -0777 -pe "s/${start_remove}.*${end_remove}/${start_remove}\n\n${remove_comment}\n\n${end_remove}\n/s" -i "${proto_dir}/lib_protocol/init_storage.ml"
 
-  # Step 6: Update type annotations (Alpha predecessor markers)
-  perl -0777 -pe "s/${type_to_remove}[ \t]+[a-zA-Z0-9_]+[ \t]+${type_to_remove}/${type_to_remove}${capitalized_label}${type_to_remove}/" -i "src/proto_alpha/lib_protocol/raw_context.ml"
-  perl -0777 -pe "s/${type_to_remove}[ \t]+[a-zA-Z0-9_]+[ \t]+${type_to_remove}/${type_to_remove}${capitalized_label}${type_to_remove}/" -i "src/proto_alpha/lib_protocol/raw_context.mli"
+  # Step 6: Update type annotations (predecessor markers)
+  perl -0777 -pe "s/${type_to_remove}[ \t]+[a-zA-Z0-9_]+[ \t]+${type_to_remove}/${type_to_remove}${predecessor_variant}${type_to_remove}/" -i "${proto_dir}/lib_protocol/raw_context.ml"
+  perl -0777 -pe "s/${type_to_remove}[ \t]+[a-zA-Z0-9_]+[ \t]+${type_to_remove}/${type_to_remove}${predecessor_variant}${type_to_remove}/" -i "${proto_dir}/lib_protocol/raw_context.mli"
 
   # Step 7: Update Compare.String condition for protocol matching
   if [[ ${command} == "stabilise" ]]; then
-    replace_string="Compare.String.(s = \"${protocol_target}\") then return (${capitalized_label}, ctxt)"
+    replace_string="Compare.String.(s = \"${predecessor_version}\") then return (${predecessor_variant}, ctxt)"
   else
-    replace_string="Compare.String.(s = \"${label}\") then return (${capitalized_label}, ctxt)"
+    replace_string="Compare.String.(s = \"${label}\") then return (${predecessor_variant}, ctxt)"
   fi
-  perl -0777 -pe "s/${type_to_remove}[ \t]+Compare.*${type_to_remove}/${type_to_remove}$replace_string${type_to_remove}/s" -i "src/proto_alpha/lib_protocol/raw_context.ml"
+  perl -0777 -pe "s/${type_to_remove}[ \t]+Compare.*${type_to_remove}/${type_to_remove}$replace_string${type_to_remove}/s" -i "${proto_dir}/lib_protocol/raw_context.ml"
 
   # Reformat raw_context files
-  ocamlformat -i "src/proto_alpha/lib_protocol/raw_context.ml"
-  ocamlformat -i "src/proto_alpha/lib_protocol/raw_context.mli"
+  ocamlformat -i "${proto_dir}/lib_protocol/raw_context.ml"
+  ocamlformat -i "${proto_dir}/lib_protocol/raw_context.mli"
 
   # === Process init_storage.ml (simpler variant) ===
 
   # Extract, patch, escape, and replace (similar to raw_context but simpler)
-  prepare_first_block=$(sed -n "/${start_source}/,/${end_source}/p" "src/proto_alpha/lib_protocol/init_storage.ml")
+  prepare_first_block=$(sed -n "/${start_source}/,/${end_source}/p" "${proto_dir}/lib_protocol/init_storage.ml")
   # shellcheck disable=SC2001
-  prepare_first_block_patched=$(echo "${prepare_first_block}" | sed "s/${capitalized_source} stitching/alpha predecessor stitching/g")
+  prepare_first_block_patched=$(echo "${prepare_first_block}" | sed "s/${self_variant} stitching/alpha predecessor stitching/g")
   # shellcheck disable=SC2001
-  prepare_first_block_patched=$(echo "${prepare_first_block_patched}" | sed "s/${capitalized_source}/${capitalized_label}/g")
+  prepare_first_block_patched=$(echo "${prepare_first_block_patched}" | sed "s/${self_variant}/${predecessor_variant}/g")
   escaped_prepare_first_block=$(printf '%s\n' "$prepare_first_block_patched" | sed 's/[`~!@#$%^&*()-_=+{}\|;:",<.>/?]/\\&/g')
-  perl -0777 -pe "s/${start_predecessor}.*${end_predecessor}/${escaped_prepare_first_block}/s" -i "src/proto_alpha/lib_protocol/init_storage.ml"
-  ocamlformat -i "src/proto_alpha/lib_protocol/init_storage.ml"
+  perl -0777 -pe "s/${start_predecessor}.*${end_predecessor}/${escaped_prepare_first_block}/s" -i "${proto_dir}/lib_protocol/init_storage.ml"
+  ocamlformat -i "${proto_dir}/lib_protocol/init_storage.ml"
 
   # Note: Commit message has "Alpha" capitalized (different from snapshot/copy mode)
-  commit "Alpha: add ${capitalized_label} as Alpha previous protocol"
+  commit "${commit_message}"
 }
 
 function update_source() {
@@ -1555,7 +1754,12 @@ function update_source() {
 
   log_blue "fix prepare_first_block"
 
-  if [[ ${is_snapshot} == true ]] || [[ ${command} == "copy" ]]; then
+  # When the new protocol has been carved out of an already snapshotted one,
+  # alpha keeps the very same predecessor stitching, only renamed: the new
+  # protocol replaces the source in alpha's predecessor slot. The complex
+  # stitching path is only needed when the new protocol is carved out of alpha
+  # itself.
+  if [[ ${is_snapshot} == true ]] || [[ ${command} == "copy" ]] || [[ ${source_is_snapshotted} == true ]]; then
     source_commit_02_fix_alpha_raw_context_snapshot
   else
     source_commit_03_fix_alpha_raw_context_stabilise
@@ -1629,6 +1833,15 @@ let register () =
 function tezt_commit_02_adapt_lib_tezos_protocol() {
   log_blue "Adapt tezt/lib_tezos/protocol.ml"
 
+  # The number of the new protocol is taken from the protocol it is inserted
+  # before, and the predecessor chain is rerouted through it. Both are always
+  # anchored on Alpha for a stabilisation, which is the last protocol of the
+  # chain, and not necessarily the source anymore.
+  local chain_anchor="${capitalized_source}"
+  if [[ ${command} == "stabilise" ]]; then
+    chain_anchor="Alpha"
+  fi
+
   if [[ ${is_snapshot} == true ]]; then
     sed -e "s/${capitalized_source} -> \"P[ts].*\"/${capitalized_label} -> \"${long_hash}\"/g" -i.old tezt/lib_tezos/protocol.ml
     sed -e "s/| ${capitalized_source} -> \"${protocol_source}\"//g" -i.old tezt/lib_tezos/protocol.ml
@@ -1639,7 +1852,7 @@ function tezt_commit_02_adapt_lib_tezos_protocol() {
   else
     sed -i.old -e "s/type t = / type t =  ${capitalized_label} | /g" \
       -e "s/${capitalized_source} -> \"${capitalized_source}\"/${capitalized_source} -> \"${capitalized_source}\" | ${capitalized_label} -> \"${capitalized_label}\"/g" \
-      -e "s/${capitalized_source} -> \"${protocol_source}\"/${capitalized_source} -> \"${protocol_source}\" | ${capitalized_label} -> \"${label}\"/g" \
+      -e "s/${capitalized_source} -> \"${source_label}\"/${capitalized_source} -> \"${source_label}\" | ${capitalized_label} -> \"${label}\"/g" \
       -e "s/(\"alpha\", Alpha);/(\"alpha\", Alpha); (\"${label}\", ${capitalized_label});/g" \
       tezt/lib_tezos/protocol.ml
     sed -i.old -e "s/let all = \[/let all = [ ${capitalized_label};/" tezt/lib_tezos/protocol.ml
@@ -1651,7 +1864,7 @@ function tezt_commit_02_adapt_lib_tezos_protocol() {
       sed -i.old -e "s/Alpha -> \"alpha\"/Alpha -> \"alpha\" | ${capitalized_label} -> \"${label}\"/g" tezt/lib_tezos/protocol.ml
       sed -r 's/(.*) '${capitalized_source}' -> ([0-9][0-9][0-9])/\1 '${capitalized_source}' -> \2 | '${capitalized_label}' -> \2/' -i.old tezt/lib_tezos/protocol.ml
     else
-      sed -r 's/(.*) '${capitalized_source}' -> ([0-9][0-9][0-9])/printf "\1 '${capitalized_label}' -> \2 | '${capitalized_source}' -> %03i" "$(echo \2+1 | bc)"/ge' -i.old tezt/lib_tezos/protocol.ml
+      sed -r 's/(.*) '${chain_anchor}' -> ([0-9][0-9][0-9])/printf "\1 '${capitalized_label}' -> \2 | '${chain_anchor}' -> %03i" "$(echo \2+1 | bc)"/ge' -i.old tezt/lib_tezos/protocol.ml
     fi
     if [[ ${command} == "stabilise" ]]; then
       sed "/| ${capitalized_source} -> \"proto_${protocol_source}\"/a | ${capitalized_label} -> \"proto_${new_protocol_name}\"\n" -i.old tezt/lib_tezos/protocol.ml
@@ -1674,7 +1887,7 @@ function tezt_commit_02_adapt_lib_tezos_protocol() {
       sed -r "s/(.*) Alpha -> Some (.*)/\1 Alpha -> Some ${capitalized_label}/g" -i.old tezt/lib_tezos/protocol.ml
       sed -r "s/(.*) ${capitalized_source} -> Some (.*)/\1 ${capitalized_source} -> Some \2 | ${capitalized_label} -> Some \2/g" -i.old tezt/lib_tezos/protocol.ml
     else
-      sed -r "s/(.*) ${capitalized_source} -> Some (.*)/\1 ${capitalized_source} -> Some ${capitalized_label} | ${capitalized_label} -> Some \2/g" -i.old tezt/lib_tezos/protocol.ml
+      sed -r "s/(.*) ${chain_anchor} -> Some (.*)/\1 ${chain_anchor} -> Some ${capitalized_label} | ${capitalized_label} -> Some \2/g" -i.old tezt/lib_tezos/protocol.ml
     fi
     sed -i.old -e "s/type t = / type t =  ${capitalized_label} | /g" tezt/lib_tezos/protocol.mli
   fi
@@ -1757,8 +1970,10 @@ function tezt_commit_05_handle_encoding_samples() {
     cp -r tezt/tests/encoding_samples/"${source_label}"/* tezt/tests/encoding_samples/"${label}"
     commit "tezt: move ${source_label} encoding samples to ${label}"
   else
-    cp -r tezt/tests/encoding_samples/"${protocol_source}"/* tezt/tests/encoding_samples/"${label}"
-    commit "tezt: copy ${protocol_source} encoding samples to ${label}"
+    # Encoding samples are stored under the protocol label, which is the
+    # directory name only for a protocol under development.
+    cp -r tezt/tests/encoding_samples/"${source_label}"/* tezt/tests/encoding_samples/"${label}"
+    commit "tezt: copy ${source_label} encoding samples to ${label}"
   fi
 }
 
@@ -1789,12 +2004,15 @@ function tezt_commit_06_handle_regression_files() {
     regression_source_name="${regression_source_name}-"
   done
 
-  search_name=""
-  if [[ ${is_snapshot} == true ]]; then
-    search_name="*${regression_source_name}*.out"
-  else
-    search_name="*${alpha_regression}*.out"
+  # Regression files of the source protocol are named after it, except when the
+  # source is a protocol under development, whose outputs are registered under
+  # Alpha.
+  regression_from_name="${alpha_regression}"
+  if [[ ${is_snapshot} == true || ${source_is_snapshotted} == true ]]; then
+    regression_from_name="${regression_source_name}"
   fi
+
+  search_name="*${regression_from_name}*.out"
 
   # shellcheck disable=SC2312
   # shellcheck disable=SC2001
@@ -1803,8 +2021,8 @@ function tezt_commit_06_handle_regression_files() {
       ORIG_FILENAME=${FILE}
       NEW_FILENAME=$(echo "${FILE}" | sed "s/${regression_source_name}/${regression_protocol_name}/g")
     else
-      ORIG_FILENAME=$(echo "${FILE}" | sed "s/${alpha_regression}/${regression_source_name}/g")
-      NEW_FILENAME=$(echo "${FILE}" | sed "s/${alpha_regression}/${regression_protocol_name}/g")
+      ORIG_FILENAME=$(echo "${FILE}" | sed "s/${regression_from_name}/${regression_source_name}/g")
+      NEW_FILENAME=$(echo "${FILE}" | sed "s/${regression_from_name}/${regression_protocol_name}/g")
     fi
 
     # Create the directory structure for the new file if it doesn't exist
@@ -1837,6 +2055,9 @@ function tezt_commit_06_handle_regression_files() {
       # Replace `${protocol_source}` with `${label}` unless it's in a JSON key (avoid any pattern in a string with `"` before and after and followed by `:`)
       perl -i.old -pe 's/\b$ENV{protocol_source}\b(?![^:]*":)/$ENV{label}/g' "$ENV{NEW_FILENAME}"
 
+    elif [[ ${source_is_snapshotted} == true ]]; then
+      sed -i.old -e "s/proto_${protocol_source}/proto_${new_protocol_name}/g" \
+        -e "s/${source_label}/${label}/g" "${NEW_FILENAME}"
     else
       sed -i.old -e "s/${protocol_source}/${label}/g" "${NEW_FILENAME}"
     fi
@@ -1870,15 +2091,19 @@ function tezt_commit_07_add_unused_baker() {
   # this can be removed once https://gitlab.com/tezos/tezos/-/issues/7763 has been tackled
   if [[ ${command} == "stabilise" ]]; then
     lowercase_shorthash=$(echo "$short_hash" | tr '[:upper:]' '[:lower:]')
-    awk -v source="$protocol_source" -v full_label="$full_label" -v short_hash="$short_hash" -v lowercase_shorthash="$lowercase_shorthash" '
+    # Baker constants are named after the human readable name of the protocol.
+    awk -v source="$source_docs_dir" -v full_label="$full_label" -v short_hash="$short_hash" -v lowercase_shorthash="$lowercase_shorthash" '
 $0 ~ "let _octez_baker_" source " =" {
   orig1 = $0
   getline
   orig2 = $0
   new1 = gensub(source, full_label, "g", orig1)
   new2 = orig2
-  gsub("baker_" source, "baker_" lowercase_shorthash, new2)
-  gsub("./octez-baker-" source, "./octez-baker-" short_hash, new2)
+  # The tag and path of the source designate it either by name or by hash,
+  # depending on whether it is under development, so they are matched on their
+  # shape rather than on the source name.
+  sub(/~tag:"baker_[^"]*"/, "~tag:\"baker_" lowercase_shorthash "\"", new2)
+  sub(/~path:"\.\/octez-baker-[^"]*"/, "~path:\"./octez-baker-" short_hash "\"", new2)
   print new1
   print new2
   print ""
@@ -1940,15 +2165,16 @@ function tezt_commit_08_add_unused_accuser() {
   # add new protocol accuser
   # this can be removed once https://gitlab.com/tezos/tezos/-/issues/7763 has been tackled
   if [[ ${command} == "stabilise" ]]; then
-    awk -v source="$protocol_source" -v full_label="$full_label" -v short_hash="$short_hash" '
+    awk -v source="$source_docs_dir" -v full_label="$full_label" -v short_hash="$short_hash" '
 $0 ~ "let _octez_accuser_" source " =" {
   orig1 = $0
   getline
   orig2 = $0
   new1 = gensub(source, full_label, "g", orig1)
   new2 = orig2
-  gsub("accuser_" source, "accuser_" full_label, new2)
-  gsub("./octez-accuser-" source, "./octez-accuser-" short_hash, new2)
+  # See the comment in tezt_commit_07_add_unused_baker().
+  sub(/~tag:"accuser_[^"]*"/, "~tag:\"accuser_" full_label "\"", new2)
+  sub(/~path:"\.\/octez-accuser-[^"]*"/, "~path:\"./octez-accuser-" short_hash "\"", new2)
   print new1
   print new2
   print ""
@@ -2037,7 +2263,13 @@ function tezt_commit_10_reset_runtime_deps_regressions() {
 # CREATES: 0-1 commits — "tezt: reset weeklynet regression test" (conditional)
 function tezt_commit_11_reset_weeklynet_regression() {
   if [[ ${command} == "stabilise" ]]; then
-    cp tezt/tests/weeklynet_configs/alpha.json tezt/tests/weeklynet_configs/last_snapshotted_protocol.json
+    # The new protocol has the parameters of the protocol it has been carved
+    # out of. When that is an already snapshotted protocol, the weeklynet
+    # configuration of the last snapshotted protocol already describes them,
+    # whereas alpha's may have drifted since.
+    if [[ ${source_is_snapshotted} != true ]]; then
+      cp tezt/tests/weeklynet_configs/alpha.json tezt/tests/weeklynet_configs/last_snapshotted_protocol.json
+    fi
     dune exec tezt/tests/main.exe -- --file tezt/tests/weeklynet.ml --reset-regressions
     commit_if_changes "tezt: reset weeklynet regression test"
   elif [[ ${is_snapshot} != true ]]; then
@@ -2099,7 +2331,9 @@ function misc_commit_02_update_testnet_experiment_tools() {
       -e "s/protocol_${protocol_source}_parameters_template/(Filename.concat network_parameters_templates_dir \"proto_${version}_${short_hash}_mainnet.json\")/" \
       devtools/testnet_experiment_tools/testnet_experiment_tools.ml
   elif [[ ${command} == "stabilise" ]]; then
-    sed "/| Tezt_tezos.Protocol.${capitalized_source} ->/i \  | Tezt_tezos.Protocol.${capitalized_label} ->\n      Some\n        (Filename.concat\n           network_parameters_templates_dir\n           \"proto_${new_protocol_name}_mainnet.json\")" -i.old devtools/testnet_experiment_tools/testnet_experiment_tools.ml
+    # The new protocol is always inserted right before alpha, which is the last
+    # entry, and not necessarily the source anymore.
+    sed "/| Tezt_tezos.Protocol.Alpha ->/i \  | Tezt_tezos.Protocol.${capitalized_label} ->\n      Some\n        (Filename.concat\n           network_parameters_templates_dir\n           \"proto_${new_protocol_name}_mainnet.json\")" -i.old devtools/testnet_experiment_tools/testnet_experiment_tools.ml
   else
     sed "/let protocol_${protocol_source}_parameters_template =/i \ let protocol_${label}_parameters_template =\n  Filename.current_dir_name \/\/ \"src\" \/\/ \"proto_${label}\" \/\/ \"parameters\"\n  \/\/ \"mainnet_parameters.json\"" -i.old devtools/testnet_experiment_tools/testnet_experiment_tools.ml
     sed "/| Tezt_tezos.Protocol.${capitalized_source} ->/i \  | Tezt_tezos.Protocol.${capitalized_label} ->\n Some protocol_${label}_parameters_template" -i.old devtools/testnet_experiment_tools/testnet_experiment_tools.ml
@@ -2203,6 +2437,10 @@ function misc_updates() {
 function docs_commit_01_move_or_copy_docs_dir() {
   if [[ ${command} == "copy" ]]; then
     doc_path="${source_label}"
+  elif [[ ${command} == "stabilise" ]]; then
+    # The documentation directory of the source may have been renamed to a
+    # human readable name by --finalize-docs.
+    doc_path="${source_docs_dir}"
   else
     doc_path="${protocol_source}"
   fi
@@ -2251,15 +2489,22 @@ function docs_commit_02_fix_versioned_links() {
       -e "s/-${source_label}.html/-${label}.html/g" \
       \{\} \;
   else
+    # The rst labels are suffixed with the documentation directory name, which
+    # differs from the source directory name when it has been renamed by
+    # --finalize-docs.
+    local docs_source_name="${protocol_source}"
+    if [[ ${command} == "stabilise" ]]; then
+      docs_source_name="${source_docs_dir}"
+    fi
     find . -name \*.rst -exec \
       sed -i.old \
       -e "s,src/proto_${protocol_source},src/proto_${new_protocol_name},g" \
       -e "s,tezos-protocol-${tezos_protocol_source}/,tezos-protocol-${new_tezos_protocol}/,g" \
       -e "s,raw_protocol_${protocol_source}/,raw_protocol_${new_protocol_name}/,g" \
-      -e "s/_${protocol_source}:/_${label}:/g" \
-      -e "s/_${protocol_source}>/_${label}>/g" \
-      -e "s/_${protocol_source}\`/_${label}\`/g" \
-      -e "s/-${protocol_source}.html/-${label}.html/g" \
+      -e "s/_${docs_source_name}:/_${label}:/g" \
+      -e "s/_${docs_source_name}>/_${label}>/g" \
+      -e "s/_${docs_source_name}\`/_${label}\`/g" \
+      -e "s/-${docs_source_name}.html/-${label}.html/g" \
       \{\} \;
   fi
   commit "docs: fix versioned links"
@@ -2279,6 +2524,13 @@ function docs_helper_adjust_protocol_source_for_copy() {
     #use first part of protocol_source + source_label as new protocol_source (e.g. 023_PtStockholm + stockholm -> stockholm_023)
     protocol_source=$(echo "${protocol_source}" | cut -d'_' -f1)
     protocol_source="${protocol_source}_${source_label}"
+    log_blue "protocol_source is now ${protocol_source}"
+  elif [[ ${source_is_snapshotted} == true ]]; then
+    # A snapshotted protocol is indexed under its version and documentation
+    # name (e.g. 025_PsUshuai -> docs/protocols/025_ushuaia.rst).
+    protocol_source_original="${protocol_source}"
+    protocol_source=$(echo "${protocol_source}" | cut -d'_' -f1)
+    protocol_source="${protocol_source}_${source_docs_dir}"
     log_blue "protocol_source is now ${protocol_source}"
   fi
 }
@@ -2329,6 +2581,13 @@ function docs_commit_04_fix_protocols_rst() {
       -e "s/protocol ${capitalized_source}/protocol ${capitalized_label}/" \
       -e "s,src/proto_${protocol_source},src/proto_${new_protocol_name},g" \
       -e "s/${source_label}/${label}/g" \
+      -i "docs/protocols/${new_versioned_name}.rst"
+    protocol_source="${protocol_source_original}"
+  elif [[ ${source_is_snapshotted} == true ]]; then
+    sed -e "s/^Protocol ${capitalized_source}/Protocol ${capitalized_label}/" \
+      -e "s/protocol ${capitalized_source}/protocol ${capitalized_label}/" \
+      -e "s,src/proto_${protocol_source_original},src/proto_${new_protocol_name},g" \
+      -e "s/${source_docs_dir}/${label}/g" \
       -i "docs/protocols/${new_versioned_name}.rst"
     protocol_source="${protocol_source_original}"
   fi
