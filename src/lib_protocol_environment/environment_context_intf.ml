@@ -325,6 +325,7 @@ module V14 = V13
 module V15 = V14
 module V16 = V15
 module V17 = V16
+module V18 = V17
 
 module type S = V7.S
 
@@ -345,6 +346,7 @@ module type Sigs = sig
   module V15 = V15
   module V16 = V16
   module V17 = V17
+  module V18 = V18
 
   module type VIEW = VIEW
 
