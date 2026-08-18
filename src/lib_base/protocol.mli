@@ -50,6 +50,7 @@ and env_version =
   | V15
   | V16
   | V17
+  | V18
 
 val component_encoding : component Data_encoding.t
 
