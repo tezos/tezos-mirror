@@ -1,0 +1,480 @@
+(*****************************************************************************)
+(*                                                                           *)
+(* SPDX-License-Identifier: MIT                                              *)
+(* SPDX-FileCopyrightText: 2026 Nomadic Labs <contact@nomadic-labs.com>      *)
+(*                                                                           *)
+(*****************************************************************************)
+
+(* Parametric checker shared by every test that exercises an operation the
+   protocol plugin is meant to reject. The plugin may reject such operations at
+   several stages of the node pipeline; each stage is asserted here against a
+   named expectation (see the [.mli]), the "allowed to progress" ones defaulting
+   to "rejected".
+
+   The stages, in the order they are checked:
+
+   - injection: can the operation be injected at all ([injectable]).
+   - simulation on top of head: the [run_operation] and [simulate_operation]
+     RPCs ([passes_simulation]) and the [preapply/operations] RPC
+     ([passes_preapply_operations]). After each such RPC the node is pinged to
+     confirm handling the operation did not crash it.
+   - forging: the synchronous [octez-client bake for] path and, unless
+     [daemon:false], the [octez-baker] daemon ([included_in_block]). Both must
+     drop the operation AND keep producing valid blocks -- an operation whose
+     APPLICATION aborts (e.g. a proof replay raising an Irmin exception) would
+     otherwise take the baker's own node down.
+   - propagation: after the mempool flush, would [pre_filter] keep the operation
+     [validated] so peers gossip it ([propagated]).
+
+   A final liveness check confirms the node is still responsive throughout. *)
+
+(* Build an external operations pool holding exactly the pending operation
+   [oph], in the [{branch; contents; signature}] shape both the client's
+   [--operations-pool] and the baker daemon's [--operations-pool] expect. The
+   operation is looked up in both [validated] and [branch_delayed] so the baker
+   is forced to consider it whatever [pre_filter] decided. *)
+let write_operations_pool ~oph client =
+  let* pending =
+    Client.RPC.call client @@ RPC.get_chain_mempool_pending_operations ()
+  in
+  let entries =
+    (JSON.(pending |-> "validated" |> as_list)
+    @ JSON.(pending |-> "branch_delayed" |> as_list))
+    |> List.filter (fun o -> JSON.(o |-> "hash" |> as_string) = oph)
+    |> List.map (fun o ->
+           let field name = (name, JSON.(o |-> name |> unannotate)) in
+           `O [field "branch"; field "contents"; field "signature"])
+  in
+  let pool_file = Temp.file "operations_pool.json" in
+  write_file
+    pool_file
+    ~contents:
+      (JSON.encode (JSON.annotate ~origin:"operations_pool" (`A entries))) ;
+  Lwt.return (pool_file, List.length entries)
+
+(* Return the manager-operation hashes of block [block] (default head). *)
+let manager_operation_hashes ?block client =
+  let* block = Client.RPC.call client @@ RPC.get_chain_block ?block () in
+  Lwt.return
+    (JSON.(block |-> "operations" |=> 3 |> as_list)
+    |> List.map (fun o -> JSON.(o |-> "hash" |> as_string)))
+
+(* Assert the node is still alive and serving RPCs. Handling a poisoned
+   operation (e.g. a proof replay raising an exception) must be caught by the
+   node, never crash it: a real RPC round-trip after each such call proves the
+   node survived and stays responsive. *)
+let assert_responsive ~node ~what ~stage =
+  Lwt.catch
+    (fun () ->
+      let* (_ : string) = Node.RPC.call node (RPC.get_chain_block_hash ()) in
+      Lwt.return_unit)
+    (fun exn ->
+      Test.fail
+        "The node stopped answering RPCs after %s while handling the %s \
+         operation (%s). Handling this operation must never take the node down \
+         nor make it unresponsive."
+        stage
+        what
+        (Printexc.to_string exn))
+
+(* A single [POST] on top of head is deemed to REJECT the operation when it
+   answers with a non-200 status (a protocol/plugin error or an escaping
+   exception) or when it answers 200 but the operation's application did not
+   succeed (its [operation_result] status is not ["applied"]). *)
+let response_rejects (response : JSON.t RPC_core.response) =
+  response.code <> 200
+  ||
+  let body = JSON.encode response.body in
+  (not (body =~ rex {re|"status":\s*"applied"|re}))
+  || body =~ rex {re|"status":\s*"(failed|backtracked|skipped)"|re}
+
+(* Run one apply-on-head [rpc] and assert [passes] against the outcome. [rpc_name]
+   labels it; [error] optionally checks the rejection body. *)
+let check_apply_rpc ~node ~what ~rpc_name ~passes ?error rpc =
+  let* response = Node.RPC.call_json node rpc in
+  let body = JSON.encode response.body in
+  let rejected = response_rejects response in
+  if passes then
+    if rejected then
+      Test.fail
+        "Expected the %s operation to pass %s, but it was rejected (HTTP %d): \
+         %s"
+        what
+        rpc_name
+        response.code
+        body
+    else Log.info "OK (%s): the %s operation passes." rpc_name what
+  else if not rejected then
+    Test.fail
+      "Expected the %s operation to be rejected by %s, but it passed (HTTP \
+       %d): %s"
+      what
+      rpc_name
+      response.code
+      body
+  else (
+    Option.iter
+      (fun rex_ ->
+        if not (body =~ rex_) then
+          Test.fail
+            "The %s operation was rejected by %s (HTTP %d) but the error did \
+             not match the expected message. body: %s"
+            what
+            rpc_name
+            response.code
+            body)
+      error ;
+    Log.info
+      "OK (%s): the %s operation is rejected (HTTP %d)."
+      rpc_name
+      what
+      response.code) ;
+  (* The RPC returned; make sure it did not take the node down with it. *)
+  assert_responsive ~node ~what ~stage:rpc_name
+
+(* Stage: apply the operation on top of head through the three RPCs a client
+   uses to simulate an operation. [run_operation] and [simulate_operation] go
+   through the plugin's simulation hook; [preapply/operations] applies with the
+   protocol directly (no plugin hook), so an operation the plugin rejects at
+   simulation may still be a clean -- or a genuinely aborting -- application
+   here: hence a separate [passes_preapply_operations] expectation. *)
+let check_simulation ~protocol ~node ~client ~what ?simulation_error
+    ~passes_simulation ~passes_preapply_operations op =
+  let* run_input = Operation.make_run_operation_input op client in
+  (* [run_operation] and [simulate_operation] share the same input and output;
+     [simulate_operation] merely projects gas to a future block. *)
+  let* () =
+    check_apply_rpc
+      ~node
+      ~what
+      ~rpc_name:"run_operation"
+      ~passes:passes_simulation
+      ?error:simulation_error
+      (RPC.post_chain_block_helpers_scripts_run_operation (Data run_input))
+  in
+  let* () =
+    check_apply_rpc
+      ~node
+      ~what
+      ~rpc_name:"simulate_operation"
+      ~passes:passes_simulation
+      ?error:simulation_error
+      (RPC.post_chain_block_helpers_scripts_simulate_operation
+         ~data:(Data run_input)
+         ())
+  in
+  let* signature = Operation.sign ~protocol op client in
+  let preapply_input =
+    Operation.make_preapply_operation_input ~protocol ~signature op
+  in
+  check_apply_rpc
+    ~node
+    ~what
+    ~rpc_name:"preapply/operations"
+    ~passes:passes_preapply_operations
+    (RPC.post_chain_block_helpers_preapply_operations
+       ~data:(Data (`A [preapply_input]))
+       ())
+
+(* Stage: the synchronous [octez-client bake for] path. Forge one block from an
+   external pool holding exactly [op], on the node's own context, and require
+   the node to switch to it (a crashed node fails the level wait). *)
+let check_client_bake ~node ~client ~keys ~what ~included_in_block ~oph
+    pool_file =
+  let* level_before = Node.get_level node in
+  let* () =
+    Client.bake_for
+      ~keys
+      ~ignore_node_mempool:true
+      ~mempool:pool_file
+      ~context_path:(Node.data_dir node)
+      client
+  in
+  let* level_after =
+    Lwt.catch
+      (fun () -> Node.wait_for_level node (level_before + 1))
+      (fun exn ->
+        Test.fail
+          "The node did not switch to the block 'bake for' just injected (%s). \
+           The %s operation %s must not take the baker's own node down."
+          (Printexc.to_string exn)
+          what
+          oph)
+  in
+  let* manager_ops = manager_operation_hashes client in
+  let included = List.mem oph manager_ops in
+  if included_in_block && not included then
+    Test.fail
+      "Expected the %s operation %s to be included by 'bake for' in the block \
+       at level %d, but it was dropped."
+      what
+      oph
+      level_after
+  else if (not included_in_block) && included then
+    Test.fail
+      "The %s operation %s was included by 'bake for' in the block at level \
+       %d; the plugin should have dropped it at forging."
+      what
+      oph
+      level_after ;
+  Log.info
+    "OK (bake for): the %s operation %s was %s and the block at level %d was \
+     produced cleanly."
+    what
+    oph
+    (if included_in_block then "included" else "dropped at forging")
+    level_after ;
+  Lwt.return_unit
+
+(* Stage: the [octez-baker] daemon path. Feed the daemon the same external pool
+   and require the chain to keep advancing (the node survives) while the
+   operation is kept out of / kept in every block it forges. *)
+let check_baker_daemon ~node ~client ~keys ~what ~included_in_block ~oph
+    pool_file =
+  (* Bring the head up to wall-clock before the daemon runs. The chain was
+     activated in the past and advanced with minimal timestamps, so its head
+     lags wall-clock; a live daemon schedules bakes at real time and, from a
+     lagging head, would compute a huge round and idle. Baking at the real
+     (non-minimal) timestamp jumps the head to ~now -- but only lands at a small
+     round when the activation was recent (see the [~timestamp] the daemon-
+     enabled tests pass), which is why this must be paired with such an
+     activation. We bake empty blocks so the pending operation is untouched. *)
+  let empty_pool = Temp.file "empty_pool.json" in
+  write_file empty_pool ~contents:"[]" ;
+  let head_lag_s () =
+    let* header = Client.RPC.call client @@ RPC.get_chain_block_header () in
+    let ts = JSON.(header |-> "timestamp" |> as_string) in
+    match Client.Time.of_notation_opt ts with
+    | None -> Test.fail "Could not parse head timestamp %s" ts
+    | Some ts ->
+        Lwt.return (Ptime.diff (Client.Time.now ()) ts |> Ptime.Span.to_float_s)
+  in
+  let rec catch_up n =
+    let* lag = head_lag_s () in
+    if lag > 2. && n < 20 then
+      let* () =
+        Client.bake_for
+          ~minimal_timestamp:false
+          ~keys
+          ~ignore_node_mempool:true
+          ~mempool:empty_pool
+          client
+      in
+      catch_up (n + 1)
+    else (
+      Log.info
+        "OK (daemon setup): head caught up to wall-clock (lag %.1fs) after %d \
+         blocks."
+        lag
+        n ;
+      Lwt.return_unit)
+  in
+  let* () = catch_up 0 in
+  let* start_level = Node.get_level node in
+  let* baker =
+    Agnostic_baker.init
+      ~event_level:`Notice
+      ~delegates:keys
+        (* The node may run in private mode and lag the just-rebuilt binaries;
+           the daemon must not refuse to start over a node-version mismatch. *)
+      ~node_version_check_bypass:true
+      ~operations_pool:pool_file
+      node
+      client
+  in
+  let target = start_level + 2 in
+  let advanced =
+    let* l = Node.wait_for_level node target in
+    Lwt.return (`Advanced l)
+  in
+  let timeout =
+    let* () = Lwt_unix.sleep 90. in
+    Lwt.return `Stuck
+  in
+  let* reached_level =
+    let* result = Lwt.pick [advanced; timeout] in
+    match result with
+    | `Advanced l -> Lwt.return l
+    | `Stuck ->
+        Test.fail
+          "The baker daemon did not advance the chain to level %d within 90s. \
+           The %s operation %s must not take the baker's node down nor lock it \
+           on an un-appliable proposal."
+          target
+          what
+          oph
+  in
+  let* () = Agnostic_baker.terminate baker in
+  (* Inspect every block the daemon forged. *)
+  let rec scan level found =
+    if level <= start_level then Lwt.return found
+    else
+      let* ops = manager_operation_hashes ~block:(string_of_int level) client in
+      scan (level - 1) (found || List.mem oph ops)
+  in
+  let* included = scan reached_level false in
+  if included_in_block && not included then
+    Test.fail
+      "Expected the baker daemon to include the %s operation %s in a block \
+       (levels %d..%d), but it never did."
+      what
+      oph
+      (start_level + 1)
+      reached_level
+  else if (not included_in_block) && included then
+    Test.fail
+      "The baker daemon included the %s operation %s in a block (levels \
+       %d..%d); the plugin should have dropped it at forging."
+      what
+      oph
+      (start_level + 1)
+      reached_level ;
+  Log.info
+    "OK (baker daemon): the chain advanced to level %d and the %s operation %s \
+     was %s."
+    reached_level
+    what
+    oph
+    (if included_in_block then "included" else "kept out of every block") ;
+  Lwt.return_unit
+
+let check ?(injectable = true) ?(propagated = false)
+    ?(passes_simulation = false) ?(passes_preapply_operations = false)
+    ?(included_in_block = false) ?(daemon = true) ?simulation_error ~protocol
+    ~node ~client ~keys ~what op =
+  (* (1) Injectability -- can the operation be injected at all? Local injection
+     uses the fast-path that bypasses [pre_filter], so an operation the plugin
+     would not gossip is still typically injectable; but an operation refused by
+     operation validation itself is not. When it is not injectable there is
+     nothing downstream to check, so we assert the failure and stop. *)
+  if not injectable then (
+    let* () =
+      Lwt.catch
+        (fun () ->
+          let* _ = Operation.inject op client in
+          Test.fail
+            "Expected the %s operation to be refused at injection, but it was \
+             accepted."
+            what)
+        (fun _exn -> Lwt.return_unit)
+    in
+    Log.info "OK (injection): the %s operation is refused at injection." what ;
+    Lwt.return_unit)
+  else
+    let* (`OpHash oph) = Operation.inject op client in
+    let* mempool = Mempool.get_mempool client in
+    if
+      not (List.mem oph mempool.validated || List.mem oph mempool.branch_delayed)
+    then
+      Test.fail
+        "Expected the %s operation %s to be pending right after injection (the \
+         injection fast-path bypasses pre_filter). validated=[%s] \
+         branch_delayed=[%s] branch_refused=[%s] refused=[%s]"
+        what
+        oph
+        (String.concat "," mempool.validated)
+        (String.concat "," mempool.branch_delayed)
+        (String.concat "," mempool.branch_refused)
+        (String.concat "," mempool.refused) ;
+    Log.info "OK (injection): the %s operation %s was injected." what oph ;
+    (* (2) Simulation / preapply on top of head. *)
+    let* () =
+      check_simulation
+        ~protocol
+        ~node
+        ~client
+        ~what
+        ?simulation_error
+        ~passes_simulation
+        ~passes_preapply_operations
+        op
+    in
+    (* Snapshot the pool before any bake consumes or the flush reclassifies it. *)
+    let* pool_file, pool_len = write_operations_pool ~oph client in
+    Check.((pool_len = 1) int)
+      ~error_msg:
+        (Printf.sprintf
+           "Expected to find exactly the %s operation %s pending in the \
+            mempool, got %%L matching operations."
+           what
+           oph) ;
+    (* (3) Forging via the synchronous client path. *)
+    let* () =
+      check_client_bake
+        ~node
+        ~client
+        ~keys
+        ~what
+        ~included_in_block
+        ~oph
+        pool_file
+    in
+    (* (4) Propagation -- would peers gossip it? The bake above flushed the
+     mempool on the new head, so [pre_filter] has now run through the full
+     pipeline. Only an operation still classified [validated] here would be
+     propagated; anything reclassified ([branch_delayed]/[refused]/...) would
+     not. Note this differs from injectability (step 1): the fast-path can admit
+     an operation that [pre_filter] later declines to propagate. *)
+    let* mempool = Mempool.get_mempool client in
+    let still_validated = List.mem oph mempool.validated in
+    if propagated then
+      if not still_validated then
+        Test.fail
+          "Expected the %s operation %s to remain 'validated' (propagated) \
+           after the mempool flush. validated=[%s] branch_delayed=[%s] \
+           branch_refused=[%s] refused=[%s]"
+          what
+          oph
+          (String.concat "," mempool.validated)
+          (String.concat "," mempool.branch_delayed)
+          (String.concat "," mempool.branch_refused)
+          (String.concat "," mempool.refused)
+      else
+        Log.info
+          "OK (propagation): the %s operation %s stays 'validated' after the \
+           flush (would be gossiped)."
+          what
+          oph
+    else if still_validated then
+      Test.fail
+        "Expected the %s operation %s to no longer be 'validated' (not \
+         propagated) after the mempool flush. validated=[%s] \
+         branch_delayed=[%s] branch_refused=[%s] refused=[%s]"
+        what
+        oph
+        (String.concat "," mempool.validated)
+        (String.concat "," mempool.branch_delayed)
+        (String.concat "," mempool.branch_refused)
+        (String.concat "," mempool.refused)
+    else
+      Log.info
+        "OK (propagation): the %s operation %s is no longer 'validated' after \
+         the flush (not gossiped)."
+        what
+        oph ;
+    (* (5) Forging via the baker daemon. Skipped when [daemon:false] -- a live
+     daemon cannot schedule a bake on a chain whose head has been fast-forwarded
+     far ahead of wall-clock (e.g. many cycles baked with minimal timestamps).
+     The synchronous [bake for] path above already exercised the same
+     [operation_selection] gate. *)
+    let* () =
+      if daemon then
+        check_baker_daemon
+          ~node
+          ~client
+          ~keys
+          ~what
+          ~included_in_block
+          ~oph
+          pool_file
+      else (
+        Log.info
+          "SKIP (baker daemon): not exercised for the %s operation (head sits \
+           far from wall-clock, so a live daemon does not bake in the test \
+           window)."
+          what ;
+        Lwt.return_unit)
+    in
+    (* Final liveness check: the node survived the whole sequence and still
+     answers RPCs. *)
+    assert_responsive ~node ~what ~stage:"the full rejection sequence"
