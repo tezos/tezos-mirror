@@ -110,20 +110,28 @@ impl Token {
         }
         let debit = match from {
             Giver::Holder(holder) => {
+                // Token is the sanctioned caller of the ledger mutators.
+                #[allow(clippy::disallowed_methods)]
                 ledger.debit(&holder, amount)?;
                 update(AccountRef::Evm(holder), Change::Debited(amount))
             }
             Giver::Mint(source) => {
+                // Token is the sanctioned caller of the ledger mutators.
+                #[allow(clippy::disallowed_methods)]
                 ledger.record_mint(&source, amount)?;
                 update(AccountRef::Source(source), Change::Debited(amount))
             }
         };
         let credit = match to {
             Receiver::Holder(holder) => {
+                // Token is the sanctioned caller of the ledger mutators.
+                #[allow(clippy::disallowed_methods)]
                 ledger.credit(&holder, amount)?;
                 update(AccountRef::Evm(holder), Change::Credited(amount))
             }
             Receiver::Burn(sink) => {
+                // Token is the sanctioned caller of the ledger mutators.
+                #[allow(clippy::disallowed_methods)]
                 ledger.record_burn(&sink, amount)?;
                 update(AccountRef::Sink(sink), Change::Credited(amount))
             }
