@@ -78,11 +78,19 @@ pub(crate) const DA_FEE_PER_BYTE: u64 = 4 * ONE_MUTEZ_WEI;
 /// Instructions for 'balancing the books'.
 #[derive(Debug)]
 pub struct FeeUpdates {
+    /// Gas price the receipt reports. Presentation only.
     pub overall_gas_price: U256,
+    /// Gas amount the receipt reports: everything the caller paid,
+    /// expressed at [`Self::overall_gas_price`] and rounded up.
+    /// Presentation only.
     pub overall_gas_used: U256,
-    pub burn_amount: Wei,
-    pub charge_user_amount: Wei,
-    pub compensate_sequencer_amount: Wei,
+    /// Execution fee revm already debited from the caller: the gas it
+    /// used, at the block's base fee. Recorded as burned.
+    pub execution_gas_fees: Wei,
+    /// The DA fee the pre-charge took from the caller, for the settlement
+    /// to pay to the sequencer pool or burn. Zero for the transactions
+    /// that pay none.
+    pub da_fee: Wei,
 }
 
 impl TransactionContent {
@@ -140,9 +148,8 @@ impl FeeUpdates {
         Self {
             overall_gas_used: gas_used,
             overall_gas_price: U256::zero(),
-            burn_amount: Wei::ZERO,
-            charge_user_amount: Wei::ZERO,
-            compensate_sequencer_amount: Wei::ZERO,
+            execution_gas_fees: Wei::ZERO,
+            da_fee: Wei::ZERO,
         }
     }
 
@@ -151,41 +158,27 @@ impl FeeUpdates {
         execution_gas_used: U256,
         da_fee: Wei,
     ) -> Result<Self, Error> {
-        // A gas times a base fee cannot saturate: both fit in a u64.
-        let execution_gas_fees = Wei::from_u256(
-            execution_gas_used.saturating_mul(block_fees.base_fee_per_gas()),
-        );
-
-        let initial_added_fees = da_fee;
-        let initial_total_fees = initial_added_fees
-            .checked_add(execution_gas_fees)
-            .map_err(|_| {
-                Error::Overflow("the DA and execution fees overflow U256".to_string())
-            })?;
-
         let gas_price = block_fees.base_fee_per_gas();
-
-        let gas_used = U256::from(u64::from(
-            wei_to_evm_gas(initial_total_fees, gas_price)
-                .map_err(EvmKernelError::from)?,
-        ));
-
         // A gas times a base fee cannot saturate: both fit in a u64.
-        let total_fees = Wei::from_u256(gas_price.saturating_mul(gas_used));
+        let execution_gas_fees =
+            Wei::from_u256(execution_gas_used.saturating_mul(gas_price));
 
-        let charge_user_amount =
-            total_fees.checked_sub(execution_gas_fees).map_err(|_| {
-                Error::Overflow(
-                    "the rounded fees fall below the execution fees".to_string(),
-                )
-            })?;
+        // What the receipt reports: everything the caller paid, expressed
+        // as an amount of gas at the block's price. Rounded up, so it
+        // sits slightly above the sum of the two real terms; that
+        // difference is presentation and is charged to nobody.
+        let total_fees = da_fee.checked_add(execution_gas_fees).map_err(|_| {
+            Error::Overflow("the DA and execution fees overflow U256".to_string())
+        })?;
+        let gas_used = U256::from(u64::from(
+            wei_to_evm_gas(total_fees, gas_price).map_err(EvmKernelError::from)?,
+        ));
 
         Ok(Self {
             overall_gas_price: gas_price,
             overall_gas_used: gas_used,
-            burn_amount: execution_gas_fees,
-            charge_user_amount,
-            compensate_sequencer_amount: da_fee,
+            execution_gas_fees,
+            da_fee,
         })
     }
 
@@ -210,26 +203,22 @@ impl FeeUpdates {
         let evm_world_state = rk.evm_world_state_mut();
         let sequencer = match sequencer_pool_address {
             None => {
-                let burned_fee = self
-                    .burn_amount
-                    .saturating_add(self.compensate_sequencer_amount);
+                let burned_fee = self.execution_gas_fees.saturating_add(self.da_fee);
 
                 update_burned_fees(evm_world_state, burned_fee)?;
                 return Ok(());
             }
             Some(sequencer) => {
-                update_burned_fees(evm_world_state, self.burn_amount)?;
+                update_burned_fees(evm_world_state, self.execution_gas_fees)?;
                 sequencer
             }
         };
 
         let mut account = StorageAccount::from_address(&h160_to_alloy(&sequencer))?;
-        if let Err(e) =
-            account.add_balance(rk.eth_accounts_mut(), self.compensate_sequencer_amount)
-        {
+        if let Err(e) = account.add_balance(rk.eth_accounts_mut(), self.da_fee) {
             return Err(anyhow::anyhow!(
                 "Failed to compensate sequencer {sequencer} of {}: {}",
-                self.compensate_sequencer_amount,
+                self.da_fee,
                 e
             ));
         }
@@ -381,18 +370,16 @@ mod tests {
             let updates = content.fee_updates(&block_fees, execution_gas_used).unwrap();
 
             // Assert
-            let assumed_execution_gas_cost = base_fee_per_gas * execution_gas_used;
-            let total_fee = updates.overall_gas_price * updates.overall_gas_used;
-            let expected_sequencer_comp = da_fee * (data_size + ASSUMED_TX_ENCODED_SIZE);
+            let expected_execution_gas_fees = base_fee_per_gas * execution_gas_used;
+            let expected_da_fee = da_fee * (data_size + ASSUMED_TX_ENCODED_SIZE);
 
             assert_eq!(updates.overall_gas_price, base_fee_per_gas, "gas price should be 'base fee per gas'");
-            assert_eq!(updates.burn_amount.as_u256(), assumed_execution_gas_cost, "inconsistent burn amount");
-            assert_eq!(updates.charge_user_amount.as_u256(), total_fee - assumed_execution_gas_cost, "inconsistent user charge");
-            assert_eq!(updates.compensate_sequencer_amount.as_u256(), expected_sequencer_comp, "inconsistent sequencer comp");
+            assert_eq!(updates.execution_gas_fees.as_u256(), expected_execution_gas_fees, "inconsistent execution fee");
+            assert_eq!(updates.da_fee.as_u256(), expected_da_fee, "inconsistent DA fee");
             // The receipt reports the two real terms as an amount of gas
             // at the block's price, rounded up. Presentation: the
             // rounding is charged to nobody and recorded nowhere.
-            let paid = expected_sequencer_comp + assumed_execution_gas_cost;
+            let paid = expected_da_fee + expected_execution_gas_fees;
             assert_eq!(
                 updates.overall_gas_used,
                 (paid + base_fee_per_gas - 1) / base_fee_per_gas,
@@ -415,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_updates_balances_no_sequencer() {
+    fn no_pool_burns_the_da_fee() {
         // Arrange
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
@@ -424,41 +411,39 @@ mod tests {
         let balance = U256::from(1000);
         set_balance(rk.eth_accounts_mut(), address, balance);
 
-        let burn_amount = balance / 3;
-        let compensate_sequencer_amount = balance / 4;
+        let execution_gas_fees = balance / 3;
+        let da_fee = balance / 4;
 
         let fee_updates = FeeUpdates {
             overall_gas_used: U256::zero(),
             overall_gas_price: U256::zero(),
-            burn_amount: Wei::from_u256(burn_amount),
-            charge_user_amount: Wei::from_u256(balance / 2),
-            compensate_sequencer_amount: Wei::from_u256(compensate_sequencer_amount),
+            execution_gas_fees: Wei::from_u256(execution_gas_fees),
+            da_fee: Wei::from_u256(da_fee),
         };
 
         // Act
         mock_charge_inclusion_fees(
             rk.eth_accounts_mut(),
             address,
-            fee_updates.charge_user_amount,
+            Wei::from_u256(da_fee),
         );
         let result = fee_updates.apply(&mut rk, address, None);
 
         // Assert
         assert!(result.is_ok());
-        let new_balance = get_balance(rk.eth_accounts_mut(), address);
-        assert_eq!(balance / 2, new_balance);
-
-        let burned = read_burned_fees(rk.evm_world_state());
-
-        // no sequencer reward address set - so everything is burned
         assert_eq!(
-            Wei::from_u256(burn_amount + compensate_sequencer_amount),
-            burned
+            balance - da_fee,
+            get_balance(rk.eth_accounts_mut(), address)
         );
+
+        // No sequencer pool, so the DA fee is burned alongside the
+        // execution fee.
+        let burned = read_burned_fees(rk.evm_world_state()).as_u256();
+        assert_eq!(execution_gas_fees + da_fee, burned);
     }
 
     #[test]
-    fn apply_updates_balances_with_sequencer() {
+    fn settlement_pays_the_da_fee_to_the_sequencer_pool() {
         // Arrange
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
@@ -472,37 +457,38 @@ mod tests {
         let sequencer_balance = U256::from(500);
         set_balance(rk.eth_accounts_mut(), sequencer_address, sequencer_balance);
 
-        let burn_amount = balance / 3;
-        let compensate_sequencer_amount = balance / 4;
+        let execution_gas_fees = balance / 3;
+        let da_fee = balance / 4;
 
         let fee_updates = FeeUpdates {
             overall_gas_used: U256::zero(),
             overall_gas_price: U256::zero(),
-            burn_amount: Wei::from_u256(burn_amount),
-            charge_user_amount: Wei::from_u256(balance / 2),
-            compensate_sequencer_amount: Wei::from_u256(compensate_sequencer_amount),
+            execution_gas_fees: Wei::from_u256(execution_gas_fees),
+            da_fee: Wei::from_u256(da_fee),
         };
 
         // Act
         mock_charge_inclusion_fees(
             rk.eth_accounts_mut(),
             address,
-            fee_updates.charge_user_amount,
+            Wei::from_u256(da_fee),
         );
         let result = fee_updates.apply(&mut rk, address, Some(sequencer_address));
 
         // Assert
         assert!(result.is_ok());
-        let new_balance = get_balance(rk.eth_accounts_mut(), address);
-        assert_eq!(balance / 2, new_balance);
-
-        let burned = read_burned_fees(rk.evm_world_state());
-        assert_eq!(Wei::from_u256(burn_amount), burned);
-
-        let sequencer_new_balance = get_balance(rk.eth_accounts_mut(), sequencer_address);
         assert_eq!(
-            sequencer_new_balance,
-            sequencer_balance + compensate_sequencer_amount
+            balance - da_fee,
+            get_balance(rk.eth_accounts_mut(), address)
+        );
+
+        // Only the execution fee is burned; the DA fee changed hands.
+        let burned = read_burned_fees(rk.evm_world_state()).as_u256();
+        assert_eq!(execution_gas_fees, burned);
+
+        assert_eq!(
+            sequencer_balance + da_fee,
+            get_balance(rk.eth_accounts_mut(), sequencer_address)
         );
     }
 
@@ -525,15 +511,15 @@ mod tests {
             .unwrap();
 
         let reported = fee_updates.overall_gas_price * fee_updates.overall_gas_used;
-        let taken = fee_updates.burn_amount.as_u256()
-            + fee_updates.compensate_sequencer_amount.as_u256();
+        let taken =
+            fee_updates.execution_gas_fees.as_u256() + fee_updates.da_fee.as_u256();
         assert!(reported > taken, "this case must have a rounding surplus");
 
         let address = address_from_str("af1276cbb260bb13deddb4209ae99ae6e497f446");
         set_balance(
             rk.eth_accounts_mut(),
             address,
-            fee_updates.compensate_sequencer_amount.as_u256() * 2,
+            fee_updates.da_fee.as_u256() * 2,
         );
 
         // Act
@@ -548,8 +534,7 @@ mod tests {
         // beyond the two real terms is.
         let burned = read_burned_fees(rk.evm_world_state()).as_u256();
         assert_eq!(
-            execution_gas_used * base_fee_per_gas
-                + fee_updates.compensate_sequencer_amount.as_u256(),
+            execution_gas_used * base_fee_per_gas + fee_updates.da_fee.as_u256(),
             burned
         );
         assert_eq!(taken, burned, "the burned total records money nobody paid");
