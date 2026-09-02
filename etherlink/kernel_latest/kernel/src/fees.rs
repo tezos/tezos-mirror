@@ -22,16 +22,15 @@ use crate::simulation::SimulationOutcome;
 use crate::transaction::TransactionContent;
 
 use primitive_types::{H160, H256, U256};
-use revm_etherlink::helpers::legacy::h160_to_alloy;
 use revm_etherlink::{
-    storage::block_scope::BlockScope, storage::fees::update_burned_fees,
-    storage::world_state_handler::StorageAccount, EvmKernelError,
+    storage::block_scope::BlockScope, storage::fees::update_burned_fees, EvmKernelError,
 };
 use tezos_ethereum::access_list::AccessListItem;
 use tezos_ethereum::block::BlockFees;
 use tezos_ethereum::tx_common::EthereumTransactionCommon;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
+use tezosx_token::{EvmHolder, Giver, Receiver, Sink, Token};
 use tezosx_types::{wei_to_evm_gas, Wei, ONE_MUTEZ_WEI};
 
 use std::mem::size_of;
@@ -86,16 +85,17 @@ pub struct FeeUpdates {
     /// Execution fee revm already debited from the caller: the gas it
     /// used, at the block's base fee. Recorded as burned.
     pub execution_gas_fees: Wei,
-    /// The DA fee the pre-charge took from the caller, for the settlement
-    /// to pay to the sequencer pool or burn. Zero for the transactions
-    /// that pay none.
+    /// The DA fee, sitting in `DaFees` from the pre-charge that opened
+    /// this transaction, for the settlement to pay to the sequencer pool
+    /// or burn. Zero for the transactions that pay none.
     pub da_fee: Wei,
 }
 
 impl TransactionContent {
     /// The data-availability fee this transaction pays: what the
-    /// pre-charge takes from the caller and what the settlement pays out.
-    /// One derivation for both ends, so the two amounts cannot disagree.
+    /// pre-charge moves into `DaFees` and what the settlement takes back
+    /// out. One derivation for both ends, so the two amounts cannot
+    /// disagree.
     ///
     /// Zero for the transactions that pay none — deposits are
     /// inbox-triggered, and a delayed transaction's inclusion was paid
@@ -195,30 +195,27 @@ impl FeeUpdates {
     {
         tezos_evm_logging::log!(tezos_evm_logging::Level::Debug, "Applying {self:?}");
 
-        let evm_world_state = scope.rk_mut().evm_world_state_mut();
-        let sequencer = match sequencer_pool_address {
-            None => {
-                let burned_fee = self.execution_gas_fees.saturating_add(self.da_fee);
+        // revm debited the caller for execution and its commit funnel
+        // wrote that debit out, so there is no balance left for this to
+        // move: recording the term on the burned total is a metric, not a
+        // transfer, which is why it does not go through Token.
+        update_burned_fees(
+            scope.rk_mut().evm_world_state_mut(),
+            self.execution_gas_fees,
+        )?;
 
-                update_burned_fees(evm_world_state, burned_fee)?;
-                return Ok(());
-            }
-            Some(sequencer) => {
-                update_burned_fees(evm_world_state, self.execution_gas_fees)?;
-                sequencer
-            }
+        // The pool if there is one, the burn sink otherwise.
+        let receiver = match sequencer_pool_address {
+            Some(sequencer) => Receiver::Holder(EvmHolder::Account(sequencer)),
+            None => Receiver::Burn(Sink::UnclaimedDaFee),
         };
-
-        let mut account = StorageAccount::from_address(&h160_to_alloy(&sequencer))?;
-        if let Err(e) =
-            account.add_balance(scope.rk_mut().eth_accounts_mut(), self.da_fee)
-        {
-            return Err(anyhow::anyhow!(
-                "Failed to compensate sequencer {sequencer} of {}: {}",
-                self.da_fee,
-                e
-            ));
-        }
+        let da_fee = self.da_fee;
+        Token::transfer_wei(scope, Giver::Holder(EvmHolder::DaFees), receiver, da_fee)
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "Failed to pay the DA fee of {da_fee} to {receiver:?}: {e}"
+                )
+            })?;
         Ok(())
     }
 }
@@ -339,11 +336,12 @@ mod tests {
     use alloy_primitives::Bytes;
     use primitive_types::{H160, U256};
     use revm::context::result::{ExecutionResult, Output, ResultGas};
-    use revm_etherlink::helpers::legacy::{alloy_to_u256, u256_to_alloy};
-    use revm_etherlink::storage::fees::read_burned_fees;
+    use revm_etherlink::helpers::legacy::{alloy_to_u256, h160_to_alloy, u256_to_alloy};
+    use revm_etherlink::storage::fees::{read_burned_fees, read_da_fees_pot};
+    use revm_etherlink::storage::world_state_handler::StorageAccount;
     use revm_etherlink::ExecutionOutcome;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, RuntimeKeyspaces};
+    use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_smart_rollup_keyspace::KeySpace;
 
     use proptest::prelude::*;
@@ -420,11 +418,7 @@ mod tests {
         };
 
         // Act
-        mock_charge_inclusion_fees(
-            rk.eth_accounts_mut(),
-            address,
-            Wei::from_u256(da_fee),
-        );
+        pre_charge_da_fee(&mut rk, address, Wei::from_u256(da_fee));
         let result = in_block(&mut rk, |scope| fee_updates.apply(scope, None));
 
         // Assert
@@ -433,6 +427,9 @@ mod tests {
             balance - da_fee,
             get_balance(rk.eth_accounts_mut(), address)
         );
+        // The pot is credited at the pre-charge and drained here, both
+        // with the same amount: the settlement leaves it empty.
+        assert_eq!(read_da_fees_pot(rk.eth_accounts()), Wei::ZERO);
 
         // No sequencer pool, so the DA fee is burned alongside the
         // execution fee.
@@ -466,11 +463,7 @@ mod tests {
         };
 
         // Act
-        mock_charge_inclusion_fees(
-            rk.eth_accounts_mut(),
-            address,
-            Wei::from_u256(da_fee),
-        );
+        pre_charge_da_fee(&mut rk, address, Wei::from_u256(da_fee));
         let result = in_block(&mut rk, |scope| {
             fee_updates.apply(scope, Some(sequencer_address))
         });
@@ -481,6 +474,7 @@ mod tests {
             balance - da_fee,
             get_balance(rk.eth_accounts_mut(), address)
         );
+        assert_eq!(read_da_fees_pot(rk.eth_accounts()), Wei::ZERO);
 
         // Only the execution fee is burned; the DA fee changed hands.
         let burned = read_burned_fees(rk.evm_world_state()).as_u256();
@@ -523,11 +517,7 @@ mod tests {
         );
 
         // Act
-        mock_charge_inclusion_fees(
-            rk.eth_accounts_mut(),
-            address,
-            content.da_fee(&block_fees),
-        );
+        pre_charge_da_fee(&mut rk, address, content.da_fee(&block_fees));
         in_block(&mut rk, |scope| fee_updates.apply(scope, None)).unwrap();
 
         // Assert: without a pool the DA fee is burned too, and nothing
@@ -541,22 +531,76 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
-    fn charge_inclusion_fees_fails_if_too_large() {
-        // The inclusion fee deduction (now in apply.rs) should fail
-        // when the charge exceeds the caller's balance.
+    fn zero_fee_settlement_touches_no_account() {
+        // Arrange: a deposit's fee updates — nothing to place anywhere.
         let mut host = MockKernelHost::default();
-        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let sequencer_address =
+            address_from_str("0123456789ABCDEF0123456789ABCDEF01234567");
+
+        let fee_updates = FeeUpdates {
+            overall_gas_used: U256::zero(),
+            overall_gas_price: U256::zero(),
+            execution_gas_fees: Wei::ZERO,
+            da_fee: Wei::ZERO,
+        };
+
+        // Act
+        in_block(&mut rk, |scope| {
+            fee_updates.apply(scope, Some(sequencer_address))
+        })
+        .unwrap();
+
+        // Assert: Token short-circuits a zero amount, so the settlement
+        // neither reads nor writes the pool account. Its record is not
+        // created here — and a record in the legacy split-field layout
+        // would not be migrated here either.
+        assert!(
+            StorageAccount::from_address(&h160_to_alloy(&sequencer_address))
+                .unwrap()
+                .info_without_migration(rk.eth_accounts())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn settlement_of_an_underfilled_pot_pays_nobody() {
+        // Arrange: the pot holds less than the settlement is about to
+        // place, which the pre-charge makes impossible in production.
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let sequencer_address =
+            address_from_str("0123456789ABCDEF0123456789ABCDEF01234567");
 
         let address = address_from_str("af1276cbb260bb13deddb4209ae99ae6e497f446");
-        let balance = U256::from(1000);
-        set_balance(rk.eth_accounts_mut(), address, balance);
+        set_balance(rk.eth_accounts_mut(), address, U256::from(1000));
 
-        // This panics because sub_balance fails and the helper unwraps
-        mock_charge_inclusion_fees(
-            rk.eth_accounts_mut(),
-            address,
-            Wei::from_u256(balance * 2),
+        let fee_updates = FeeUpdates {
+            overall_gas_used: U256::zero(),
+            overall_gas_price: U256::zero(),
+            execution_gas_fees: Wei::ZERO,
+            da_fee: Wei::from_u256(U256::from(100)),
+        };
+
+        // Act
+        pre_charge_da_fee(&mut rk, address, Wei::from_u256(U256::from(99)));
+        let result = in_block(&mut rk, |scope| {
+            fee_updates.apply(scope, Some(sequencer_address))
+        });
+
+        // Assert: the drain debits the pot before it credits anyone, so
+        // the shortfall stops the settlement with the pot untouched and
+        // no credit conjured. (`BlockScope`'s own tests pin the typed
+        // `BalanceTooLow` this reports.)
+        assert!(result.is_err());
+        assert_eq!(
+            Wei::from_u256(U256::from(99)),
+            read_da_fees_pot(rk.eth_accounts())
+        );
+        assert_eq!(
+            U256::zero(),
+            get_balance(rk.eth_accounts_mut(), sequencer_address)
         );
     }
 
@@ -619,15 +663,23 @@ mod tests {
         account.set_info(eth_accounts, info).unwrap();
     }
 
-    /// Mock the inclusion fee deduction that now happens in apply.rs
-    /// before FeeUpdates::apply is called.
-    fn mock_charge_inclusion_fees(
-        eth_accounts: &mut impl KeySpace,
+    /// The DA pre-charge `apply_ethereum_transaction_common` performs
+    /// before the settlement runs: the same transfer, so the pot the
+    /// settlement drains was filled the way production fills it.
+    fn pre_charge_da_fee(
+        rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
         address: H160,
-        charge_amount: Wei,
+        da_fee: Wei,
     ) {
-        let mut account = StorageAccount::from_address(&h160_to_alloy(&address)).unwrap();
-        account.sub_balance(eth_accounts, charge_amount).unwrap();
+        in_block(rk, |scope| {
+            Token::transfer_wei(
+                scope,
+                Giver::Holder(EvmHolder::Account(address)),
+                Receiver::Holder(EvmHolder::DaFees),
+                da_fee,
+            )
+            .unwrap();
+        });
     }
 
     fn mock_execution_outcome(gas_used: u64) -> SimulationOutcome {

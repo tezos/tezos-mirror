@@ -46,6 +46,7 @@ use tezos_tezlink::operation_result::{
 use tezos_tracing::trace_kernel;
 use tezosx_interfaces::{Registry, RuntimeId};
 use tezosx_journal::{CracId, TezosXJournal};
+use tezosx_token::{EvmHolder, Giver, Receiver, Token};
 use tezosx_types::Wei;
 
 use crate::bridge::{apply_tezosx_xtz_deposit, Deposit};
@@ -705,35 +706,33 @@ where
         }
     };
 
-    if !is_delayed {
-        // Deduct the DA fee before EVM execution, so that the caller cannot
-        // transfer it out during execution (which would make the post-execution
-        // fee settlement fail and revert the entire block).
-        //
-        // Safety: `is_valid_ethereum_transaction_common` (above) already
-        // verified that `balance >= gas_limit_with_fees * base_fee_per_gas`.
-        // Since `gas_for_fees = ceil(da_fee / minimum_base_fee_per_gas)` and
-        // `base_fee_per_gas >= minimum_base_fee_per_gas`, we have:
-        //   balance >= gas_limit_with_fees * base_fee_per_gas
-        //           >= gas_for_fees * base_fee_per_gas
-        //           >= gas_for_fees * minimum_base_fee_per_gas
-        //           >= da_fee
-        // Nothing modifies the caller's balance between the validation check
-        // and this point, so `sub_balance` cannot fail. The validation also
-        // replayed REVM's balance check against the balance left after
-        // this debit.
-        let mut caller_account = StorageAccount::from_address(&h160_to_alloy(&caller))?;
-
-        if let Err(e) =
-            caller_account.sub_balance(scope.rk_mut().eth_accounts_mut(), da_fee)
-        {
-            return Err(anyhow::anyhow!(
-                "Failed to charge {caller} additional fees of {}: {}",
-                da_fee,
-                e
-            ));
-        }
-    }
+    // Move the DA fee into `DaFees` before EVM execution, so that the
+    // caller cannot transfer it out during execution (which would make
+    // the post-execution fee settlement fail and revert the entire
+    // block). Delayed transactions pay no DA fee but the Token module
+    // knows how to handle null amounts as noops.
+    //
+    // Safety: `is_valid_ethereum_transaction_common` (above) already
+    // verified that `balance >= gas_limit_with_fees * base_fee_per_gas`.
+    // Since `gas_for_fees = ceil(da_fee / minimum_base_fee_per_gas)` and
+    // `base_fee_per_gas >= minimum_base_fee_per_gas`, we have:
+    //   balance >= gas_limit_with_fees * base_fee_per_gas
+    //           >= gas_for_fees * base_fee_per_gas
+    //           >= gas_for_fees * minimum_base_fee_per_gas
+    //           >= da_fee
+    // Nothing modifies the caller's balance between the validation check
+    // and this point, so the debit cannot fail. The validation also
+    // replayed REVM's balance check against the balance left after
+    // this debit.
+    Token::transfer_wei(
+        scope,
+        Giver::Holder(EvmHolder::Account(caller)),
+        Receiver::Holder(EvmHolder::DaFees),
+        da_fee,
+    )
+    .map_err(|e| {
+        anyhow::anyhow!("Failed to charge {caller} the DA fee of {da_fee}: {e}")
+    })?;
 
     let to = transaction.to;
     let call_data = transaction.data.clone();
