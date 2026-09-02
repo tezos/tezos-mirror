@@ -303,7 +303,7 @@ where
         block_opening(&block_in_progress_provenance),
         |scope| -> anyhow::Result<Close<()>> {
             let computed = compute(
-                scope.rk_mut(),
+                scope,
                 &registry,
                 &config,
                 &mut block_in_progress,

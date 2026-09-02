@@ -66,6 +66,7 @@ use tezosx_journal::TezosXJournal;
 
 use crate::apply::push_withdrawals_to_outbox;
 use revm_etherlink::journal::commit_evm_journal_from_external;
+use revm_etherlink::storage::block_scope::BlockScope;
 
 /// True if `branch` is a recent block of this instance; genesis is accepted only while the chain is under [`BLOCKS_STORED`] blocks.
 pub(crate) fn is_valid_tez_branch(
@@ -558,7 +559,7 @@ impl TezosXChainConfig {
     pub fn apply_transaction<Host>(
         &self,
         block_in_progress: &BlockInProgress,
-        rk: &mut RuntimeKeyspaces<'_, Host>,
+        scope: &mut BlockScope<'_, '_, Host>,
         registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
         block_constants: &TezosXBlockConstants,
         transaction: TezosXTransaction,
@@ -591,7 +592,7 @@ impl TezosXChainConfig {
 
                         return self.apply_tezos_operation(
                             block_in_progress,
-                            rk,
+                            scope.rk_mut(),
                             registry,
                             operation,
                             block_constants,
@@ -611,7 +612,7 @@ impl TezosXChainConfig {
                     &block_in_progress.cumulative_tezos_operation_receipts.list,
                 );
                 crate::apply::apply_transaction(
-                    rk,
+                    scope,
                     registry,
                     &block_constants.evm_runtime_block_constants,
                     *transaction,
@@ -627,7 +628,7 @@ impl TezosXChainConfig {
             }
             TezosXTransaction::Tezos(operation) => self.apply_tezos_operation(
                 block_in_progress,
-                rk,
+                scope.rk_mut(),
                 registry,
                 operation,
                 block_constants,

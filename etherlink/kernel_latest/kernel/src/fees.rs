@@ -24,13 +24,12 @@ use crate::transaction::TransactionContent;
 use primitive_types::{H160, H256, U256};
 use revm_etherlink::helpers::legacy::h160_to_alloy;
 use revm_etherlink::{
-    storage::fees::update_burned_fees, storage::world_state_handler::StorageAccount,
-    EvmKernelError,
+    storage::block_scope::BlockScope, storage::fees::update_burned_fees,
+    storage::world_state_handler::StorageAccount, EvmKernelError,
 };
 use tezos_ethereum::access_list::AccessListItem;
 use tezos_ethereum::block::BlockFees;
 use tezos_ethereum::tx_common::EthereumTransactionCommon;
-use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezosx_types::{wei_to_evm_gas, Wei, ONE_MUTEZ_WEI};
@@ -188,7 +187,7 @@ impl FeeUpdates {
 
     pub fn apply<Host>(
         &self,
-        rk: &mut RuntimeKeyspaces<'_, Host>,
+        scope: &mut BlockScope<'_, '_, Host>,
         caller: H160,
         sequencer_pool_address: Option<H160>,
     ) -> Result<(), anyhow::Error>
@@ -200,7 +199,7 @@ impl FeeUpdates {
             "Applying {self:?} for {caller}"
         );
 
-        let evm_world_state = rk.evm_world_state_mut();
+        let evm_world_state = scope.rk_mut().evm_world_state_mut();
         let sequencer = match sequencer_pool_address {
             None => {
                 let burned_fee = self.execution_gas_fees.saturating_add(self.da_fee);
@@ -215,7 +214,9 @@ impl FeeUpdates {
         };
 
         let mut account = StorageAccount::from_address(&h160_to_alloy(&sequencer))?;
-        if let Err(e) = account.add_balance(rk.eth_accounts_mut(), self.da_fee) {
+        if let Err(e) =
+            account.add_balance(scope.rk_mut().eth_accounts_mut(), self.da_fee)
+        {
             return Err(anyhow::anyhow!(
                 "Failed to compensate sequencer {sequencer} of {}: {}",
                 self.da_fee,
@@ -337,6 +338,7 @@ pub(crate) fn da_fee(
 mod tests {
     #![allow(clippy::disallowed_methods)]
     use super::*;
+    use crate::apply::tests::in_block;
     use crate::transaction::TransactionContent;
     use alloy_primitives::Bytes;
     use primitive_types::{H160, U256};
@@ -345,7 +347,7 @@ mod tests {
     use revm_etherlink::storage::fees::read_burned_fees;
     use revm_etherlink::ExecutionOutcome;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_evm_runtime::runtime_keyspaces::MockRuntimeKeyspaces;
+    use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, RuntimeKeyspaces};
     use tezos_smart_rollup_keyspace::KeySpace;
 
     use proptest::prelude::*;
@@ -405,7 +407,7 @@ mod tests {
     fn no_pool_burns_the_da_fee() {
         // Arrange
         let mut host = MockKernelHost::default();
-        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let address = address_from_str("af1276cbb260bb13deddb4209ae99ae6e497f446");
         let balance = U256::from(1000);
@@ -427,7 +429,7 @@ mod tests {
             address,
             Wei::from_u256(da_fee),
         );
-        let result = fee_updates.apply(&mut rk, address, None);
+        let result = in_block(&mut rk, |scope| fee_updates.apply(scope, address, None));
 
         // Assert
         assert!(result.is_ok());
@@ -446,7 +448,7 @@ mod tests {
     fn settlement_pays_the_da_fee_to_the_sequencer_pool() {
         // Arrange
         let mut host = MockKernelHost::default();
-        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let sequencer_address =
             address_from_str("0123456789ABCDEF0123456789ABCDEF01234567");
 
@@ -473,7 +475,9 @@ mod tests {
             address,
             Wei::from_u256(da_fee),
         );
-        let result = fee_updates.apply(&mut rk, address, Some(sequencer_address));
+        let result = in_block(&mut rk, |scope| {
+            fee_updates.apply(scope, address, Some(sequencer_address))
+        });
 
         // Assert
         assert!(result.is_ok());
@@ -498,7 +502,7 @@ mod tests {
         // so the ceil-rounded receipt figure sits strictly above the two
         // real terms.
         let mut host = MockKernelHost::default();
-        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let base_fee_per_gas = U256::from(7);
         let block_fees = BlockFees::new(U256::one(), base_fee_per_gas, U256::from(3));
@@ -528,7 +532,7 @@ mod tests {
             address,
             content.da_fee(&block_fees),
         );
-        fee_updates.apply(&mut rk, address, None).unwrap();
+        in_block(&mut rk, |scope| fee_updates.apply(scope, address, None)).unwrap();
 
         // Assert: without a pool the DA fee is burned too, and nothing
         // beyond the two real terms is.

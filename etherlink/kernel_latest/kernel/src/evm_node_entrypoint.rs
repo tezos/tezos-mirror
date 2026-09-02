@@ -456,7 +456,7 @@ where
                 _ => (
                     chain_config.apply_transaction(
                         &block_in_progress,
-                        scope.rk_mut(),
+                        scope,
                         &registry,
                         &block_constants,
                         transaction,

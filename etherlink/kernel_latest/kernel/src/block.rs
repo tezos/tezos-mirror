@@ -108,7 +108,7 @@ pub fn can_fit_in_reboot(
 
 #[allow(clippy::too_many_arguments)]
 pub fn compute<Host>(
-    rk: &mut RuntimeKeyspaces<'_, Host>,
+    scope: &mut BlockScope<'_, '_, Host>,
     registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     chain_config: &TezosXChainConfig,
     block_in_progress: &mut BlockInProgress,
@@ -134,7 +134,7 @@ where
         log!(Benchmarking, "Transaction data size: {}", data_size);
 
         if !chain_config.can_fit_in_reboot(
-            rk.host().executed_gas().into(),
+            scope.rk().host().executed_gas().into(),
             &transaction,
             block_constants,
         )? {
@@ -156,7 +156,7 @@ where
             "apply_transaction",
             chain_config.apply_transaction(
                 block_in_progress,
-                rk,
+                scope,
                 registry,
                 block_constants,
                 transaction,
@@ -179,7 +179,7 @@ where
                     chain_config.michelson_to_evm_gas_multiplier(block_constants);
                 block_in_progress.register_valid_transaction(
                     execution_info,
-                    rk,
+                    scope.rk_mut(),
                     multiplier,
                 )?;
             }
@@ -269,7 +269,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 pub fn compute_bip<Host>(
-    rk: &mut RuntimeKeyspaces<'_, Host>,
+    scope: &mut BlockScope<'_, '_, Host>,
     registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     chain_config: &TezosXChainConfig,
     mut block_in_progress: BlockInProgress,
@@ -284,13 +284,13 @@ where
     Host: StorageV1 + WithGas + KeySpaceLoader,
 {
     let constants = chain_config.constants(
-        rk.evm_world_state_mut(),
+        scope.rk_mut().evm_world_state_mut(),
         &block_in_progress,
         da_fee_per_byte,
         coinbase,
     )?;
     let result = compute(
-        rk,
+        scope,
         registry,
         chain_config,
         &mut block_in_progress,
@@ -303,7 +303,7 @@ where
         BlockInProgressComputationResult::RebootNeeded => {
             log!(Info, "Ask for reboot.");
             storage::store_block_in_progress(
-                rk.common_world_state_mut(),
+                scope.rk_mut().common_world_state_mut(),
                 &block_in_progress,
             )?;
             Ok(BlockComputationResult::RebootNeeded)
@@ -312,13 +312,18 @@ where
             included_delayed_transactions,
         } => {
             crate::gas_price::register_block(
-                rk.common_world_state_mut(),
+                scope.rk_mut().common_world_state_mut(),
                 block_in_progress.cumulative_execution_gas,
                 block_in_progress.timestamp,
                 block_in_progress.queue_length(),
             )?;
             let new_block = chain_config
-                .finalize_and_store(rk, block_in_progress, &constants, chain_header)
+                .finalize_and_store(
+                    scope.rk_mut(),
+                    block_in_progress,
+                    &constants,
+                    chain_header,
+                )
                 .context("Failed to finalize the block in progress")?;
             Ok(BlockComputationResult::Finished {
                 included_delayed_transactions,
@@ -586,7 +591,7 @@ where
     let opening = block_opening(&block_in_progress_provenance);
     let closed_block = BlockScope::run(&mut rk, opening, |scope| {
         let computation_result = compute_bip(
-            scope.rk_mut(),
+            scope,
             &registry,
             chain_config,
             block_in_progress,
@@ -752,6 +757,7 @@ where
 mod tests {
     #![allow(clippy::disallowed_methods)]
     use super::*;
+    use crate::apply::tests::in_block;
     use crate::apply::tests::make_transfer_with_contract;
     use crate::apply::TezosExecutionInfo;
     use crate::block_in_progress::BlockInProgress;
@@ -3478,6 +3484,8 @@ mod tests {
             content: TransactionContent::TezosDelayed(call),
         }));
 
+        drop(rk);
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = first_block(&mut rk, &base_ks);
         let block_in_progress = BlockInProgress::new(
             block_constants.evm_runtime_block_constants.number,
@@ -3485,10 +3493,10 @@ mod tests {
             U256::from(MINIMUM_BASE_FEE_PER_GAS),
         );
         let registry = RegistryImpl::default();
-        let result = chain_config
-            .apply_transaction(
+        let result = in_block(&mut rk, |scope| {
+            chain_config.apply_transaction(
                 &block_in_progress,
-                &mut rk,
+                scope,
                 &registry,
                 &block_constants,
                 transaction,
@@ -3499,7 +3507,8 @@ mod tests {
                 true,
                 false,
             )
-            .expect("apply_transaction must not raise a kernel error");
+        })
+        .expect("apply_transaction must not raise a kernel error");
         let ExecutionResult::Valid(RuntimeExecutionInfo::Tezos(info)) = result else {
             panic!("the operation must be valid");
         };
@@ -3733,10 +3742,10 @@ mod tests {
 
             // skip_fees_check keeps the assertion focused on the internal-op
             // cap; fee payment on the delayed path is covered elsewhere.
-            let result = chain_config
-                .apply_transaction(
+            let result = in_block(&mut rk, |scope| {
+                chain_config.apply_transaction(
                     &block_in_progress,
-                    &mut rk,
+                    scope,
                     &registry,
                     &block_constants,
                     transaction,
@@ -3747,7 +3756,8 @@ mod tests {
                     true,  // skip_fees_check
                     false, // http_trace_enabled
                 )
-                .expect("apply_transaction must not raise a kernel error");
+            })
+            .expect("apply_transaction must not raise a kernel error");
 
             let info = match result {
                 ExecutionResult::Valid(info) => info,
@@ -3841,6 +3851,8 @@ mod tests {
             None,
         ));
 
+        drop(rk);
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = first_block(&mut rk, &base_ks);
         let mut bip = BlockInProgress::new(
             block_constants.evm_runtime_block_constants.number,
@@ -3852,10 +3864,10 @@ mod tests {
             (0..base).map(|_| make_transfer(0, 0)).collect(),
         )];
 
-        let result = chain_config
-            .apply_transaction(
+        let result = in_block(&mut rk, |scope| {
+            chain_config.apply_transaction(
                 &bip,
-                &mut rk,
+                scope,
                 &RegistryImpl::default(),
                 &block_constants,
                 TezosXTransaction::Ethereum(Box::new(Transaction {
@@ -3869,7 +3881,8 @@ mod tests {
                 false,
                 false,
             )
-            .unwrap();
+        })
+        .unwrap();
         let ExecutionResult::Valid(RuntimeExecutionInfo::Ethereum(info)) = result else {
             panic!("the EVM transaction must be applied");
         };
@@ -3931,10 +3944,10 @@ mod tests {
             VecDeque::new(),
             U256::from(MINIMUM_BASE_FEE_PER_GAS),
         );
-        chain_config
-            .apply_transaction(
+        in_block(&mut rk, |scope| {
+            chain_config.apply_transaction(
                 &block_in_progress,
-                &mut rk,
+                scope,
                 &RegistryImpl::default(),
                 &block_constants,
                 TezosXTransaction::Ethereum(Box::new(Transaction {
@@ -3948,7 +3961,8 @@ mod tests {
                 false,
                 true, // http_trace_enabled
             )
-            .unwrap();
+        })
+        .unwrap();
         drop(rk);
         drop(base_ks);
         assert!(has_value(
@@ -4021,10 +4035,10 @@ mod tests {
             VecDeque::new(),
             U256::from(MINIMUM_BASE_FEE_PER_GAS),
         );
-        chain_config
-            .apply_transaction(
+        in_block(&mut rk, |scope| {
+            chain_config.apply_transaction(
                 &block_in_progress,
-                &mut rk,
+                scope,
                 &RegistryImpl::default(),
                 &block_constants,
                 TezosXTransaction::Ethereum(Box::new(Transaction {
@@ -4038,7 +4052,8 @@ mod tests {
                 true,
                 true, // http_trace_enabled
             )
-            .unwrap();
+        })
+        .unwrap();
         drop(rk);
         drop(base_ks);
         assert!(has_value(
@@ -4934,16 +4949,18 @@ mod tests {
         let chain_config = dummy_tezosx_config(SpecId::default());
 
         // act
-        let result = compute(
-            &mut rk,
-            &registry,
-            &chain_config,
-            &mut block_in_progress,
-            &block_constants,
-            None,
-            None,
-            false,
-        )
+        let result = in_block(&mut rk, |scope| {
+            compute(
+                scope,
+                &registry,
+                &chain_config,
+                &mut block_in_progress,
+                &block_constants,
+                None,
+                None,
+                false,
+            )
+        })
         .expect("Should safely ask for a reboot");
 
         // assert
@@ -4994,12 +5011,9 @@ mod tests {
 
         let mut host = MockKernelHost::default();
         let mut base = load_base(&mut host).unwrap();
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut host, &mut base);
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
-        let chain_config = {
-            let (host, base) = (rk.host_mut(), &mut base);
-            dummy_tezosx_config_with_tezos_runtime(host, base)
-        };
         let registry = RegistryImpl::default();
         let block_constants = first_block(&mut rk, &base);
 
@@ -5064,16 +5078,18 @@ mod tests {
         let cumulative_gas_in_run = max_gas_per_reboot(&limits) - evm_gas_limit_per_op;
         rk.host_mut().add_execution_gas(cumulative_gas_in_run);
 
-        let result = compute(
-            &mut rk,
-            &registry,
-            &chain_config,
-            &mut block_in_progress,
-            &block_constants,
-            None,
-            None,
-            false,
-        )
+        let result = in_block(&mut rk, |scope| {
+            compute(
+                scope,
+                &registry,
+                &chain_config,
+                &mut block_in_progress,
+                &block_constants,
+                None,
+                None,
+                false,
+            )
+        })
         .expect("compute should not error");
 
         assert_eq!(
@@ -6125,16 +6141,18 @@ mod tests {
             dummy_tezosx_config_with_tezos_runtime(host, base)
         };
 
-        let result = compute(
-            &mut rk,
-            &registry,
-            &chain_config,
-            &mut block_in_progress,
-            &block_constants,
-            None,
-            None,
-            false,
-        )
+        let result = in_block(&mut rk, |scope| {
+            compute(
+                scope,
+                &registry,
+                &chain_config,
+                &mut block_in_progress,
+                &block_constants,
+                None,
+                None,
+                false,
+            )
+        })
         .expect("compute should succeed");
 
         assert_eq!(
