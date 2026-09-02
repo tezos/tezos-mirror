@@ -52,7 +52,7 @@ use crate::chains::{
     michelson_milligas_to_evm_gas, DebugFeatures, EvmLimits, TezlinkBlockConstants,
 };
 use crate::error::Error;
-use crate::fees::{self, tx_execution_gas_limit, FeeUpdates};
+use crate::fees::{tx_execution_gas_limit, FeeUpdates};
 use crate::journal;
 use crate::outbox_queue::{queue_outbox_message, OutboxQueueError};
 use crate::transaction::{Transaction, TransactionContent};
@@ -166,6 +166,8 @@ pub fn is_valid_ethereum_transaction_common(
     block_constant: &BlockConstants,
     effective_gas_price: U256,
     is_delayed: bool,
+    // See `TransactionContent::da_fee`.
+    da_fee: Wei,
     limits: &EvmLimits,
 ) -> Result<Validity, Error> {
     // Chain id is correct.
@@ -241,17 +243,10 @@ pub fn is_valid_ethereum_transaction_common(
     // fee is charged and the journal is opened, instead of aborting the
     // block. The run validates again; the duplication is accepted to
     // keep the refusal path free of any state to undo.
-    let balance_for_execution = if is_delayed {
-        info.balance
-    } else {
-        // The DA fee is debited before the run (see
-        // `apply_ethereum_transaction_common`). `InvalidPrePay` above
-        // ensures it does not exceed the balance.
-        info.balance.saturating_sub(wei_to_alloy(transaction_da_fee(
-            transaction,
-            block_constant,
-        )))
-    };
+    // The DA fee is debited before the run (see
+    // `apply_ethereum_transaction_common`). `InvalidPrePay` above ensures it
+    // does not exceed the balance.
+    let balance_for_execution = info.balance.saturating_sub(wei_to_alloy(da_fee));
     let gas_data = revm_gas_data(
         capped_gas_limit,
         effective_gas_price,
@@ -282,22 +277,6 @@ pub fn is_valid_ethereum_transaction_common(
     }
 
     Ok(Validity::Valid(caller, capped_gas_limit))
-}
-
-/// DA fee charged to a non-delayed transaction before its execution.
-fn transaction_da_fee(
-    transaction: &EthereumTransactionCommon,
-    block_constants: &BlockConstants,
-) -> Wei {
-    fees::da_fee(
-        block_constants.block_fees.da_fee_per_byte(),
-        &transaction.data,
-        &transaction.access_list,
-        transaction
-            .authorization_list
-            .as_ref()
-            .map_or(0, |al| al.len()),
-    )
 }
 
 /// Result of executing an Ethereum transaction.
@@ -694,6 +673,8 @@ fn apply_ethereum_transaction_common<Host>(
     transaction: &EthereumTransactionCommon,
     transaction_hash: [u8; TRANSACTION_HASH_SIZE],
     is_delayed: bool,
+    // See `TransactionContent::da_fee`.
+    da_fee: Wei,
     tracer_input: Option<TracerInput>,
     limits: &EvmLimits,
     crac_id: CracId,
@@ -713,6 +694,7 @@ where
         block_constants,
         effective_gas_price,
         is_delayed,
+        da_fee,
         limits,
     )? {
         Validity::Valid(caller, gas_limit) => (caller, gas_limit),
@@ -739,14 +721,12 @@ where
         // and this point, so `sub_balance` cannot fail. The validation also
         // replayed REVM's balance check against the balance left after
         // this debit.
-        let cost = transaction_da_fee(transaction, block_constants);
-
         let mut caller_account = StorageAccount::from_address(&h160_to_alloy(&caller))?;
 
-        if let Err(e) = caller_account.sub_balance(rk.eth_accounts_mut(), cost) {
+        if let Err(e) = caller_account.sub_balance(rk.eth_accounts_mut(), da_fee) {
             return Err(anyhow::anyhow!(
                 "Failed to charge {caller} additional fees of {}: {}",
-                cost,
+                da_fee,
                 e
             ));
         }
@@ -1331,6 +1311,7 @@ pub fn apply_transaction<Host>(
 where
     Host: StorageV1 + KeySpaceLoader,
 {
+    let da_fee = transaction.content.da_fee(&block_constants.block_fees);
     let apply_result = match &transaction.content {
         TransactionContent::Ethereum(tx) => apply_ethereum_transaction_common(
             rk,
@@ -1339,6 +1320,7 @@ where
             tx,
             transaction.tx_hash,
             false,
+            da_fee,
             tracer_input,
             limits,
             crac_id,
@@ -1353,6 +1335,7 @@ where
             tx,
             transaction.tx_hash,
             true,
+            da_fee,
             tracer_input,
             limits,
             crac_id,
@@ -1417,7 +1400,7 @@ pub(crate) mod tests {
     #![allow(clippy::disallowed_methods)]
 
     use crate::{
-        apply::{is_valid_ethereum_transaction_common, transaction_da_fee, Validity},
+        apply::{is_valid_ethereum_transaction_common, Validity},
         chains::EvmLimits,
         fees::gas_for_fees,
     };
@@ -1445,7 +1428,7 @@ pub(crate) mod tests {
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
     use tezos_smart_rollup_keyspace::KeySpace;
     use tezosx_journal::TezosXHashes;
-    use tezosx_types::ONE_MUTEZ_WEI;
+    use tezosx_types::{Wei, ONE_MUTEZ_WEI};
 
     const CHAIN_ID: u32 = 1337;
 
@@ -1521,6 +1504,22 @@ pub(crate) mod tests {
         Validity::InvalidRevm(RevmTxRefusal::Transaction(err))
     }
 
+    /// DA fee charged to a non-delayed transaction before its execution.
+    pub(crate) fn transaction_da_fee(
+        transaction: &EthereumTransactionCommon,
+        block_constants: &BlockConstants,
+    ) -> Wei {
+        crate::fees::da_fee(
+            block_constants.block_fees.da_fee_per_byte(),
+            &transaction.data,
+            &transaction.access_list,
+            transaction
+                .authorization_list
+                .as_ref()
+                .map_or(0, |al| al.len()),
+        )
+    }
+
     #[test]
     fn test_tx_is_valid() {
         let mut host = MockKernelHost::default();
@@ -1544,6 +1543,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             false,
+            transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
         assert_eq!(
@@ -1608,6 +1608,11 @@ pub(crate) mod tests {
                 &block_constants,
                 gas_price,
                 is_delayed,
+                if is_delayed {
+                    Wei::ZERO
+                } else {
+                    transaction_da_fee(&eip7702_tx(vec![]), &block_constants)
+                },
                 &EvmLimits::default(),
             );
             assert_eq!(
@@ -1635,6 +1640,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             true,
+            Wei::ZERO,
             &EvmLimits::default(),
         );
         assert_eq!(
@@ -1669,6 +1675,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             false,
+            transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
         assert_eq!(
@@ -1732,6 +1739,11 @@ pub(crate) mod tests {
                     &block_constants,
                     gas_price,
                     is_delayed,
+                    if is_delayed {
+                        Wei::ZERO
+                    } else {
+                        transaction_da_fee(&transaction, &block_constants)
+                    },
                     &EvmLimits::default(),
                 );
                 assert_eq!(
@@ -1771,6 +1783,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             false,
+            transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
         assert_eq!(
@@ -1805,6 +1818,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             false,
+            transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
         assert_eq!(
@@ -1841,6 +1855,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             false,
+            transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
         assert_eq!(
@@ -1897,6 +1912,11 @@ pub(crate) mod tests {
                 &block_constants,
                 U256::from(21000),
                 is_delayed,
+                if is_delayed {
+                    Wei::ZERO
+                } else {
+                    transaction_da_fee(&transaction, &block_constants)
+                },
                 &EvmLimits::default(),
             );
             assert_eq!(
@@ -1927,6 +1947,11 @@ pub(crate) mod tests {
                 &block_constants,
                 U256::from(21000),
                 is_delayed,
+                if is_delayed {
+                    Wei::ZERO
+                } else {
+                    transaction_da_fee(&transaction, &block_constants)
+                },
                 &EvmLimits::default(),
             );
             assert!(
@@ -1959,6 +1984,11 @@ pub(crate) mod tests {
                 &block_constants,
                 U256::from(21000),
                 is_delayed,
+                if is_delayed {
+                    Wei::ZERO
+                } else {
+                    transaction_da_fee(&transaction, &block_constants)
+                },
                 &EvmLimits::default(),
             );
             assert!(
@@ -1996,6 +2026,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             false,
+            transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
         assert_eq!(
@@ -2058,6 +2089,11 @@ pub(crate) mod tests {
                 &block_constants,
                 gas_price,
                 is_delayed,
+                if is_delayed {
+                    Wei::ZERO
+                } else {
+                    transaction_da_fee(&transaction, &block_constants)
+                },
                 &EvmLimits::default(),
             );
             assert_eq!(
@@ -2100,6 +2136,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             false,
+            transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
         assert_eq!(
@@ -2136,6 +2173,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             false,
+            transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
         assert_eq!(
@@ -2170,6 +2208,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             false,
+            transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
         assert_eq!(
@@ -2205,6 +2244,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             false,
+            transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
         assert_eq!(
@@ -2219,6 +2259,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             true,
+            Wei::ZERO,
             &EvmLimits::default(),
         );
         assert!(
@@ -2248,6 +2289,7 @@ pub(crate) mod tests {
                 &block_constants,
                 gas_price,
                 true,
+                Wei::ZERO,
                 &EvmLimits::default(),
             );
             assert_eq!(
@@ -2266,6 +2308,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             true,
+            Wei::ZERO,
             &EvmLimits::default(),
         );
         assert_eq!(
@@ -2297,6 +2340,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             false,
+            transaction_da_fee(&valid_tx(fee_gas + 20999), &block_constants),
             &EvmLimits::default(),
         );
         assert_eq!(
@@ -2363,12 +2407,18 @@ pub(crate) mod tests {
             ] {
                 let mut transaction = valid_tx(fee_gas + execution_gas);
                 transaction.data = data.clone();
+                let transaction = resign(transaction);
                 let res = is_valid_ethereum_transaction_common(
                     eth_accounts,
-                    &resign(transaction),
+                    &transaction,
                     &block_constants,
                     gas_price,
                     is_delayed,
+                    if is_delayed {
+                        Wei::ZERO
+                    } else {
+                        transaction_da_fee(&transaction, &block_constants)
+                    },
                     &EvmLimits::default(),
                 );
                 assert_eq!(
@@ -2414,6 +2464,7 @@ pub(crate) mod tests {
                 &block_constants,
                 gas_price,
                 true,
+                Wei::ZERO,
                 &EvmLimits::default(),
             );
             assert_eq!(
@@ -2459,6 +2510,7 @@ pub(crate) mod tests {
             &block_constants,
             gas_price,
             true,
+            Wei::ZERO,
             &EvmLimits::default(),
         );
         assert_eq!(

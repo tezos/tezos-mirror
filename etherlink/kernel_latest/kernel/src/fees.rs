@@ -86,6 +86,28 @@ pub struct FeeUpdates {
 }
 
 impl TransactionContent {
+    /// The data-availability fee this transaction pays: what the
+    /// pre-charge takes from the caller and what the settlement pays out.
+    /// One derivation for both ends, so the two amounts cannot disagree.
+    ///
+    /// Zero for the transactions that pay none — deposits are
+    /// inbox-triggered, and a delayed transaction's inclusion was paid
+    /// for on L1.
+    pub fn da_fee(&self, block_fees: &BlockFees) -> Wei {
+        match self {
+            Self::Ethereum(tx) => da_fee(
+                block_fees.da_fee_per_byte(),
+                &tx.data,
+                &tx.access_list,
+                tx.authorization_list.as_deref().unwrap_or_default().len(),
+            ),
+            Self::Deposit(_)
+            | Self::FaDeposit(_)
+            | Self::EthereumDelayed(_)
+            | Self::TezosDelayed(_) => Wei::ZERO,
+        }
+    }
+
     /// Returns fee updates of the transaction.
     ///
     /// *NB* this is not the gas price used _for execution_, but rather the gas price that
@@ -99,12 +121,16 @@ impl TransactionContent {
         execution_gas_used: U256,
     ) -> Result<FeeUpdates, Error> {
         match self {
-            Self::Deposit(_) => Ok(FeeUpdates::for_deposit(execution_gas_used)),
-            Self::Ethereum(tx) => FeeUpdates::for_tx(tx, block_fees, execution_gas_used),
-            Self::EthereumDelayed(_) | Self::TezosDelayed(_) => {
-                FeeUpdates::for_delayed_tx(block_fees, execution_gas_used)
+            Self::Deposit(_) | Self::FaDeposit(_) => {
+                Ok(FeeUpdates::for_deposit(execution_gas_used))
             }
-            Self::FaDeposit(_) => Ok(FeeUpdates::for_fa_deposit(execution_gas_used)),
+            Self::Ethereum(_) | Self::EthereumDelayed(_) | Self::TezosDelayed(_) => {
+                FeeUpdates::of_gas_and_da_fee(
+                    block_fees,
+                    execution_gas_used,
+                    self.da_fee(block_fees),
+                )
+            }
         }
     }
 }
@@ -118,38 +144,6 @@ impl FeeUpdates {
             charge_user_amount: Wei::ZERO,
             compensate_sequencer_amount: Wei::ZERO,
         }
-    }
-
-    fn for_fa_deposit(gas_used: U256) -> Self {
-        Self {
-            overall_gas_used: gas_used,
-            overall_gas_price: U256::zero(),
-            burn_amount: Wei::ZERO,
-            charge_user_amount: Wei::ZERO,
-            compensate_sequencer_amount: Wei::ZERO,
-        }
-    }
-
-    fn for_tx(
-        tx: &EthereumTransactionCommon,
-        block_fees: &BlockFees,
-        execution_gas_used: U256,
-    ) -> Result<Self, Error> {
-        let da_fee = da_fee(
-            block_fees.da_fee_per_byte(),
-            &tx.data,
-            &tx.access_list,
-            tx.authorization_list.as_deref().unwrap_or_default().len(),
-        );
-
-        Self::of_gas_and_da_fee(block_fees, execution_gas_used, da_fee)
-    }
-
-    fn for_delayed_tx(
-        block_fees: &BlockFees,
-        execution_gas_used: U256,
-    ) -> Result<Self, Error> {
-        Self::of_gas_and_da_fee(block_fees, execution_gas_used, Wei::ZERO)
     }
 
     fn of_gas_and_da_fee(
@@ -365,6 +359,7 @@ pub(crate) fn da_fee(
 mod tests {
     #![allow(clippy::disallowed_methods)]
     use super::*;
+    use crate::transaction::TransactionContent;
     use alloy_primitives::Bytes;
     use primitive_types::{H160, U256};
     use revm::context::result::{ExecutionResult, Output, ResultGas};
@@ -393,7 +388,8 @@ mod tests {
             let block_fees = BlockFees::new(min_fee_per_gas, base_fee_per_gas, da_fee);
 
             // Act
-            let updates = FeeUpdates::for_tx(&tx, &block_fees, execution_gas_used).unwrap();
+            let content = TransactionContent::Ethereum(tx);
+            let updates = content.fee_updates(&block_fees, execution_gas_used).unwrap();
 
             // Assert
             let assumed_execution_gas_cost = base_fee_per_gas * execution_gas_used;
