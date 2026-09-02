@@ -39,7 +39,6 @@ use tezos_smart_rollup_keyspace::{
 };
 use tezos_storage::keyspace::KeySpaceExtB58;
 use tezosx_types::StorageReadErrorKind;
-use tezosx_types::Wei;
 
 use crate::error::{ChunkedTransactionError, Error};
 use rlp::{Decodable, DecoderError, Encodable, Rlp, RlpStream};
@@ -211,9 +210,6 @@ const SEQUENCER_POOL_KEY: Key = Key::from_static(b"/sequencer_pool_address");
 /// Key to the last L1 level seen, inside the `/base` keyspace. Resolves to
 /// the durable path `/base/l1_level`.
 const L1_LEVEL_KEY: Key = Key::from_static(b"/l1_level");
-
-// Total of the burned fees, inside the `/evm/world_state` keyspace.
-const EVM_BURNED_FEES_KEY: Key = Key::from_static(b"/fees/burned");
 
 /// Key to the last info per level timestamp seen, inside the `/base`
 /// keyspace. Resolves to the durable path `/base/info_per_level/timestamp`.
@@ -710,35 +706,6 @@ pub fn read_da_fee(evm_world_state: &impl KeySpace) -> Option<U256> {
     evm_world_state.get_u256_le(&EVM_DA_FEE_KEY)
 }
 
-fn read_wei(evm_world_state: &impl KeySpace, key: &Key) -> Option<Wei> {
-    evm_world_state.get_u256_le(key).map(Wei::from_u256)
-}
-
-fn write_wei(
-    evm_world_state: &mut impl KeySpace,
-    key: &Key,
-    value: &Wei,
-) -> Result<(), KeySpaceError> {
-    evm_world_state.write_u256_le(key, value.as_u256_ref())
-}
-
-/// Adds `burned_fee` to the burned-fees total of the `/evm/world_state`
-/// keyspace, with saturation. A total that is absent or shorter than 32 bytes
-/// counts as zero. Errors when the write fails.
-pub fn update_burned_fees(
-    evm_world_state: &mut impl KeySpace,
-    burned_fee: Wei,
-) -> Result<(), KeySpaceError> {
-    let current = read_wei(evm_world_state, &EVM_BURNED_FEES_KEY).unwrap_or(Wei::ZERO);
-    let new = current.saturating_add(burned_fee);
-    write_wei(evm_world_state, &EVM_BURNED_FEES_KEY, &new)
-}
-
-#[cfg(test)]
-pub fn read_burned_fees(evm_world_state: &impl KeySpace) -> Wei {
-    read_wei(evm_world_state, &EVM_BURNED_FEES_KEY).unwrap_or(Wei::ZERO)
-}
-
 /// Reads the sequencer pool address from the `/common_world_state` keyspace.
 /// Returns `None` when it is absent or shorter than 20 bytes.
 pub fn read_sequencer_pool_address(common_world_state: &impl KeySpace) -> Option<H160> {
@@ -1182,7 +1149,6 @@ pub(crate) mod tests {
     use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError};
     use tezosx_journal::TezosXHashes;
     use tezosx_journal::{CracId, TezosXJournal};
-    use tezosx_types::Wei;
 
     use crate::storage::DAL_SLOTS_KEY;
     use crate::storage::ENABLE_DAL_KEY;
@@ -1585,27 +1551,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn update_burned_fees() {
-        // Arrange
-        let mut host = MockKernelHost::default();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-
-        let fst = Wei::from_u256(17.into());
-        let snd = Wei::from_u256(19.into());
-
-        // Act
-        let result_fst = super::update_burned_fees(rk.evm_world_state_mut(), fst);
-        let result_snd = super::update_burned_fees(rk.evm_world_state_mut(), snd);
-
-        // Assert
-        assert!(result_fst.is_ok());
-        assert!(result_snd.is_ok());
-
-        let burned = super::read_burned_fees(rk.evm_world_state());
-        assert_eq!(fst.saturating_add(snd), burned);
-    }
-
-    #[test]
     fn http_trace_flag_default_off() {
         let mut host = MockKernelHost::default();
         let base = load_base(&mut host).unwrap();
@@ -1846,26 +1791,6 @@ pub(crate) mod tests {
             super::read_michelson_runtime_chain_id(rk.tez_world_state()).unwrap(),
             Some(chain_id)
         );
-    }
-
-    /// The burned fees resolve to `/evm/world_state/fees/burned`.
-    #[test]
-    fn evm_burned_fees_key_keeps_its_durable_path() {
-        let mut host = MockKernelHost::default();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let burned = Wei::from_u256(primitive_types::U256::from(23));
-
-        super::update_burned_fees(rk.evm_world_state_mut(), burned).unwrap();
-
-        let mut bytes = [0u8; 32];
-        burned.as_u256().to_little_endian(&mut bytes);
-        assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(b"/evm/world_state/fees/burned"))
-                .unwrap(),
-            bytes
-        );
-        assert_eq!(super::read_burned_fees(rk.evm_world_state()), burned);
     }
 
     /// The minimum base fee per gas resolves to
