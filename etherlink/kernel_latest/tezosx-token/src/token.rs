@@ -15,6 +15,11 @@ use crate::ledger::{EvmLedger, TokenError};
 pub enum EvmHolder {
     /// An EVM account.
     Account(H160),
+    /// The data-availability fee container: a real holder with a durable
+    /// balance, not an account in the account map. The pre-charge that
+    /// opens a transaction credits it, and settlement drains it to the
+    /// sequencer pool or to the burn sink.
+    DaFees,
 }
 
 /// Where minted value comes from: a point at which value enters the

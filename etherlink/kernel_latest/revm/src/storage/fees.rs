@@ -39,6 +39,29 @@ pub fn read_burned_fees(evm_world_state: &impl KeySpace) -> Wei {
     read_wei(evm_world_state, &EVM_BURNED_FEES_KEY).unwrap_or(Wei::ZERO)
 }
 
+/// Key of the DA-fee pot, in the accounts keyspace.
+///
+/// Not an account, and unable to be mistaken for one: an account's
+/// subtree is `/` followed by the 40 hex digits of its address, so no
+/// address can produce this key. Living in the accounts keyspace is the
+/// point — the pot lives in the same storage mirror as the balances it
+/// is filled from, so whatever takes back the payer's debit takes the pot
+/// back with it.
+///
+/// A drained pot holds no key: an absent cell reads as zero, so the
+/// writer removes the key rather than store one, and the keyspace hash
+/// that feeds `state_root` is the same as if the pot had never been
+/// used.
+pub(crate) const DA_FEES_POT: Key = Key::from_static(b"/da_fees");
+
+/// The wei the DA-fee pot holds.
+///
+/// An absent cell is an empty pot, so zero — whether it was never
+/// filled or has been drained.
+pub fn read_da_fees_pot(eth_accounts: &impl KeySpace) -> Wei {
+    read_wei(eth_accounts, &DA_FEES_POT).unwrap_or(Wei::ZERO)
+}
+
 #[cfg(test)]
 mod tests {
     use tezos_evm_runtime::runtime::MockKernelHost;
@@ -86,5 +109,12 @@ mod tests {
             bytes
         );
         assert_eq!(super::read_burned_fees(rk.evm_world_state()), burned);
+    }
+
+    #[test]
+    fn an_unfilled_pot_holds_nothing() {
+        let mut host = MockKernelHost::default();
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(read_da_fees_pot(rk.eth_accounts()), Wei::ZERO);
     }
 }

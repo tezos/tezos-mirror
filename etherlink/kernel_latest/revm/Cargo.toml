@@ -19,6 +19,7 @@ evm-types.workspace = true
 tezosx-journal.workspace = true
 tezosx-types.workspace = true
 tezosx-constants.workspace = true
+tezosx-token.workspace = true
 evm-inspectors.workspace = true
 
 # Types
