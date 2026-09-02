@@ -14,6 +14,8 @@ disallowed-methods = [
     # sanctioned sites, each saying why, may call them.
     { path = "revm_etherlink::storage::world_state_handler::StorageAccount::set_info", reason = "balance-carrying info write — use the balance-preserving writer" },
     { path = "revm_etherlink::storage::world_state_handler::StorageAccount::set_info_without_code", reason = "balance-carrying info write — use the balance-preserving writer" },
+    { path = "revm_etherlink::storage::world_state_handler::StorageAccount::add_balance", reason = "primitive ledger mutator — go through Token::*" },
+    { path = "revm_etherlink::storage::world_state_handler::StorageAccount::sub_balance", reason = "primitive ledger mutator — go through Token::*" },
     # Accessors that read a durable blob without charging for it. They are correct
     # only where no operation gas counter exists (the RPC inspection paths) and in
     # tests; anywhere else they are an unbounded read no operation pays for. Reach

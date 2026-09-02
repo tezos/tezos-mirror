@@ -187,6 +187,9 @@ where
             EvmHolder::Account(address) => {
                 let mut account = StorageAccount::from_address(&h160_to_alloy(address))
                     .map_err(|e| as_token_error(holder, e.into()))?;
+                // Sanctioned account-balance write: this is where the seal
+                // sends every credit on this ledger.
+                #[allow(clippy::disallowed_methods)]
                 account
                     .add_balance(self.0.eth_accounts_mut(), amount)
                     .map_err(|e| as_token_error(holder, e))
@@ -201,6 +204,8 @@ where
             EvmHolder::Account(address) => {
                 let mut account = StorageAccount::from_address(&h160_to_alloy(address))
                     .map_err(|e| as_token_error(holder, e.into()))?;
+                // Sanctioned account-balance write, as for `credit`.
+                #[allow(clippy::disallowed_methods)]
                 account
                     .sub_balance(self.0.eth_accounts_mut(), amount)
                     .map_err(|e| as_token_error(holder, e))

@@ -853,6 +853,9 @@ where
     // below. `TransactionOrigin::CrossRuntime { credit }` would revert
     // the credit automatically, but it also skips the journal commit
     // this top-level transaction needs.
+    // TODO: https://linear.app/tezos/issue/ENG-6
+    //   Mint the deposit through the token module.
+    #[allow(clippy::disallowed_methods)]
     caller_account.add_balance(rk.eth_accounts_mut(), value)?;
     let call_data = handle_xtz_depositCall {
         deposit: SolXTZDeposit::from(deposit),
@@ -896,6 +899,9 @@ where
             if let Ok(execution_outcome) = &outcome {
                 // Refund an EVM revert before closing, as on the previous success path.
                 if !execution_outcome.result.is_success() {
+                    // TODO: https://linear.app/tezos/issue/ENG-6
+                    //   Take the deposit back through the token module.
+                    #[allow(clippy::disallowed_methods)]
                     caller_account.sub_balance(rk.eth_accounts_mut(), value)?;
                 }
             }
@@ -907,6 +913,9 @@ where
         Ok(outcome) => Ok(outcome),
         Err(err) => {
             // Something went wrong, remove the XTZ deposit's prefund.
+            // TODO: https://linear.app/tezos/issue/ENG-6
+            //   Take the deposit back through the token module.
+            #[allow(clippy::disallowed_methods)]
             caller_account.sub_balance(rk.eth_accounts_mut(), value)?;
             Err(err)
         }
