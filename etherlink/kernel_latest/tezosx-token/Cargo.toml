@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Nomadic Labs <contact@nomadic-labs.com>
+#
+# SPDX-License-Identifier: MIT
+
+[package]
+name = "tezosx-token"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+primitive-types.workspace = true
+thiserror.workspace = true
+tezosx-types.workspace = true

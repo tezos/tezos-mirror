@@ -1,0 +1,67 @@
+// SPDX-FileCopyrightText: 2026 Nomadic Labs <contact@nomadic-labs.com>
+//
+// SPDX-License-Identifier: MIT
+
+//! The ledger interface: the primitive mutators [`Token`] is built on,
+//! and the errors they raise.
+//!
+//! [`Token`]: crate::Token
+
+use tezosx_types::Wei;
+use thiserror::Error;
+
+use crate::token::{AccountRef, EvmHolder, Sink, Source};
+
+/// Why a native-token move failed. Generic over the amount unit, so
+/// both ledgers report failures in their own denomination without
+/// either one's unit appearing in a variant meant for both.
+#[derive(Debug, PartialEq, Eq, Error)]
+pub enum TokenError<A: core::fmt::Debug> {
+    /// The giver does not hold `amount`.
+    #[error("balance of {holder:?} is {balance:?}, less than {amount:?}")]
+    BalanceTooLow {
+        holder: AccountRef,
+        balance: A,
+        amount: A,
+    },
+    /// Crediting `amount` would take the receiver past the largest
+    /// representable balance.
+    #[error("crediting {amount:?} to {holder:?} overflows its balance {balance:?}")]
+    BalanceOverflow {
+        holder: AccountRef,
+        balance: A,
+        amount: A,
+    },
+    /// The ledger implementation failed for a reason of its own — a
+    /// storage error, a decoding error — reported as it described it.
+    /// The description is built on the failing path only.
+    #[error("ledger backend failed: {0}")]
+    Backend(String),
+}
+
+/// Primitive mutators of the wei-denominated ledger, implemented by the
+/// crate that owns the balances.
+///
+/// The four methods are the complete set: nothing else may move value on
+/// this ledger. They are on the workspace `disallowed-methods` list, so
+/// calling one outside [`Token`] fails the clippy run CI performs with
+/// `--deny warnings`. Implementing them is not calling them.
+///
+/// [`Token`]: crate::Token
+pub trait EvmLedger {
+    /// Add `amount` to `holder`'s balance.
+    fn credit(&mut self, holder: &EvmHolder, amount: Wei) -> Result<(), TokenError<Wei>>;
+
+    /// Take `amount` off `holder`'s balance.
+    fn debit(&mut self, holder: &EvmHolder, amount: Wei) -> Result<(), TokenError<Wei>>;
+
+    /// Account for `amount` entering this ledger from `source`.
+    fn record_mint(
+        &mut self,
+        source: &Source,
+        amount: Wei,
+    ) -> Result<(), TokenError<Wei>>;
+
+    /// Account for `amount` leaving this ledger into `sink`.
+    fn record_burn(&mut self, sink: &Sink, amount: Wei) -> Result<(), TokenError<Wei>>;
+}

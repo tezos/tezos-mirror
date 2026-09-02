@@ -26,6 +26,7 @@ members = [
   "revm_evaluation",
   "runtime",
   "tezosx-constants",
+  "tezosx-token",
   "tezosx-interfaces",
   "tezosx-types",
   "tezosx-ethereum-runtime",
@@ -90,6 +91,7 @@ tezos-evm-runtime = { package = "tezos-evm-runtime-latest", path = "./runtime" }
 tezos-indexable-storage = { package = "tezos-indexable-storage-latest", path = "./indexable_storage" }
 tezos-storage = { package = "tezos-storage-latest", path = "./storage" }
 tezosx-constants = { package = "tezosx-constants", path = "./tezosx-constants" }
+tezosx-token = { package = "tezosx-token", path = "./tezosx-token" }
 tezosx-interfaces = { package = "tezosx-interfaces", path = "./tezosx-interfaces" }
 tezosx-types = { package = "tezosx-types", path = "./tezosx-types" }
 tezosx-ethereum-runtime = { package = "tezosx-ethereum-runtime", path = "./tezosx-ethereum-runtime" }

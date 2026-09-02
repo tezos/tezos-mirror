@@ -3807,6 +3807,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tezosx-token"
+version = "0.1.0"
+dependencies = [
+ "primitive-types",
+ "tezosx-types",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "tezosx-types"
 version = "0.1.0"
 dependencies = [
