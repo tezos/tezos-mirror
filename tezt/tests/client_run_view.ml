@@ -182,26 +182,97 @@ let test_run_view_loop_default_limit ~protocol () =
   let msg = rex "Gas limit exceeded during typechecking or execution." in
   Process.check_error ~exit_code:1 ~msg failed_command
 
-(* Runs high consumption view `loop` with 961 as input with unlimited gas
-   consumption. *)
-let test_run_view_loop_unlimited_gas ~protocol =
+(* Protocols whose plugin caps the gas of view simulations at the
+   per-operation hard gas limit. *)
+let caps_view_gas protocol = Protocol.number protocol >= 026
+
+(* Runs view `loop` with 961 as input and unlimited gas. Without the cap, this
+   succeeds. *)
+let test_run_view_loop_unlimited_gas ~protocol () =
   test_run_view_generic
     ~protocol
     ~view:"loop"
     ~input:(Some "961")
     ~expected:"Unit"
     ~unlimited_gas:true
+    ()
+
+(* With 961 as input, view `loop` needs more gas than one operation can use.
+   With the cap, [--unlimited-gas] gives only the per-operation hard gas limit,
+   so the view fails because of gas exhaustion. *)
+let test_run_view_loop_unlimited_gas_capped ~protocol () =
+  let* client, contract = init_with_contract ~protocol () in
+  let failed_command =
+    Client.spawn_run_view
+      ~view:"loop"
+      ~contract
+      ~input:"961"
+      ~unlimited_gas:true
+      client
+  in
+  let msg = rex "Gas limit exceeded during typechecking or execution." in
+  Process.check_error ~exit_code:1 ~msg failed_command
+
+(* An explicit [--gas] above the per-operation hard gas limit is capped too. *)
+let test_run_view_loop_explicit_gas_capped ~protocol () =
+  let* client, contract = init_with_contract ~protocol () in
+  let failed_command =
+    Client.spawn_run_view
+      ~view:"loop"
+      ~contract
+      ~input:"961"
+      ~gas:1_000_000_000
+      client
+  in
+  let msg = rex "Gas limit exceeded during typechecking or execution." in
+  Process.check_error ~exit_code:1 ~msg failed_command
+
+(* With 100 as input, view `loop` needs less gas than the per-operation hard
+   gas limit, but more than [small_gas]. [--unlimited-gas] raises a small
+   [--gas] to the per-operation hard gas limit, so the view succeeds. *)
+let test_run_view_loop_unlimited_gas_raises_small_gas ~protocol () =
+  let small_gas = 1_000 in
+  let* client, contract = init_with_contract ~protocol () in
+  let failed_command =
+    Client.spawn_run_view
+      ~view:"loop"
+      ~contract
+      ~input:"100"
+      ~gas:small_gas
+      client
+  in
+  let msg = rex "Gas limit exceeded during typechecking or execution." in
+  let* () = Process.check_error ~exit_code:1 ~msg failed_command in
+  let* view =
+    Client.run_view
+      ~view:"loop"
+      ~contract
+      ~input:"100"
+      ~gas:small_gas
+      ~unlimited_gas:true
+      client
+  in
+  Check.(
+    (String.trim view = "Unit") string ~__LOC__ ~error_msg:"Expected %R, got %L") ;
+  unit
 
 let register ~protocols =
+  (* [Protocol.register_test] fails on an empty list of protocols. *)
+  let register_for protocols (title, test_function) =
+    match protocols with
+    | [] -> ()
+    | _ :: _ ->
+        Protocol.register_test
+          ~__FILE__
+          ~title
+          ~tags:[team; "client"; "michelson"; "view"]
+          ~uses_node:false
+          (fun protocol -> test_function ~protocol ())
+          protocols
+  in
+  let capped, uncapped = List.partition caps_view_gas protocols in
   List.iter
-    (fun (title, test_function) ->
-      Protocol.register_test
-        ~__FILE__
-        ~title
-        ~tags:[team; "client"; "michelson"; "view"]
-        ~uses_node:false
-        (fun protocol -> test_function ~protocol ())
-        protocols)
+    (register_for protocols)
     [
       ("Run view `add_v` with 10", test_run_view_add_v_10);
       ("Run view `mul_v` with 10", test_run_view_mul_v_10);
@@ -214,5 +285,17 @@ let register ~protocols =
       ("Run on non existing view `unknown`", test_run_view_unknown_view);
       ( "Run view `loop` with default gas limit",
         test_run_view_loop_default_limit );
-      ("Run view `loop` with unlimited gas", test_run_view_loop_unlimited_gas);
+    ] ;
+  register_for
+    uncapped
+    ("Run view `loop` with unlimited gas", test_run_view_loop_unlimited_gas) ;
+  List.iter
+    (register_for capped)
+    [
+      ( "Run view `loop` with unlimited gas is capped",
+        test_run_view_loop_unlimited_gas_capped );
+      ( "Run view `loop` with oversized explicit gas is capped",
+        test_run_view_loop_explicit_gas_capped );
+      ( "Run view `loop` with unlimited gas raises a small gas",
+        test_run_view_loop_unlimited_gas_raises_small_gas );
     ]

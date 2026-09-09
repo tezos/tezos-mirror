@@ -100,6 +100,16 @@ Node
   proofs or public parameters could raise ``Out_of_memory`` while the operation
   was decoded. Such operations are now rejected as unparsable. (MR :gl:`!NNNNN`)
 
+- **Breaking change** The ``POST
+  chains/<chain>/blocks/<block>/helpers/scripts/run_script_view`` and ``POST
+  chains/<chain>/blocks/<block>/helpers/scripts/run_view`` RPCs of protocol
+  U026 now cap the gas of a view simulation at the per-operation hard gas
+  limit. The ``unlimited_gas`` flag and an explicit ``gas`` value can no longer
+  raise the gas above that limit. This bounds the resources that a single
+  simulation can use. A view that needs more gas than one operation can use
+  now fails with a gas-exhaustion error, also with ``--unlimited-gas`` or a
+  large ``--gas``.
+
 Client
 ------
 
