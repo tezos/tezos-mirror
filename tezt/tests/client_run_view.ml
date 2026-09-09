@@ -184,7 +184,7 @@ let test_run_view_loop_default_limit ~protocol () =
 
 (* Protocols whose plugin caps the gas of view simulations at the
    per-operation hard gas limit. *)
-let caps_view_gas protocol = Protocol.number protocol = 026
+let caps_view_gas protocol = Protocol.number protocol >= 026
 
 (* Runs view `loop` with 961 as input and unlimited gas. Without the cap, this
    succeeds. *)

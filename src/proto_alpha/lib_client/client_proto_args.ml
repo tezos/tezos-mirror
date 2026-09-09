@@ -592,8 +592,8 @@ let unlimited_gas_arg =
   Tezos_clic.switch
     ~long:"unlimited-gas"
     ~doc:
-      "Allows typechecking and interpretation with virtually unlimited gas. \
-       Takes precedence over --gas"
+      "For typechecking, do not limit the gas. For view simulation, use the \
+       per-operation hard gas limit. Takes precedence over --gas"
     ()
 
 let storage_limit_kind =
