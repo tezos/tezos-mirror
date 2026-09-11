@@ -286,7 +286,9 @@ module Cost_of = struct
 
     let and_int_nat n1 n2 =
       atomic_step_cost
-        (cost_N_IAnd_int_nat (int_size_in_bytes n1) (int_size_in_bytes n2))
+        (cost_N_IAnd_int_nat_synthesized
+           (int_size_in_bytes n1)
+           (int_size_in_bytes n2))
 
     let xor_nat n1 n2 =
       atomic_step_cost
