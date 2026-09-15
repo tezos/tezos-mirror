@@ -794,6 +794,11 @@ module Anonymous = struct
         level2 : Raw_level.t;
         round2 : Round.t;
       }
+    | Inconsistent_denounced_block_header of {
+        hash : Block_hash.t;
+        shell_level : Raw_level.t;
+        fitness_level : Raw_level.t;
+      }
     | Invalid_denunciation of denunciation_kind
     | Inconsistent_denunciation of {
         kind : denunciation_kind;
@@ -857,6 +862,34 @@ module Anonymous = struct
       (fun (hash1, level1, round1, hash2, level2, round2) ->
         Invalid_double_baking_evidence
           {hash1; level1; round1; hash2; level2; round2}) ;
+    register_error_kind
+      `Permanent
+      ~id:"validate.block.inconsistent_denounced_block_header"
+      ~title:"Inconsistent denounced block header"
+      ~description:
+        "A denounced block header announces one level in its shell and another \
+         in its fitness"
+      ~pp:(fun ppf (hash, shell_level, fitness_level) ->
+        Format.fprintf
+          ppf
+          "Inconsistent denounced block header (hash: %a, level %ld in the \
+           shell but %ld in the fitness)"
+          Block_hash.pp
+          hash
+          (Raw_level.to_int32 shell_level)
+          (Raw_level.to_int32 fitness_level))
+      Data_encoding.(
+        obj3
+          (req "hash" Block_hash.encoding)
+          (req "shell_level" Raw_level.encoding)
+          (req "fitness_level" Raw_level.encoding))
+      (function
+        | Inconsistent_denounced_block_header {hash; shell_level; fitness_level}
+          ->
+            Some (hash, shell_level, fitness_level)
+        | _ -> None)
+      (fun (hash, shell_level, fitness_level) ->
+        Inconsistent_denounced_block_header {hash; shell_level; fitness_level}) ;
     register_error_kind
       `Permanent
       ~id:"validate.operation.block.invalid_denunciation"

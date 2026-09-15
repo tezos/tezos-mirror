@@ -502,66 +502,50 @@ let init_forks () =
   in
   return (block, info, mempool, headers, reforge)
 
-(** Removing a double baking evidence must clear its conflict entry.
+(** A denounced header must announce the same level in its shell and in
+    its fitness.
 
-    When the evidence's fitness level differs from its shell level, the
-    entry is added under the fitness level but deleted under the shell
-    level, so it outlives the operation. The next evidence sharing that
-    entry resolves a hash that is no longer in the mempool, and
-    [Mempool_validation.add_valid_operation] hits [assert false] while
-    fetching the operation to hand over to the conflict handler. *)
-let test_double_baking_evidence_removal_leaves_no_ghost () =
+    The conflict state records a double baking under the fitness level but
+    removes it under the shell level, so a header announcing two different
+    levels leaves its conflict entry behind when the operation is removed.
+    The next evidence landing on that entry then resolves a hash that is no
+    longer in the mempool, and [Mempool_validation.add_valid_operation]
+    hits [assert false] while fetching the operation to hand over to the
+    conflict handler. Refusing such a header keeps the two levels
+    interchangeable, hence the entry symmetric. *)
+let test_double_baking_evidence_inconsistent_level_is_refused () =
   let open Lwt_result_syntax in
-  let* block, info, mempool, (bh_a, bh_b, bh_c), reforge = init_forks () in
-  (* All three headers announce the same level in their fitness, one past
-     the level they were baked at, so every evidence built out of them
-     shares a single conflict entry. *)
+  let* block, info, mempool, (bh_a, bh_b, _bh_c), reforge = init_forks () in
   let* bh_a = reforge ~level_offset:1 bh_a in
   let* bh_b = reforge ~level_offset:1 bh_b in
-  let* bh_c = reforge ~level_offset:1 bh_c in
-  let op1 = double_baking (B block) bh_a bh_b in
-  let*! res = Mempool.add_operation info mempool op1 in
-  let mempool = expect_ok_added ~__LOC__ res in
-  let* () = assert_operation_present_in_mempool ~__LOC__ mempool [fst op1] in
-  (* The removal path the shell takes when its bounding evicts an
-     operation from a full mempool. *)
-  let mempool = Mempool.remove_operation mempool (fst op1) in
-  let* () = assert_empty_mempool ~__LOC__ mempool in
-  (* A second evidence landing on the entry the first one left behind.
-     The conflict handler is what the shell always supplies, and reaching
-     it is what forces the stale hash to be resolved. *)
-  let op2 = double_baking (B block) bh_a bh_c in
-  let*! res =
-    Mempool.add_operation
-      ~conflict_handler:handler_always_replace
-      info
-      mempool
-      op2
-  in
-  let mempool = expect_ok_added ~__LOC__ res in
-  assert_operation_present_in_mempool ~__LOC__ mempool [fst op2]
+  let op = double_baking (B block) bh_a bh_b in
+  let*! res = Mempool.add_operation info mempool op in
+  match res with
+  | Error (Mempool.Validation_error trace) -> (
+      match Environment.wrap_tztrace trace with
+      | [
+       Environment.Ecoproto_error
+         (Validate_errors.Anonymous.Inconsistent_denounced_block_header _);
+      ] ->
+          return_unit
+      | _ -> Stdlib.failwith "unexpected validation error")
+  | Error _ -> Stdlib.failwith "unexpected error"
+  | Ok _ -> Stdlib.failwith "unexpected success"
 
 (** Two evidences denouncing the same misbehaviour must conflict.
 
-    Only one of them can ever be applied: they accuse the same delegate of
-    the same misbehaviour, identified by the shell level of the denounced
-    header and the round of its fitness. Keying the conflict map on the
-    fitness level instead lets a delegate fill the mempool with unbounded
-    many equivalent denunciations of a single misbehaviour, each carrying
-    a different announced level. *)
+    They accuse the same delegate of the same misbehaviour, identified by
+    the level of the denounced headers and the round of their fitness, so
+    only one of them can ever be applied. *)
 let test_equivalent_double_baking_evidences_conflict () =
   let open Lwt_result_syntax in
-  let* block, info, mempool, (bh_a, bh_b, bh_c), reforge = init_forks () in
-  let* bh_a1 = reforge ~level_offset:1 bh_a in
-  let* bh_b1 = reforge ~level_offset:1 bh_b in
-  let op1 = double_baking (B block) bh_a1 bh_b1 in
+  let* block, info, mempool, (bh_a, bh_b, bh_c), _reforge = init_forks () in
+  let op1 = double_baking (B block) bh_a bh_b in
   let*! res = Mempool.add_operation info mempool op1 in
   let mempool = expect_ok_added ~__LOC__ res in
-  (* Same shell level, same round, same delegate as [op1]: the very same
-     misbehaviour, announced one level further along. *)
-  let* bh_a2 = reforge ~level_offset:2 bh_a in
-  let* bh_c2 = reforge ~level_offset:2 bh_c in
-  let op2 = double_baking (B block) bh_a2 bh_c2 in
+  (* Denouncing the same delegate at the same level and round, through a
+     third block it baked there. *)
+  let op2 = double_baking (B block) bh_a bh_c in
   let*! res = Mempool.add_operation info mempool op2 in
   let () = expect_conflict ~__LOC__ res in
   assert_operation_present_in_mempool ~__LOC__ mempool [fst op1]
@@ -576,8 +560,8 @@ let () =
       ("adding invalid operation", test_add_invalid_operation);
       ("adding operation with conflict handler", test_add_and_replace);
       ("remove operations", test_remove_operation);
-      ( "double baking evidence removal leaves no conflict ghost",
-        test_double_baking_evidence_removal_leaves_no_ghost );
+      ( "double baking evidence with inconsistent level is refused",
+        test_double_baking_evidence_inconsistent_level_is_refused );
       ( "equivalent double baking evidences conflict",
         test_equivalent_double_baking_evidences_conflict );
     ]
