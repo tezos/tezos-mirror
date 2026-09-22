@@ -3342,8 +3342,11 @@ module Manager = struct
     | Update_consensus_key {public_key; proof; kind} ->
         check_update_consensus_key vi remaining_gas source public_key proof kind
         |> Lwt.return
-    | Delegation None | Set_deposits_limit _ | Increase_paid_storage _ ->
-        return_unit
+    | Delegation None | Set_deposits_limit _ -> return_unit
+    | Increase_paid_storage {amount_in_bytes; _} ->
+        if not (Z.fits_int64 amount_in_bytes) then
+          tzfail (Storage_increase_amount_overflow amount_in_bytes)
+        else return_unit
     | Transfer_ticket {contents; ty; destination; _} ->
         let*? () = check_tz5_account_enabled vi.ctxt destination in
         let*? remaining_gas = consume_decoding_gas remaining_gas contents in

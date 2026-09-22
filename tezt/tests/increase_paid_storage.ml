@@ -91,4 +91,4 @@ let test_increase_paid_storage_z =
 let register ~protocols =
   test_increase_paid_storage protocols ;
   test_increase_paid_storage_z
-    (List.filter (fun p -> p = Protocol.Alpha || p = Protocol.U025) protocols)
+    (List.filter (fun p -> Protocol.(number p >= number U025)) protocols)
