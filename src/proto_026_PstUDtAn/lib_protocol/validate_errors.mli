@@ -304,6 +304,7 @@ module Manager : sig
         conflict_inbox_level : Raw_level.t;
         commitment_period_in_blocks : int;
       }
+    | Storage_increase_amount_overflow of Z.t
 end
 
 type error += Failing_noop_error

@@ -1804,6 +1804,7 @@ module Manager = struct
         conflict_inbox_level : Raw_level.t;
         commitment_period_in_blocks : int;
       }
+    | Storage_increase_amount_overflow of Z.t
 
   let () =
     register_error_kind
@@ -2139,6 +2140,25 @@ module Manager = struct
             conflict_inbox_level;
             commitment_period_in_blocks;
           })
+
+  let () =
+    register_error_kind
+      `Permanent
+      ~id:"validate.operation.storage_increase_amount_overflow"
+      ~title:"Increase paid storage amount overflow"
+      ~description:
+        "The storage amount for the operation Increase_paid_storage does not \
+         fit in an int64."
+      ~pp:(fun ppf amount ->
+        Format.fprintf
+          ppf
+          "Increase_paid_storage operation error: amount %s does not fit an \
+           int64"
+          (Z.to_string amount))
+      Data_encoding.(obj1 (req "amount" z))
+      (function
+        | Storage_increase_amount_overflow amount -> Some amount | _ -> None)
+      (fun amount -> Storage_increase_amount_overflow amount)
 end
 
 type error += Failing_noop_error
