@@ -2643,17 +2643,29 @@ succeeds. The rest of this page reproduces the changes brought by ${capitalized_
 
 # DOCS COMMIT 05: Reset alpha.rst
 #
-# MODE: all modes (no mode checks)
+# MODE: stabilise from an already snapshotted protocol (sed on the reference
+#       protocol), all other modes (reset)
 # MODIFIES: docs/protocols/alpha.rst
 #
 # DESCRIPTION:
 #   Regenerates docs/protocols/alpha.rst using the alpha_rst function
 #   with the new capitalized label.
+#   When stabilising from an already snapshotted protocol, alpha is not the
+#   source of the new protocol and keeps its changes, which now apply with
+#   respect to the new protocol: only the reference protocol is updated.
 #
-# CREATES: 1 commit — "docs: reset docs/protocols/alpha.rst"
+# CREATES: 1 commit — "docs: reset docs/protocols/alpha.rst", or 0-1 commits —
+#          "docs: update the reference protocol of docs/protocols/alpha.rst"
+#          (conditional) when stabilising from a snapshotted protocol
 function docs_commit_05_reset_alpha_rst() {
-  alpha_rst "${capitalized_label}" > "docs/protocols/alpha.rst"
-  commit "docs: reset docs/protocols/alpha.rst"
+  if [[ ${source_is_snapshotted} == true ]]; then
+    sed -i "s/^to ${capitalized_source} (see/to ${capitalized_label} (see/" \
+      "docs/protocols/alpha.rst"
+    commit_if_changes "docs: update the reference protocol of docs/protocols/alpha.rst"
+  else
+    alpha_rst "${capitalized_label}" > "docs/protocols/alpha.rst"
+    commit "docs: reset docs/protocols/alpha.rst"
+  fi
 }
 
 # DOCS COMMIT 06: Update doc index
