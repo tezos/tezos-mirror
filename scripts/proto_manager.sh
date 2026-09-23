@@ -2655,7 +2655,13 @@ function docs_commit_06_update_doc_index() {
     sed -i.old -e "s/${capitalized_source}/${capitalized_label}/g" "${doc_index}"
     sed -i.old -e "s/${protocol_source}/${label}/g" "${doc_index}"
   else
-    awk -v PATTERN1="Alpha Dev Protocol Reference <${protocol_source}/index>" \
+    # The new entry is inserted before the one of alpha, which is not the
+    # source when stabilising from an already snapshotted protocol.
+    local index_source="${protocol_source}"
+    if [[ ${source_is_snapshotted} == true ]]; then
+      index_source="alpha"
+    fi
+    awk -v PATTERN1="Alpha Dev Protocol Reference <${index_source}/index>" \
       -v REPLACEMENT1="${capitalized_label} Protocol Reference <${label}/index>" \
       -v PATTERN2="protocols/alpha" \
       -v REPLACEMENT2="protocols/${new_versioned_name}" '{
