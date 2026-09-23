@@ -237,6 +237,10 @@ ${yellow}tl;dr:${reset}
   to propose security fixes on top of it rather than the current alpha:
   ${script} ${stabilise} ${from} ${ps_ushuaia} ${as} ${ushuaia} ${to} ${ushuaia2_026}
   The new protocol migrates from the source protocol, which is kept.
+  The changelog of alpha is kept, only the protocol it is compared with is
+  updated. The tests comparing protocol numbers with the source protocol are
+  listed at the end for review, as their boundary may have to be moved to the
+  new protocol.
 
 - To update the hash of a protocol:
   ${script} ${hash} ${f} ${alpha}
@@ -2829,6 +2833,33 @@ function generate_doc() {
 
 }
 
+# REPORT: Tests comparing protocol numbers with the source protocol
+#
+# MODE: stabilise from an already snapshotted protocol only
+# MODIFIES: nothing
+#
+# DESCRIPTION:
+#   Lists the tezt locations comparing a protocol number with the one of the
+#   source protocol, or filtering on the source protocol. They were written
+#   when the successor of the source was alpha, and may have to move their
+#   boundary to the new protocol depending on its content.
+#
+# CREATES: 0 commits
+function report_source_protocol_boundaries() {
+  local source_version="${protocol_source%%_*}"
+  local matches
+  matches=$(git grep -nE \
+    "Protocol\.number [^ ]+ *(>=|<=|>|<|=|<>) *${source_version}\b|= *Protocol\.${capitalized_source}\b" \
+    -- tezt ':!tezt/tests/expected' || true)
+  log_magenta "=== To review: tests comparing protocol numbers with ${capitalized_source} (${source_version}) ==="
+  if [[ -z ${matches} ]]; then
+    echo "None found."
+  else
+    echo "These may need their boundary moved to ${capitalized_label} (${version}):"
+    echo "${matches}"
+  fi
+}
+
 # MODE: interactive variant/tag prompt runs when is_snapshot==true or command=="stabilise"
 function snapshot_protocol() {
   compute_protocol_names
@@ -2880,6 +2911,10 @@ function snapshot_protocol() {
   misc_updates
 
   generate_doc
+
+  if [[ ${source_is_snapshotted} == true ]]; then
+    report_source_protocol_boundaries
+  fi
 
 }
 
