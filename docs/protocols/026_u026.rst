@@ -272,3 +272,7 @@ Internal
 - Refactored DAL code: moved code from raw context to dedicated module,
   introduced ``Dal_attestations_repr``, optimized storage.
   (MRs :gl:`!20717`, :gl:`!20227`, :gl:`!20814`)
+
+- ``Increase_paid_storage`` operations whose amount does not fit in an
+  ``int64`` are now rejected directly by the protocol, instead of the
+  plugin previously in Ushuaia. The error message remains the same.
