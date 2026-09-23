@@ -6,7 +6,6 @@
 (*****************************************************************************)
 
 type Environment.Error_monad.error +=
-  | Increase_paid_storage_amount_overflow of Z.t
   | Delegate_cannot_stake_during_finalization_of_slashed_period
 
 (** Fast shell-side state threaded through block validation. *)

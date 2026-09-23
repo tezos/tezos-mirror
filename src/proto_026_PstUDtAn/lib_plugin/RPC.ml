@@ -1302,22 +1302,6 @@ module Scripts = struct
         | _ -> None)
       (fun () -> Run_operation_does_not_support_consensus_operations)
 
-  let check_increase_paid_storage
-      ({protocol_data = Operation_data {contents; _}; _} : packed_operation) =
-    let open Environment.Error_monad.Result_syntax in
-    List.iter_e
-      (fun op ->
-        match op with
-        | Contents
-            (Manager_operation
-               {operation = Increase_paid_storage {amount_in_bytes; _}; _})
-          when not (Z.fits_int64 amount_in_bytes) ->
-            tzfail
-              (Block_validation.Increase_paid_storage_amount_overflow
-                 amount_in_bytes)
-        | _ -> return_unit)
-      (Operation.to_list (Contents_list contents))
-
   (* Reject any [`stake`] operation that:
      - would mint no staking pseudotoken (see also
      {!Block_validation.stake_mints_no_pseudotoken}).
@@ -1440,7 +1424,6 @@ module Scripts = struct
             Run_operation_does_not_support_consensus_operations
       | _ -> Result_syntax.return_unit
     in
-    let*? () = check_increase_paid_storage packed_operation in
     let* () = check_stake_operations context packed_operation in
     let* () = check_refutation_proof context packed_operation in
     let* () = check_execute_outbox_messages context packed_operation in
