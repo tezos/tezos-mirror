@@ -2083,6 +2083,31 @@ function tezt_commit_06_handle_regression_files() {
   fi
 }
 
+# Name of the constant designating the baker or the accuser (depending on
+# $1) of the source protocol in tezt/lib_tezos/constant.ml.
+#
+# Constants are named after the human readable name of the protocol, which is
+# the name of its documentation directory for a protocol under development
+# (alpha) but not necessarily for a snapshotted one, whose documentation
+# directory is only renamed by --finalize-docs (e.g. _octez_baker_ushuaia for
+# docs/u025). The constant of a snapshotted protocol is thus found by the path
+# of its executable.
+function source_uses_constant_name() {
+  local kind="$1"
+  if [[ ${source_is_snapshotted} == true ]]; then
+    awk -v kind="${kind}" -v path="./octez-${1}-${protocol_source#*_}" '
+$0 ~ "^let _octez_" kind "_[a-z0-9_]+ =$" { name = $2; next }
+index($0, "~path:\"" path "\"") && name != "" {
+  sub("^_octez_" kind "_", "", name)
+  print name
+  exit
+}
+{ name = "" }' tezt/lib_tezos/constant.ml
+  else
+    echo "${source_docs_dir}"
+  fi
+}
+
 # TEZT COMMIT 07: Add unused baker
 #
 # MODE: stabilise/copy (awk insert), snapshot (awk rename)
@@ -2100,7 +2125,7 @@ function tezt_commit_07_add_unused_baker() {
   if [[ ${command} == "stabilise" ]]; then
     lowercase_shorthash=$(echo "$short_hash" | tr '[:upper:]' '[:lower:]')
     # Baker constants are named after the human readable name of the protocol.
-    awk -v source="$source_docs_dir" -v full_label="$full_label" -v short_hash="$short_hash" -v lowercase_shorthash="$lowercase_shorthash" '
+    awk -v source="$(source_uses_constant_name baker)" -v full_label="$full_label" -v short_hash="$short_hash" -v lowercase_shorthash="$lowercase_shorthash" '
 $0 ~ "let _octez_baker_" source " =" {
   orig1 = $0
   getline
@@ -2173,7 +2198,7 @@ function tezt_commit_08_add_unused_accuser() {
   # add new protocol accuser
   # this can be removed once https://gitlab.com/tezos/tezos/-/issues/7763 has been tackled
   if [[ ${command} == "stabilise" ]]; then
-    awk -v source="$source_docs_dir" -v full_label="$full_label" -v short_hash="$short_hash" '
+    awk -v source="$(source_uses_constant_name accuser)" -v full_label="$full_label" -v short_hash="$short_hash" '
 $0 ~ "let _octez_accuser_" source " =" {
   orig1 = $0
   getline
