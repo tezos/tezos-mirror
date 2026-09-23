@@ -286,6 +286,10 @@ Minor Changes
 Internal
 --------
 
+- Made refutation-game DAL page proof verification overflow-safe: an
+  externally-supplied published level that overflowed ``int32`` used to raise
+  ``Assert_failure``; such page ids are now treated as invalid.
+
 - Various WASM PVM refactorings: removed proof production dependency on
   protocol context, extracted in-memory PVM to standalone library, repurposed
   V6 for durable storage migration.
