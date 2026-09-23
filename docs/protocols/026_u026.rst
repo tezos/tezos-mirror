@@ -248,6 +248,10 @@ Cryptography
 Bug Fixes
 ---------
 
+- Fixed a non-total ``is_reveal_enabled_predicate`` that raised
+  ``Assert_failure`` on ``Request_adal_page`` reveals, which could make block
+  application fail; such reveals are now rejected gracefully.
+
 Minor Changes
 -------------
 
