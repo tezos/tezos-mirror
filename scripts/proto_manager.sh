@@ -2580,6 +2580,9 @@ function docs_commit_03_move_or_copy_protocols_index() {
 # CREATES: 0-1 commits — "docs: fix docs/protocols/<name>.rst"
 #          (conditional)
 function docs_commit_04_fix_protocols_rst() {
+  # Name of the documentation page of the source protocol (e.g. 025_u025),
+  # only set when stabilising from an already snapshotted protocol.
+  local source_index_name=""
   if [[ ${command} == "copy" ]]; then
     sed -e "s/^Protocol ${capitalized_source}/Protocol ${capitalized_label}/" \
       -e "s/protocol ${capitalized_source}/protocol ${capitalized_label}/" \
@@ -2593,6 +2596,7 @@ function docs_commit_04_fix_protocols_rst() {
       -e "s,src/proto_${protocol_source_original},src/proto_${new_protocol_name},g" \
       -e "s/${source_docs_dir}/${label}/g" \
       -i "docs/protocols/${new_versioned_name}.rst"
+    source_index_name="${protocol_source}"
     protocol_source="${protocol_source_original}"
   fi
   uncapitalized_source=$(echo "${protocol_source}" | tr '[:upper:]' '[:lower:]')
@@ -2603,6 +2607,27 @@ function docs_commit_04_fix_protocols_rst() {
     -e "s/${capitalized_source}/${capitalized_label}/g" \
     -e "s/${uncapitalized_source}/${label}/g" \
     -i "docs/protocols/${new_versioned_name}.rst"
+
+  if [[ ${source_is_snapshotted} == true ]]; then
+    # The page is a copy of the one of the source protocol, which refers to its
+    # own breaking changes under a name derived from neither its directory nor
+    # its label (e.g. ushuaia_breaking_changes). A protocol page has a single
+    # such reference.
+    sed -E -e "s/<[a-z0-9_]+_breaking_changes>/<${full_label}_breaking_changes>/g" \
+      -i "docs/protocols/${new_versioned_name}.rst"
+    # The introduction of the source page describes the source with respect to
+    # its own predecessor. State instead that the new protocol succeeds the
+    # source, and leave the differences between them to be documented. This is
+    # done after the replacements above, which would otherwise rename the
+    # source protocol in the new text.
+    intro="Protocol ${capitalized_label} is derived from protocol ${capitalized_source} (see :doc:\`./${source_index_name}\`), which it
+succeeds. The rest of this page reproduces the changes brought by ${capitalized_source}.
+
+.. TODO: list the differences of ${capitalized_label} with respect to ${capitalized_source}.
+
+" perl -0pi -e 's/^This page lists the changes brought by protocol .*?\(see :ref:`naming_convention`\)\.\n/$ENV{intro}/ms' \
+      "docs/protocols/${new_versioned_name}.rst"
+  fi
 
   if [[ ${#label} -gt 5 ]]; then
     # add (#label-5) '=' characters to the second line
