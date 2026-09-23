@@ -2056,7 +2056,11 @@ function tezt_commit_06_handle_regression_files() {
       perl -i.old -pe 's/\b$ENV{protocol_source}\b(?![^:]*":)/$ENV{label}/g' "$ENV{NEW_FILENAME}"
 
     elif [[ ${source_is_snapshotted} == true ]]; then
+      # Error identifiers are namespaced by the dashed protocol name
+      # (e.g. proto.025-PsUshuai.contract.counter_in_the_past), which the
+      # replacement of proto_${protocol_source} does not cover.
       sed -i.old -e "s/proto_${protocol_source}/proto_${new_protocol_name}/g" \
+        -e "s/proto\.${tezos_protocol_source}\./proto.${new_tezos_protocol}./g" \
         -e "s/${source_label}/${label}/g" "${NEW_FILENAME}"
     else
       sed -i.old -e "s/${protocol_source}/${label}/g" "${NEW_FILENAME}"
