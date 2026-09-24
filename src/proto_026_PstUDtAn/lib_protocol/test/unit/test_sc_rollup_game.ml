@@ -739,6 +739,209 @@ let test_inbox_proof_level_confusion () =
   in
   return_unit
 
+(* Build a [Proof] step with no defect of its own: the PVM step is genuine and
+   [input_proof = None] matches the [No_input_required] request of its start
+   state, so [Sc_rollup_proof_repr.valid] returns [Ok]. The two tests below can
+   therefore attribute the rejection of their move to the shape of the section
+   it is played on, and to nothing else.
+
+   Reaching [No_input_required]: [initial_state] is [Halted], the first [eval]
+   boots the PVM into [Waiting_for_input_message], [set_input] hands it a
+   message, and the second [eval] moves it to [Parsing] — a tick consuming no
+   input. *)
+let build_well_formed_proof () =
+  let open Lwt_result_wrap_syntax in
+  let pvm_ctxt = Arith_pvm.make_empty_context () in
+  let empty = Arith_pvm.make_empty_state () in
+  let is_reveal_enabled = Sc_rollup_helpers.is_reveal_enabled_default in
+  let*! state = Arith_pvm.initial_state ~empty in
+  let*! state = Arith_pvm.eval state in
+  let*! state =
+    Arith_pvm.set_input (Sc_rollup_helpers.make_external_input "1") state
+  in
+  let*! state = Arith_pvm.eval state in
+  (* Guard the construction above: were the arith PVM to stop being input-free
+     at this tick, [input_proof = None] would no longer be well-formed and this
+     helper would silently introduce a second defect. *)
+  let*! input_request = Arith_pvm.is_input_state ~is_reveal_enabled state in
+  let* () =
+    match input_request with
+    | Alpha_context.Sc_rollup.No_input_required -> return_unit
+    | _ ->
+        Test.fail
+          "build_well_formed_proof: expected the arith PVM to require no input \
+           here, so that a proof with [input_proof = None] is well-formed"
+  in
+  let*! pvm_step =
+    Arith_pvm.produce_proof pvm_ctxt ~is_reveal_enabled None state
+  in
+  let pvm_step = WithExceptions.Result.get_ok ~loc:__LOC__ pvm_step in
+  let pvm_step =
+    WithExceptions.Result.get_ok ~loc:__LOC__
+    @@ Alpha_context.Sc_rollup.Proof.serialize_pvm_step
+         ~pvm:(module Arith_pvm)
+         pvm_step
+  in
+  let alpha_proof =
+    Alpha_context.Sc_rollup.Proof.{pvm_step; input_proof = None}
+  in
+  (* [Alpha_context.Sc_rollup.Proof] and [Sc_rollup_proof_repr] are the same
+     module underneath (see [alpha_context.ml]); only the .mli seals the types
+     apart. Carry the value across that seal through the byte-identical wire
+     encoding, so it can feed the repr-level [G.Proof] [R.game_move] takes. *)
+  return
+    (Data_encoding.Binary.of_bytes_exn Sc_rollup_proof_repr.encoding
+    @@ Data_encoding.Binary.to_bytes_exn
+         Alpha_context.Sc_rollup.Proof.encoding
+         alpha_proof)
+
+(* Read the game stored in [ctxt] and fail unless it is [Dissecting].
+
+   This pins the SETUP of the two tests below, not their outcome: a rejected
+   [R.game_move] returns no context, so [ctxt] is still the one the move was
+   given, and the [Final_move] the move must not create would not be visible
+   here anyway. What rules it out is the rejection itself — had the move been
+   accepted, [R.game_move] would have returned [Ok] and the test would already
+   have failed. The end-to-end counterparts in [tezt/tests/sc_rollup.ml] read
+   the game back from the chain after the block, where the post-condition is
+   observable. *)
+let assert_game_is_dissecting ~__LOC__:loc ctxt rollup index =
+  let open Lwt_result_wrap_syntax in
+  let*@ _ctxt, game_opt = R.find_game ctxt rollup index in
+  match game_opt with
+  | Some {game_state = G.Dissecting _; _} -> return_unit
+  | Some {game_state = G.Final_move _; _} ->
+      Test.fail "%s: the game is in a Final_move, expected Dissecting" loc
+  | None -> Test.fail "%s: no game found between the two stakers" loc
+
+(* A [Proof] move played while the game is still [Dissecting], on a section
+   spanning more than one tick, must be rejected.
+
+   The protocol used to collapse the distance failure into [player_result =
+   false] and store a [Final_move] over the multi-tick section. Neither player
+   can prove a single PVM step across it, so that game could only time out to
+   [Draw], which removes both stakers — slashing the honest defender. *)
+let test_multitick_proof_rejected_by_protocol () =
+  let open Lwt_result_wrap_syntax in
+  let* ( ctxt,
+         rollup,
+         refuter,
+         defender,
+         _staker3,
+         refuter_commitment_hash,
+         defender_commitment_hash ) =
+    two_stakers_in_conflict ()
+  in
+  (* Open the game. Its initial dissection is the single wide first section
+     [parent@0; child@10000; None@10001], so [choice = 0] selects [0; 10000]. *)
+  let*@ ctxt =
+    R.start_game
+      ctxt
+      rollup
+      ~player:(refuter, refuter_commitment_hash)
+      ~opponent:(defender, defender_commitment_hash)
+  in
+  let* proof = build_well_formed_proof () in
+  let*!@ res =
+    R.game_move
+      ctxt
+      rollup
+      ~player:refuter
+      ~opponent:defender
+      ~choice:Sc_rollup_tick_repr.initial
+      ~step:(G.Proof proof)
+  in
+  let* () =
+    assert_fails_with_f ~__LOC__ (Lwt.return res) (function
+      | G.Proof_unexpected_section_size dist -> Z.equal dist (Z.of_int 10_000)
+      | _ -> false)
+  in
+  assert_game_is_dissecting ~__LOC__ ctxt rollup (G.Index.make refuter defender)
+
+(* Companion to [test_multitick_proof_rejected_by_protocol] for the other
+   indefensible-[Final_move] shape: a [Proof] played on a distance-one section
+   whose agreed START state is absent ([None]).
+
+   [Sc_rollup_dissection_chunk_repr.default_check] only forbids a [None] chunk
+   followed by a [Some] one, so a dissection may end with a run of [None]
+   chunks and two of them be a single tick apart. The section between them
+   passes the distance-one check, yet no PVM proof can start from [None]: the
+   protocol used to anchor a [Final_move] on that chunk, where the answering
+   player fails the very same check, so the game could only resolve as a
+   [Draw]. *)
+let test_proof_on_missing_start_state_rejected_by_protocol () =
+  let open Lwt_result_wrap_syntax in
+  let* ( ctxt,
+         rollup,
+         refuter,
+         defender,
+         _staker3,
+         refuter_commitment_hash,
+         defender_commitment_hash ) =
+    two_stakers_in_conflict ()
+  in
+  let*@ ctxt =
+    R.start_game
+      ctxt
+      rollup
+      ~player:(refuter, refuter_commitment_hash)
+      ~opponent:(defender, defender_commitment_hash)
+  in
+  (* The refuter's dissection of the opening section [0; 10000]: its head
+     carries the agreed start state ([hash_string "foo"]), every other chunk is
+     [None] (a valid trailing run, its last element differing from the disputed
+     stop state). Ticks 0, 1, 2 then an even spread, so no section exceeds the
+     maximum size ([distance / 2]). *)
+  let size =
+    Constants_storage.sc_rollup_number_of_sections_in_dissection ctxt
+  in
+  let stop_tick = 10_000 in
+  let tick_step = (stop_tick - 2) / (size - 2) in
+  let dissection =
+    Stdlib.List.init (size + 1) (fun i ->
+        mk_dissection_chunk
+        @@
+        if i = 0 then (Some (hash_string "foo"), tick_of_int_exn 0)
+        else if i = size then (None, tick_of_int_exn stop_tick)
+        else if i <= 2 then (None, tick_of_int_exn i)
+        else (None, tick_of_int_exn (2 + ((i - 2) * tick_step))))
+  in
+  let*@ game_result, ctxt =
+    R.game_move
+      ctxt
+      rollup
+      ~player:refuter
+      ~opponent:defender
+      ~choice:Sc_rollup_tick_repr.initial
+      ~step:(G.Dissection dissection)
+  in
+  (* [None] means the dissection was applied and the game CONTINUES: the
+     section this test plays on is reachable through honest game rules. *)
+  let* () = Assert.is_none ~loc:__LOC__ ~pp:G.pp_game_result game_result in
+  (* The defender now answers on the distance-one section [1; 2], where the
+     game rules demand a [Proof] — and where the agreed start state is
+     [None]. *)
+  let* proof = build_well_formed_proof () in
+  let choice = tick_of_int_exn 1 in
+  let*!@ res =
+    R.game_move
+      ctxt
+      rollup
+      ~player:defender
+      ~opponent:refuter
+      ~choice
+      ~step:(G.Proof proof)
+  in
+  let* () =
+    assert_fails_with_f ~__LOC__ (Lwt.return res) (function
+      (* The tick tells the players WHICH chunk is at fault; the chosen section
+         is [1; 2], so it must be 1 — not, say, the stop chunk at tick 2. *)
+      | G.Proof_on_missing_start_state tick ->
+          Sc_rollup_tick_repr.(tick = choice)
+      | _ -> false)
+  in
+  assert_game_is_dissecting ~__LOC__ ctxt rollup (G.Index.make refuter defender)
+
 let tests =
   [
     Tztest.tztest
@@ -774,6 +977,15 @@ let tests =
        rejected by consensus (level-confusion soundness fix)."
       `Quick
       test_inbox_proof_level_confusion;
+    Tztest.tztest
+      "A Proof played during Dissecting on a multi-tick section is rejected."
+      `Quick
+      test_multitick_proof_rejected_by_protocol;
+    Tztest.tztest
+      "A Proof played on a distance-one section whose agreed start state is \
+       absent is rejected."
+      `Quick
+      test_proof_on_missing_start_state_rejected_by_protocol;
   ]
 
 let () =
