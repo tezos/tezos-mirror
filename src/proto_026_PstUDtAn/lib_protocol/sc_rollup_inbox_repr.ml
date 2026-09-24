@@ -57,6 +57,12 @@ type error += Tried_to_add_zero_messages
 
 type error += Inbox_level_reached_messages_limit
 
+type error +=
+  | Inbox_proof_level_mismatch of {
+      claimed : Raw_level_repr.t;
+      proven : Raw_level_repr.t;
+    }
+
 let () =
   let open Data_encoding in
   register_error_kind
@@ -69,6 +75,29 @@ let () =
     (obj1 (req "error" (string Plain)))
     (function Inbox_proof_error e -> Some e | _ -> None)
     (fun e -> Inbox_proof_error e) ;
+
+  register_error_kind
+    `Permanent
+    ~id:"smart_rollup_inbox_proof_level_mismatch"
+    ~title:"Inbox proof level mismatch"
+    ~description:
+      "The level claimed by an inbox proof does not match the level proven by \
+       its inclusion proof."
+    ~pp:(fun ppf (claimed, proven) ->
+      Format.fprintf
+        ppf
+        "Inbox proof claims level %a but its inclusion proof proves level %a."
+        Raw_level_repr.pp
+        claimed
+        Raw_level_repr.pp
+        proven)
+    (obj2
+       (req "claimed" Raw_level_repr.encoding)
+       (req "proven" Raw_level_repr.encoding))
+    (function
+      | Inbox_proof_level_mismatch {claimed; proven} -> Some (claimed, proven)
+      | _ -> None)
+    (fun (claimed, proven) -> Inbox_proof_level_mismatch {claimed; proven}) ;
 
   register_error_kind
     `Permanent
@@ -633,6 +662,11 @@ let verify_proof (l, n) inbox_snapshot {inclusion_proof; message_proof} =
   assert (Z.(geq n zero)) ;
   let* history_proof = verify_inclusion_proof inclusion_proof inbox_snapshot in
   let level_proof = Skip_list.content history_proof in
+  let* () =
+    error_unless
+      (Raw_level_repr.equal l level_proof.level)
+      (Inbox_proof_level_mismatch {claimed = l; proven = level_proof.level})
+  in
   let* payload_opt = verify_payloads_proof message_proof level_proof.hash n in
   match payload_opt with
   | Some payload ->

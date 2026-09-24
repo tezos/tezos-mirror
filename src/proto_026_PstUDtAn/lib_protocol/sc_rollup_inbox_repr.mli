@@ -27,6 +27,15 @@ type error += Inbox_proof_error of string
 
 type error += Inbox_level_reached_messages_limit
 
+(** Raised by {!verify_proof} when the level an inbox proof claims differs from
+    the level its inclusion proof actually proves. Exposed so the rejection can
+    be asserted precisely in tests. *)
+type error +=
+  | Inbox_proof_level_mismatch of {
+      claimed : Raw_level_repr.t;
+      proven : Raw_level_repr.t;
+    }
+
 (** Merkelizing inbox for smart-contract rollups.
 
    {1 Overview}
