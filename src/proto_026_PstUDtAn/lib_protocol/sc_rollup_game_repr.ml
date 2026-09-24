@@ -744,7 +744,9 @@ let check_proof_validate_stop_state ~stop_state input input_request proof =
 let check_proof_refute_stop_state ~stop_state input input_request proof =
   check_proof_stop_state ~stop_state input input_request proof false
 
-(** Returns the validity of the first final move on top of a dissection. *)
+(** Returns the validity of a final move -- the first or the second one,
+    according to [first_move]; see [validity_first_final_move] and
+    [validity_second_final_move] for the conditions each one checks. *)
 let validity_final_move ~pvm ~dal_activation_level ~find_dal_parameters
     ~first_move ~metadata ~proof ~game ~start_chunk ~stop_chunk
     ~is_reveal_enabled ~dal_attested_slots_validity_lag =
@@ -766,13 +768,6 @@ let validity_final_move ~pvm ~dal_activation_level ~find_dal_parameters
         ~is_reveal_enabled
         ~dal_attested_slots_validity_lag
         proof
-    in
-    let*? () =
-      if first_move then
-        check_proof_distance_is_one
-          ~start_tick:start_chunk.tick
-          ~stop_tick:stop_chunk.tick
-      else Result_syntax.return_unit
     in
     let*? () =
       check_proof_start_state
@@ -806,10 +801,13 @@ let validity_final_move ~pvm ~dal_activation_level ~find_dal_parameters
 (** Returns the validity of the first final move on top of a dissection.
 
     It is valid if and only:
-    - The distance of the refuted dissection is [1].
     - The proof start on the agreed start state.
     - The proof stop on the state different than the refuted one.
     - The proof is correctly verified.
+
+    The refuted section being a single tick is not checked here: since every
+    failure below is collapsed into [false], it is a precondition [play]
+    enforces before calling this function.
 *)
 let validity_first_final_move ~pvm ~find_dal_parameters ~dal_activation_level
     ~metadata ~proof ~game ~start_chunk ~stop_chunk =
@@ -928,6 +926,17 @@ let play kind ~config ~dal_activation_level ~find_dal_parameters ~stakers
   | Dissection _, Final_move _ -> tzfail Dissecting_during_final_move
   | Proof proof, Dissecting {dissection; default_number_of_sections = _} ->
       let*? start_chunk, stop_chunk = find_choice dissection choice in
+      (* A [Proof] move is only legal on a single-tick section. Rejecting it
+         here, rather than letting [validity_first_final_move] collapse the
+         failure into [false], keeps the game out of a [Final_move] anchored on
+         a multi-tick section: no player can prove a single PVM step across it,
+         so such a game could only end in a [Draw], which burns the honest
+         player's bond too. *)
+      let*? () =
+        check_proof_distance_is_one
+          ~start_tick:start_chunk.tick
+          ~stop_tick:stop_chunk.tick
+      in
       let*? pvm_step =
         Sc_rollup_proof_repr.unserialize_pvm_step ~pvm proof.pvm_step
       in
