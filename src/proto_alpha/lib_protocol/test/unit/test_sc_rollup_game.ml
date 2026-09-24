@@ -907,18 +907,19 @@ let test_at_most_one_operation_per_game_per_block () =
       Stdlib.failwith
         "one-op-per-game: operation on a distinct game was wrongly rejected"
 
-(* End-to-end reproduction of the inbox level-confusion soundness bug showing
-   that an attacker genuinely WINS a refutation game (not merely that the move
-   is accepted).
+(* End-to-end check of the inbox level-confusion fix: an attacker who wraps a
+   real message from one inbox level in a proof claiming another no longer wins
+   the refutation game.
 
-   [Sc_rollup_inbox_repr.verify_proof] (hence [Sc_rollup_proof_repr.valid])
-   never binds the level actually PROVEN by an inbox inclusion proof to the
-   [level] CLAIMED in the [Inbox_proof]. An attacker can therefore submit a
+   [Sc_rollup_inbox_repr.verify_proof] (hence [Sc_rollup_proof_repr.valid]) now
+   binds the level actually PROVEN by an inbox inclusion proof to the [level]
+   CLAIMED in the [Inbox_proof]. Before the fix, an attacker could submit a
    genuine, unmodified inclusion proof for a real message at [attacker_level]
-   while CLAIMING [victim_level] — the reconstructed input keeps the claimed
-   level but carries the attacker level's payload. Fed to a single disputed
-   PVM tick, this produces a stop state that differs from the honest defender's
-   commitment, so the refutation succeeds and the honest defender loses.
+   while CLAIMING [victim_level] — the reconstructed input kept the claimed
+   level but carried the attacker level's payload — producing, on a single
+   disputed PVM tick, a stop state differing from the honest defender's
+   commitment and winning the refutation. With the binding in place the proof
+   is invalid, so the attacker can no longer win.
 
    Construction (no dissection-narrowing loop needed: the disputed commitment
    covers exactly ONE PVM tick, so the opening dissection's first section
@@ -934,13 +935,14 @@ let test_at_most_one_operation_per_game_per_block () =
      4. open the game and build that [Proof] — a genuine inclusion proof of
         the ATTACKER level's message [(attacker_level, 3)] wrapped in an
         [Inbox_proof] CLAIMING [victim_level];
-     5. assert the protocol consensus is STILL unsound: fed this proof
-        directly, [R.game_move] accepts it and declares the honest defender
-        [Loser] — the expected, unfixed protocol behaviour;
-     6. assert the block-validation plugin REJECTS the same operation with
+     5. assert the protocol consensus now REJECTS the attack: fed this proof
+        directly, [R.game_move] returns [None] — the invalid proof merely
+        advances the game to its final stage instead of making the honest
+        defender lose;
+     6. assert the block-validation plugin ALSO rejects the same operation with
         [Sc_rollup_inbox_proof_claimed_level_mismatch] carrying
-        [claimed_level = victim_level] and [proven_level = attacker_level],
-        showing the filter blocks the attack consensus alone lets win. *)
+        [claimed_level = victim_level] and [proven_level = attacker_level] (a
+        redundant second line of defence now that consensus binds the two). *)
 let test_inbox_proof_level_confusion () =
   let open Lwt_result_wrap_syntax in
   let open Alpha_context in
@@ -1170,11 +1172,11 @@ let test_inbox_proof_level_confusion () =
     Data_encoding.Binary.of_bytes_exn Sc_rollup_proof_repr.encoding
     @@ Data_encoding.Binary.to_bytes_exn Sc_rollup.Proof.encoding alpha_proof
   in
-  (* Consensus is still unsound: fed this proof directly, [R.game_move]
-     accepts it and the honest defender LOSES the game. This is the expected
-     (unfixed) protocol behaviour the plugin filter below shields against. We
-     run it on [ctxt] and discard the resulting context so the plugin check
-     replays the same pre-move state. *)
+  (* Consensus now binds the claimed level to the proven level, so the attack
+     no longer wins: fed this proof directly, [R.game_move] returns [None] --
+     the invalid proof merely advances the game to its final stage instead of
+     making the honest defender lose. We run it on [ctxt] and discard the
+     resulting context so the plugin check replays the same pre-move state. *)
   let*@ game_result, _ctxt =
     R.game_move
       ctxt
@@ -1186,21 +1188,16 @@ let test_inbox_proof_level_confusion () =
   in
   let* () =
     match game_result with
-    | Some (G.Loser {loser; _}) ->
-        Assert.equal_bool
-          ~loc:__LOC__
-          (Sc_rollup_repr.Staker.equal loser defender)
-          true
+    | None -> return_unit
+    | Some (G.Loser _) ->
+        Test.fail
+          "level-confusion: the wrong-level proof still won the game; \
+           consensus did not reject it"
     | Some G.Draw ->
-        Test.fail
-          "level-confusion: the attack resolved to a Draw instead of a win"
-    | None ->
-        Test.fail
-          "level-confusion: the wrong-level proof did not win the game \
-           (game_move returned None instead of Loser defender)"
+        Test.fail "level-confusion: the attack unexpectedly resolved to a Draw"
   in
-  (* The plugin must reject the operation: the proof proves level 3
-     but claims level 2. *)
+  (* The plugin also rejects the operation (now redundant with consensus): the
+     proof proves level 3 but claims level 2. *)
   let*! plugin_res =
     run_block_validation_plugin
       ~ctxt_before:ctxt
@@ -1434,8 +1431,9 @@ let tests =
       `Quick
       test_at_most_one_operation_per_game_per_block;
     Tztest.tztest
-      "An inbox proof whose proven level does not match the claimed level lets \
-       the attacker win the refutation game (level-confusion soundness bug)."
+      "An inbox proof whose proven level does not match the claimed level is \
+       rejected by consensus and by the plugin (level-confusion soundness \
+       fix)."
       `Quick
       test_inbox_proof_level_confusion;
     Tztest.tztest
