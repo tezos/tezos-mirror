@@ -9709,23 +9709,57 @@ let test_refute_apply_assertion_halts_baking_2nodes =
    as an exception rather than a tzresult, aborting whatever was applying the
    operation.
 
-   [input_proof] is omitted below ([None]), so [valid] goes straight to the PVM
-   proof replay.
-
    Recorded as a hex literal because it cannot be produced through the
    client/RPC. To regenerate: build the [Proof_types.t] described above and
    print [Data_encoding.Binary.to_string_exn
    Tezos_context_merkle_proof_encoding.Merkle_proof_encoding.V2.Tree2
-   .tree_proof_encoding] of it as hex. *)
+   .tree_proof_encoding] of it as hex.
+
+   The same literal is pinned by [test_dangling_hash_proof_still_raises] in
+   [src/proto_026_PstUDtAn/lib_protocol/test/unit/test_sc_rollup_wasm.ml],
+   which checks it still makes the raw PVM replay raise. Without that pin the
+   [In_protocol] tests below would pass vacuously the day it stops doing so,
+   since a caught exception and an ordinary invalid proof are then
+   indistinguishable. *)
 let malicious_dangling_hash_pvm_step =
   "03000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d8010140c00000000000000000000000000000000000000000000000000000000000000000"
 
-let malicious_dangling_hash_step : Ezjsonm.value =
-  `O [("pvm_step", `String malicious_dangling_hash_pvm_step)]
+(* Which of [Sc_rollup_proof_repr.valid]'s PVM proof replays the refutation
+   reaches: the protocol replays the very same proof from more than one place,
+   and the mitigation has to cover all of them.
+
+   - [Pvm_step]: no input proof, so [valid] goes straight to
+     [P.verify_proof ~is_reveal_enabled input proof.pvm_step];
+   - [Input_proof_level]: a [dal_parameters] reveal proof, whose branch of the
+     input-proof match calls [P.get_proof_state_level proof.pvm_step]. That
+     reads the proof's level, but does so by replaying the proof -- and it runs
+     BEFORE the pvm_step is verified. *)
+type refute_replay_site = Pvm_step | Input_proof_level
+
+let site_tags = function
+  | Pvm_step -> ["pvm_step"]
+  | Input_proof_level -> ["input_proof"]
+
+let malicious_dangling_hash_step ~replay_site : Ezjsonm.value =
+  let pvm_step = ("pvm_step", `String malicious_dangling_hash_pvm_step) in
+  match replay_site with
+  | Pvm_step -> `O [pvm_step]
+  | Input_proof_level ->
+      `O
+        [
+          pvm_step;
+          ( "input_proof",
+            `O
+              [
+                ("input_proof_kind", `String "reveal_proof");
+                ( "reveal_proof",
+                  `O [("reveal_proof_kind", `String "dal_parameters_proof")] );
+              ] );
+        ]
 
 (* Build [p1]'s malicious proof [Move] WITHOUT injecting. The gas limit is
    generous so that the proof replay is reached before any gas exhaustion. *)
-let build_dangling_hash_refute ~sc_rollup client =
+let build_dangling_hash_refute ~replay_site ~sc_rollup client =
   let p1 = Constant.bootstrap1 in
   let p2 = Constant.bootstrap2 in
   let malicious_op =
@@ -9738,23 +9772,59 @@ let build_dangling_hash_refute ~sc_rollup client =
              (Move
                 {
                   choice_tick = 0;
-                  refutation_step = Proof malicious_dangling_hash_step;
+                  refutation_step =
+                    Proof (malicious_dangling_hash_step ~replay_site);
                 })
            ())
   in
   Operation.Manager.operation [malicious_op] client
 
-(* End-to-end check of the plugin gate on refutation proofs whose replay raises
-   instead of returning an error ([check_proof] in
-   [proto_025_PsUshuai/lib_plugin/block_validation.ml]).
+(* Where an operation whose PVM proof replay raises -- instead of returning an
+   error -- is stopped.
 
-   Operation validation does not verify PVM proofs, so the malicious refute op
-   is [validated] in the mempool and is a candidate at forging; there the
-   plugin's [check_block_operation] gates it BEFORE the apply simulation.
+   - [Plugin_gate]: the exception escapes [lib_protocol], so applying the
+     operation aborts whatever was applying it. The block-validation plugin
+     replays the proof at forging ([check_proof] and
+     [check_execute_outbox_message] in
+     [proto_025_PsUshuai/lib_plugin/block_validation.ml]) and keeps the
+     operation out of blocks. This is protocol 025.
 
-   The gate is the ONLY thing that stops the op here, so the test fails without
-   it. Two configuration choices are what make that so, and both are the ones a
-   real baker uses:
+   - [In_protocol status]: [lib_protocol] wraps the replay in
+     [Error_monad.catch_s] ([Sc_rollup_proof_repr.valid] for refutations,
+     [Sc_rollup_operations.validate_and_decode_output_proof] for outbox
+     execution), so the exception becomes a regular protocol error and the
+     operation is an ordinary manager operation that a block can carry.
+     [status] is the [operation_result] status it is then included with: an
+     outbox execution with an invalid proof is ["failed"], but a refutation
+     move is ["applied"] -- [validity_final_move] swallows the proof error
+     ([Result.value ~default:false]), so the move counts as a failed
+     refutation attempt, which is a legal move: the game advances to
+     [Final_move] and the turn passes to the opponent. Nobody loses yet. This
+     is protocol 026, where the plugin gate is gone. *)
+type proof_replay_mitigation = Plugin_gate | In_protocol of string
+
+(* Tags and title fragment distinguishing the two variants of each test below.
+   [op] names the operation kind in the title. *)
+let mitigation_tags = function
+  | Plugin_gate -> ["baker"; "plugin"]
+  | In_protocol _ -> ["apply"]
+
+let mitigation_title ~op = function
+  | Plugin_gate -> sf "baker drops un-appliable %s op at forging (plugin)" op
+  | In_protocol _ -> sf "%s op applies cleanly (in-protocol)" op
+
+(* End-to-end check of both mitigations, on both operations they cover.
+
+   Operation validation does not verify PVM proofs, so the malicious op is
+   [validated] in the mempool and is a candidate at forging whatever the
+   mitigation. What differs is what happens next: under [Plugin_gate] the
+   plugin's [check_block_operation] gates it BEFORE the apply simulation; under
+   [In_protocol] nothing gates it, and the block simply carries a failing
+   operation.
+
+   Under [Plugin_gate] the gate is the ONLY thing that stops the op, so the
+   test fails without it. Two configuration choices are what make that so, and
+   both are the ones a real baker uses:
 
    - the baker builds the block on the node's context ([--context], i.e. the
      baker's "local node" mode) instead of delegating construction to the
@@ -9773,34 +9843,31 @@ let build_dangling_hash_refute ~sc_rollup client =
 
    We forge with [Client.bake_for] rather than a baker daemon: it runs the same
    [operation_selection] path synchronously, so there is no daemon scheduling
-   and no concurrent mempool flush to race against. The op is handed to it in an
-   external operations pool ([--operations-pool] with [--ignore-node-mempool]):
-   feeding it through the node mempool instead is racy, as [bake for] forges a
-   few milliseconds after subscribing to the mempool and usually never sees the
-   op at all.
+   and no concurrent mempool flush to race against. Under [Plugin_gate] the op
+   is handed to it in an external operations pool ([--operations-pool] with
+   [--ignore-node-mempool]): with the [--context] mode above, feeding it
+   through the node mempool instead is racy, as [bake for] forges a few
+   milliseconds after subscribing to the mempool and usually never sees the op
+   at all.
 
-   Steps (2) and (3) establish that the recorded proof is a live reproducer:
-   applied outside the plugin -- [helpers/preapply/operations] and
-   [run_operation] both apply operations with the protocol directly -- it
-   aborts. Without them the test could pass vacuously if the literal ever
-   stopped decoding, since the plugin rejects undecodable proofs too. They also
-   pin that those two RPCs answer the failure instead of taking the node down
-   with them, which is what makes the exception harmless outside block
-   application.
+   Under [Plugin_gate], steps (2) and (3) also establish that the recorded
+   proof is a live reproducer: applied outside the plugin --
+   [helpers/preapply/operations] and [run_operation] both apply operations with
+   the protocol directly -- it aborts. Without them the test could pass
+   vacuously if the literal ever stopped decoding, since the plugin rejects
+   undecodable proofs too. They also pin that those two RPCs answer the failure
+   instead of taking the node down with them, which is what makes the exception
+   harmless outside block application. The [In_protocol] variants have no such
+   guard of their own -- once the exception is caught, a proof that raises and
+   a proof that is merely invalid lead to the same rejected operation -- so
+   what keeps their literals honest is a protocol unit test calling the PVM
+   directly; see [malicious_dangling_hash_pvm_step] above.
 
-   [wasm_2_0_0] because the plugin's [check_proof] only replays WASM proofs.
-   Registered on protocol 025 only: that is where this plugin gate lives. *)
-(* Shared driver for the two tests below. Both build an operation whose
-   APPLICATION aborts with an Irmin exception, and both check the same four
-   things: the mempool validates it (operation validation does not replay
-   proofs), it is still a live reproducer through the protocol alone, the RPCs
-   that do replay it ([preapply/operations] and [run_operation]) report the
-   failure and keep serving, and the plugin gate keeps it out of blocks -- so
-   the baker's node survives.
+   [wasm_2_0_0] because these proofs are WASM PVM proofs (and the plugin's
+   [check_proof] only replays those anyway).
 
    [what] names the operation kind in failure messages. *)
-let check_un_appliable_op_kept_out_of_blocks ~protocol ~node ~client ~keys ~what
-    op =
+let check_un_appliable_op ~mitigation ~protocol ~node ~client ~keys ~what op =
   (* (1) Operation validation does not verify the proof, so the mempool accepts
      the op: it is [validated], hence a forging candidate. *)
   let* (`OpHash oph) = Operation.inject op client in
@@ -9816,8 +9883,11 @@ let check_un_appliable_op_kept_out_of_blocks ~protocol ~node ~client ~keys ~what
       (String.concat "," mempool.branch_delayed)
       (String.concat "," mempool.refused) ;
   Log.info "OK (1): the operation %s passed mempool validation." oph ;
-  (* (2) The proof really does abort application: replayed by the protocol
-     outside the plugin, the Irmin exception escapes and the RPC fails. *)
+  (* (2) Apply the op with the protocol and outside the plugin:
+     [helpers/preapply/operations] APPLIES each op, skipping only the signature
+     check, which we supply anyway. Under [Plugin_gate] the Irmin exception
+     escapes and the RPC fails; under [In_protocol] it is caught and the RPC
+     answers 200. *)
   let* signature = Operation.sign ~protocol op client in
   let preapply_input =
     Operation.make_preapply_operation_input ~protocol ~signature op
@@ -9831,23 +9901,40 @@ let check_un_appliable_op_kept_out_of_blocks ~protocol ~node ~client ~keys ~what
            ()))
   in
   let body = JSON.encode response.body in
-  if response.code = 200 then
-    Test.fail
-      "Expected applying the operation outside the plugin to abort, but \
-       preapply returned HTTP 200 with body: %s. The recorded proof is no \
-       longer a reproducer, so this test would no longer exercise anything."
-      body ;
-  Log.info
-    "OK (2): applying the operation outside the plugin aborts (HTTP %d): %s"
-    response.code
-    body ;
+  (match mitigation with
+  | Plugin_gate ->
+      if response.code = 200 then
+        Test.fail
+          "Expected applying the operation outside the plugin to abort, but \
+           preapply returned HTTP 200 with body: %s. The recorded proof is no \
+           longer a reproducer, so this test would no longer exercise \
+           anything."
+          body ;
+      Log.info
+        "OK (2): applying the operation outside the plugin aborts (HTTP %d): %s"
+        response.code
+        body
+  | In_protocol _ ->
+      if response.code <> 200 then
+        Test.fail
+          "Expected preapply to return HTTP 200 (the %s operation applies \
+           cleanly), got HTTP %d with body: %s. A 500 means the Irmin \
+           exception still escaped lib_protocol."
+          what
+          response.code
+          body ;
+      Log.info
+        "OK (2): applying the %s operation does not abort (HTTP 200)."
+        what) ;
   (* (3) [run_operation] is the other RPC that applies the operation with the
-     protocol and without the plugin, so it aborts on the same exception. What
-     matters here is that it aborts as an RPC failure and NOTHING MORE: the
-     exception must surface to the caller as a 500, not be routed through the
-     shell's critical-context-error path the way a failed block application is.
-     Anyone can call this RPC on a public node, so the day that changes, one
-     unsigned operation takes any node down without ever being baked. *)
+     protocol and without the plugin. Under [Plugin_gate] it aborts on the same
+     exception, and what matters is that it aborts as an RPC failure and
+     NOTHING MORE: the exception must surface to the caller as a 500, not be
+     routed through the shell's critical-context-error path the way a failed
+     block application is. Anyone can call this RPC on a public node, so the
+     day that changes, one unsigned operation takes any node down without ever
+     being baked. Under [In_protocol] there is no exception left to escape, so
+     it answers 200. *)
   let* run_input = Operation.make_run_operation_input op client in
   let* run_response =
     Node.RPC.(
@@ -9856,67 +9943,85 @@ let check_un_appliable_op_kept_out_of_blocks ~protocol ~node ~client ~keys ~what
         (post_chain_block_helpers_scripts_run_operation (Data run_input)))
   in
   let run_body = JSON.encode run_response.body in
-  if run_response.code = 200 then
-    Test.fail
-      "Expected run_operation on the malicious %s operation to abort, but it \
-       returned HTTP 200 with body: %s."
-      what
-      run_body ;
-  if run_response.code <> 500 && run_body =~! rex "Invalid proof" then
-    Test.fail
-      "Expected run_operation to return \"Invalid proof\" but it failed with \
-       (HTTP %d): %s."
-      run_response.code
-      run_body ;
-  (* The node answered the failure rather than dying on it -- and this call
-     also proves it is still alive after both RPCs above. *)
+  (match mitigation with
+  | Plugin_gate ->
+      if run_response.code = 200 then
+        Test.fail
+          "Expected run_operation on the malicious %s operation to abort, but \
+           it returned HTTP 200 with body: %s."
+          what
+          run_body ;
+      if run_response.code <> 500 && run_body =~! rex "Invalid proof" then
+        Test.fail
+          "Expected run_operation to return \"Invalid proof\" but it failed \
+           with (HTTP %d): %s."
+          run_response.code
+          run_body
+  | In_protocol _ ->
+      if run_response.code <> 200 then
+        Test.fail
+          "Expected run_operation on the %s operation to return HTTP 200 (it \
+           applies cleanly), got HTTP %d with body: %s."
+          what
+          run_response.code
+          run_body) ;
+  (* The node answered rather than dying -- and this call also proves it is
+     still alive after both RPCs above. *)
   let* (_ : JSON.t) = Node.RPC.call node @@ RPC.get_chain_block_header () in
   Log.info
-    "OK (3): run_operation aborts (HTTP %d) and the node is still serving RPCs."
+    "OK (3): run_operation returned HTTP %d and the node is still serving RPCs."
     run_response.code ;
-  (* (4) Hand the baker an external operations pool holding exactly the
-     malicious op and nothing else, and forge one block on the node's context
-     (see the configuration discussion above the test). *)
-  let pool_file = Temp.file "operations_pool.json" in
-  let* pending =
-    Client.RPC.call client @@ RPC.get_chain_mempool_pending_operations ()
-  in
-  let pool =
-    JSON.(pending |-> "validated" |> as_list)
-    |> List.map (fun o ->
-           let field name = (name, JSON.(o |-> name |> unannotate)) in
-           `O [field "branch"; field "contents"; field "signature"])
-  in
-  Check.((List.length pool = 1) int)
-    ~error_msg:
-      "Expected the mempool to hold exactly the malicious operation, got %L \
-       validated operations." ;
-  write_file
-    pool_file
-    ~contents:(JSON.encode (JSON.annotate ~origin:"operations_pool" (`A pool))) ;
+  (* (4) Forge one block with the malicious op as a candidate. *)
   let* level_before = Node.get_level node in
   let* () =
-    Client.bake_for
-      ~keys
-      ~ignore_node_mempool:true
-      ~mempool:pool_file
-      ~context_path:(Node.data_dir node)
-      client
+    match mitigation with
+    | Plugin_gate ->
+        (* Hand the baker an external operations pool holding exactly the
+           malicious op and nothing else, and forge on the node's context (see
+           the configuration discussion above). *)
+        let pool_file = Temp.file "operations_pool.json" in
+        let* pending =
+          Client.RPC.call client @@ RPC.get_chain_mempool_pending_operations ()
+        in
+        let pool =
+          JSON.(pending |-> "validated" |> as_list)
+          |> List.map (fun o ->
+                 let field name = (name, JSON.(o |-> name |> unannotate)) in
+                 `O [field "branch"; field "contents"; field "signature"])
+        in
+        Check.((List.length pool = 1) int)
+          ~error_msg:
+            "Expected the mempool to hold exactly the malicious operation, got \
+             %L validated operations." ;
+        write_file
+          pool_file
+          ~contents:
+            (JSON.encode (JSON.annotate ~origin:"operations_pool" (`A pool))) ;
+        Client.bake_for
+          ~keys
+          ~ignore_node_mempool:true
+          ~mempool:pool_file
+          ~context_path:(Node.data_dir node)
+          client
+    | In_protocol _ ->
+        (* Nothing needs to be smuggled past the baker: the op applies, so the
+           ordinary node mempool and the ordinary [preapply] construction path
+           both keep it. *)
+        Client.bake_for ~keys client
   in
-  (* The baker's own node must accept the block it just injected. Without the
-     gate it does not: applying the block aborts on the Irmin exception, which
-     the node reports as a critical context error and shuts itself down on --
-     so this wait fails on a terminated node. *)
+  (* The baker's own node must accept the block it just injected. When the
+     Irmin exception is neither gated nor caught it does not: applying the
+     block aborts, which the node reports as a critical context error and shuts
+     itself down on -- so this wait fails on a terminated node. *)
   let* level_after =
     Lwt.catch
       (fun () -> Node.wait_for_level node (level_before + 1))
       (fun exn ->
         Test.fail
           "The node did not switch to the block the baker just injected (%s). \
-           The un-appliable %s operation %s was included in that block -- \
-           forging only validates operations, it does not apply them -- so \
-           applying the block aborts (see steps 2 and 3) and takes the node \
-           down with it."
+           If the %s operation %s made it into that block -- forging only \
+           validates operations, it does not apply them -- then applying the \
+           block aborted (see steps 2 and 3) and took the node down with it."
           (Printexc.to_string exn)
           what
           oph)
@@ -9925,30 +10030,67 @@ let check_un_appliable_op_kept_out_of_blocks ~protocol ~node ~client ~keys ~what
     ~error_msg:"Expected the baker to forge a block at level %R, got %L." ;
   let* block = Client.RPC.call client @@ RPC.get_chain_block () in
   let manager_ops = JSON.(block |-> "operations" |=> 3 |> as_list) in
-  if List.exists (fun o -> JSON.(o |-> "hash" |> as_string) = oph) manager_ops
-  then
-    Test.fail
-      "The un-appliable operation %s was included in the forged block at level \
-       %d; it must be dropped at forging, since applying it aborts (see steps \
-       2 and 3), which would make the block un-appliable for every other node."
-      oph
-      level_after ;
-  Log.info
-    "OK (4): the operation %s was dropped at forging and the block at level %d \
-     was produced cleanly."
-    oph
-    level_after ;
+  let included =
+    List.find_opt (fun o -> JSON.(o |-> "hash" |> as_string) = oph) manager_ops
+  in
+  (match (mitigation, included) with
+  | Plugin_gate, Some _ ->
+      Test.fail
+        "The un-appliable operation %s was included in the forged block at \
+         level %d; it must be dropped at forging, since applying it aborts \
+         (see steps 2 and 3), which would make the block un-appliable for \
+         every other node."
+        oph
+        level_after
+  | Plugin_gate, None ->
+      Log.info
+        "OK (4): the operation %s was dropped at forging and the block at \
+         level %d was produced cleanly."
+        oph
+        level_after
+  | In_protocol _, None ->
+      Test.fail
+        "The %s operation %s was NOT included in the baked block at level %d."
+        what
+        oph
+        level_after
+  | In_protocol expected_status, Some op_json ->
+      let status =
+        JSON.(
+          op_json |-> "contents" |=> 0 |-> "metadata" |-> "operation_result"
+          |-> "status" |> as_string)
+      in
+      if status <> expected_status then
+        Test.fail
+          "The %s operation %s was included with status %S; expected %S."
+          what
+          oph
+          status
+          expected_status ;
+      Log.info
+        "OK (4): the %s operation %s is included (status %s) and the node \
+         accepted the block at level %d."
+        what
+        oph
+        status
+        level_after) ;
   unit
 
-let test_refute_dangling_hash_proof_dropped_at_forging =
+let test_refute_dangling_hash_proof ~mitigation ~replay_site =
   let commitment_period = 5 in
   register_test
     ~__FILE__
     ~kind:"wasm_2_0_0"
-    ~tags:["refutation"; "game"; "proof"; "irmin"; "baker"; "plugin"]
+    ~tags:
+      (["refutation"; "game"; "proof"; "irmin"]
+      @ site_tags replay_site @ mitigation_tags mitigation)
     ~title:
-      "Sc_rollup, dangling_hash proof: baker drops un-appliable refute op at \
-       forging (plugin)"
+      (sf
+         "Sc_rollup, dangling_hash proof replayed by %s: %s"
+         (match replay_site with
+         | Pvm_step -> "verify_proof"
+         | Input_proof_level -> "get_proof_state_level")
+         (mitigation_title ~op:"refute" mitigation))
   @@ fun protocol ->
   let* node, client =
     setup_l1 ~commitment_period ~challenge_window:100 protocol
@@ -9971,8 +10113,9 @@ let test_refute_dangling_hash_proof_dropped_at_forging =
   let* () =
     setup_dal_overflow_game ~keys ~commitment_period ~sc_rollup client
   in
-  let* op = build_dangling_hash_refute ~sc_rollup client in
-  check_un_appliable_op_kept_out_of_blocks
+  let* op = build_dangling_hash_refute ~replay_site ~sc_rollup client in
+  check_un_appliable_op
+    ~mitigation
     ~protocol
     ~node
     ~client
@@ -10042,20 +10185,21 @@ let malicious_dangling_hash_output_proof ~compressed_state =
       "00000000";
     ]
 
-(* Same gate, same configuration and same impact as
-   [test_refute_dangling_hash_proof_dropped_at_forging] above, on the other
-   operation the plugin guards: [Sc_rollup_execute_outbox_message]. No
-   refutation game is needed -- a freshly originated rollup already has a
-   cemented commitment, its genesis one, which is all the protocol checks the
-   proof against before replaying it. *)
-let test_execute_outbox_dangling_hash_proof_dropped_at_forging =
+(* Same scenario, same configuration and same impact as
+   [test_refute_dangling_hash_proof] above, on the other operation whose proof
+   is replayed: [Sc_rollup_execute_outbox_message]. No refutation game is
+   needed -- a freshly originated rollup already has a cemented commitment, its
+   genesis one, which is all the protocol checks the proof against before
+   replaying it. *)
+let test_execute_outbox_dangling_hash_proof ~mitigation =
   register_test
     ~__FILE__
     ~kind:"wasm_2_0_0"
-    ~tags:["outbox"; "proof"; "irmin"; "baker"; "plugin"]
+    ~tags:(["outbox"; "proof"; "irmin"] @ mitigation_tags mitigation)
     ~title:
-      "Sc_rollup, dangling_hash output proof: baker drops un-appliable outbox \
-       op at forging (plugin)"
+      (sf
+         "Sc_rollup, dangling_hash output proof: %s"
+         (mitigation_title ~op:"outbox" mitigation))
   @@ fun protocol ->
   let* node, client = setup_l1 protocol in
   let keys =
@@ -10103,7 +10247,8 @@ let test_execute_outbox_dangling_hash_proof_dropped_at_forging =
         ]
         client)
   in
-  check_un_appliable_op_kept_out_of_blocks
+  check_un_appliable_op
+    ~mitigation
     ~protocol
     ~node
     ~client
@@ -10236,12 +10381,30 @@ let register ~protocols =
   test_refute_apply_assertion_gossiped_op_refused before_v ;
   test_refute_apply_assertion_baker_excludes_op before_v ;
   test_refute_apply_assertion_halts_baking_2nodes protocols ;
-  (* The plugin gate on proofs raising an Irmin exception only exists in the
-     protocol 025 plugin. *)
-  test_refute_dangling_hash_proof_dropped_at_forging
-    (List.filter (fun p -> Protocol.number p = 025) protocols) ;
-  test_execute_outbox_dangling_hash_proof_dropped_at_forging
-    (List.filter (fun p -> Protocol.number p = 025) protocols) ;
+  (* Proofs whose replay raises an Irmin exception are gated by the plugin on
+     protocol 025, and caught in [lib_protocol] on protocol 026.
+
+     Alpha has neither: the catch has not been ported there, and its plugin
+     never carried the gate. Hence [= 026] rather than [>= 026], which would
+     register three tests that Alpha cannot pass. Widen it once that port
+     lands, so that the newest protocol keeps being covered. *)
+  let proto_025 = List.filter (fun p -> Protocol.number p = 025) protocols in
+  let proto_026 = List.filter (fun p -> Protocol.number p = 026) protocols in
+  List.iter
+    (fun replay_site ->
+      test_refute_dangling_hash_proof
+        ~mitigation:Plugin_gate
+        ~replay_site
+        proto_025 ;
+      test_refute_dangling_hash_proof
+        ~mitigation:(In_protocol "applied")
+        ~replay_site
+        proto_026)
+    [Pvm_step; Input_proof_level] ;
+  test_execute_outbox_dangling_hash_proof ~mitigation:Plugin_gate proto_025 ;
+  test_execute_outbox_dangling_hash_proof
+    ~mitigation:(In_protocol "failed")
+    proto_026 ;
   test_recover_bond_of_stakers protocols ;
   test_patch_durable_storage_on_commitment protocols ;
   (* Specific Arith PVM tezts *)
