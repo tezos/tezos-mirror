@@ -283,3 +283,9 @@ Internal
   no longer pass a real message from one inbox level off as belonging to
   another. This enforces in the consensus code the mitigation previously
   applied only in the block-validation plugin.
+
+- Smart-rollup refutation and outbox-execution operations whose PVM proof makes
+  the Irmin proof replay raise an exception are now rejected directly by the
+  protocol, instead of the plugin previously in Ushuaia. Such an operation is
+  no longer dropped at baking time: it is included in a block, where the
+  refutation move is applied and the outbox execution fails.
