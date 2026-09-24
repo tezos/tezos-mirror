@@ -420,6 +420,100 @@ let test_reveal_host_function_can_request_dal_pages () =
       | Error _ -> assert false)
   | _ -> assert false
 
+(* A serialized WASM PVM proof whose Merkle state is
+
+     Extender {length = 1; segment = [0]; proof = Blinded_inode h}
+
+   Loading it materialises the extender, which dereferences the blinded inode
+   and makes [irmin-pack] raise [Dangling_hash]. That is not one of the cases
+   Irmin turns into a [`Proof_mismatch] error, so it escapes the PVM's
+   [tzresult] as an exception. [Sc_rollup_proof_repr.valid] catches it, so a
+   refutation carrying such a proof is rejected rather than aborting block
+   application.
+
+   The same literal drives the end-to-end tests in [tezt/tests/sc_rollup.ml]
+   (search for [malicious_dangling_hash_pvm_step]), where it is also documented
+   and where the recipe to regenerate it lives. *)
+let malicious_dangling_hash_pvm_step =
+  "03000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d8010140c00000000000000000000000000000000000000000000000000000000000000000"
+
+(* Check that the literal above still does what it was built to do: make the
+   replay raise.
+
+   It may one day stop doing so -- because the proof encoding moved and it no
+   longer decodes, or because Irmin started reporting that malformed state as
+   an error instead of raising. The tezt would not notice: with the exception
+   caught, a proof that raises and a proof that is merely invalid both end up
+   as the same rejected refutation. They would stay green while no longer
+   exercising the catch at all. Here the PVM is called directly, so there is
+   nothing in between for the exception to hide behind.
+
+   Both replay sites are checked: [Sc_rollup_proof_repr.valid] reaches
+   [get_proof_state_level] from its input-proof match, before it ever verifies
+   the pvm_step. *)
+let test_dangling_hash_proof_still_raises () =
+  let open Lwt_syntax in
+  let (Sc_rollups.PVM.Packed ((module PVM) as pvm)) =
+    Sc_rollups.Kind.pvm_of ~config:[] Sc_rollups.Kind.Wasm_2_0_0
+  in
+  (* [serialized] is a private string, and its encoding reads hexadecimal. *)
+  let serialized =
+    Data_encoding.Json.destruct
+      Sc_rollup_proof_repr.serialized_encoding
+      (`String malicious_dangling_hash_pvm_step)
+  in
+  let pvm_step =
+    match Sc_rollup_proof_repr.unserialize_pvm_step ~pvm serialized with
+    | Ok pvm_step -> pvm_step
+    | Error _ ->
+        Stdlib.failwith
+          "The proof above no longer decodes as a WASM PVM proof; regenerate \
+           it (see tezt/tests/sc_rollup.ml)."
+  in
+  let check_raises what replay =
+    let* raised =
+      Lwt.catch
+        (fun () ->
+          let* () = replay () in
+          return_none)
+        (fun exn -> return_some (Printexc.to_string exn))
+    in
+    match raised with
+    | None ->
+        Stdlib.failwith
+          (Format.sprintf
+             "%s returned instead of raising on the proof above, which \
+              therefore no longer makes the replay raise: the tests built on \
+              it no longer exercise the in-protocol catch."
+             what)
+    | Some msg ->
+        if not (String.lowercase_ascii msg =~ rex "dangling hash") then
+          Stdlib.failwith
+            (Format.sprintf
+               "%s raised %s instead of the Irmin dangling-hash failure."
+               what
+               msg) ;
+        return_unit
+  in
+  let* () =
+    check_raises "PVM.verify_proof" (fun () ->
+        let* (_ : (Sc_rollup_PVM_sig.input_request, _) result) =
+          PVM.verify_proof
+            ~is_reveal_enabled:(fun ~current_block_level:_ _ -> true)
+            None
+            pvm_step
+        in
+        return_unit)
+  in
+  let* () =
+    check_raises "PVM.get_proof_state_level" (fun () ->
+        let* (_ : (Raw_level_repr.t option, _) result) =
+          PVM.get_proof_state_level pvm_step
+        in
+        return_unit)
+  in
+  return_ok_unit
+
 let tests =
   [
     Tztest.tztest "size of a rollup metadata" `Quick test_metadata_size;
@@ -438,6 +532,10 @@ let tests =
       "reveal host function can request DAL pages"
       `Quick
       test_reveal_host_function_can_request_dal_pages;
+    Tztest.tztest
+      "the recorded dangling_hash proof still makes the PVM replay raise"
+      `Quick
+      test_dangling_hash_proof_still_raises;
   ]
 
 let () =
