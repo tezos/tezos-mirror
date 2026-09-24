@@ -383,7 +383,8 @@ module Dal_helpers = struct
        request's one."
 end
 
-let valid (type state proof output)
+(* [valid_exn] is [valid] without the exception handling; see [valid] below. *)
+let valid_exn (type state proof output)
     ~(pvm : (state, proof, output) Sc_rollups.PVM.implementation) ~metadata
     snapshot commit_inbox_level dal_snapshot ~find_dal_parameters
     ~dal_activation_level ~is_reveal_enabled ~dal_attested_slots_validity_lag
@@ -526,6 +527,49 @@ let valid (type state proof output)
         proof_error "Inbox proof and input request are dissociated."
   in
   return (input, input_requested)
+
+(* A malformed proof can make the PVM's Irmin proof-replay layer raise an
+   exception instead of returning an error. Such an exception would escape
+   [lib_protocol] and abort block application; catch it here and turn it into a
+   regular proof-check error so the refutation move is simply rejected.
+
+   The whole of [valid_exn] is wrapped, not just its [P.verify_proof] call:
+   [P.get_proof_state_level] replays the very same PVM proof, and runs on the
+   [Dal_page_proof] and [Dal_parameters_proof] branches of the input-proof
+   match, before the pvm_step is verified.
+
+   The caught error is dropped rather than carried along: it holds Irmin's own
+   message -- text produced outside [lib_protocol] and free to change with an
+   Octez release that changes no protocol -- which the shell also reads as a
+   sign of context corruption, see [errors_contains_context_error] in
+   [src/lib_shell/block_validator.ml]. [Sc_rollup_game_repr.validity_final_move]
+   discards this error anyway, but [valid] is public and its other callers need
+   not. *)
+let valid (type state proof output)
+    ~(pvm : (state, proof, output) Sc_rollups.PVM.implementation) ~metadata
+    snapshot commit_inbox_level dal_snapshot ~find_dal_parameters
+    ~dal_activation_level ~is_reveal_enabled ~dal_attested_slots_validity_lag
+    (proof : proof t) =
+  let open Lwt_result_syntax in
+  let*! caught =
+    Error_monad.catch_s (fun () ->
+        valid_exn
+          ~pvm
+          ~metadata
+          snapshot
+          commit_inbox_level
+          dal_snapshot
+          ~find_dal_parameters
+          ~dal_activation_level
+          ~is_reveal_enabled
+          ~dal_attested_slots_validity_lag
+          proof)
+  in
+  match caught with
+  | Ok res -> Lwt.return res
+  | Error _ ->
+      proof_error
+        "Invalid proof (exception raised during PVM proof verification)"
 
 module type PVM_with_context_and_state = sig
   include Sc_rollups.PVM.S

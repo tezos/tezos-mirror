@@ -440,8 +440,27 @@ let validate_and_decode_output_proof ctxt ~cemented_commitment rollup
       ctxt
       (Sc_rollup_costs.cost_verify_output_proof ~bytes_len:output_proof_length)
   in
-  (* Verify that the proof is valid. *)
-  let* output = PVM.verify_output_proof output_proof in
+  (* Verify that the proof is valid.
+
+     A malformed output proof can make the PVM's Irmin proof-replay layer raise
+     an exception instead of returning an error; such an exception would escape
+     [lib_protocol] and abort block application. Catch it here and turn it into
+     [Sc_rollup_invalid_output_proof] so the operation is rejected cleanly.
+
+     Drop the caught error rather than carry it along into the operation
+     receipt: it holds Irmin's own message -- text produced outside
+     [lib_protocol], free to change with an Octez release that changes no
+     protocol, and registered as temporary where this rejection is permanent.
+     The shell also reads such text as a sign of context corruption, see
+     [errors_contains_context_error] in [src/lib_shell/block_validator.ml]. *)
+  let* output =
+    let*! caught =
+      Error_monad.catch_s (fun () -> PVM.verify_output_proof output_proof)
+    in
+    match caught with
+    | Ok res -> Lwt.return res
+    | Error _ -> tzfail Sc_rollup_invalid_output_proof
+  in
   return (output, ctxt)
 
 let validate_outbox_level ctxt ~outbox_level ~lcc_level =
