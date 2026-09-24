@@ -288,3 +288,10 @@ Internal
 - ``Increase_paid_storage`` operations whose amount does not fit in an
   ``int64`` are now rejected directly by the protocol, instead of the
   plugin previously in Ushuaia. The error message remains the same.
+
+- Fixed an inbox level-confusion soundness gap in smart-rollup refutation
+  games: ``Sc_rollup_inbox_repr.verify_proof`` now binds the level claimed by
+  an inbox proof to the level proven by its inclusion proof, so a refuter can
+  no longer pass a real message from one inbox level off as belonging to
+  another. This enforces in the consensus code the mitigation previously
+  applied only in the block-validation plugin.
