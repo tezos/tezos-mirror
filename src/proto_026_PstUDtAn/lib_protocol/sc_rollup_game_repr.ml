@@ -33,6 +33,9 @@ type error +=
       Dissection_choice_not_found of
       Sc_rollup_tick_repr.t
   | (* `Permanent *) Proof_unexpected_section_size of Z.t
+  | (* `Permanent *)
+      Proof_on_missing_start_state of
+      Sc_rollup_tick_repr.t
   | (* `Temporary *)
       Proof_start_state_hash_mismatch of {
       start_state_hash : Sc_rollup_repr.State_hash.t option;
@@ -85,6 +88,21 @@ let () =
     Data_encoding.(obj1 (req "n" n))
     (function Proof_unexpected_section_size n -> Some n | _ -> None)
     (fun n -> Proof_unexpected_section_size n) ;
+  let description = "The agreed start state of the refuted section is absent" in
+  register_error_kind
+    `Permanent
+    ~id:"smart_rollup_proof_on_missing_start_state"
+    ~title:description
+    ~description
+    ~pp:(fun ppf tick ->
+      Format.fprintf
+        ppf
+        "No proof can start from tick %a, whose agreed state is absent"
+        Sc_rollup_tick_repr.pp
+        tick)
+    Data_encoding.(obj1 (req "tick" Sc_rollup_tick_repr.encoding))
+    (function Proof_on_missing_start_state tick -> Some tick | _ -> None)
+    (fun tick -> Proof_on_missing_start_state tick) ;
   let description = "The start state hash of the proof is invalid" in
   register_error_kind
     `Temporary
@@ -936,6 +954,19 @@ let play kind ~config ~dal_activation_level ~find_dal_parameters ~stakers
         check_proof_distance_is_one
           ~start_tick:start_chunk.tick
           ~stop_tick:stop_chunk.tick
+      in
+      (* Likewise for a section whose agreed start state is absent ([None]):
+         [check_proof_start_state] can never hold against [None], so both
+         players fail their final move and the game resolves as a [Draw].
+         [Sc_rollup_dissection_chunk_repr.default_check] lets a dissection end
+         with a run of [None] chunks, so two of them can be a single tick
+         apart even in an honest dissection. Only the [None] case is rejected
+         here: a [Some] mismatch is a legitimate way to lose the first final
+         move, and the opponent can still answer it. *)
+      let*? () =
+        error_when
+          (Option.is_none start_chunk.state_hash)
+          (Proof_on_missing_start_state start_chunk.tick)
       in
       let*? pvm_step =
         Sc_rollup_proof_repr.unserialize_pvm_step ~pvm proof.pvm_step
