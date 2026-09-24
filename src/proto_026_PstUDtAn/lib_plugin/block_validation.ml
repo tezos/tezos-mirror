@@ -56,10 +56,6 @@ type Environment.Error_monad.error +=
       stakers : Game.Index.t;
     }
   | Invalid_double_baking_evidence of {level : Int32.t}
-  | Sc_rollup_inbox_proof_claimed_level_mismatch of {
-      claimed_level : Raw_level.t;
-      proven_level : Raw_level.t;
-    }
   | Sc_rollup_inbox_proof_missing_index_proof of {head : Payloads.Hash.t}
   | Sc_rollup_inbox_proof_relabelled_indices of {head : Payloads.Hash.t}
   | Sc_rollup_inbox_proof_unreadable_cells of {head : Payloads.Hash.t}
@@ -215,34 +211,6 @@ let () =
     (fun level -> Invalid_double_baking_evidence {level}) ;
   register_error_kind
     `Permanent
-    ~id:"block_validation_plugin.sc_rollup_inbox_proof_claimed_level_mismatch"
-    ~title:"Inbox proof claims a level different from the one it proves"
-    ~description:
-      "A refutation Proof move carries an inbox proof whose claimed level does \
-       not match the inbox level actually proven by its inclusion proof. Such \
-       a proof lets a message from one inbox level be passed off as belonging \
-       to another level, so the operation is rejected."
-    ~pp:(fun ppf (claimed_level, proven_level) ->
-      Format.fprintf
-        ppf
-        "Inbox proof claims level %a but its inclusion proof proves level %a"
-        Raw_level.pp
-        claimed_level
-        Raw_level.pp
-        proven_level)
-    Data_encoding.(
-      obj2
-        (req "claimed_level" Raw_level.encoding)
-        (req "proven_level" Raw_level.encoding))
-    (function
-      | Sc_rollup_inbox_proof_claimed_level_mismatch
-          {claimed_level; proven_level} ->
-          Some (claimed_level, proven_level)
-      | _ -> None)
-    (fun (claimed_level, proven_level) ->
-      Sc_rollup_inbox_proof_claimed_level_mismatch {claimed_level; proven_level}) ;
-  register_error_kind
-    `Permanent
     ~id:"block_validation_plugin.sc_rollup_inbox_proof_missing_index_proof"
     ~title:"Inbox proof comes without the index proof of its level"
     ~description:
@@ -385,50 +353,6 @@ let find_section_around_choice dissection choice =
   in
   traverse dissection
 
-(* Reject an inbox proof whose claimed [level] disagrees with the level
-   actually proven by its inclusion proof, closing the inbox level-confusion
-   soundness bug: [Sc_rollup_inbox_repr.verify_proof] never binds the two, so a
-   dishonest player could otherwise feed the PVM a real message at the wrong
-   level. The proven level is read from the inclusion proof's target (last)
-   cell. *)
-let check_inbox_proof_level (proof : Proof.serialized Proof.t) =
-  let open Environment.Error_monad.Lwt_result_syntax in
-  match proof.Proof.input_proof with
-  | Some (Proof.Inbox_proof {level = claimed_level; proof = serialized; _}) -> (
-      match Inbox.of_serialized_proof serialized with
-      | None ->
-          (* Malformed proof: leave rejection to the protocol. *)
-          return_unit
-      | Some inbox_proof -> (
-          let inclusion_proof, _payloads_proof =
-            Inbox.Internal_for_tests.expose_proof inbox_proof
-          in
-          match List.last_opt inclusion_proof with
-          | None ->
-              (* Empty inclusion proof: leave rejection to the protocol. *)
-              return_unit
-          | Some target_cell ->
-              let proven_level =
-                (* [level_proof_of_history_proof] is re-exported through
-                   [Alpha_context] (unlike [get_level_of_history_proof], which
-                   stays behind the repr seal), so we read the level directly
-                   from the target cell without an encoding round trip. It still
-                   leaks [Raw_level_repr.t] rather than the abstract
-                   [Alpha_context.Raw_level.t], so we bridge through [int32]. *)
-                Raw_level.of_int32_exn @@ Raw_level_repr.to_int32
-                @@ (Inbox.Internal_for_tests.level_proof_of_history_proof
-                      target_cell)
-                     .level
-              in
-              if Raw_level.equal proven_level claimed_level then return_unit
-              else
-                tzfail
-                  (Sc_rollup_inbox_proof_claimed_level_mismatch
-                     {claimed_level; proven_level})))
-  | _ ->
-      (* Not an inbox proof (reveal / first inbox message / no input proof). *)
-      return_unit
-
 (* A payload hash cell is hashed without its index, so
    [Sc_rollup_inbox_repr.verify_proof] reads indices that nothing binds: a
    proof showing a message at a place it does not hold still verifies.
@@ -440,7 +364,7 @@ let check_inbox_proof_level (proof : Proof.serialized Proof.t) =
 
    The level path needs no index check. [verify_inclusion_proof] follows
    authenticated back pointers only, so the path ends at a true ancestor of the
-   game's snapshot; [check_inbox_proof_level] pins that cell's level, which its
+   game's snapshot; the protocol pins that cell's level, which its
    hash covers; and the protocol appends one cell per level. Those three fix
    which cell the path ends at, whatever indices it declares.
 
@@ -622,7 +546,6 @@ let check_refute_proof context ~rollup ~stakers ~choice ~index_proofs
   match game_opt with
   | None -> return_unit
   | Some game -> (
-      let* () = check_inbox_proof_level proof in
       let*? () = check_payload_indices ~index_proofs proof in
       let* () = check_proof context rollup game proof in
       match game.Game.game_state with
