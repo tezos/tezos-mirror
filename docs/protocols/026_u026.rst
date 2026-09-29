@@ -70,6 +70,21 @@ Breaking Changes
   flag is enabled. Until then, ``UNPACK`` of such a value returns ``None``. See
   the Bug Fixes section for the reason for this restriction.
 
+- ``stake`` operations from an external staker whose amount is too small to
+  mint any staking pseudotoken are now valid and fail at application time with
+  the new ``operations.stake_amount_too_small`` error, so they can be included
+  in a block and their fees are paid. In Ushuaia, the plugin refused them
+  during block validation with the
+  ``block_validation_plugin.stake_amount_too_small`` error. See the Bug Fixes
+  section.
+
+- ``stake`` operations from a delegate that has been slashed recently are now
+  valid and take the staked amount from the delegate's liquid balance, as was
+  already the case for a delegate that has been denounced and is about to be
+  slashed. In Ushuaia, the plugin refused them with the
+  ``block_validation_plugin.delegate_cannot_stake_during_finalization_of_slashed_period``
+  error. See the Bug Fixes section.
+
 Bug Fixes
 ---------
 
@@ -109,6 +124,30 @@ Bug Fixes
 - Double baking evidence is refused when a denounced block header announces
   one level in its shell and another in its fitness, reported by a new
   ``Inconsistent_denounced_block_header`` error.
+
+- ``stake`` operations from an external staker whose amount is too small to
+  mint any staking pseudotoken at the delegate's current tez/pseudotoken rate
+  now fail at application time with a new
+  ``operations.stake_amount_too_small`` error. In Ushuaia, such operations
+  were instead refused by the plugin, during block validation and in the
+  simulation RPCs, with the
+  ``block_validation_plugin.stake_amount_too_small`` error (same message), so
+  they could not be included in a block. They can now be included in a block
+  as failed operations, in which case their fees are paid. Simulation still
+  reports the error, so clients that simulate operations before injecting them
+  still refuse to inject them.
+  This is also a **Breaking change**, see the Breaking Changes section.
+
+- A delegate that has been slashed recently can no longer stake from its
+  unstake requests, which may still be slashed: the staked amount is taken from
+  its liquid balance instead, as was already the case for a delegate that has
+  been denounced and is about to be slashed. In Ushuaia, the plugin instead
+  refused any ``stake`` operation from a recently slashed delegate, during block
+  validation and in the simulation RPCs, with the
+  ``block_validation_plugin.delegate_cannot_stake_during_finalization_of_slashed_period``
+  error. Such operations are now valid, and are applied if the delegate's
+  liquid balance is high enough.
+  This is also a **Breaking change**, see the Breaking Changes section.
 
 - A ``sapling_transaction`` whose balance is outside ``[-max_amount;
   max_amount]`` is now rejected when it is parsed, with the error
