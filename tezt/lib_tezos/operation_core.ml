@@ -619,6 +619,7 @@ module Anonymous = struct
         op1 : t * Tezos_crypto.Signature.t;
         op2 : t * Tezos_crypto.Signature.t;
       }
+    | Double_baking_evidence of {bh1 : JSON.u; bh2 : JSON.u}
     | Dal_entrapment_evidence of {
         attestation : t * Tezos_crypto.Signature.t;
         consensus_slot : int;
@@ -645,6 +646,8 @@ module Anonymous = struct
         Double_consensus_evidence {kind; op1; op2}
     | _, _, _ ->
         Test.fail "Invalid arguments to create a double_consensus_evidence"
+
+  let double_baking_evidence bh1 bh2 = Double_baking_evidence {bh1; bh2}
 
   let double_attestation_evidence =
     double_consensus_evidence ~kind:Double_attestation_evidence
@@ -709,6 +712,13 @@ module Anonymous = struct
             ("kind", Ezjsonm.string (kind_to_string kind));
             ("op1", op1);
             ("op2", op2);
+          ]
+    | Double_baking_evidence {bh1; bh2} ->
+        `O
+          [
+            ("kind", Ezjsonm.string "double_baking_evidence");
+            ("bh1", bh1);
+            ("bh2", bh2);
           ]
     | Dal_entrapment_evidence
         {
