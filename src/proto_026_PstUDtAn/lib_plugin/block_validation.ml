@@ -23,9 +23,6 @@ let init_block_validation_state validation_state : block_validation_state =
   let context = Validate.get_initial_ctxt validation_state in
   {context}
 
-let shell_fail err : 'a Environment.Error_monad.shell_tzresult Lwt.t =
-  Lwt.return_error [Environment.wrap_tzerror err]
-
 type Environment.Error_monad.error +=
   | Sc_rollup_inbox_proof_missing_index_proof of {head : Payloads.Hash.t}
   | Sc_rollup_inbox_proof_relabelled_indices of {head : Payloads.Hash.t}
@@ -204,106 +201,12 @@ let find_relabelled_inbox_proof
       | _ -> None)
     (Operation.to_list (Contents_list contents))
 
-type Environment.Error_monad.error += Stake_amount_too_small of Tez.t
-
-let () =
-  let open Environment.Error_monad in
-  register_error_kind
-    `Permanent
-    ~id:"block_validation_plugin.stake_amount_too_small"
-    ~title:"Stake amount too small"
-    ~description:"The staked amount is too small"
-    ~pp:(fun ppf amount ->
-      Format.fprintf
-        ppf
-        "Stake operation error: the amount %a is too small, the staker would \
-         not receive any stake from this operation."
-        Tez.pp
-        amount)
-    Data_encoding.(obj1 (req "amount" Tez.encoding))
-    (function Stake_amount_too_small amount -> Some amount | _ -> None)
-    (fun amount -> Stake_amount_too_small amount)
-
-(* [stake_mints_no_pseudotoken context ~staker ~amount] returns [true] when a
-   [`stake`] of [amount] by [staker] would mint no staking pseudotoken. *)
-let stake_mints_no_pseudotoken context ~staker ~amount :
-    bool Environment.Error_monad.tzresult Lwt.t =
-  let open Environment.Error_monad in
-  let open Lwt_result_syntax in
-  if Tez.(amount <= zero) then return false
-  else
-    let* delegate_opt =
-      Contract.Delegate.find context (Contract.Implicit staker)
-    in
-    match delegate_opt with
-    | None -> return false
-    | Some delegate ->
-        if Signature.Public_key_hash.(staker = delegate) then return false
-        else
-          let* frozen_deposits_pseudotokens =
-            Staking_pseudotokens.For_RPC.get_frozen_deposits_pseudotokens
-              context
-              ~delegate
-          in
-          let pseudotokens =
-            Staking_pseudotoken.Internal_for_tests.to_z
-              frozen_deposits_pseudotokens
-          in
-          if Z.(equal pseudotokens zero) then
-            (* Uninitialized: rate = 1 *)
-            return false
-          else
-            let* frozen_deposits_staked_tez =
-              Staking_pseudotokens.For_RPC.get_frozen_deposits_staked_tez
-                context
-                ~delegate
-            in
-            if Tez.(frozen_deposits_staked_tez = zero) then
-              (* Pseudotokens != 0, but total stake = 0
-                 => fully slashed delegate, op rejected elsewhere *)
-              return false
-            else
-              (* rate = total_pseudotokens / frozen_deposits_staked_tez.
-                 Issued pseudotokens = floor (amount * rate).
-                 reject iff amount * rate < 1 *)
-              return
-                Z.(
-                  lt
-                    (mul pseudotokens (of_int64 (Tez.to_mutez amount)))
-                    (of_int64 (Tez.to_mutez frozen_deposits_staked_tez)))
-
-let check_block_operation {context}
-    ({protocol_data = Operation_data {contents; _}; _} as packed_op :
-      packed_operation) :
+let check_block_operation {context} (packed_op : packed_operation) :
     block_validation_state Environment.Error_monad.shell_tzresult Lwt.t =
   let open Lwt_result_syntax in
   let* () =
     match find_relabelled_inbox_proof packed_op with
     | Some trace -> Lwt.return_error (Environment.wrap_tztrace trace)
     | None -> return_unit
-  in
-  let* () =
-    List.iter_es
-      (function
-        | Contents
-            (Manager_operation
-               {
-                 source;
-                 operation =
-                   Transaction
-                     {amount; destination = Implicit staker; entrypoint; _};
-                 _;
-               })
-          when Entrypoint.(entrypoint = stake)
-               && Signature.Public_key_hash.(source = staker) ->
-            let* mints_no_pseudotoken =
-              stake_mints_no_pseudotoken context ~staker ~amount
-              |> Lwt.map Environment.wrap_tzresult
-            in
-            if mints_no_pseudotoken then
-              shell_fail (Stake_amount_too_small amount)
-            else return_unit
-        | _ -> return_unit)
-      (Operation.to_list (Contents_list contents))
   in
   return {context}
