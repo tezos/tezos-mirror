@@ -46,6 +46,8 @@ module Uses = struct
     !path_handler uses ;
     uses.path
 
+  let basename uses = Filename.basename uses.path
+
   let tag uses = uses.tag
 
   let lookup path = String_map.find_opt (canonicalize_path path) !known_paths
