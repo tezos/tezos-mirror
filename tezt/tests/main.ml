@@ -44,6 +44,7 @@ let migrate_to = Protocol.Alpha
 let register_protocol_independent_tests () =
   Agnostic_baker_test.register_protocol_independent () ;
   Binaries.register_protocol_independent () ;
+  Binary_source_test.register_protocol_independent () ;
   Bootstrap.register_protocol_independent () ;
   Cli_tezos.register_protocol_independent () ;
   Client_config.register_protocol_independent () ;
