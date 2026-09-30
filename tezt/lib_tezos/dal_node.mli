@@ -366,7 +366,9 @@ val debug_print_store_schemas :
     (default: [false]).
     If [endpoint] is provided, it overrides the endpoint in the config file.
     [min_published_level] and [max_published_level] are optional level ranges
-    to export, and [slots] the optional list of slots to export. *)
+    to export, and [slots] the optional list of slots to export.
+    The snapshot is exported by the executable of [dal_node], on its runner:
+    [output_file] is a path on that runner. *)
 val snapshot_export :
   t ->
   ?compress:bool ->
@@ -409,7 +411,9 @@ val spawn_snapshot_import :
     [false]).
     If [endpoint] is provided, it overrides the endpoint in the config file.
     [min_published_level] and [max_published_level] are optional level ranges
-    to import, and [slots] the optional list of slots to import. *)
+    to import, and [slots] the optional list of slots to import.
+    As for {!snapshot_export}, [input_file] is a path on the runner of
+    [dal_node]. *)
 val snapshot_import :
   t ->
   ?no_check:bool ->

@@ -666,11 +666,7 @@ let spawn_snapshot_aux cmd dal_node ?(extra = []) ?endpoint ?min_published_level
     @ ["snapshot"; cmd] @ ["--data-dir"; data_dir] @ endpoint_args
     @ min_level_args @ max_level_args @ slot_args @ extra @ [output_file]
   in
-  let path =
-    if use_baker_to_start_dal_node then Uses.path Constant.octez_agnostic_baker
-    else Uses.path Constant.octez_dal_node
-  in
-  Process.spawn path args
+  spawn_command dal_node args
 
 let snapshot_aux cmd dal_node ?extra ?endpoint ?min_published_level
     ?max_published_level ?slots output_file =
