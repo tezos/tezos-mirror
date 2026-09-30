@@ -50,9 +50,13 @@ type publish_slots_regularly = {
   secret_key : Account.secret_key;
 }
 
-(** Creates a DAL node *)
+(** Creates a DAL node
+
+    If [binary_source] is given, the executable is taken from it (see
+    {!Binary_source.resolve}). An explicit [path] takes precedence. *)
 val create :
   ?runner:Runner.t ->
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?name:string ->
   ?color:Log.Color.t ->
@@ -71,8 +75,10 @@ val create :
   unit ->
   t
 
+(** Same as {!create}, but connects the DAL node to [l1_node_endpoint]. *)
 val create_from_endpoint :
   ?runner:Runner.t ->
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?name:string ->
   ?color:Log.Color.t ->
@@ -349,13 +355,19 @@ val load_last_finalized_processed_level : t -> int option Lwt.t
     written. *)
 val save_last_finalized_processed_level : t -> level:int -> unit Lwt.t
 
-(** [debug_print_store_schemas ?path ?hooks ()] calls [path debug
+(** [debug_print_store_schemas ?path ?binary_source ?hooks ()] calls [path debug
     print store schemas] where:
     - [path] is the provided executable path (defaults to
-      [Constant.octez_dal_node]),
+      the locally built DAL executable),
+    - [binary_source] selects an executable from a binary source when [path]
+      is absent,
     - [hooks] are attached to the process (defaults to [None]). *)
 val debug_print_store_schemas :
-  ?path:string -> ?hooks:Process_hooks.t -> unit -> unit Lwt.t
+  ?path:string ->
+  ?binary_source:Binary_source.t ->
+  ?hooks:Process_hooks.t ->
+  unit ->
+  unit Lwt.t
 
 (** [snapshot_export dal_node ?compress ?skip_shards ?endpoint
     ?min_published_level ?max_published_level ?slots output_file] exports a

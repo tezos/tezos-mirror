@@ -383,9 +383,9 @@ let wait_for_disconnection node ~peer_id =
 let handle_event dal_node {name; value = _; timestamp = _} =
   match name with "dal_is_ready.v0" -> set_ready dal_node | _ -> ()
 
-let create_from_endpoint ?runner ?path ?name ?color ?data_dir ?event_pipe
-    ?(rpc_host = Constant.default_host) ?rpc_port ?listen_addr ?public_addr
-    ?metrics_addr ?(disable_shard_validation = false)
+let create_from_endpoint ?runner ?binary_source ?path ?name ?color ?data_dir
+    ?event_pipe ?(rpc_host = Constant.default_host) ?rpc_port ?listen_addr
+    ?public_addr ?metrics_addr ?(disable_shard_validation = false)
     ?(disable_amplification = false) ?ignore_pkhs ?publish_slots_regularly
     ~l1_node_endpoint () =
   let name = match name with None -> fresh_name () | Some name -> name in
@@ -405,14 +405,7 @@ let create_from_endpoint ?runner ?path ?name ?color ?data_dir ?event_pipe
     | None -> Format.sprintf "%s:%d" Constant.default_host @@ Port.fresh ()
     | Some addr -> addr
   in
-  let path =
-    Option.value
-      path
-      ~default:
-        (if use_baker_to_start_dal_node then
-           Uses.path Constant.octez_agnostic_baker
-         else Uses.path Constant.octez_dal_node)
-  in
+  let path = Binary_source.resolve ?path ?binary_source used_binary in
   let dal_node =
     create
       ?runner
@@ -440,7 +433,7 @@ let create_from_endpoint ?runner ?path ?name ?color ?data_dir ?event_pipe
   dal_node
 
 (* TODO: have rpc_addr here, like for others. *)
-let create ?runner ?path ?name ?color ?data_dir ?event_pipe
+let create ?runner ?binary_source ?path ?name ?color ?data_dir ?event_pipe
     ?(rpc_host = Constant.default_host) ?rpc_port ?listen_addr ?public_addr
     ?metrics_addr ?disable_shard_validation ?disable_amplification ?ignore_pkhs
     ?publish_slots_regularly ~node () =
@@ -449,6 +442,7 @@ let create ?runner ?path ?name ?color ?data_dir ?event_pipe
   in
   create_from_endpoint
     ?runner
+    ?binary_source
     ?path
     ?name
     ?color
@@ -621,19 +615,12 @@ let save_last_finalized_processed_level dal_node ~level =
         (Tezos_error_monad.Error_monad.pp_print_trace Format.str_formatter err ;
          Format.flush_str_formatter ())
 
-let debug_print_store_schemas ?path ?hooks () =
+let debug_print_store_schemas ?path ?binary_source ?hooks () =
   let args =
     (if use_baker_to_start_dal_node then ["dal"] else [])
     @ ["debug"; "print"; "store"; "schemas"]
   in
-  let path =
-    Option.value
-      path
-      ~default:
-        (if use_baker_to_start_dal_node then
-           Uses.path Constant.octez_agnostic_baker
-         else Uses.path Constant.octez_dal_node)
-  in
+  let path = Binary_source.resolve ?path ?binary_source used_binary in
   let process = Process.spawn ?hooks path @@ args in
   Process.check process
 

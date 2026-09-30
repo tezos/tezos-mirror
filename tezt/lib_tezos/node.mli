@@ -194,9 +194,13 @@ val enable_singleprocess : bool
     the default value for {!identity_generate}.
 
     If [runner] is specified, the node will be spawned on this
-    runner using SSH. *)
+    runner using SSH.
+
+    If [binary_source] is given, the executable is taken from it (see
+    {!Binary_source.resolve}). An explicit [path] takes precedence. *)
 val create :
   ?runner:Runner.t ->
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?name:string ->
   ?color:Log.Color.t ->
@@ -714,9 +718,13 @@ val memory_consumption : t -> observe_memory_consumption Lwt.t
     The [env] argument, if specified, allows adding new environment
     variables when executing the [run] command of the octez-node. If
     any environment variable is already defined internally they
-    will overwrite the ones provided via [env]. *)
+    will overwrite the ones provided via [env].
+
+    If [binary_source] is given, the executable is taken from it (see
+    {!Binary_source.resolve}). An explicit [path] takes precedence. *)
 val init :
   ?runner:Runner.t ->
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?name:string ->
   ?env:string String_map.t ->

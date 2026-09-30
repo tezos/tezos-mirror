@@ -56,10 +56,12 @@ let set_ready p2p_node =
 let handle_event p2p_node ({name; _} : event) =
   match name with "starting_p2p_node.v0" -> set_ready p2p_node | _ -> ()
 
-let create ?(path = Uses.path Constant.octez_p2p_node) ?name ?color ?event_pipe
-    ?runner ?peers ?ping_interval ?discovery_addr
-    ?(net_addr = Constant.default_host) ?net_port
+let create ?binary_source ?path ?name ?color ?event_pipe ?runner ?peers
+    ?ping_interval ?discovery_addr ?(net_addr = Constant.default_host) ?net_port
     ?(rpc_host = Constant.default_host) ?rpc_port () =
+  let path =
+    Binary_source.resolve ?path ?binary_source Constant.octez_p2p_node
+  in
   let net_port = Option.value ~default:(Port.fresh ()) net_port in
   let rpc_port = Option.value ~default:(Port.fresh ()) rpc_port in
   let p2p_node =
@@ -149,10 +151,12 @@ let run ?env ?event_level p2p_node =
     ~on_terminate
     ?runner:p2p_node.persistent_state.runner
 
-let init ?path ?name ?color ?event_pipe ?event_level ?runner ?peers
-    ?ping_interval ?discovery_addr ?net_addr ?net_port ?rpc_host ?rpc_port () =
+let init ?binary_source ?path ?name ?color ?event_pipe ?event_level ?runner
+    ?peers ?ping_interval ?discovery_addr ?net_addr ?net_port ?rpc_host
+    ?rpc_port () =
   let p2p_node =
     create
+      ?binary_source
       ?path
       ?name
       ?color

@@ -88,14 +88,17 @@ let enable_remote_mode =
   | Some _ -> Some false
   | _ -> None
 
-let create_from_uris ?runner ?(path = Uses.path Constant.octez_agnostic_baker)
-    ?name ?color ?event_pipe ?(delegates = []) ?votefile
-    ?(liquidity_baking_toggle_vote = Some Pass) ?force_apply_from_round
-    ?remote_mode ?operations_pool ?(extra_nodes = []) ?dal_node_rpc_endpoint
-    ?dal_node_timeout_percentage ?(state_recorder = false)
-    ?(node_version_check_bypass = false) ?node_version_allowed ~base_dir
-    ~node_data_dir ~node_rpc_endpoint ?(keep_alive = false)
-    ?(allow_fixed_random_seed = false) ?(allow_signing_delay = false) () =
+let create_from_uris ?runner ?binary_source ?path ?name ?color ?event_pipe
+    ?(delegates = []) ?votefile ?(liquidity_baking_toggle_vote = Some Pass)
+    ?force_apply_from_round ?remote_mode ?operations_pool ?(extra_nodes = [])
+    ?dal_node_rpc_endpoint ?dal_node_timeout_percentage
+    ?(state_recorder = false) ?(node_version_check_bypass = false)
+    ?node_version_allowed ~base_dir ~node_data_dir ~node_rpc_endpoint
+    ?(keep_alive = false) ?(allow_fixed_random_seed = false)
+    ?(allow_signing_delay = false) () =
+  let path =
+    Binary_source.resolve ?path ?binary_source Constant.octez_agnostic_baker
+  in
   let remote_mode =
     Option.value
       remote_mode
@@ -140,18 +143,20 @@ let handle_event node ({name; _} : event) =
       set_ready node
   | _ -> ()
 
-let create ?runner ?path ?name ?color ?event_pipe ?(delegates = []) ?votefile
-    ?(liquidity_baking_toggle_vote = Some Pass) ?force_apply_from_round
-    ?remote_mode ?operations_pool ?(extra_nodes = []) ?dal_node_rpc_endpoint
-    ?dal_node_timeout_percentage ?(state_recorder = false)
-    ?(node_version_check_bypass = false) ?node_version_allowed ?keep_alive
-    ?allow_fixed_random_seed ?allow_signing_delay node client =
+let create ?runner ?binary_source ?path ?name ?color ?event_pipe
+    ?(delegates = []) ?votefile ?(liquidity_baking_toggle_vote = Some Pass)
+    ?force_apply_from_round ?remote_mode ?operations_pool ?(extra_nodes = [])
+    ?dal_node_rpc_endpoint ?dal_node_timeout_percentage
+    ?(state_recorder = false) ?(node_version_check_bypass = false)
+    ?node_version_allowed ?keep_alive ?allow_fixed_random_seed
+    ?allow_signing_delay node client =
   let node_rpc_endpoint =
     Node.as_rpc_endpoint ~local:(Node.runner node = runner) node
   in
   let agnostic_baker =
     create_from_uris
       ?runner
+      ?binary_source
       ?path
       ?name
       ?color
@@ -381,9 +386,9 @@ let wait_for_termination (baker : t) : unit Lwt.t =
         "Agnostic_baker.wait_for_termination called before Agnostic_baker.run \
          returned"
 
-let init ?env ?runner ?(path = Uses.path Constant.octez_agnostic_baker) ?name
-    ?color ?event_level ?event_pipe ?event_sections_levels ?(delegates = [])
-    ?votefile ?liquidity_baking_toggle_vote ?force_apply_from_round ?remote_mode
+let init ?env ?runner ?binary_source ?path ?name ?color ?event_level ?event_pipe
+    ?event_sections_levels ?(delegates = []) ?votefile
+    ?liquidity_baking_toggle_vote ?force_apply_from_round ?remote_mode
     ?operations_pool ?(extra_nodes = []) ?dal_node_rpc_endpoint
     ?dal_node_timeout_percentage ?state_recorder ?node_version_check_bypass
     ?node_version_allowed ?keep_alive ?allow_fixed_random_seed
@@ -392,7 +397,8 @@ let init ?env ?runner ?(path = Uses.path Constant.octez_agnostic_baker) ?name
   let agnostic_baker =
     create
       ?runner
-      ~path
+      ?binary_source
+      ?path
       ?name
       ?color
       ?event_pipe

@@ -138,9 +138,15 @@ let address ?(hostname = false) ?from peer =
   | Some endpoint ->
       Runner.address ~hostname ?from:(runner endpoint) (runner peer)
 
-let create_with_mode ?runner ?(path = Uses.path Constant.octez_client)
-    ?(admin_path = Uses.path Constant.octez_admin_client) ?name
+let create_with_mode ?runner ?binary_source ?path ?admin_path ?name
     ?(color = Log.Color.FG.blue) ?base_dir ?dal_node ?remote_signer mode =
+  let path = Binary_source.resolve ?path ?binary_source Constant.octez_client in
+  (* [admin_path] overrides [binary_source] for the admin client only. *)
+  let admin_path =
+    match admin_path with
+    | Some admin_path -> admin_path
+    | None -> Binary_source.resolve ?binary_source Constant.octez_admin_client
+  in
   let name = match name with None -> fresh_name () | Some name -> name in
   let base_dir =
     match base_dir with None -> Temp.dir ?runner name | Some dir -> dir
@@ -159,10 +165,11 @@ let create_with_mode ?runner ?(path = Uses.path Constant.octez_client)
     remote_signer;
   }
 
-let create ?runner ?path ?admin_path ?name ?color ?base_dir ?endpoint
-    ?media_type ?dal_node ?remote_signer () =
+let create ?runner ?binary_source ?path ?admin_path ?name ?color ?base_dir
+    ?endpoint ?media_type ?dal_node ?remote_signer () =
   create_with_mode
     ?runner
+    ?binary_source
     ?path
     ?admin_path
     ?name
@@ -3112,10 +3119,11 @@ module Zk_rollup = struct
     Lwt.return_unit
 end
 
-let init ?path ?admin_path ?name ?color ?base_dir ?endpoint
+let init ?binary_source ?path ?admin_path ?name ?color ?base_dir ?endpoint
     ?(keys = Constant.all_secret_keys) ?media_type ?remote_signer () =
   let client =
     create
+      ?binary_source
       ?path
       ?admin_path
       ?name
@@ -3129,13 +3137,14 @@ let init ?path ?admin_path ?name ?color ?base_dir ?endpoint
   Account.write keys ~base_dir:client.base_dir ;
   return client
 
-let init_mockup ?path ?admin_path ?name ?color ?base_dir ?sync_mode
-    ?parameter_file ?constants ~protocol () =
+let init_mockup ?binary_source ?path ?admin_path ?name ?color ?base_dir
+    ?sync_mode ?parameter_file ?constants ~protocol () =
   (* The mockup's public documentation doesn't use `--mode mockup`
      for `create mockup` (as it is not required). We wanna do the same here.
      Hence `Client None` here: *)
   let client =
     create_with_mode
+      ?binary_source
       ?path
       ?admin_path
       ?name
@@ -3166,9 +3175,9 @@ let write_sources_file ~min_agreement ~uris client =
       in
       Lwt_io.fprintf oc "%s" @@ Ezjsonm.value_to_string obj)
 
-let init_light ?path ?admin_path ?name ?color ?base_dir ?(min_agreement = 0.66)
-    ?event_level ?event_sections_levels ?(nodes_args = []) ?dal_node
-    ?remote_signer () =
+let init_light ?binary_source ?path ?admin_path ?name ?color ?base_dir
+    ?(min_agreement = 0.66) ?event_level ?event_sections_levels
+    ?(nodes_args = []) ?dal_node ?remote_signer () =
   let filter_node_arg = function
     | Node.Connections _ | Synchronisation_threshold _ -> None
     | x -> Some x
@@ -3178,13 +3187,24 @@ let init_light ?path ?admin_path ?name ?color ?base_dir ?(min_agreement = 0.66)
     @ Node.[Connections 1; Synchronisation_threshold 0]
   in
   let* node1 =
-    Node.init ?event_level ?event_sections_levels ~name:"node1" nodes_args
+    Node.init
+      ?binary_source
+      ?event_level
+      ?event_sections_levels
+      ~name:"node1"
+      nodes_args
   and* node2 =
-    Node.init ?event_level ?event_sections_levels ~name:"node2" nodes_args
+    Node.init
+      ?binary_source
+      ?event_level
+      ?event_sections_levels
+      ~name:"node2"
+      nodes_args
   in
   let nodes = [node1; node2] in
   let client =
     create_with_mode
+      ?binary_source
       ?path
       ?admin_path
       ?name
@@ -3292,8 +3312,8 @@ let get_parameter_file ?additional_bootstrap_accounts ?default_accounts_balance
     in
     return (Some parameter_file)
 
-let init_with_node ?path ?admin_path ?name ?node_name ?color ?base_dir
-    ?event_level ?event_sections_levels ?media_type
+let init_with_node ?binary_source ?path ?admin_path ?name ?node_name ?color
+    ?base_dir ?event_level ?event_sections_levels ?media_type
     ?(nodes_args = Node.[Connections 0; Synchronisation_threshold 0])
     ?(keys = Constant.all_secret_keys) ?rpc_external ?dal_node ?remote_signer
     tag () =
@@ -3301,6 +3321,7 @@ let init_with_node ?path ?admin_path ?name ?node_name ?color ?base_dir
   | (`Client | `Proxy) as mode ->
       let* node =
         Node.init
+          ?binary_source
           ?name:node_name
           ?event_level
           ?event_sections_levels
@@ -3315,6 +3336,7 @@ let init_with_node ?path ?admin_path ?name ?node_name ?color ?base_dir
       in
       let client =
         create_with_mode
+          ?binary_source
           ?path
           ?admin_path
           ?name
@@ -3329,6 +3351,7 @@ let init_with_node ?path ?admin_path ?name ?node_name ?color ?base_dir
   | `Light ->
       let* client, node1, _ =
         init_light
+          ?binary_source
           ?path
           ?admin_path
           ?name
@@ -3340,14 +3363,15 @@ let init_with_node ?path ?admin_path ?name ?node_name ?color ?base_dir
       in
       return (node1, client)
 
-let init_with_protocol ?path ?admin_path ?name ?node_name ?color ?base_dir
-    ?event_level ?event_sections_levels ?media_type ?nodes_args
+let init_with_protocol ?binary_source ?path ?admin_path ?name ?node_name ?color
+    ?base_dir ?event_level ?event_sections_levels ?media_type ?nodes_args
     ?additional_bootstrap_account_count
     ?additional_revealed_bootstrap_account_count ?default_accounts_balance
     ?parameter_file ?timestamp ?keys ?rpc_external ?dal_node ?remote_signer tag
     ~protocol () =
   let* node, client =
     init_with_node
+      ?binary_source
       ?path
       ?admin_path
       ?name

@@ -128,9 +128,18 @@ val endpoint_wait_for :
     The endpoint argument is used to know which port the client should connect to.
     This endpoint can be overridden for each command, as a client is not actually tied
     to an endpoint. Most commands require an endpoint to be specified (either with [create]
-    or with the command itself). *)
+    or with the command itself).
+
+    The client executable is [path] if given, the one of [binary_source] if
+    given (see {!Binary_source.resolve}), and the locally built one otherwise.
+    An explicit [path] takes precedence over [binary_source].
+    The admin client executable is [admin_path] if given (even with
+    [binary_source]), the one of [binary_source] if given, and the locally
+    built one otherwise. [create] checks that both executables exist when
+    [binary_source] is given, even if the admin client is never used. *)
 val create :
   ?runner:Runner.t ->
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?admin_path:string ->
   ?name:string ->
@@ -146,6 +155,7 @@ val create :
 (** Create a client like [create] but do not assume [Client] as the mode. *)
 val create_with_mode :
   ?runner:Runner.t ->
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?admin_path:string ->
   ?name:string ->
@@ -2649,8 +2659,13 @@ val spawn_sapling_submit :
 (** {2 High-Level Functions} *)
 
 (** Create a client with mode [Client] and import all secret keys
-    listed in {!Constant.all_secret_keys}. *)
+    listed in {!Constant.all_secret_keys}.
+
+    [binary_source], [path] and [admin_path] are as for {!create}. In the
+    other [init_*] functions below, [binary_source] also applies to the nodes
+    they start. *)
 val init :
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?admin_path:string ->
   ?name:string ->
@@ -2672,6 +2687,7 @@ val init :
     (if [`Light] is passed, a second node has been created, but it is
     not exposed). *)
 val init_with_node :
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?admin_path:string ->
   ?name:string ->
@@ -2705,6 +2721,7 @@ val init_with_node :
     (if [`Light] is passed, a second node has been created, but it is
     not exposed). *)
 val init_with_protocol :
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?admin_path:string ->
   ?name:string ->
@@ -2736,6 +2753,7 @@ val init_with_protocol :
    keys.
 *)
 val init_mockup :
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?admin_path:string ->
   ?name:string ->
@@ -2755,6 +2773,7 @@ val init_mockup :
     that arguments [Node.Connections] and [Node.Synchronisation_threshold]
     are ignored. *)
 val init_light :
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?admin_path:string ->
   ?name:string ->
