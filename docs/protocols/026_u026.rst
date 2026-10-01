@@ -50,6 +50,8 @@ Smart Rollups
  - The WASM PVM V6 has been repurposed for durable storage migration.
    (MR :gl:`!20907`)
 
+ - Add the 7th version of the WASM PVM.
+
 Consensus
 ----------
 
