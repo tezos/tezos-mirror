@@ -55,16 +55,3 @@ val delegate_stake_while_slashed_in_current_finalization_delay :
   Protocol.Alpha_context.t ->
   delegate:Protocol.Alpha_context.public_key_hash ->
   bool Environment.Error_monad.tzresult Lwt.t
-
-(** [check_refute_proof context ~rollup ~stakers ~choice ~proof] checks the
-    validity of a given refutation [proof] at tick [choice] for the game between
-    [stakers]. Returns an error if not the case. *)
-val check_refute_proof :
-  Protocol.Alpha_context.t ->
-  rollup:Protocol.Alpha_context.Sc_rollup.t ->
-  stakers:Protocol.Alpha_context.Sc_rollup.Game.Index.t ->
-  choice:Protocol.Alpha_context.Sc_rollup.Tick.t ->
-  proof:
-    Protocol.Alpha_context.Sc_rollup.Proof.serialized
-    Protocol.Alpha_context.Sc_rollup.Proof.t ->
-  unit Environment.Error_monad.tzresult Lwt.t
