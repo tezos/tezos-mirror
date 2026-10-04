@@ -5576,32 +5576,152 @@ let test_valid_dispute_dissection =
      ended. *)
   cement [c31; c32] ~fail:"Attempted to cement a disputed commitment"
 
-(** End-to-end reproduction of the block validation plugin mitigation,
-    mirroring the protocol-unit test
-    [test_multitick_proof_forces_indefensible_final_move] in
-    [src/proto_alpha/lib_protocol/test/unit/test_sc_rollup_game.ml].
+(* Where a [Proof] move played on an indefensible section is rejected. U026
+   rejects it in the consensus code ([Sc_rollup_game_repr.play]); the frozen
+   protocols cannot be changed, so they mitigate it in the block validation
+   plugin ([proto_*/lib_plugin/block_validation.ml]), and so does Alpha until
+   the fix is mirrored there -- widen this to [>= 026] when it is. *)
+let indefensible_proof_rejected_by_protocol protocol =
+  Protocol.number protocol = 026
+
+(* The JSON of the manager operation [oph] in the current head, or [None] when
+   the block does not contain it. *)
+let find_manager_op_in_head client ~oph =
+  let* head = Client.RPC.call client @@ RPC.get_chain_block () in
+  return
+  @@ List.find_opt
+       (fun op -> String.equal oph JSON.(op |-> "hash" |> as_string))
+       JSON.(head |-> "operations" |=> 3 |> as_list)
+
+(* The status of the single-content manager operation [op_json], and the
+   protocol error names -- the last dotted component of each error id -- of its
+   result. The whole trace is returned because the reported cause is not always
+   its first element. [op_json] has the same shape whether it is read from a
+   block's operation list or from a [preapply/operations] response. *)
+let manager_op_outcome ~__LOC__:loc op_json =
+  let op_result =
+    JSON.(op_json |-> "contents" |=> 0 |-> "metadata" |-> "operation_result")
+  in
+  let errors =
+    List.map
+      (fun err ->
+        let id = JSON.(err |-> "id" |> as_string) in
+        match List.rev (String.split_on_char '.' id) with
+        | name :: _ -> name
+        | [] -> Test.fail "%s: cannot parse the error id %S." loc id)
+      JSON.(op_result |-> "errors" |> as_list)
+  in
+  (JSON.(op_result |-> "status" |> as_string), errors)
+
+(* Fail unless [op_json] is a failed manager operation whose error trace
+   mentions the protocol error [expected]. *)
+let check_failed_with ~__LOC__:loc ~expected op_json =
+  let status, errors = manager_op_outcome ~__LOC__:loc op_json in
+  if not (String.equal status "failed") then
+    Test.fail "%s: expected a \"failed\" operation result, got %S." loc status ;
+  if not (List.mem expected errors) then
+    Test.fail
+      "%s: the operation failed with [%s], expected its trace to mention %s."
+      loc
+      (String.concat "; " errors)
+      expected
+
+(* Apply [op] on top of the head with the [preapply/operations] RPC and return
+   its result. That RPC runs the protocol's apply path but not the block
+   validation plugin -- which the shell only invokes when constructing or
+   validating a block ([Proto.Plugin.check_block_operation] in
+   [src/lib_validation/block_validation.ml]) -- so what it reports is the
+   protocol's own verdict on the operation. *)
+let preapply_manager_op ~__LOC__:loc ~protocol node client op =
+  let* signature = Operation.sign ~protocol op client in
+  let preapply_input =
+    Operation.make_preapply_operation_input ~protocol ~signature op
+  in
+  let* response =
+    Node.RPC.(
+      call_json
+        node
+        (post_chain_block_helpers_preapply_operations
+           ~data:(Data (`A [preapply_input]))
+           ()))
+  in
+  if response.code <> 200 then
+    Test.fail
+      "%s: preapply returned HTTP %d, expected 200: %s"
+      loc
+      response.code
+      (JSON.encode response.body) ;
+  return JSON.(response.body |=> 0)
+
+(* Fail unless [staker] is involved in exactly one refutation game, still in
+   the [Dissecting] phase -- that is, the move under test did not collapse it
+   into an indefensible [Final_move]. Checking that the game still exists keeps
+   the [Dissecting] assertion from being vacuously true. *)
+let check_single_dissecting_game ~__LOC__:loc client ~sc_rollup ~staker =
+  let* games =
+    Client.RPC.call client
+    @@ RPC.get_chain_block_context_smart_rollups_smart_rollup_staker_games
+         ~staker
+         sc_rollup
+         ()
+  in
+  let kinds =
+    List.map
+      (fun g -> JSON.(g |-> "game" |-> "game_state" |-> "kind" |> as_string))
+      (JSON.as_list games)
+  in
+  Log.info "ongoing games for the player = [%s]" (String.concat "; " kinds) ;
+  match kinds with
+  | ["Dissecting"] -> unit
+  | _ ->
+      Test.fail
+        "%s: expected exactly one ongoing game for the player, still \
+         Dissecting; got [%s]."
+        loc
+        (String.concat "; " kinds)
+
+(** End-to-end counterpart of the protocol-unit test
+    [test_multitick_proof_rejected_by_protocol] in
+    [src/proto_026_PstUDtAn/lib_protocol/test/unit/test_sc_rollup_game.ml].
 
     A [Proof] move submitted while the game is still [Dissecting] over a
-    section whose tick distance is greater than one must be rejected. The
-    (unfixed) protocol instead collapses that error to [false] and stores a
+    section whose tick distance is greater than one must be rejected. An
+    unguarded protocol instead collapses that error to [false] and stores a
     [Final_move], which is indefensible for the honest opponent: a [Final_move]
-    timeout resolves to [Draw], and [Draw] removes BOTH stakes — slashing the
+    timeout resolves to [Draw], and [Draw] removes BOTH stakes -- slashing the
     honest defender.
 
-    The mitigation lives in the block validation plugin
-    ([src/proto_alpha/lib_plugin/block_validation.ml],
-    [Sc_rollup_proof_on_multi_tick_section_during_dissecting]). The plugin runs
-    at block construction/validation, NOT in the mempool, so the offending
-    operation is still accepted by [validate_operation] (that acceptance is the
-    bug). This test therefore checks the realistic baker behaviour: the
-    operation is injected successfully (it passes mempool validation), but the
-    plugin refuses it at block construction, so it never makes it into a block
-    and the game stays [Dissecting]. *)
-let test_multitick_proof_rejected_by_plugin =
-  test_forking_scenario ~variant:"multi-tick proof rejected by plugin"
+    The move passes mempool validation everywhere -- [validate_operation] does
+    not run the game logic -- so it is always injected successfully. What
+    differs is which component then rejects it, and the test observes that
+    twice (see [indefensible_proof_rejected_by_protocol]).
+
+    First with [preapply/operations], which runs the protocol's apply path
+    without the plugin, so it reports the protocol's own verdict. The move
+    fails there on every protocol, but for different reasons, and that is
+    exactly what the fix changes:
+
+    - protocol-guarded protocols refuse it up front on the section's tick
+      distance, with [Dissection_unexpected_section_size], before the proof is
+      ever examined -- so the throwaway proof used here never matters;
+    - the frozen protocols ignore the distance violation and proceed to
+      evaluate the proof, which fails on its own. The distance error must NOT
+      appear: that absence is the bug the plugin exists to mitigate.
+
+    Then by baking, which is where the plugin runs:
+
+    - plugin protocols: the plugin refuses the operation at block
+      construction, so it never makes it into a block;
+    - protocol-guarded protocols: the rejection is a plain protocol error, so
+      the operation is baked like any other failing manager operation --
+      included, with a "failed" result and no effect on the game.
+
+    Either way the game must still be [Dissecting] afterwards. *)
+let test_multitick_proof_rejected =
+  test_forking_scenario ~variant:"multi-tick proof rejected"
   @@
   fun client
-      _node
+      node
       protocol
       ~sc_rollup
       ~operator1
@@ -5638,23 +5758,25 @@ let test_multitick_proof_rejected_by_plugin =
   in
   (* Build the offending operation: a [Proof] move on choice 0. The proof is
      structurally well-formed (so it parses and is accepted by the mempool)
-     but its contents are irrelevant — the plugin's distance guard
-     short-circuits before the proof is ever examined. A minimal valid proof
-     is just a (hex) [pvm_step] with the optional [input_proof] omitted. *)
+     but its contents are irrelevant -- both guards short-circuit on the
+     section's distance, before the proof is ever examined. A minimal valid
+     proof is just a (hex) [pvm_step] with the optional [input_proof]
+     omitted. *)
   let proof = `O [("pvm_step", `String "00")] in
   let refutation = M.Move {choice_tick = 0; refutation_step = Proof proof} in
-  let op =
+  let manager_op =
     M.make ~source @@ M.sc_rollup_refute ~sc_rollup ~opponent ~refutation ()
   in
-  (* The operation passes mempool validation (this acceptance is precisely the
-     bug the plugin mitigates), so injection succeeds. *)
-  let* (`OpHash oph) = M.inject [op] client in
+  let* op = M.operation [manager_op] client in
+  (* The operation passes mempool validation (on a plugin protocol that
+     acceptance is precisely the bug the plugin mitigates), so injection
+     succeeds. *)
+  let* (`OpHash oph) = Operation.inject op client in
   Log.info "injected refutation %s" oph ;
   (* Sanity: the operation is a *validated* mempool candidate. This proves the
-     mempool accepts it (it cannot run the game-state check — no context), so
-     if it does not end up in the block, that is an active decision of the
-     baker's block-validation filter, not because the op was lost or refused
-     upstream. *)
+     mempool accepts it (it cannot run the game-state check -- no context), so
+     whatever happens to it next is an active decision of the baker or of the
+     protocol, not the operation being lost or refused upstream. *)
   let* pending =
     Client.RPC.call client
     @@ RPC.get_chain_mempool_pending_operations ~validated:true ()
@@ -5669,83 +5791,113 @@ let test_multitick_proof_rejected_by_plugin =
       bool
       ~error_msg:
         "the operation is not a validated mempool candidate; the test cannot \
-         conclude the baker actively filtered it.") ;
-  let* () = Client.bake_for_and_wait client in
-  (* The block validation plugin must refuse the operation: it must NOT
-     be included in the baked block. *)
-  let* head = Client.RPC.call client @@ RPC.get_chain_block () in
-  let manager_ops = JSON.(head |-> "operations" |=> 3 |> as_list) in
-  let included =
-    List.exists
-      (fun op -> String.equal oph JSON.(op |-> "hash" |> as_string))
-      manager_ops
+         conclude anything from its fate at block construction.") ;
+  (* First observation: the protocol's own verdict, with no plugin in the way. *)
+  let* preapplied = preapply_manager_op ~__LOC__ ~protocol node client op in
+  let preapply_status, preapply_errors =
+    manager_op_outcome ~__LOC__ preapplied
   in
   Log.info
-    "validated mempool candidate=%b, included in block=%b"
-    (List.mem oph validated_hashes)
-    included ;
+    "preapply: status=%s errors=[%s]"
+    preapply_status
+    (String.concat "; " preapply_errors) ;
   Check.(
-    (included = false)
-      bool
+    (preapply_status = "failed")
+      string
       ~error_msg:
-        "the multi-tick Proof operation should have been refused by the block \
-         validation plugin, but it was included in the block.") ;
-  (* And the game must still be [Dissecting] — the move did not collapse it
+        "preapply: the multi-tick Proof move must not apply, expected status \
+         %R, got %L.") ;
+  let refused_on_distance =
+    List.mem "Dissection_unexpected_section_size" preapply_errors
+  in
+  let* () =
+    match
+      (indefensible_proof_rejected_by_protocol protocol, refused_on_distance)
+    with
+    | true, true | false, false -> unit
+    | true, false ->
+        Test.fail
+          "the protocol must refuse the multi-tick Proof move on the section's \
+           tick distance, but preapply failed it with [%s]."
+          (String.concat "; " preapply_errors)
+    | false, true ->
+        Test.fail
+          "this protocol does not check the section's tick distance -- that \
+           absence is the bug the plugin mitigates -- yet preapply failed the \
+           move with [%s]."
+          (String.concat "; " preapply_errors)
+  in
+  (* Second observation: what the baker does with it, which is where the plugin
+     runs. *)
+  let* () = Client.bake_for_and_wait client in
+  let* op_in_block = find_manager_op_in_head client ~oph in
+  Log.info "included in block=%b" (Option.is_some op_in_block) ;
+  let* () =
+    if indefensible_proof_rejected_by_protocol protocol then (
+      (* The protocol rejects the move, so the baker has no reason to drop the
+         operation: it is included and fails to apply. *)
+      match op_in_block with
+      | None ->
+          Test.fail
+            "the multi-tick Proof operation should have been included in the \
+             block with a failed result, but it is absent."
+      | Some op_json ->
+          check_failed_with
+            ~__LOC__
+            ~expected:"Dissection_unexpected_section_size"
+            op_json ;
+          unit)
+    else
+      (* The block validation plugin must refuse the operation: it must NOT be
+         included in the baked block. *)
+      match op_in_block with
+      | Some _ ->
+          Test.fail
+            "the multi-tick Proof operation should have been refused by the \
+             block validation plugin, but it was included in the block."
+      | None -> unit
+  in
+  (* And the game must still be [Dissecting] -- the move did not collapse it
      into an indefensible [Final_move]. *)
-  let* games =
-    Client.RPC.call client
-    @@ RPC.get_chain_block_context_smart_rollups_smart_rollup_staker_games
-         ~staker:source.public_key_hash
-         sc_rollup
-         ()
-  in
-  let kinds =
-    List.map
-      (fun g -> JSON.(g |-> "game" |-> "game_state" |-> "kind" |> as_string))
-      (JSON.as_list games)
-  in
-  Log.info "ongoing games for player = [%s]" (String.concat "; " kinds) ;
-  (* The game must still exist (otherwise the [Dissecting] check below would be
-     vacuously true). *)
-  Check.(
-    (List.length kinds = 1)
-      int
-      ~error_msg:"expected exactly one ongoing game for the player, got %L.") ;
-  List.iter
-    (fun kind ->
-      Check.(
-        (kind = "Dissecting")
-          string
-          ~error_msg:
-            "after the move the game state is %L, expected %R (the multi-tick \
-             Proof must not have advanced the game)."))
-    kinds ;
-  unit
+  check_single_dissecting_game
+    ~__LOC__
+    client
+    ~sc_rollup
+    ~staker:source.public_key_hash
 
-(** End-to-end test of the block validation plugin rule allowing at most one
-    refutation operation per game per block
-    ([Sc_rollup_multiple_operations_for_game_in_block] in
-    [src/proto_alpha/lib_plugin/block_validation.ml]).
+(** End-to-end test of two refutation operations for the same game in a single
+    block.
 
-    The plugin checks refutation moves against the context at the START of the
-    block, which is not updated as operations are applied. Two operations on
-    the same game in one block would therefore let the second one be checked
-    against a stale game state. This test builds that exact bypass: a valid
-    dissection move by the player followed, in the same mempool, by a Proof
-    move from the opponent whose [choice] tick only exists in the refreshed
-    dissection — invisible to the start-of-block guard, yet stored as
-    an indefensible [Final_move] if it were applied. The plugin must include
-    the first operation and filter out the second at block construction.
+    The block validation plugin checks refutation moves against the context at
+    the START of the block, which is not updated as operations are applied. Two
+    operations on the same game in one block would therefore let the second one
+    be checked against a stale game state, so the plugin protocols allow at
+    most one refutation operation per game per block
+    ([Sc_rollup_multiple_operations_for_game_in_block]). A protocol-guarded
+    protocol has no such rule: it applies every move against the real game
+    state.
 
-    In 025 the rule is stated differently: a Move is accepted only from the
-    player whose turn it is at the start of the block
-    ([Sc_rollup_refute_move_out_of_turn] in
-    [src/proto_025_PsUshuai/lib_plugin/block_validation.ml]). The second
-    operation here is the opponent answering the first, hence out of turn at
-    the start of the block, so the test holds either way. *)
-let test_one_refutation_operation_per_game_per_block =
+    This test builds the exact bypass the rule exists for. The player's
+    dissection move ends on two chunks carrying no state ([None] -- the
+    legitimate way to state that the PVM halted before that tick), and the
+    opponent answers, in the same mempool, with a [Proof] move on the
+    distance-one section between those two chunks. That section exists only in
+    the refreshed dissection, so a start-of-block guard cannot even find the
+    [choice]; and no PVM proof can start from [None], so applying the move on
+    an unguarded protocol anchors a [Final_move] neither player can answer, and
+    the game can only resolve as a [Draw] that burns the honest player's bond.
+
+    Expected outcome:
+    - plugin protocols: the first operation is included and the second one is
+      filtered out at block construction, by the one-operation-per-game rule --
+      the only guard that can see it;
+    - protocol-guarded protocols: both operations are included, and the second
+      one fails to apply with [smart_rollup_proof_on_missing_start_state].
+
+    Either way the game must still be [Dissecting] afterwards. *)
+let test_two_refutation_operations_for_one_game_in_a_block =
   test_forking_scenario
-    ~variant:"at most one refutation operation per game per block"
+    ~variant:"two refutation operations for one game in a block"
   @@
   fun client
       _node
@@ -5784,15 +5936,20 @@ let test_one_refutation_operation_per_game_per_block =
       ~player_commitment_hash:c32
       ~opponent_commitment_hash:c31
   in
-  (* First operation: the player's valid dissection move — the same dissection
-     as [move_refute_with_unique_state_hash], built inline so it is not baked
-     yet. The doubled fee makes the baker select it first. If this hash needs
-     to be recomputed, run this test with --verbose and grep for
+  (* First operation: the player's dissection move, built inline so it is not
+     baked yet. The doubled fee makes the baker select it first. If this hash
+     needs to be recomputed, run this test with --verbose and grep for
      'compressed_state' in the produced logs. *)
   let state_hash = "srs11Z9V76SGd97kGmDQXV8tEF67C48GMy77RuaHdF1kWLk6UTmMfj" in
+  (* The last TWO chunks carry no state, so the section between them is both a
+     single tick wide and without an agreed start state. This is a valid
+     dissection: [Sc_rollup_dissection_chunk_repr.default_check] only forbids a
+     [None] chunk followed by a [Some] one, so a trailing run of [None]s is
+     allowed. *)
+  let missing_state_tick = number_of_sections - 2 in
   let dissection =
     List.init number_of_sections (fun i ->
-        if i = number_of_sections - 1 then M.{state_hash = None; tick = i}
+        if i >= missing_state_tick then M.{state_hash = None; tick = i}
         else M.{state_hash = Some state_hash; tick = i})
   in
   let op_dissection =
@@ -5804,31 +5961,29 @@ let test_one_refutation_operation_per_game_per_block =
            (M.Move {choice_tick = 0; refutation_step = Dissection dissection})
          ()
   in
-  (* Second operation, same game, other player: a [Proof] move on choice 1 — a
-     tick that exists only in [op_dissection]'s refreshed dissection, not in
-     the start-of-block one. The stale-context multi-tick guard cannot reject
-     it (its choice is not found there), and if it were applied after the
-     dissection move it would be stored as a [Final_move] over a single-tick
-     section. Only the one-operation-per-game rule can filter it. *)
+  (* Second operation, same game, other player: a [Proof] move on the section
+     starting at [missing_state_tick], a tick that exists only in
+     [op_dissection]'s refreshed dissection. *)
   let proof = `O [("pvm_step", `String "00")] in
   let op_proof =
     M.make ~source:operator1
     @@ M.sc_rollup_refute
          ~sc_rollup
          ~opponent:source.public_key_hash
-         ~refutation:(M.Move {choice_tick = 1; refutation_step = Proof proof})
+         ~refutation:
+           (M.Move
+              {choice_tick = missing_state_tick; refutation_step = Proof proof})
          ()
   in
   let* (`OpHash oph_dissection) = M.inject [op_dissection] client in
   let* (`OpHash oph_proof) = M.inject [op_proof] client in
   Log.info
-    "one-op-per-game: injected dissection %s and proof %s"
+    "two-ops-one-game: injected dissection %s and proof %s"
     oph_dissection
     oph_proof ;
   (* Sanity: both operations are *validated* mempool candidates (they come
-     from different managers, so the 1M rule does not apply). If the proof
-     operation does not end up in the block, that is an active decision of the
-     block-validation filter. *)
+     from different managers, so the 1M rule does not apply). Whatever happens
+     to them next is an active decision of the baker or of the protocol. *)
   let* pending =
     Client.RPC.call client
     @@ RPC.get_chain_mempool_pending_operations ~validated:true ()
@@ -5844,70 +5999,59 @@ let test_one_refutation_operation_per_game_per_block =
         (List.mem oph validated_hashes = true)
           bool
           ~error_msg:
-            "one-op-per-game: both operations should be validated mempool \
-             candidates; the test cannot conclude the baker actively filtered \
-             one of them."))
+            "two-ops-one-game: both operations should be validated mempool \
+             candidates; the test cannot conclude anything from their fate at \
+             block construction."))
     [oph_dissection; oph_proof] ;
   let* () = Client.bake_for_and_wait client in
-  let* head = Client.RPC.call client @@ RPC.get_chain_block () in
-  let manager_ops = JSON.(head |-> "operations" |=> 3 |> as_list) in
-  let included oph =
-    List.exists
-      (fun op -> String.equal oph JSON.(op |-> "hash" |> as_string))
-      manager_ops
+  let* dissection_in_block =
+    find_manager_op_in_head client ~oph:oph_dissection
   in
+  let* proof_in_block = find_manager_op_in_head client ~oph:oph_proof in
   Log.info
-    "one-op-per-game: dissection included=%b, proof included=%b"
-    (included oph_dissection)
-    (included oph_proof) ;
-  (* The first operation on the game must be included... *)
-  Check.(
-    (included oph_dissection = true)
-      bool
-      ~error_msg:
-        "one-op-per-game: the player's dissection move should have been \
-         included in the block.") ;
-  (* ...and the second operation on the same game must be filtered out. *)
-  Check.(
-    (included oph_proof = false)
-      bool
-      ~error_msg:
-        "one-op-per-game: the second operation on the same refutation game \
-         should have been filtered out by the block validation plugin, but it \
-         was included in the block.") ;
-  (* The game advanced by exactly one move: it is still [Dissecting] — the
-     stale-context Proof did not collapse it into an indefensible
-     [Final_move]. *)
-  let* games =
-    Client.RPC.call client
-    @@ RPC.get_chain_block_context_smart_rollups_smart_rollup_staker_games
-         ~staker:source.public_key_hash
-         sc_rollup
-         ()
+    "two-ops-one-game: dissection included=%b, proof included=%b"
+    (Option.is_some dissection_in_block)
+    (Option.is_some proof_in_block) ;
+  (* The first operation on the game is included either way... *)
+  let* () =
+    match dissection_in_block with
+    | None ->
+        Test.fail
+          "two-ops-one-game: the player's dissection move should have been \
+           included in the block."
+    | Some _ -> unit
   in
-  let kinds =
-    List.map
-      (fun g -> JSON.(g |-> "game" |-> "game_state" |-> "kind" |> as_string))
-      (JSON.as_list games)
+  (* ...and the fate of the second one tells the two mitigations apart. *)
+  let* () =
+    if indefensible_proof_rejected_by_protocol protocol then (
+      match proof_in_block with
+      | None ->
+          Test.fail
+            "two-ops-one-game: the protocol enforces the guard itself, so \
+             there is no one-operation-per-game rule left: the Proof operation \
+             should have been included (and have failed), but it is absent."
+      | Some op_json ->
+          check_failed_with
+            ~__LOC__
+            ~expected:"smart_rollup_proof_on_missing_start_state"
+            op_json ;
+          unit)
+    else
+      match proof_in_block with
+      | Some _ ->
+          Test.fail
+            "two-ops-one-game: the second operation on the same refutation \
+             game should have been filtered out by the block validation \
+             plugin, but it was included in the block."
+      | None -> unit
   in
-  Log.info
-    "one-op-per-game: ongoing games for player = [%s]"
-    (String.concat "; " kinds) ;
-  Check.(
-    (List.length kinds = 1)
-      int
-      ~error_msg:
-        "one-op-per-game: expected exactly one ongoing game for the player, \
-         got %L.") ;
-  List.iter
-    (fun kind ->
-      Check.(
-        (kind = "Dissecting")
-          string
-          ~error_msg:
-            "one-op-per-game: after baking the game state is %L, expected %R."))
-    kinds ;
-  unit
+  (* The game advanced by exactly one move: it is still [Dissecting] -- the
+     Proof did not collapse it into an indefensible [Final_move]. *)
+  check_single_dissecting_game
+    ~__LOC__
+    client
+    ~sc_rollup
+    ~staker:source.public_key_hash
 
 (* Testing the timeout to record gas consumption in a regression trace and
    detect when the value changes.
@@ -10936,10 +11080,10 @@ let register ~protocols =
   test_dal_commitment_with_pre_genesis_attested_levels protocols ;
   test_valid_dispute_dissection ~kind:"arith" protocols ;
   test_simulate_kernel_log_file ~kind:"wasm_2_0_0" [Protocol.Alpha] ;
-  test_multitick_proof_rejected_by_plugin
+  test_multitick_proof_rejected
     ~kind:"arith"
     (List.filter (fun p -> Protocol.number p >= 024) protocols) ;
-  test_one_refutation_operation_per_game_per_block
+  test_two_refutation_operations_for_one_game_in_a_block
     ~kind:"arith"
     (List.filter (fun p -> Protocol.number p >= 024) protocols) ;
   test_refutation_reward_and_punishment protocols ~kind:"arith" ;
