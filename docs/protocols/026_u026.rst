@@ -319,3 +319,14 @@ Internal
   protocol, instead of the plugin previously in Ushuaia. Such an operation is
   no longer dropped at baking time: it is included in a block, where the
   refutation move is applied and the outbox execution fails.
+
+- Smart rollup refutation ``Proof`` moves played during the ``Dissecting``
+  phase on a section spanning more than one tick, or on a section whose agreed
+  start state is absent, are now rejected by the protocol itself, instead of
+  the block validation plugin previously in Ushuaia. The observable behaviour
+  changes: such an operation used to be kept out of blocks by the baker, and
+  is now included with a failed result (``Dissection_unexpected_section_size``
+  or the new ``smart_rollup_proof_on_missing_start_state``), so its author pays
+  the fees. Since the protocol applies each move against the real game state,
+  the plugin no longer limits a block to one refutation operation per
+  refutation game.
