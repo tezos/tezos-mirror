@@ -9717,14 +9717,14 @@ let build_dal_overflow_refute ~sc_rollup client =
 
    The exact accepted class depends on the protocol -- they implement different
    mitigations -- and on whether a baker is producing blocks concurrently:
-   - proto <= 026 (frozen T/U and stabilised U026, plugin mitigation): local
+   - proto <= 025 (frozen T/U, plugin mitigation): local
      injection fast-paths around the plugin [pre_filter], so the op is
      [validated] right after injection. [pre_filter] (which classifies this
      refute op [branch_delayed]) re-runs on every mempool flush, i.e. on every
      new head, so with a baker running a flush may reclassify it [branch_delayed]
      before we read. The plugin keeps the op out of blocks, so it never leaves
      the mempool: we accept [validated] or [branch_delayed].
-   - proto > 026 (Alpha, in-protocol fix): the overflow is a normal [tzresult], so
+   - proto > 025 (U026 and Alpha, in-protocol fix): the overflow is a normal [tzresult], so
      the op applies cleanly and there is no [pre_filter] -- it is [validated], and
      never [branch_delayed]. With a baker running it may already have been baked
      into a block by the time we read, after which it has left the mempool
@@ -9737,8 +9737,8 @@ let inject_dal_overflow_refute ~protocol ~sc_rollup client =
   let validated = List.mem oph mempool.validated in
   let branch_delayed = List.mem oph mempool.branch_delayed in
   let accepted =
-    if Protocol.number protocol <= 026 then validated || branch_delayed
-    else (* Alpha: [validated], or already baked into a block (absent). *)
+    if Protocol.number protocol <= 025 then validated || branch_delayed
+    else (* U026, Alpha: [validated], or already baked into a block (absent). *)
       validated || not (List.mem oph mempool.refused || branch_delayed)
   in
   if not accepted then
@@ -9747,7 +9747,7 @@ let inject_dal_overflow_refute ~protocol ~sc_rollup client =
        (operation validation must pass): expected %s. Mempool: validated=[%s] \
        branch_delayed=[%s] refused=[%s]"
       oph
-      (if Protocol.number protocol <= 026 then "'validated' or 'branch_delayed'"
+      (if Protocol.number protocol <= 025 then "'validated' or 'branch_delayed'"
        else "'validated' (or already included in a block)")
       (String.concat "," mempool.validated)
       (String.concat "," mempool.branch_delayed)
@@ -9851,33 +9851,33 @@ let test_refute_apply_assertion_failure =
     level_after ;
   unit
 
-(* Regression test for the frozen-protocol (T/U) mempool mitigation, in the
-   realistic gossip threat model.
+(* Regression test for the DAL-overflow refute operation in the realistic gossip
+   threat model.
 
    [Mempool.pre_filter] runs only on operations received from PEERS, not on
    locally-injected ones (injection is fast-pathed, see
    [prevalidator.ml:on_inject]). So the attack and its mitigation are inter-node:
 
-   - An attacker injects the un-appliable refute operation on its own node, where
-     it is [validated] (bypassing that node's filter) and gossiped.
-   - An honest node receives it and, thanks to the plugin's [pre_filter]
-     (proto_*/lib_plugin/mempool.ml), classifies it [branch_delayed] instead of
-     [validated]; it is then neither re-gossiped nor offered to a baker.
-
-   We use two nodes: [attacker] injects the operation and we check that on the
-   honest node it is [branch_delayed] (not [validated]). That an honest baker
-   then keeps producing blocks follows generically -- a baker never selects
-   [branch_delayed] operations -- and is covered by the forging and consensus
-   tests. *)
-let test_refute_apply_assertion_gossiped_op_refused =
+   - An attacker injects the refute operation on its own node, where it is
+     [validated] (bypassing that node's filter) and gossiped.
+   - On the frozen protocols (T/U), an honest node receives it and, thanks to
+     the plugin's [pre_filter] (proto_*/lib_plugin/mempool.ml), classifies it
+     [branch_delayed] instead of [validated]; it is then neither re-gossiped nor
+     offered to a baker. That an honest baker then keeps producing blocks
+     follows generically -- a baker never selects [branch_delayed] operations --
+     and is covered by the forging and consensus tests.
+   - From U026 on, the overflow is fixed in the protocol and there is no plugin
+     filter: the honest node classifies the operation [validated], and baking on
+     the honest node includes it with an "applied" status. *)
+let test_refute_apply_assertion_gossiped_op =
   let commitment_period = 5 in
   register_test
     ~__FILE__
     ~kind:"arith"
     ~tags:["refutation"; "game"; "dal"; "assertion"; "apply"; "plugin"]
     ~title:
-      "Sc_rollup, dal_page_level_overflow: gossiped op refused by plugin \
-       pre_filter"
+      "Sc_rollup, dal_page_level_overflow: honest node classifies gossiped \
+       refute op"
   @@ fun protocol ->
   (* Honest node configured with the smart-rollup parameters. *)
   let* honest_node, honest_client =
@@ -9924,8 +9924,8 @@ let test_refute_apply_assertion_gossiped_op_refused =
        injection bypasses the filter), but it was not."
       oph ;
   Log.info "Operation %s is 'validated' on the attacker node." oph ;
-  (* Wait for the honest node to receive the gossiped operation, then check its
-     plugin filter [refused] it (rather than 'validated'). *)
+  (* Wait for the honest node to receive and classify the gossiped
+     operation. *)
   let is_classified mempool =
     List.mem oph mempool.Mempool.refused
     || List.mem oph mempool.validated
@@ -9945,24 +9945,66 @@ let test_refute_apply_assertion_gossiped_op_refused =
       wait_for_honest_classification (n - 1)
   in
   let* honest_mempool = wait_for_honest_classification 30 in
-  if List.mem oph honest_mempool.validated then
-    Test.fail
-      "The honest node classified the gossiped operation %s as 'validated'; \
-       the plugin filter should have refused it."
+  if Protocol.number protocol <= 025 then (
+    if List.mem oph honest_mempool.validated then
+      Test.fail
+        "The honest node classified the gossiped operation %s as 'validated'; \
+         the plugin filter should have refused it."
+        oph ;
+    if not (List.mem oph honest_mempool.branch_delayed) then
+      Test.fail
+        "Expected the honest node to classify the operation %s as \
+         'branch_delayed' (branch_delayed=[%s] refused=[%s])."
+        oph
+        (String.concat "," honest_mempool.branch_delayed)
+        (String.concat "," honest_mempool.refused) ;
+    Log.info
+      "OK: the honest node 'branch_delayed' the gossiped operation (plugin \
+       pre_filter)." ;
+    unit)
+  else (
+    if not (List.mem oph honest_mempool.validated) then
+      Test.fail
+        "Expected the honest node to classify the gossiped operation %s as \
+         'validated' (branch_delayed=[%s] refused=[%s])."
+        oph
+        (String.concat "," honest_mempool.branch_delayed)
+        (String.concat "," honest_mempool.refused) ;
+    Log.info "OK: the honest node 'validated' the gossiped operation." ;
+    (* Bake on the honest node: the operation is included and applied. *)
+    let* () = Client.bake_for_and_wait ~keys honest_client in
+    let* block = Client.RPC.call honest_client @@ RPC.get_chain_block () in
+    let manager_ops = JSON.(block |-> "operations" |=> 3 |> as_list) in
+    let op_json =
+      match
+        List.find_opt
+          (fun o -> JSON.(o |-> "hash" |> as_string) = oph)
+          manager_ops
+      with
+      | Some j -> j
+      | None ->
+          Test.fail
+            "The gossiped refute operation %s was NOT included in the block \
+             baked on the honest node."
+            oph
+    in
+    let status =
+      JSON.(
+        op_json |-> "contents" |=> 0 |-> "metadata" |-> "operation_result"
+        |-> "status" |> as_string)
+    in
+    if status <> "applied" then
+      Test.fail
+        "The gossiped refute operation %s was included with status %S; \
+         expected \"applied\"."
+        oph
+        status ;
+    Log.info
+      "OK: the honest node baked the gossiped operation %s as 'applied'."
       oph ;
-  if not (List.mem oph honest_mempool.branch_delayed) then
-    Test.fail
-      "Expected the honest node to classify the operation %s as \
-       'branch_delayed' (branch_delayed=[%s] refused=[%s])."
-      oph
-      (String.concat "," honest_mempool.branch_delayed)
-      (String.concat "," honest_mempool.refused) ;
-  Log.info
-    "OK: the honest node 'branch_delayed' the gossiped operation (plugin \
-     pre_filter)." ;
-  unit
+    unit)
 
-(* Forging-side counterpart to [test_refute_apply_assertion_gossiped_op_refused].
+(* Forging-side counterpart to [test_refute_apply_assertion_gossiped_op].
 
    On the frozen protocols (T/U) the plugin's [check_block_operation] is wired
    into operation selection ([lib_delegate/operation_selection.ml]), where it
@@ -9993,7 +10035,7 @@ let test_refute_apply_assertion_gossiped_op_refused =
    and reclassified [branch_delayed] by the same plugin predicate. So we end the
    test by checking it is [branch_delayed] (no longer [validated]).
 
-   Registered only up to protocol 26: alpha's plugin [check_block_operation] is a
+   Registered only up to protocol 25: U026's and alpha's plugin [check_block_operation] is a
    stub (it relies on the in-protocol overflow fix instead), so the op would not
    be dropped at forging there. *)
 let test_refute_apply_assertion_baker_excludes_op =
@@ -10907,10 +10949,10 @@ let register ~protocols =
     protocols ;
   test_refutation protocols ~kind:"arith" ;
   test_refutation protocols ~kind:"wasm_2_0_0" ;
-  let from_proto_v = List.filter (fun p -> Protocol.number p > 026) protocols in
+  let from_proto_v = List.filter (fun p -> Protocol.number p > 025) protocols in
   test_refute_apply_assertion_failure from_proto_v ;
-  let before_v = List.filter (fun p -> Protocol.number p <= 026) protocols in
-  test_refute_apply_assertion_gossiped_op_refused before_v ;
+  let before_v = List.filter (fun p -> Protocol.number p <= 025) protocols in
+  test_refute_apply_assertion_gossiped_op protocols ;
   test_refute_apply_assertion_baker_excludes_op before_v ;
   test_refute_apply_assertion_halts_baking_2nodes protocols ;
   (* Proofs whose replay raises an Irmin exception are gated by the plugin on

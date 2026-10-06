@@ -534,28 +534,13 @@ let prefilter_consensus_operation info config level_and_round =
    them here keeps them off the network, instead of letting them travel to a
    baker that will not use them.
 
-   A DAL page proof whose [published_level] is beyond the level of the block
-   the operation would be baked into ([head + 1]) is [`Branch_delayed], not
-   [`Refused]: the head advances, that level may be reached, and the operation
-   could become valid. An inbox proof its own batch does not back, or backs
-   with indices the skip list contradicts, is [`Refused]: a batch is signed, so
-   it can never gain the index proof it lacks, and rewritten indices never
-   become right. A batch that has both kinds of move is [`Refused], since that
-   verdict cannot change. *)
-let refute_prefilter_error ~level operation =
+   An inbox proof its own batch does not back, or backs with indices the skip
+   list contradicts, is [`Refused]: a batch is signed, so it can never gain the
+   index proof it lacks, and rewritten indices never become right. *)
+let refute_prefilter_error operation =
   match Block_validation.find_relabelled_inbox_proof operation with
   | Some trace -> Some (`Refused (Environment.wrap_tztrace trace))
-  | None ->
-      Option.map
-        (fun published_level ->
-          `Branch_delayed
-            [
-              Environment.wrap_tzerror
-                (Block_validation
-                 .Sc_rollup_refute_dal_proof_future_published_level
-                   {published_level; level});
-            ])
-        (Block_validation.find_future_dal_refute ~level operation)
+  | None -> None
 
 (** A quasi infinite amount of "valid" (pre)attestations could be
       sent by a committee member, one for each possible round number.
@@ -570,8 +555,7 @@ let pre_filter info config
     ({shell = _; protocol_data = Operation_data {contents; _} as op} as
      operation :
       Main.operation) =
-  let level = Raw_level.succ (Raw_level.of_int32_exn info.head.level) in
-  match refute_prefilter_error ~level operation with
+  match refute_prefilter_error operation with
   | Some classification -> classification
   | None -> (
       let prefilter_manager_op manager_op =
