@@ -224,6 +224,9 @@ where
     fn record_burn(&mut self, sink: &Sink, amount: Wei) -> Result<(), TokenError<Wei>> {
         match sink {
             Sink::UnclaimedDaFee => {
+                // Sanctioned write of the burned-fees record: the burns made
+                // through Token are recorded here.
+                #[allow(clippy::disallowed_methods)]
                 update_burned_fees(self.0.evm_world_state_mut(), amount)
                     .map_err(|e| TokenError::Backend(e.to_string()))
             }

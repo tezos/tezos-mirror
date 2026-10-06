@@ -27,4 +27,7 @@ disallowed-methods = [
     { path = "tezosx_token::ledger::EvmLedger::debit", reason = "primitive ledger mutator — go through Token::*" },
     { path = "tezosx_token::ledger::EvmLedger::record_mint", reason = "primitive ledger mutator — go through Token::*" },
     { path = "tezosx_token::ledger::EvmLedger::record_burn", reason = "primitive ledger mutator — go through Token::*" },
+
+    # Supply records: only sanctioned sites, each saying why, may write them.
+    { path = "revm_etherlink::storage::fees::update_burned_fees", reason = "supply record write — record a burn through Token::*" },
 ]

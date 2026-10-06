@@ -199,6 +199,7 @@ impl FeeUpdates {
         // wrote that debit out, so there is no balance left for this to
         // move: recording the term on the burned total is a metric, not a
         // transfer, which is why it does not go through Token.
+        #[allow(clippy::disallowed_methods)]
         update_burned_fees(
             scope.rk_mut().evm_world_state_mut(),
             self.execution_gas_fees,

@@ -64,6 +64,8 @@ pub fn read_da_fees_pot(eth_accounts: &impl KeySpace) -> Wei {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::disallowed_methods)]
+
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_smart_rollup_host::{path::RefPath, storage::StorageV1};
