@@ -104,6 +104,29 @@ where
     }
 }
 
+impl<Host> BlockScope<'_, '_, Host>
+where
+    Host: KeySpaceLoader,
+{
+    /// Fails unless the DA-fee container is empty.
+    ///
+    /// The container lives for one transaction: the pre-charge fills it
+    /// and the settlement drains it, so anything left after the
+    /// settlement is a mis-split. If its lifetime changes, this check
+    /// moves with it.
+    pub fn ensure_da_fees_drained(&self) -> Result<(), TokenError<Wei>> {
+        let balance = read_da_fees_pot(self.0.eth_accounts());
+        if balance.is_zero() {
+            Ok(())
+        } else {
+            Err(TokenError::NotDrained {
+                holder: AccountRef::Evm(EvmHolder::DaFees),
+                balance,
+            })
+        }
+    }
+}
+
 /// Add `amount` to the DA-fee pot.
 ///
 /// Module-private, like the account writers it sits beside: moving
@@ -317,6 +340,70 @@ mod tests {
 
         assert_eq!(balance_of(&mut rk, &alice), U256::from(60));
         assert_eq!(read_da_fees_pot(rk.eth_accounts()), amount(40));
+    }
+
+    #[test]
+    fn a_drained_pot_passes_the_drain_check() {
+        let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let alice = holder(1);
+        let bob = holder(2);
+        fund(&mut rk, &alice, 100);
+
+        let drained = in_block(&mut rk, |scope| {
+            Token::transfer_wei(
+                scope,
+                Giver::Holder(alice),
+                Receiver::Holder(EvmHolder::DaFees),
+                amount(40),
+            )
+            .unwrap();
+            Token::transfer_wei(
+                scope,
+                Giver::Holder(EvmHolder::DaFees),
+                Receiver::Holder(bob),
+                amount(40),
+            )
+            .unwrap();
+            scope.ensure_da_fees_drained()
+        });
+
+        assert_eq!(drained, Ok(()));
+    }
+
+    #[test]
+    fn a_pot_left_with_a_residue_fails_the_drain_check() {
+        let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let alice = holder(1);
+        let bob = holder(2);
+        fund(&mut rk, &alice, 100);
+
+        let drained = in_block(&mut rk, |scope| {
+            Token::transfer_wei(
+                scope,
+                Giver::Holder(alice),
+                Receiver::Holder(EvmHolder::DaFees),
+                amount(40),
+            )
+            .unwrap();
+            Token::transfer_wei(
+                scope,
+                Giver::Holder(EvmHolder::DaFees),
+                Receiver::Holder(bob),
+                amount(39),
+            )
+            .unwrap();
+            scope.ensure_da_fees_drained()
+        });
+
+        assert_eq!(
+            drained,
+            Err(TokenError::NotDrained {
+                holder: AccountRef::Evm(EvmHolder::DaFees),
+                balance: amount(1),
+            })
+        );
     }
 
     #[test]

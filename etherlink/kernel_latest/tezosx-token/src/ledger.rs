@@ -32,6 +32,11 @@ pub enum TokenError<A: core::fmt::Debug> {
         balance: A,
         amount: A,
     },
+    /// A container still holds `balance` after the drain that should
+    /// have emptied it: what was put in it and what was taken out
+    /// disagree.
+    #[error("{holder:?} still holds {balance:?} after its drain")]
+    NotDrained { holder: AccountRef, balance: A },
     /// The ledger implementation failed for a reason of its own — a
     /// storage error, a decoding error — reported as it described it.
     /// The description is built on the failing path only.

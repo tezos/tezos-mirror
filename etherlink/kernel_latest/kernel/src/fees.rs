@@ -216,6 +216,9 @@ impl FeeUpdates {
                     "Failed to pay the DA fee of {da_fee} to {receiver:?}: {e}"
                 )
             })?;
+        scope
+            .ensure_da_fees_drained()
+            .map_err(|e| anyhow::anyhow!("DA fee settlement left the container: {e}"))?;
         Ok(())
     }
 }
@@ -599,6 +602,35 @@ mod tests {
         assert_eq!(
             U256::zero(),
             get_balance(rk.eth_accounts_mut(), sequencer_address)
+        );
+    }
+
+    #[test]
+    fn settlement_of_an_overfilled_pot_fails() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let sequencer_address =
+            address_from_str("0123456789ABCDEF0123456789ABCDEF01234567");
+
+        let address = address_from_str("af1276cbb260bb13deddb4209ae99ae6e497f446");
+        set_balance(rk.eth_accounts_mut(), address, U256::from(1000));
+
+        let fee_updates = FeeUpdates {
+            overall_gas_used: U256::zero(),
+            overall_gas_price: U256::zero(),
+            execution_gas_fees: Wei::ZERO,
+            da_fee: Wei::from_u256(U256::from(100)),
+        };
+
+        pre_charge_da_fee(&mut rk, address, Wei::from_u256(U256::from(101)));
+        let result = in_block(&mut rk, |scope| {
+            fee_updates.apply(scope, Some(sequencer_address))
+        });
+
+        assert!(result.is_err());
+        assert_eq!(
+            Wei::from_u256(U256::from(1)),
+            read_da_fees_pot(rk.eth_accounts())
         );
     }
 
