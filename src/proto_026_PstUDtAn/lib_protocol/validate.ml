@@ -2256,6 +2256,16 @@ module Anonymous = struct
     in
     {vs with anonymous_state}
 
+  (** Checks that [bh] announces [shell_level] in [fitness] as well as in
+      its shell. *)
+  let check_denounced_block_header_level (bh : Block_header.t) ~fitness
+      ~shell_level =
+    let fitness_level = Fitness.level fitness in
+    error_unless
+      Raw_level.(fitness_level = shell_level)
+      (Inconsistent_denounced_block_header
+         {hash = Block_header.hash bh; shell_level; fitness_level})
+
   let check_double_baking_evidence vi
       (operation : Kind.double_baking_evidence operation) =
     let open Lwt_result_syntax in
@@ -2280,6 +2290,23 @@ module Anonymous = struct
         Block_hash.(hash1 < hash2))
         (Invalid_double_baking_evidence
            {hash1; level1; round1; hash2; level2; round2})
+    in
+    (* Each denounced header states its level twice, and both are used below:
+       the shell one identifies the misbehaviour, the fitness one keys the
+       conflict state. They should agree. This refuses no header that was ever a
+       block, since a block's fitness is built from the level it is validated
+       at. *)
+    let*? () =
+      check_denounced_block_header_level
+        bh1
+        ~fitness:bh1_fitness
+        ~shell_level:level1
+    in
+    let*? () =
+      check_denounced_block_header_level
+        bh2
+        ~fitness:bh2_fitness
+        ~shell_level:level2
     in
     let misbehaviour =
       {Misbehaviour.level = level1; round = round1; kind = Double_baking}
