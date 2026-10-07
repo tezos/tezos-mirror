@@ -401,6 +401,71 @@ let test_store_and_reload path ~init_storage ~entrypoint_str_1 ~param_1
           (Expr.to_string real.storage))
     ~ko:fail_with_trace
 
+(** Regression test for [OPEN_CHEST] with a time bound of [0].
+
+    Up to environment V16, [Timelock.open_chest] raises [Invalid_argument] on a
+    non-positive time bound. The exception escapes at application time, so a
+    block including such an operation fails to apply.
+
+    This test bakes a block including a call to a contract that opens a
+    well-formed chest with a time bound of [0], and checks that the opening is
+    rejected: [OPEN_CHEST] returns [None], so the contract overwrites its
+    [0xaa] storage with [0x00]. *)
+let test_open_chest_null_time () =
+  let open Lwt_result_syntax in
+  let* b, (src, baker_contract) =
+    Context.init2 ~consensus_threshold_size:0 ()
+  in
+  let baker = Context.Contract.pkh baker_contract in
+  let script =
+    "storage bytes; parameter (pair chest_key chest); code { CAR ; UNPAIR ; \
+     DIP 2 { PUSH nat 0 } ; OPEN_CHEST ; IF_SOME {} { PUSH bytes 0x00 } ; NIL \
+     operation ; PAIR }"
+  in
+  let* dst, _script, b =
+    Contract_helpers.originate_contract_from_string_hash
+      ~script
+      ~storage:"0xaa"
+      ~source_contract:src
+      ~baker
+      b
+  in
+  (* The chest and chest key are well-formed: only the time bound of [0]
+     pushed by the contract is invalid. *)
+  let chest, chest_key =
+    Tezos_crypto.Timelock.chest_sampler
+      ~rng_state:(Random.State.make [|0|])
+      ~plaintext_size:10
+      ~time:10
+  in
+  let to_hex encoding v =
+    Hex.show (Hex.of_bytes (Data_encoding.Binary.to_bytes_exn encoding v))
+  in
+  let parameters =
+    Script.lazy_expr
+      (Expr.from_string
+         (Printf.sprintf
+            "Pair 0x%s 0x%s"
+            (to_hex Tezos_crypto.Timelock.chest_key_encoding chest_key)
+            (to_hex Tezos_crypto.Timelock.chest_encoding chest)))
+  in
+  let* operation =
+    Op.transaction
+      ~fee:(Tez_helpers.of_int 10)
+      ~parameters
+      (B b)
+      src
+      (Contract.Originated dst)
+      Tez.zero
+  in
+  let* b = Block.bake ~policy:(By_account baker) ~operation b in
+  let* storage = Context.Contract.storage (B b) dst in
+  Alcotest.(check string)
+    "OPEN_CHEST with a null time bound should return None"
+    (Expr.to_string (Expr.from_string "0x00"))
+    (Expr.to_string storage) ;
+  return_unit
+
 let path = project_root // Filename.dirname __FILE__
 
 let tests =
@@ -415,6 +480,10 @@ let tests =
       "multiplication no illegitimate overflow"
       `Quick
       test_multiplication_close_to_overflow_passes;
+    Tztest.tztest
+      "open_chest with a null time bound"
+      `Quick
+      test_open_chest_null_time;
     Tztest.tztest "stack overflow error" `Slow test_stack_overflow;
     Tztest.tztest_qcheck2
       ~name:"map instr against options"
