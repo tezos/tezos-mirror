@@ -3299,6 +3299,15 @@ module Manager = struct
                commitment_period_in_blocks;
              })
 
+  let validate_increase_paid_storage_amount amount_in_bytes =
+    let open Result_syntax in
+    if Compare.Z.(amount_in_bytes <= Z.zero) then
+      tzfail Negative_storage_increase_input
+    else if not (Z.fits_int64 amount_in_bytes) then
+      tzfail (Storage_increase_amount_overflow amount_in_bytes)
+    else
+      return_unit
+
   let check_kind_specific_content (type kind)
       (contents : kind Kind.manager contents) remaining_gas vi =
     let open Lwt_result_syntax in
@@ -3344,9 +3353,8 @@ module Manager = struct
         |> Lwt.return
     | Delegation None | Set_deposits_limit _ -> return_unit
     | Increase_paid_storage {amount_in_bytes; _} ->
-        if not (Z.fits_int64 amount_in_bytes) then
-          tzfail (Storage_increase_amount_overflow amount_in_bytes)
-        else return_unit
+        let*? () = validate_increase_paid_storage_amount amount_in_bytes in
+        return_unit
     | Transfer_ticket {contents; ty; destination; _} ->
         let*? () = check_tz5_account_enabled vi.ctxt destination in
         let*? remaining_gas = consume_decoding_gas remaining_gas contents in
