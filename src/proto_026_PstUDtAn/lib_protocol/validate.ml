@@ -2345,23 +2345,33 @@ module Anonymous = struct
     let*? () = Block_header.check_signature bh2 vi.chain_id delegate_pk in
     return_unit
 
-  let check_double_baking_evidence_conflict vs oph
+  (** The key under which a double baking is recorded in the conflict state:
+      the level of the denounced block and the round it was baked at. This is
+      how {!Misbehaviour} identifies a double baking, so two denunciations
+      share a key exactly when they accuse the same delegate of the same
+      misbehaviour, and only one of them can ever be applied.
+
+      Deriving the key here rather than in each of the three functions below
+      keeps them from drifting apart: a key added under one derivation and
+      removed under another would outlive its operation. *)
+  let conflict_key_of_double_baking_evidence
       (operation : Kind.double_baking_evidence operation) =
     let (Single (Double_baking_evidence {bh1; _})) =
       operation.protocol_data.contents
     in
-    let bh1_fitness =
-      Fitness.from_raw bh1.shell.fitness |> function
-      | Ok f -> f
-      | Error _ ->
-          (* We assume the operation valid, it cannot fail anymore *)
-          assert false
-    in
-    let round = Fitness.round bh1_fitness in
-    let level = Fitness.level bh1_fitness in
+    match
+      (Raw_level.of_int32 bh1.shell.level, Fitness.from_raw bh1.shell.fitness)
+    with
+    | Ok level, Ok fitness -> (level, Fitness.round fitness)
+    | _ ->
+        (* The operation is valid therefore decoding cannot fail *)
+        assert false
+
+  let check_double_baking_evidence_conflict vs oph
+      (operation : Kind.double_baking_evidence operation) =
     match
       Double_baking_evidence_map.find
-        (level, round)
+        (conflict_key_of_double_baking_evidence operation)
         vs.anonymous_state.double_baking_evidences_seen
     with
     | None -> ok_unit
@@ -2370,19 +2380,9 @@ module Anonymous = struct
 
   let add_double_baking_evidence vs oph
       (operation : Kind.double_baking_evidence operation) =
-    let (Single (Double_baking_evidence {bh1; _})) =
-      operation.protocol_data.contents
-    in
-    let bh1_fitness =
-      Fitness.from_raw bh1.shell.fitness |> function
-      | Ok f -> f
-      | Error _ -> assert false
-    in
-    let round = Fitness.round bh1_fitness in
-    let level = Fitness.level bh1_fitness in
     let double_baking_evidences_seen =
       Double_baking_evidence_map.add
-        (level, round)
+        (conflict_key_of_double_baking_evidence operation)
         oph
         vs.anonymous_state.double_baking_evidences_seen
     in
@@ -2393,22 +2393,9 @@ module Anonymous = struct
 
   let remove_double_baking_evidence vs
       (operation : Kind.double_baking_evidence operation) =
-    let (Single (Double_baking_evidence {bh1; _})) =
-      operation.protocol_data.contents
-    in
-    let bh1_fitness, level =
-      match
-        (Fitness.from_raw bh1.shell.fitness, Raw_level.of_int32 bh1.shell.level)
-      with
-      | Ok v, Ok v' -> (v, v')
-      | _ ->
-          (* The operation is valid therefore decoding cannot fail *)
-          assert false
-    in
-    let round = Fitness.round bh1_fitness in
     let double_baking_evidences_seen =
       Double_baking_evidence_map.remove
-        (level, round)
+        (conflict_key_of_double_baking_evidence operation)
         vs.anonymous_state.double_baking_evidences_seen
     in
     let anonymous_state =
