@@ -274,6 +274,10 @@ Bug Fixes
   ``Assert_failure`` on ``Request_adal_page`` reveals, which could make block
   application fail; such reveals are now rejected gracefully.
 
+- Double baking evidence is refused when a denounced block header announces
+  one level in its shell and another in its fitness, reported by a new
+  ``Inconsistent_denounced_block_header`` error.
+
 Minor Changes
 -------------
 
