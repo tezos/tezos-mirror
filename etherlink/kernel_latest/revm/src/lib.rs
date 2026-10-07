@@ -63,6 +63,7 @@ pub mod helpers;
 pub mod journal;
 pub mod precompiles;
 pub mod storage;
+pub mod tx_scope;
 
 type EVMInnerContext<'a, 'host, Host, R> = Context<
     &'a BlockEnv,
@@ -7638,5 +7639,151 @@ mod test {
             outcome.result.logs().is_empty(),
             "a below-mutez no-op must not emit any event"
         );
+    }
+
+    mod tx_scope {
+        use super::utilities::Registry;
+        use crate::database::EtherlinkVMDB;
+        use crate::helpers::legacy::{alloy_to_h160, alloy_to_u256};
+        use crate::journal::Journal;
+        use crate::storage::world_state_handler::StorageAccount;
+        use crate::tx_scope::TxScope;
+        use primitive_types::U256 as LegacyU256;
+        use revm::context_interface::journaled_state::JournalTr;
+        use revm::primitives::{hex::FromHex, Address};
+        use revm::DatabaseCommit;
+        use tezos_ethereum::block::BlockConstants;
+        use tezos_evm_runtime::runtime::MockKernelHost;
+        use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+        use tezosx_interfaces::RuntimeId;
+        use tezosx_journal::TezosXJournal;
+        use tezosx_token::{
+            AccountRef, EvmHolder, Giver, Receiver, Sink, Source, Token, TokenError,
+        };
+        use tezosx_types::Wei;
+
+        fn wei(amount: u64) -> Wei {
+            Wei::from_u256(LegacyU256::from(amount))
+        }
+
+        fn address() -> Address {
+            Address::from_hex("5555555555555555555555555555555555555555").unwrap()
+        }
+
+        fn balance(rk: &mut RuntimeKeyspaces<'_, MockKernelHost>) -> LegacyU256 {
+            alloy_to_u256(
+                &StorageAccount::from_address(&address())
+                    .unwrap()
+                    .info(rk.eth_accounts_mut())
+                    .unwrap()
+                    .balance,
+            )
+        }
+
+        #[test]
+        fn a_mint_through_the_tx_scope_reaches_storage_with_the_commit() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let registry = Registry::new();
+            let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let holder = EvmHolder::Account(alloy_to_h160(&address()));
+            {
+                let db = EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None)
+                    .unwrap();
+                let mut journal = Journal::new_with_inner(db, &mut tezosx_journal);
+                Token::transfer_wei(
+                    &mut TxScope::new(&mut journal),
+                    Giver::Mint(Source::L1Deposit),
+                    Receiver::Holder(holder),
+                    wei(40),
+                )
+                .unwrap();
+                let state = journal.finalize();
+                DatabaseCommit::commit(journal.db_mut(), state);
+            }
+            assert_eq!(balance(&mut rk), LegacyU256::from(40));
+        }
+
+        #[test]
+        fn a_move_inside_a_reverted_checkpoint_is_undone() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let registry = Registry::new();
+            let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let holder = EvmHolder::Account(alloy_to_h160(&address()));
+            {
+                let db = EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None)
+                    .unwrap();
+                let mut journal = Journal::new_with_inner(db, &mut tezosx_journal);
+                Token::transfer_wei(
+                    &mut TxScope::new(&mut journal),
+                    Giver::Mint(Source::L1Deposit),
+                    Receiver::Holder(holder),
+                    wei(40),
+                )
+                .unwrap();
+                let checkpoint = journal.checkpoint();
+                Token::transfer_wei(
+                    &mut TxScope::new(&mut journal),
+                    Giver::Holder(holder),
+                    Receiver::Burn(Sink::FailedDeposit),
+                    wei(15),
+                )
+                .unwrap();
+                journal.checkpoint_revert(checkpoint);
+                let state = journal.finalize();
+                DatabaseCommit::commit(journal.db_mut(), state);
+            }
+            assert_eq!(balance(&mut rk), LegacyU256::from(40));
+        }
+
+        #[test]
+        fn a_debit_beyond_the_balance_is_too_low_and_moves_nothing() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let registry = Registry::new();
+            let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let holder = EvmHolder::Account(alloy_to_h160(&address()));
+            let db =
+                EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None).unwrap();
+            let mut journal = Journal::new_with_inner(db, &mut tezosx_journal);
+            let error = Token::transfer_wei(
+                &mut TxScope::new(&mut journal),
+                Giver::Holder(holder),
+                Receiver::Burn(Sink::FailedDeposit),
+                wei(1),
+            )
+            .unwrap_err();
+            assert_eq!(
+                error,
+                TokenError::BalanceTooLow {
+                    holder: AccountRef::Evm(holder),
+                    balance: wei(0),
+                    amount: wei(1),
+                }
+            );
+        }
+
+        #[test]
+        fn the_da_fee_container_is_out_of_the_tx_scope() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let registry = Registry::new();
+            let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let db =
+                EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None).unwrap();
+            let mut journal = Journal::new_with_inner(db, &mut tezosx_journal);
+            assert!(Token::transfer_wei(
+                &mut TxScope::new(&mut journal),
+                Giver::Mint(Source::L1Deposit),
+                Receiver::Holder(EvmHolder::DaFees),
+                wei(1),
+            )
+            .is_err());
+        }
     }
 }
