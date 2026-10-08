@@ -1828,7 +1828,13 @@ let parse_chest_key ctxt :
           Script_timelock.chest_key_encoding
           bytes
       with
-      | Some chest_key -> return (chest_key, ctxt)
+      | Some chest_key -> (
+          match Script_timelock.check_chest_key_nonce_bound chest_key with
+          | Ok () -> return (chest_key, ctxt)
+          | Error expected_form ->
+              tzfail
+                (Invalid_syntactic_constant
+                   (loc, strip_locations expr, expected_form)))
       | None ->
           tzfail
             (Invalid_syntactic_constant
