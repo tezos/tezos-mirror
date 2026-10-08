@@ -199,6 +199,24 @@ module Script_timelock = struct
       (fun x -> Chest_key_tag x)
       Timelock.chest_key_encoding
 
+  (* OPEN_CHEST raises two group elements to the power of the nonce, but its gas
+     cost does not depend on the nonce size: it was benchmarked on keys with
+     128-bit nonces. This is also the largest nonce that octez-client and Taquito
+     produce, so the bound rejects no honest key. *)
+  let chest_key_nonce_size_limit_in_bits = 128
+
+  let check_chest_key_nonce_bound (Chest_key_tag chest_key) =
+    if
+      Compare.Int.(
+        Z.numbits (Timelock.chest_key_nonce chest_key)
+        <= chest_key_nonce_size_limit_in_bits)
+    then Ok ()
+    else
+      Error
+        ("a valid time-lock chest key (with a nonce of at most "
+        ^ string_of_int chest_key_nonce_size_limit_in_bits
+        ^ " bits)")
+
   type chest = Chest_tag of Timelock.chest [@@ocaml.unboxed]
 
   let make_chest chest = Chest_tag chest
