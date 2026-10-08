@@ -26,6 +26,8 @@ Environment Version
 
 Protocol U026 uses environment version V17.
 
+- ``Timelock.chest_key_nonce`` is exposed, to bound the nonce of chest keys.
+
 - ``Timelock.open_chest`` returns ``Bogus_opening`` instead of raising on a
   non-positive time bound.
 
@@ -181,6 +183,13 @@ Breaking Changes
   ``src/proto_026_PstUDtAn/lib_protocol/dal_attestations_repr.mli``. (MRs :gl:`!20734`
   and :gl:`!20731`)
 
+- A ``chest_key`` whose nonce exceeds 128 bits is no longer a valid Michelson
+  value, so such values that are already on chain stop typechecking. A contract
+  that stored one, or whose code pushes one as a literal, before this protocol
+  is activated can no longer be called. ``UNPACK chest_key`` of such a key
+  returns ``None``, so packed values lock nothing. See the Bug Fixes section for
+  the reason for this restriction.
+
 RPC Changes
 -----------
 
@@ -250,6 +259,12 @@ Cryptography
 
 Bug Fixes
 ---------
+
+- A ``chest_key`` whose nonce exceeds 128 bits, the size produced by
+  ``octez-client`` and Taquito, is no longer a valid Michelson value: it is
+  rejected when it is parsed. Such a key previously made ``OPEN_CHEST`` perform
+  modular exponentiation whose cost the gas model did not account for. This is
+  also a **Breaking change**, see the Breaking Changes section.
 
 - ``OPEN_CHEST`` with a time bound of ``0`` is now a failed opening
   (``None``). Previously, ``Timelock.open_chest`` raised ``Invalid_argument``,
