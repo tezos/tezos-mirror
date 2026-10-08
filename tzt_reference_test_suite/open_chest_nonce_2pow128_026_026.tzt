@@ -1,0 +1,7 @@
+# The nonce is 2^128, the smallest rejected value: the chest_key does not parse.
+# Chest from: octez-client timelock create for 10 with 0x74657a6f73 in <dir>
+code { OPEN_CHEST } ;
+input { Stack_elt chest_key 0x02010180808080808080808080808080808080808004 ;
+        Stack_elt chest 0xc6d9d8e9cec6f2eeaefa8b8b87f7b2a2da928bc2edafbdb1b3acf0ecde959ff0be8191a0bfdee5d294c0a09ccffdcd969d8489c2d6f0aed6ecffad8a8ca1d49297e88196d49dd1b79ce795ca9efcf9bde282d9fe8d9ffbe789c18cae8bc7e4d1d9bfaf89e1fda9b289da96fb88ccd7beac879b83c5c8f5bad996a0f282e5e2c5b7aea3e5eff4aef3ef94dfc9f1f7c594e59ddd87d999e7ddf6dbebe1d1d8a28af3d5bd94faf59ea494bca6b9f6d6ac94c5fdadafdad8e4ca97e7cec5c696dff4f0c1eae8e199cc8b988584bc9ca6efd2d4fd9ec3daa5a98da6f4b0f7ea8ccab3eaa4be92b4a4b58ff7d4a9f5a18bf7d1bbfab2c9dcf8f58c8689fdd497fcc8fcde9ec9d7cb95d3a1f881e1b3fa9eeecac4b0ea95d097b9b7b382ab858081b0f58db88ca40186eb2ddf8556e97be22ff0cd1ba34c66b541c25cc7abb355000000150c8f59556479a445da0b85da8ec8e64c32ec68a803 ;
+        Stack_elt nat 10 } ;
+output (StaticError _)  # the chest_key literal of the input stack
