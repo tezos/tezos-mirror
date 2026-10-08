@@ -24,10 +24,14 @@ the ``master`` branch of Octez and the full documentation in
 Environment Version
 -------------------
 
-Protocol U026 uses environment version V17, which is V16 (used by Ushuaia)
-plus ``Timelock.chest_key_nonce``, needed to bound the nonce of chest keys.
+Protocol U026 uses environment version V17.
 
-- Environment V16, which V17 reproduces, introduced signature V3 supporting ML-DSA-44 signature scheme and
+- ``Timelock.chest_key_nonce`` is exposed, to bound the nonce of chest keys.
+
+- ``Timelock.open_chest`` returns ``Bogus_opening`` instead of raising on a
+  non-positive time bound.
+
+- Environment V16, on which V17 is based, introduced signature V3 supporting ML-DSA-44 signature scheme and
   ``tz5`` addresses. Note that signatures V2 are compatible with signature V3.
   Full changes can be found :ref:`here <u026_changelog_cryptography>`.
 
@@ -261,6 +265,10 @@ Bug Fixes
   rejected when it is parsed. Such a key previously made ``OPEN_CHEST`` perform
   modular exponentiation whose cost the gas model did not account for. This is
   also a **Breaking change**, see the Breaking Changes section.
+
+- ``OPEN_CHEST`` with a time bound of ``0`` is now a failed opening
+  (``None``). Previously, ``Timelock.open_chest`` raised ``Invalid_argument``,
+  which made block application fail.
 
 - Fixed a non-total ``is_reveal_enabled_predicate`` that raised
   ``Assert_failure`` on ``Request_adal_page`` reveals, which could make block
