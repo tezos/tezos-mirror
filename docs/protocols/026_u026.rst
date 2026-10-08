@@ -24,9 +24,8 @@ the ``master`` branch of Octez and the full documentation in
 Environment Version
 -------------------
 
-Protocol U026 uses environment version V17, whose content is identical to
-V16 (used by Ushuaia); the version bump only keeps environment versions
-increasing along the Ushuaia -> U026 -> Alpha chain.
+Protocol U026 uses environment version V17, which is V16 (used by Ushuaia)
+plus ``Timelock.chest_key_nonce``, needed to bound the nonce of chest keys.
 
 - Environment V16, which V17 reproduces, introduced signature V3 supporting ML-DSA-44 signature scheme and
   ``tz5`` addresses. Note that signatures V2 are compatible with signature V3.
@@ -178,6 +177,13 @@ Breaking Changes
   ``src/proto_026_PstUDtAn/lib_protocol/dal_attestations_repr.mli``. (MRs :gl:`!20734`
   and :gl:`!20731`)
 
+- A ``chest_key`` whose nonce exceeds 128 bits is no longer a valid Michelson
+  value, so such values that are already on chain stop typechecking. A contract
+  that stored one, or whose code pushes one as a literal, before this protocol
+  is activated can no longer be called. ``UNPACK chest_key`` of such a key
+  returns ``None``, so packed values lock nothing. See the Bug Fixes section for
+  the reason for this restriction.
+
 RPC Changes
 -----------
 
@@ -247,6 +253,12 @@ Cryptography
 
 Bug Fixes
 ---------
+
+- A ``chest_key`` whose nonce exceeds 128 bits, the size produced by
+  ``octez-client`` and Taquito, is no longer a valid Michelson value: it is
+  rejected when it is parsed. Such a key previously made ``OPEN_CHEST`` perform
+  modular exponentiation whose cost the gas model did not account for. This is
+  also a **Breaking change**, see the Breaking Changes section.
 
 - Fixed a non-total ``is_reveal_enabled_predicate`` that raised
   ``Assert_failure`` on ``Request_adal_page`` reveals, which could make block
