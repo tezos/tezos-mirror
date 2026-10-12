@@ -1189,28 +1189,18 @@ let test_inbox_proof_level_confusion () =
            Sc_rollup_inbox_proof_claimed_level_mismatch {claimed = 2; proven = \
            3}"
 
-(* Companion to [test_multitick_proof_rejected_by_protocol] for the
-   OTHER indefensible-[Final_move] shape: a [Proof] played on a distance-one
-   section whose agreed START state is absent ([None]).
+(* Companion to [test_multitick_proof_rejected_by_protocol] for the other
+   indefensible-[Final_move] shape: a [Proof] played on a distance-one section
+   whose agreed START state is absent ([None]).
 
    [Sc_rollup_dissection_chunk_repr.default_check] only forbids a [None] chunk
-   followed by a [Some] one, so a dishonest player may publish a dissection with
-   two consecutive [None] chunks one tick apart: the section between them passes
-   the multi-tick check, yet no PVM proof can start from [None]. Both players
-   fail [validity_first_final_move], the protocol anchors a [Final_move] on the
-   [None] chunk, and the game can only resolve as a [Draw] — burning the honest
-   player's bond.
-
-   Through the real on-chain entry points:
-     1. start a game (opening dissection [foo@0; child@10000; None@10001]);
-     2. the refuter dissects [0; 10000] validly, with ticks 0, 1, 2 and [None]
-        states from tick 1 on, making [1; 2] a distance-one section with a
-        [None] start state;
-     3. assert the protocol ACCEPTS the defender's [Proof] there and traps the
-        game in a [Final_move] on the [None] chunk;
-     4. assert the block-validation plugin REJECTS the same operation with
-        [Sc_rollup_proof_on_missing_start_state_during_dissecting 1]. *)
-let test_proof_on_missing_start_state_forces_indefensible_final_move () =
+   followed by a [Some] one, so a dissection may end with a run of [None]
+   chunks and two of them be a single tick apart. The section between them
+   passes the distance-one check, yet no PVM proof can start from [None]: the
+   protocol used to anchor a [Final_move] on that chunk, where the answering
+   player fails the very same check, so the game could only resolve as a
+   [Draw]. *)
+let test_proof_on_missing_start_state_rejected_by_protocol () =
   let open Lwt_result_wrap_syntax in
   let* ( ctxt,
          rollup,
@@ -1228,11 +1218,11 @@ let test_proof_on_missing_start_state_forces_indefensible_final_move () =
       ~player:(refuter, refuter_commitment_hash)
       ~opponent:(defender, defender_commitment_hash)
   in
-  (* The refuter's dissection of the opening section [0; 10000]: its head carries
-     the agreed start state ([hash_string "foo"]), every other chunk is [None] (a
-     valid trailing run, its last element differing from the disputed stop
-     state). Ticks 0, 1, 2 then an even spread, so no section exceeds the maximum
-     size ([distance / 2]). *)
+  (* The refuter's dissection of the opening section [0; 10000]: its head
+     carries the agreed start state ([hash_string "foo"]), every other chunk is
+     [None] (a valid trailing run, its last element differing from the disputed
+     stop state). Ticks 0, 1, 2 then an even spread, so no section exceeds the
+     maximum size ([distance / 2]). *)
   let size =
     Constants_storage.sc_rollup_number_of_sections_in_dissection ctxt
   in
@@ -1256,19 +1246,15 @@ let test_proof_on_missing_start_state_forces_indefensible_final_move () =
       ~choice:Sc_rollup_tick_repr.initial
       ~step:(G.Dissection dissection)
   in
-  (* [None] means the move was applied and the game CONTINUES. *)
+  (* [None] means the dissection was applied and the game CONTINUES: the
+     section this test plays on is reachable through honest game rules. *)
   let* () = Assert.is_none ~loc:__LOC__ ~pp:G.pp_game_result game_result in
-  (* The honest defender must now answer on the distance-one section [1; 2],
-     where the game rules demand a [Proof]. *)
+  (* The defender now answers on the distance-one section [1; 2], where the
+     game rules demand a [Proof] — and where the agreed start state is
+     [None]. *)
   let* proof = build_well_formed_proof () in
   let choice = tick_of_int_exn 1 in
-  (* What a baker sees before including the [Proof]: the game still
-     [Dissecting]. *)
-  let ctxt_before_move = ctxt in
-  (* PROTOCOL STEP: consensus ACCEPTS the move — nothing in the protocol forbids
-     a [Proof] on a section whose agreed start state is [None], so only the
-     plugin keeps it out of blocks. *)
-  let*@ game_result, ctxt =
+  let*!@ res =
     R.game_move
       ctxt
       rollup
@@ -1278,72 +1264,14 @@ let test_proof_on_missing_start_state_forces_indefensible_final_move () =
       ~step:(G.Proof proof)
   in
   let* () =
-    (* Accepted, yet it resolves NOTHING: the proof cannot even be checked (no
-       PVM proof starts from [None]), so instead of losing, the defender is
-       trapped in a game that can only end in a [Draw]. *)
-    Assert.is_none ~loc:__LOC__ ~pp:G.pp_game_result game_result
+    assert_fails_with_f ~__LOC__ (Lwt.return res) (function
+      (* The tick tells the players WHICH chunk is at fault; the chosen section
+         is [1; 2], so it must be 1 — not, say, the stop chunk at tick 2. *)
+      | G.Proof_on_missing_start_state tick ->
+          Sc_rollup_tick_repr.(tick = choice)
+      | _ -> false)
   in
-  let index = G.Index.make refuter defender in
-  let*@ _ctxt, game_opt = R.find_game ctxt rollup index in
-  let* () =
-    match game_opt with
-    | Some {game_state = G.Final_move {agreed_start_chunk; _}; _} ->
-        (* The BUGGY behaviour this test documents: the [Final_move] is anchored
-           on the [None] chunk, so the refuter's answer fails the same
-           start-state check. Neither player can prove anything, the game can
-           only end in a [Draw], and both bonds are slashed — the honest
-           defender is punished for the refuter's dissection. *)
-        Assert.equal_bool
-          ~loc:__LOC__
-          (Option.is_none agreed_start_chunk.D.state_hash)
-          true
-    | Some {game_state = G.Dissecting _; _} ->
-        (* The behaviour consensus SHOULD have: refuse the move (as it already
-           does for a [Proof] whose [choice] names no section) instead of
-           storing a [Final_move] nobody can answer. Reaching this branch means
-           the protocol was fixed — a WELCOME failure: update the test, not the
-           protocol. *)
-        Test.fail
-          "missing-start-state: the accepted Proof no longer moves the game to \
-           Final_move (still Dissecting): consensus behaviour changed for the \
-           better, so this test's premise is stale and needs revisiting"
-    | None -> Test.fail "missing-start-state: game disappeared after the move"
-  in
-  (* PLUGIN CHECK: the same operation, against the start-of-block context, must
-     be rejected with the tick of the [None] start chunk. *)
-  let*! plugin_res =
-    run_block_validation_plugin
-      ~ctxt_before:ctxt_before_move
-      ~source:defender
-      ~opponent:refuter
-      ~rollup
-      ~choice
-      ~proof
-  in
-  match plugin_res with
-  | Ok _ ->
-      Test.fail
-        "missing-start-state: the plugin accepted a Proof on a distance-one \
-         section whose start state is None"
-  | Error trace ->
-      if
-        List.exists
-          (function
-            | Environment.Ecoproto_error
-                (Block_validation
-                 .Sc_rollup_proof_on_missing_start_state_during_dissecting
-                   tick) ->
-                (* The tick tells the baker WHICH chunk is at fault; here the
-                   chosen section is [1; 2], so it must be 1 — not, say, the
-                   stop chunk at tick 2. *)
-                Z.equal tick Z.one
-            | _ -> false)
-          trace
-      then return_unit
-      else
-        Test.fail
-          "missing-start-state: the plugin rejected the operation but not with \
-           Sc_rollup_proof_on_missing_start_state_during_dissecting 1"
+  assert_game_is_dissecting ~__LOC__ ctxt rollup (G.Index.make refuter defender)
 
 let tests =
   [
@@ -1394,10 +1322,10 @@ let tests =
       `Quick
       test_inbox_proof_level_confusion;
     Tztest.tztest
-      "A Proof on a distance-one section whose agreed start state is absent \
-       forces an indefensible Final_move."
+      "A Proof played on a distance-one section whose agreed start state is \
+       absent is rejected."
       `Quick
-      test_proof_on_missing_start_state_forces_indefensible_final_move;
+      test_proof_on_missing_start_state_rejected_by_protocol;
   ]
 
 let () =
