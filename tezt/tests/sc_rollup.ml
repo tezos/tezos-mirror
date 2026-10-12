@@ -5047,13 +5047,12 @@ let test_valid_dispute_dissection =
      ended. *)
   cement [c31; c32] ~fail:"Attempted to cement a disputed commitment"
 
-(* Where a [Proof] move played on an indefensible section is rejected. U026
-   rejects it in the consensus code ([Sc_rollup_game_repr.play]); the frozen
-   protocols cannot be changed, so they mitigate it in the block validation
-   plugin ([proto_*/lib_plugin/block_validation.ml]), and so does Alpha until
-   the fix is mirrored there -- widen this to [>= 026] when it is. *)
+(* Where a [Proof] move played on an indefensible section is rejected. U026 and
+   Alpha reject it in the consensus code ([Sc_rollup_game_repr.play]); the
+   frozen protocols cannot be changed, so they mitigate it in the block
+   validation plugin ([proto_*/lib_plugin/block_validation.ml]). *)
 let indefensible_proof_rejected_by_protocol protocol =
-  Protocol.number protocol = 026
+  Protocol.number protocol >= 026
 
 (* The JSON of the manager operation [oph] in the current head, or [None] when
    the block does not contain it. *)
