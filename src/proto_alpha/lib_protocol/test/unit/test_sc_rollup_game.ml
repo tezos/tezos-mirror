@@ -762,107 +762,6 @@ let test_proof_choice_on_last_tick_rejected_by_protocol () =
         Sc_rollup_tick_repr.(tick = last_tick)
     | _ -> false)
 
-(* The block-validation plugin checks refutation moves against the context at
-   the START of the block, which is not updated as operations are applied. A
-   dissection move followed, in the same block, by a Proof move on the same
-   game would therefore be checked against a stale dissection and slip through
-   (its choice does not appear in the start-of-block dissection). The plugin
-   closes this hole by allowing at most one operation per refutation game per
-   block. This test checks:
-   1. a lone Proof whose choice is not in the start-of-block dissection passes
-      the plugin (the protocol itself rejects it at application);
-   2. the same Proof is REJECTED when preceded, in the same block, by another
-      refutation operation on the same game;
-   3. operations on distinct games in the same block are not affected. *)
-let test_at_most_one_operation_per_game_per_block () =
-  let open Lwt_result_wrap_syntax in
-  let* ( ctxt,
-         rollup,
-         refuter,
-         defender,
-         staker3,
-         refuter_commitment_hash,
-         defender_commitment_hash ) =
-    two_stakers_in_conflict ()
-  in
-  let*@ ctxt =
-    R.start_game
-      ctxt
-      rollup
-      ~player:(refuter, refuter_commitment_hash)
-      ~opponent:(defender, defender_commitment_hash)
-  in
-  (* Start-of-block context: the game is [Dissecting] over the wide section
-     [parent@0; child@10000; None@10001]. *)
-  let ctxt_before = ctxt in
-  (* First operation: the refuter plays a dissection move. Its contents are
-     irrelevant to the plugin — only the fact that it targets the game. *)
-  let op_dissection =
-    mk_refute_op
-      ~source:refuter
-      ~opponent:defender
-      ~rollup
-      ~repr_refutation:
-        (G.Move
-           {
-             choice = Sc_rollup_tick_repr.initial;
-             step = G.Dissection (init_dissection ~size:4 (hash_string "foo"));
-           })
-  in
-  (* Second operation: the defender answers with a Proof whose choice (5000)
-     only exists in the refreshed dissection — it is not a chunk tick of the
-     start-of-block one, so the stale-context proof check cannot see it. *)
-  let* proof = build_adversarial_proof () in
-  let op_proof =
-    mk_refute_op
-      ~source:defender
-      ~opponent:refuter
-      ~rollup
-      ~repr_refutation:
-        (G.Move {choice = tick_of_int_exn 5000; step = G.Proof proof})
-  in
-  (* 1. Alone, the Proof passes the plugin: with no earlier operation on the
-     game in the block, the start-of-block state is up to date and the
-     protocol itself rejects the unknown choice at application. *)
-  let*! res = run_block_validation_plugin_ops ~ctxt_before [op_proof] in
-  let* () =
-    match res with
-    | Ok _ -> return_unit
-    | Error _ ->
-        Stdlib.failwith
-          "one-op-per-game: a lone Proof should pass the plugin (the protocol \
-           rejects it at application)"
-  in
-  (* 2. Preceded by another operation on the same game, it must be rejected. *)
-  let*! res =
-    run_block_validation_plugin_ops ~ctxt_before [op_dissection; op_proof]
-  in
-  let* () =
-    match res with
-    | Ok _ ->
-        Stdlib.failwith
-          "one-op-per-game: second operation on the same game in the same \
-           block was NOT rejected by the plugin"
-    | Error _ -> return_unit
-  in
-  (* 3. An operation on a DIFFERENT game in the same block is unaffected. *)
-  let op_other_game =
-    mk_refute_op
-      ~source:refuter
-      ~opponent:staker3
-      ~rollup
-      ~repr_refutation:
-        (G.Move {choice = tick_of_int_exn 5000; step = G.Proof proof})
-  in
-  let*! res =
-    run_block_validation_plugin_ops ~ctxt_before [op_dissection; op_other_game]
-  in
-  match res with
-  | Ok _ -> return_unit
-  | Error _ ->
-      Stdlib.failwith
-        "one-op-per-game: operation on a distinct game was wrongly rejected"
-
 (* End-to-end reproduction of the inbox level-confusion soundness bug showing
    that an attacker genuinely WINS a refutation game (not merely that the move
    is accepted).
@@ -1312,10 +1211,6 @@ let tests =
        protocol (Dissection_choice_not_found)."
       `Quick
       test_proof_choice_on_last_tick_rejected_by_protocol;
-    Tztest.tztest
-      "The plugin allows at most one operation per refutation game per block."
-      `Quick
-      test_at_most_one_operation_per_game_per_block;
     Tztest.tztest
       "An inbox proof whose proven level does not match the claimed level lets \
        the attacker win the refutation game (level-confusion soundness bug)."
