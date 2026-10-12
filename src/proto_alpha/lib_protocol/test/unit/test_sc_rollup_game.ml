@@ -488,9 +488,8 @@ let build_repr_proof input_proof =
 
 (* Build a [Proof] step whose PVM part is genuine (so the proof verifier does
    not raise — that would be a separate failure mode) while the inbox proof is
-   intentionally bogus. The block-validation plugin's multi-tick check never
-   inspects the proof's contents — only the chosen section's tick distance — so
-   any well-typed proof value works here. Shared by the plugin tests. *)
+   intentionally bogus. Used by the tests that reject the move before its
+   contents are ever examined, so any well-typed proof value works there. *)
 let build_adversarial_proof () =
   let inbox_proof =
     Alpha_context.Sc_rollup.Inbox.Internal_for_tests.serialized_proof_of_string
@@ -509,9 +508,9 @@ let build_adversarial_proof () =
 (* Build a [Proof] step with no defect of its own: the PVM step is genuine and
    [input_proof = None] matches the [No_input_required] request of its start
    state, so [Sc_rollup_proof_repr.valid] returns [Ok]. Unlike
-   [build_adversarial_proof], it lets
-   [test_proof_on_missing_start_state_forces_indefensible_final_move] exercise a
-   single defect: the [None] agreed start state of the section played on.
+   [build_adversarial_proof], it lets the tests using it attribute the
+   rejection of their move to the shape of the section it is played on, and to
+   nothing else.
 
    Reaching [No_input_required]: [initial_state] is [Halted], the first [eval]
    boots the PVM into [Waiting_for_input_message], [set_input] hands it a
@@ -641,24 +640,33 @@ let run_block_validation_plugin ~ctxt_before ~source ~opponent ~rollup ~choice
     ~ctxt_before
     [mk_refute_op ~source ~opponent ~rollup ~repr_refutation]
 
-(* E2E protocol-unit reproduction.
+(* Read the game stored in [ctxt] and fail unless it is [Dissecting].
 
-   A [Proof] move submitted while the game is still [Dissecting] over a chosen
-   section whose tick distance is > 1 must be REJECTED ([Proof_unexpected_section_size]).
-   The current protocol instead collapses that error to [false] and stores a
-   [Final_move], which is indefensible for the honest opponent: a [Final_move]
-   timeout resolves to [Draw], and [Draw] removes BOTH stakes — slashing the
-   honest defender.
+   This pins the SETUP of the two tests below, not their outcome: a rejected
+   [R.game_move] returns no context, so [ctxt] is still the one the move was
+   given, and the [Final_move] the move must not create would not be visible
+   here anyway. What rules it out is the rejection itself — had the move been
+   accepted, [R.game_move] would have returned [Ok] and the test would already
+   have failed. The end-to-end counterparts in [tezt/tests/sc_rollup.ml] read
+   the game back from the chain after the block, where the post-condition is
+   observable. *)
+let assert_game_is_dissecting ~__LOC__:loc ctxt rollup index =
+  let open Lwt_result_wrap_syntax in
+  let*@ _ctxt, game_opt = R.find_game ctxt rollup index in
+  match game_opt with
+  | Some {game_state = G.Dissecting _; _} -> return_unit
+  | Some {game_state = G.Final_move _; _} ->
+      Test.fail "%s: the game is in a Final_move, expected Dissecting" loc
+  | None -> Test.fail "%s: no game found between the two stakers" loc
 
-   This test drives the full chain on the real on-chain entry points
-   ([R.start_game], [R.game_move], [R.timeout], [R.apply_game_result]):
-     1. start a game whose initial dissection is the wide section [0; 10000];
-     2. the refuter plays [Proof] with choice=0 (section [0;10000]);
-     3. assert the move is ACCEPTED and the stored state becomes [Final_move]
-        (the bug), instead of failing with [Proof_unexpected_section_size];
-     4. let the [Final_move] time out -> [Draw];
-     5. apply the [Draw] -> assert the honest defender is slashed. *)
-let test_multitick_proof_forces_indefensible_final_move () =
+(* A [Proof] move played while the game is still [Dissecting], on a section
+   spanning more than one tick, must be rejected.
+
+   The protocol used to collapse the distance failure into [player_result =
+   false] and store a [Final_move] over the multi-tick section. Neither player
+   can prove a single PVM step across it, so that game could only time out to
+   [Draw], which removes both stakers — slashing the honest defender. *)
+let test_multitick_proof_rejected_by_protocol () =
   let open Lwt_result_wrap_syntax in
   let* ( ctxt,
          rollup,
@@ -669,13 +677,8 @@ let test_multitick_proof_forces_indefensible_final_move () =
          defender_commitment_hash ) =
     two_stakers_in_conflict ()
   in
-  (* The honest defender is staked before the game ends. *)
-  let*@ ctxt, defender_staked_before =
-    Sc_rollup_staker_index_storage.is_staker ctxt rollup defender
-  in
-  let* () = Assert.equal_bool ~loc:__LOC__ defender_staked_before true in
   (* Open the game. Its initial dissection is the single wide first section
-     [parent@0; child@10000; None@10001]: choice=0 selects [0; 10000]. *)
+     [parent@0; child@10000; None@10001], so [choice = 0] selects [0; 10000]. *)
   let*@ ctxt =
     R.start_game
       ctxt
@@ -683,69 +686,22 @@ let test_multitick_proof_forces_indefensible_final_move () =
       ~player:(refuter, refuter_commitment_hash)
       ~opponent:(defender, defender_commitment_hash)
   in
-  let* proof = build_adversarial_proof () in
-  let choice = Sc_rollup_tick_repr.initial in
-  let step = G.Proof proof in
-  (* Capture the context BEFORE the move is applied — at this point the
-     game is still in [Dissecting], which is exactly the state a baker sees at
-     the start of the block that would include this operation. This is the
-     context the block validation plugin runs against. *)
-  let ctxt_before_move = ctxt in
-  let*@ game_result, ctxt =
-    R.game_move ctxt rollup ~player:refuter ~opponent:defender ~choice ~step
-  in
-  (* BUG #1: the out-of-phase multi-tick proof is ACCEPTED — the move does not
-     fail with [Proof_unexpected_section_size]; the game merely advances. *)
-  let* () = Assert.is_none ~loc:__LOC__ ~pp:G.pp_game_result game_result in
-  (* BUG #2: the stored game state is now [Final_move] over the wide section. *)
-  let index = G.Index.make refuter defender in
-  let*@ ctxt, game_opt = R.find_game ctxt rollup index in
-  let* () =
-    match game_opt with
-    | Some {game_state = G.Final_move _; _} -> return_unit
-    | Some {game_state = G.Dissecting _; _} ->
-        Stdlib.failwith
-          "bug not reproduced: state is still Dissecting (move rejected?)"
-    | None -> Stdlib.failwith "game disappeared after the move"
-  in
-  (* PLUGIN CHECK: the block validation plugin must reject this
-     operation, run against the start-of-block context [ctxt_before_move]. *)
-  let*! plugin_res =
-    run_block_validation_plugin
-      ~ctxt_before:ctxt_before_move
-      ~source:refuter
+  let* proof = build_well_formed_proof () in
+  let*!@ res =
+    R.game_move
+      ctxt
+      rollup
+      ~player:refuter
       ~opponent:defender
-      ~rollup
-      ~choice
-      ~proof
+      ~choice:Sc_rollup_tick_repr.initial
+      ~step:(G.Proof proof)
   in
-  (match plugin_res with
-  | Ok _ ->
-      Stdlib.failwith "plugin FAILED: the move was NOT rejected by the plugin"
-  | Error _ -> ()) ;
-  (* IMPACT: nobody can defend a [Final_move] over a multi-tick section. Let it
-     time out and confirm the protocol returns [Draw]. *)
-  let timeout_period =
-    Constants_storage.sc_rollup_timeout_period_in_blocks ctxt
-  in
-  let ctxt =
-    Raw_context.Internal_for_tests.add_level ctxt (timeout_period + 1)
-  in
-  let*@ game_result, ctxt = R.timeout ctxt rollup index in
   let* () =
-    match game_result with
-    | G.Draw -> return_unit
-    | G.Loser _ -> Stdlib.failwith "expected Draw, got Loser"
+    assert_fails_with_f ~__LOC__ (Lwt.return res) (function
+      | G.Proof_unexpected_section_size dist -> Z.equal dist (Z.of_int 10_000)
+      | _ -> false)
   in
-  (* [Draw] removes both stakers — the honest defender is slashed. *)
-  let*@ _status, ctxt, _balance_updates =
-    R.apply_game_result ctxt rollup index game_result
-  in
-  let*@ ctxt, defender_staked_after =
-    Sc_rollup_staker_index_storage.is_staker ctxt rollup defender
-  in
-  ignore ctxt ;
-  Assert.equal_bool ~loc:__LOC__ defender_staked_after false
+  assert_game_is_dissecting ~__LOC__ ctxt rollup (G.Index.make refuter defender)
 
 (* Companion test: a [Proof] move whose [choice] is the very LAST tick of
    the dissection names no section — the final tick is the closing boundary, so
@@ -1233,7 +1189,7 @@ let test_inbox_proof_level_confusion () =
            Sc_rollup_inbox_proof_claimed_level_mismatch {claimed = 2; proven = \
            3}"
 
-(* Companion to [test_multitick_proof_forces_indefensible_final_move] for the
+(* Companion to [test_multitick_proof_rejected_by_protocol] for the
    OTHER indefensible-[Final_move] shape: a [Proof] played on a distance-one
    section whose agreed START state is absent ([None]).
 
@@ -1420,10 +1376,9 @@ let tests =
       `Quick
       test_first_move_with_invalid_ancestor;
     Tztest.tztest
-      "multi-tick Proof in Dissecting forces an indefensible Final_move (Draw \
-       slashes the honest player)."
+      "A Proof played during Dissecting on a multi-tick section is rejected."
       `Quick
-      test_multitick_proof_forces_indefensible_final_move;
+      test_multitick_proof_rejected_by_protocol;
     Tztest.tztest
       "A Proof whose choice is the last (boundary) tick is rejected by the \
        protocol (Dissection_choice_not_found)."
