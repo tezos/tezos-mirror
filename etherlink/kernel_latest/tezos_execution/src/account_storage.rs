@@ -414,6 +414,11 @@ impl TezosOriginatedAccount {
         &self.kt1
     }
 
+    #[cfg(test)]
+    pub(crate) fn balance_key(&self) -> &Key {
+        &self.balance_key
+    }
+
     /// Returns the code of the contract: its own script, the shared alias
     /// implementation for an alias, or the enshrined contract for its address.
     ///
