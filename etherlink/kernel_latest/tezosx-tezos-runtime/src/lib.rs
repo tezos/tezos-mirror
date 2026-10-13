@@ -1244,6 +1244,13 @@ impl RuntimeInterface for TezosRuntime {
             TezosXRuntimeError::ConversionError(format!("Failed to parse null PKH: {e}"))
         })?;
         let source_account = context::implicit_from_public_key_hash(&null_pkh)?;
+        source_account
+            .allocate(rk.tez_accounts_mut())
+            .map_err(|e| {
+                TezosXRuntimeError::Custom(format!(
+                    "Failed to allocate null source account: {e:?}"
+                ))
+            })?;
 
         let script = Script { code, storage };
         let origin = Origin::Alias(alias_info);
@@ -2133,6 +2140,38 @@ mod tests {
             TezosRuntime::get_originated_account_balance(rk.tez_accounts(), &kt1)
                 .expect("should read balance");
         assert_eq!(balance, Mutez::ZERO);
+    }
+
+    #[test]
+    fn create_alias_allocates_null_source_account() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let null_pkh = PublicKeyHash::from_b58check(NULL_PKH).unwrap();
+        let null_account = context::implicit_from_public_key_hash(&null_pkh).unwrap();
+        assert!(!null_account.allocated(rk.tez_accounts()).unwrap());
+
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let runtime = test_runtime();
+        let evm_address = "0x1111111111111111111111111111111111111111";
+        let alias = runtime.compute_alias(evm_address.as_bytes()).unwrap();
+        runtime
+            .create_alias(
+                &NotWiredRegistry,
+                &mut rk,
+                &mut journal,
+                &alias,
+                evm_alias_info(evm_address),
+                None,
+                test_context(),
+                TezosXGas::new(5_000_000, RuntimeId::Tezos),
+            )
+            .expect("create_alias should succeed");
+
+        assert!(null_account.allocated(rk.tez_accounts()).unwrap());
+        assert_eq!(
+            null_account.balance(rk.tez_accounts()).unwrap(),
+            Mutez::ZERO
+        );
     }
 
     #[test]
