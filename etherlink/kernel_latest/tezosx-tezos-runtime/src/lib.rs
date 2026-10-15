@@ -1561,6 +1561,9 @@ impl TezosRuntime {
             .balance
             .checked_add(amount)
             .map_err(|e| TezosXRuntimeError::Custom(e.to_string()))?;
+        // TODO: https://linear.app/tezos/issue/ENG-19
+        //   Mint the deposit through the token module.
+        #[allow(clippy::disallowed_methods)]
         Ok(set_tezos_account_info_at(tez_accounts, &key, info)?)
     }
 

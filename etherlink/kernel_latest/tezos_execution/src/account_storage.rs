@@ -1011,7 +1011,19 @@ pub fn get_tezos_account_info_or_init_at(
 /// [`key_to_tezos_account`].
 ///
 /// Fails with a [`KeySpaceError`] when the write fails.
+// Sealed by `disallowed-methods`. Use `TezosAccountInfoUpdate` for the
+// fields other than the balance.
 pub fn set_tezos_account_info_at(
+    tez_accounts: &mut impl KeySpace,
+    key: &Key,
+    info: TezosAccountInfo,
+) -> Result<(), KeySpaceError> {
+    write_tezos_account_info_at(tez_accounts, key, info)
+}
+
+/// Encodes `info` at `key`, the info record of an implicit account.
+// Keep private: the seal on `set_tezos_account_info_at` relies on it.
+fn write_tezos_account_info_at(
     tez_accounts: &mut impl KeySpace,
     key: &Key,
     info: TezosAccountInfo,
@@ -1048,7 +1060,7 @@ impl<K: KeySpace> TezosAccountInfoUpdate<'_, K> {
 
     /// Write the record back with the balance it was read with.
     fn apply(self) -> Result<(), KeySpaceError> {
-        set_tezos_account_info_at(self.tez_accounts, self.key, self.info)
+        write_tezos_account_info_at(self.tez_accounts, self.key, self.info)
     }
 }
 
@@ -1081,7 +1093,7 @@ impl TezosAccount for TezosImplicitAccount {
     ) -> Result<(), KeySpaceError> {
         let mut info = get_tezos_account_info_or_init_at(tez_accounts, &self.key)?;
         info.balance = *balance;
-        set_tezos_account_info_at(tez_accounts, &self.key, info)
+        write_tezos_account_info_at(tez_accounts, &self.key, info)
     }
 }
 
@@ -1147,7 +1159,7 @@ impl TezosImplicitAccount {
         info.balance = *balance;
         info.nonce = counter_to_nonce(counter)
             .map_err(|kind| KeySpaceError::write(tez_accounts.name(), &self.key, kind))?;
-        set_tezos_account_info_at(tez_accounts, &self.key, info)
+        write_tezos_account_info_at(tez_accounts, &self.key, info)
     }
 
     /// Returns the manager of the account: its public key once revealed, its public key
@@ -1231,7 +1243,11 @@ impl TezosImplicitAccount {
         if self.allocated(tez_accounts)? {
             return Ok(true);
         }
-        set_tezos_account_info_at(tez_accounts, &self.key, TezosAccountInfo::default())?;
+        write_tezos_account_info_at(
+            tez_accounts,
+            &self.key,
+            TezosAccountInfo::default(),
+        )?;
         // TODO: use a global counter instead of initializing counter at 0
         self.set_counter(tez_accounts, &0u64.into())?;
         self.set_manager_public_key_hash(tez_accounts)?;
@@ -1272,7 +1288,8 @@ mod tests {
 
 #[cfg(test)]
 mod test {
-    // Tests read blobs directly; there is no operation to charge.
+    // Tests read blobs directly, with no operation to charge, and write
+    // account records whole to set up their state.
     #![allow(clippy::disallowed_methods)]
 
     use super::*;
