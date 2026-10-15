@@ -631,6 +631,9 @@ fn credit_destination_without_debiting_sender(
             amount,
         })
     })?;
+    // TODO: https://linear.app/tezos/issue/ENG-24
+    //   Mint the credit of a cross-runtime call through the token module.
+    #[allow(clippy::disallowed_methods)]
     receiver_account.set_balance(tez_accounts, &new_receiver_balance)?;
     Ok(TransferSuccess {
         storage: None,
@@ -664,6 +667,9 @@ fn burn_tez(
             amount,
         })
     })?;
+    // TODO: https://linear.app/tezos/issue/ENG-18
+    //   Burn the storage fee through the token module.
+    #[allow(clippy::disallowed_methods)]
     account.set_balance(tez_accounts, &new_balance)?;
     Ok(new_balance)
 }
@@ -2827,6 +2833,9 @@ fn apply_balance_changes(
             amount,
         })
     })?;
+    // TODO: https://linear.app/tezos/issue/ENG-17
+    //   Fund the originated contract through the token module.
+    #[allow(clippy::disallowed_methods)]
     giver_account.set_balance(tez_accounts, &new_giver_balance)?;
     let receiver_balance = receiver_account.balance(tez_accounts)?;
     let new_receiver_balance = receiver_balance.checked_add(amount).map_err(|_| {
@@ -2836,6 +2845,9 @@ fn apply_balance_changes(
             amount,
         })
     })?;
+    // TODO: https://linear.app/tezos/issue/ENG-17
+    //   Fund the originated contract through the token module.
+    #[allow(clippy::disallowed_methods)]
     receiver_account.set_balance(tez_accounts, &new_receiver_balance)?;
 
     log!(Debug,
@@ -3080,6 +3092,9 @@ fn apply_fee_refund(
     // Credit source account with the refund. Fallible (a checked add), but
     // classified as a block abort by the caller — see the comment there.
     let source_account = context::implicit_from_public_key_hash(&source_pkh)?;
+    // TODO: https://linear.app/tezos/issue/ENG-20
+    //   Refund the fee through the token module.
+    #[allow(clippy::disallowed_methods)]
     account_storage::add_balance(&source_account, tez_accounts, fee_refund)?;
 
     log!(
@@ -3381,7 +3396,8 @@ pub(crate) mod test_utils {
 
 #[cfg(test)]
 mod tests {
-    // Tests read blobs directly; there is no operation to charge.
+    // Tests read blobs directly, with no operation to charge, and set
+    // balances directly to set up their state.
     #![allow(clippy::disallowed_methods)]
 
     use tezos_evm_runtime::runtime::MockKernelHost;

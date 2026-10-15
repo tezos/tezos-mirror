@@ -640,7 +640,11 @@ fn tezlink_deposit(
 
     let _was_allocated = to_account.allocate(tez_accounts)?;
 
-    match add_balance(&to_account, tez_accounts, amount) {
+    // TODO: https://linear.app/tezos/issue/ENG-19
+    //   Mint the deposit through the token module.
+    #[allow(clippy::disallowed_methods)]
+    let credited = add_balance(&to_account, tez_accounts, amount);
+    match credited {
         Ok(()) => {
             let mut success = TransferSuccess::default();
             let depositor = Contract::nom_read_exact(&TEZLINK_DEPOSITOR).unwrap();

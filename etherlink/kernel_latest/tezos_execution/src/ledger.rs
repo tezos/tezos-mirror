@@ -68,6 +68,9 @@ fn debit_account(
                 balance,
                 amount,
             })?;
+    // Sanctioned account-balance write: this is where the seal sends every
+    // debit on this ledger.
+    #[allow(clippy::disallowed_methods)]
     account
         .set_balance(tez_accounts, &new_balance)
         .map_err(|error| storage_failure(error.widen()))
@@ -88,6 +91,9 @@ fn credit_account(
                 balance,
                 amount,
             })?;
+    // Sanctioned account-balance write: this is where the seal sends every
+    // credit on this ledger.
+    #[allow(clippy::disallowed_methods)]
     account
         .set_balance(tez_accounts, &new_balance)
         .map_err(|error| storage_failure(error.widen()))
@@ -186,6 +192,8 @@ pub fn tezos_receipt(
 
 #[cfg(test)]
 mod tests {
+    // Tests set balances directly to set up their state.
+    #![allow(clippy::disallowed_methods)]
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezosx_token::{Giver, Receiver, Token};

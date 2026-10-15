@@ -134,6 +134,9 @@ pub fn add_balance(
     let new_balance = current
         .checked_add(amount)
         .map_err(CreditError::BalanceOverflow)?;
+    // `add_balance` is sealed like `set_balance`: this write lets no caller
+    // around the seal.
+    #[allow(clippy::disallowed_methods)]
     account.set_balance(tez_accounts, &new_balance)?;
     Ok(())
 }
@@ -822,6 +825,9 @@ impl TezosOriginatedAccount {
             lazy_storage_size_diff,
         );
         self.write_info(tez_accounts, &info)?;
+        // Sanctioned account-balance write: it creates the new contract's
+        // balance entry at zero, which moves no value.
+        #[allow(clippy::disallowed_methods)]
         self.set_balance(tez_accounts, &Mutez::ZERO)?;
         Ok(StorageSpace {
             used_bytes: info.used_bytes.clone(),
