@@ -14,9 +14,10 @@ use crate::token::{AccountRef, EvmHolder, Sink, Source};
 
 /// Why a native-token move failed. Generic over the amount unit, so
 /// both ledgers report failures in their own denomination without
-/// either one's unit appearing in a variant meant for both.
+/// either one's unit appearing in a variant meant for both, and over
+/// the error a ledger implementation reports for its own failures.
 #[derive(Debug, PartialEq, Eq, Error)]
-pub enum TokenError<A: core::fmt::Debug> {
+pub enum TokenError<A: core::fmt::Debug, E = String> {
     /// The giver does not hold `amount`.
     #[error("balance of {holder:?} is {balance:?}, less than {amount:?}")]
     BalanceTooLow {
@@ -41,7 +42,7 @@ pub enum TokenError<A: core::fmt::Debug> {
     /// storage error, a decoding error — reported as it described it.
     /// The description is built on the failing path only.
     #[error("ledger backend failed: {0}")]
-    Backend(String),
+    Backend(E),
 }
 
 /// Primitive mutators of the wei-denominated ledger, implemented by the
