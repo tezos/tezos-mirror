@@ -29,6 +29,9 @@ Protocol U026 uses environment version V17, based on V16 (used by Ushuaia).
 - ``Timelock.open_chest`` returns ``Bogus_opening`` instead of raising on a
   non-positive time bound.
 
+- ``Sapling.UTXO.max_amount`` and ``Sapling.UTXO.valid_balance`` are exposed,
+  to bound the balance of Sapling transactions.
+
 Smart Rollups
 -------------
 
@@ -79,6 +82,11 @@ Bug Fixes
 - Double baking evidence is refused when a denounced block header announces
   one level in its shell and another in its fitness, reported by a new
   ``Inconsistent_denounced_block_header`` error.
+
+- A ``sapling_transaction`` whose balance is outside ``[-max_amount;
+  max_amount]`` is now rejected when it is parsed, with the error
+  ``sapling.transaction_balance_out_of_bounds``. Previously,
+  ``SAPLING_VERIFY_UPDATE`` raised on it, which made block application fail.
 
 Internal
 --------
