@@ -183,6 +183,8 @@ type error +=
 type error +=
   | Inconsistent_memo_sizes : Sapling.Memo_size.t * Sapling.Memo_size.t -> error
 
+type error += Sapling_transaction_balance_out_of_bounds of {balance : Int64.t}
+
 type error += Unordered_map_keys of Script.location * Script.expr
 
 type error += Unordered_set_values of Script.location * Script.expr

@@ -1776,6 +1776,12 @@ let parse_sapling_transaction ctxt ~memo_size :
         Data_encoding.Binary.of_bytes_opt Sapling.transaction_encoding bytes
       with
       | Some transaction -> (
+          let balance = Sapling.transaction_balance transaction in
+          let* () =
+            error_unless
+              (Sapling.valid_balance balance)
+              (Sapling_transaction_balance_out_of_bounds {balance})
+          in
           match Sapling.transaction_get_memo_size transaction with
           | None -> return (transaction, ctxt)
           | Some transac_memo_size ->
@@ -1803,6 +1809,12 @@ let parse_sapling_transaction_deprecated ctxt ~memo_size :
           bytes
       with
       | Some transaction -> (
+          let balance = Sapling.Legacy.transaction_balance transaction in
+          let* () =
+            error_unless
+              (Sapling.valid_balance balance)
+              (Sapling_transaction_balance_out_of_bounds {balance})
+          in
           match Sapling.Legacy.transaction_get_memo_size transaction with
           | None -> return (transaction, ctxt)
           | Some transac_memo_size ->

@@ -626,6 +626,25 @@ let () =
     (function
       | Inconsistent_memo_sizes (msa, msb) -> Some (msa, msb) | _ -> None)
     (fun (msa, msb) -> Inconsistent_memo_sizes (msa, msb)) ;
+  (* Sapling transaction balance out of bounds *)
+  register_error_kind
+    `Permanent
+    ~id:"sapling.transaction_balance_out_of_bounds"
+    ~title:"Sapling transaction balance out of bounds"
+    ~description:
+      "The balance of a Sapling transaction is outside the allowed range."
+    ~pp:(fun ppf balance ->
+      Format.fprintf
+        ppf
+        "Sapling transaction balance %Ld is out of bounds [%Ld; %Ld]."
+        balance
+        (Int64.neg Sapling.max_amount)
+        Sapling.max_amount)
+    (obj1 (req "balance" int64))
+    (function
+      | Sapling_transaction_balance_out_of_bounds {balance} -> Some balance
+      | _ -> None)
+    (fun balance -> Sapling_transaction_balance_out_of_bounds {balance}) ;
   (* -- Instruction typing errors ------------------- *)
   (* Bad view name *)
   register_error_kind
