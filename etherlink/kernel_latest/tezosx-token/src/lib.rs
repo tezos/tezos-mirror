@@ -15,9 +15,9 @@
 //!
 //! The crate owns the vocabulary and the policy, not the storage: the
 //! primitive mutators are the [`EvmLedger`] and [`TezosLedger`] methods,
-//! each implemented by the crate that physically holds the balances
-//! (see the traits). So `grep "Token::"` enumerates every
-//! native-token flow the kernel authors.
+//! each implemented by the crate that physically holds the balances and
+//! sealed off from everybody else (see the traits). So `grep "Token::"`
+//! enumerates every native-token flow the kernel authors.
 
 mod ledger;
 mod token;

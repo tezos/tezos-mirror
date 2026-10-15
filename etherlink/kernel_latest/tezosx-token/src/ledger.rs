@@ -76,7 +76,9 @@ pub trait EvmLedger {
 /// the crate that owns the balances.
 ///
 /// The four methods are the complete set: nothing else may move value on
-/// this ledger.
+/// this ledger. They are sealed: only [`Token`] calls them.
+///
+/// [`Token`]: crate::Token
 pub trait TezosLedger {
     /// What the implementation reports when it fails for a reason of its
     /// own.
