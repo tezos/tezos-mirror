@@ -599,6 +599,13 @@ module Sapling = struct
   include Sapling_storage
   include Sapling_validator
 
+  let max_amount = Sapling.UTXO.max_amount
+
+  let valid_balance = Sapling.UTXO.valid_balance
+
+  let transaction_balance (transaction : Sapling.UTXO.transaction) =
+    transaction.balance
+
   let fresh ~temporary c = Lazy_storage.fresh Sapling_state ~temporary c
 
   type updates = Sapling_state.updates
@@ -607,6 +614,8 @@ module Sapling = struct
 
   module Legacy = struct
     include Sapling.UTXO.Legacy
+
+    let transaction_balance (transaction : transaction) = transaction.balance
 
     let transaction_get_memo_size transaction =
       match transaction.outputs with
