@@ -2758,31 +2758,29 @@ where
         };
     }
 
-    // Compute the initial_balance setup of the smart contract as a balance update for the origination.
-    let balance_updates =
-        compute_balance_updates(sender_account, &smart_contract, initial_balance);
-
-    // `apply_balance_changes` writes and reads the giver and receiver balances,
-    // two reads and writes each for an amount, so 4 reads and 4 writes in total.
-    // They are charged even for a zero amount, which touches neither balance.
+    // The initial-balance transfer reads and writes the giver and receiver
+    // balances, two reads and writes each for an amount, so 4 reads and 4
+    // writes in total. They are charged even for a zero amount, which touches
+    // neither balance.
     consume_storage_write_milligas(ctx.operation_gas, 4, COUNTER_SIZE)
         .map_err(OriginationError::OutOfGas)?;
     consume_storage_read_milligas(ctx.operation_gas, 4, COUNTER_SIZE)
         .map_err(OriginationError::OutOfGas)?;
 
-    // Apply the initial-balance transfer (sender → smart_contract).
-    apply_balance_changes(
-        ctx.rk.tez_accounts_mut(),
-        sender_account,
-        &smart_contract,
+    let updates = Token::transfer_mutez(
+        &mut AccountsLedger::new(ctx.rk.tez_accounts_mut()),
+        Giver::Holder(TezosHolder::Account(sender_account.contract())),
+        Receiver::Holder(TezosHolder::Account(smart_contract.contract())),
         initial_balance,
     )
-    .map_err(|err| match err {
+    .map_err(|err| match transfer_error(err) {
         TransferError::BalanceTooLow(btl) => OriginationError::BalanceTooLow(btl),
         TransferError::KeySpace(error) => OriginationError::KeySpace(error),
         TransferError::Context(error) => OriginationError::Context(error),
         _ => OriginationError::FailedToApplyBalanceUpdate,
     })?;
+    let balance_updates = tezos_receipt(updates)
+        .map_err(|_| OriginationError::FailedToApplyBalanceUpdate)?;
 
     // Record the classification of the new contract. Origination is the only
     // writer of the origin path for a freshly created KT1, so write it
@@ -2798,63 +2796,6 @@ where
         lazy_storage_diff,
     };
     Ok(origination_success)
-}
-
-/// Prepares balance updates in the format expected by the Tezos operation.
-/// No updates on a zero amount.
-fn compute_balance_updates(
-    giver: &impl TezosAccount,
-    receiver: &impl TezosAccount,
-    amount: Mutez,
-) -> Vec<BalanceUpdate> {
-    if amount == Mutez::ZERO {
-        return vec![];
-    }
-    BalanceUpdate::transfer(giver.contract(), receiver.contract(), amount)
-}
-
-/// Applies balance changes by updating both source and destination accounts.
-/// Checked: an underflow on the giver or an overflow on the receiver is an
-/// error rather than an unbounded update.
-fn apply_balance_changes(
-    tez_accounts: &mut impl KeySpace,
-    giver_account: &impl TezosAccount,
-    receiver_account: &impl TezosAccount,
-    amount: Mutez,
-) -> Result<(), TransferError> {
-    if amount == Mutez::ZERO {
-        return Ok(());
-    }
-    let giver_balance = giver_account.balance(tez_accounts)?;
-    let new_giver_balance = giver_balance.checked_sub(amount).map_err(|_| {
-        TransferError::BalanceTooLow(BalanceTooLow {
-            contract: giver_account.contract(),
-            balance: giver_balance,
-            amount,
-        })
-    })?;
-    // TODO: https://linear.app/tezos/issue/ENG-17
-    //   Fund the originated contract through the token module.
-    #[allow(clippy::disallowed_methods)]
-    giver_account.set_balance(tez_accounts, &new_giver_balance)?;
-    let receiver_balance = receiver_account.balance(tez_accounts)?;
-    let new_receiver_balance = receiver_balance.checked_add(amount).map_err(|_| {
-        TransferError::BalanceOverflow(BalanceOverflow {
-            contract: receiver_account.contract(),
-            balance: receiver_balance,
-            amount,
-        })
-    })?;
-    // TODO: https://linear.app/tezos/issue/ENG-17
-    //   Fund the originated contract through the token module.
-    #[allow(clippy::disallowed_methods)]
-    receiver_account.set_balance(tez_accounts, &new_receiver_balance)?;
-
-    log!(Debug,
-        "Transfer: OK - the new balance of the giver is {new_giver_balance:?} and the new balance of the receiver is {new_receiver_balance:?}"
-    );
-
-    Ok(())
 }
 
 /// Why [interpret_encoded_script] failed, with the MIR error kept
