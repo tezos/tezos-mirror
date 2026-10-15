@@ -109,6 +109,9 @@ impl From<TransferError> for CracError {
             TransferError::AddressRegistryAbort(_) => {
                 CracError::BlockAbort(format!("address registry: {e}"))
             }
+            TransferError::UnexpectedTokenFailure(_) => {
+                CracError::BlockAbort(format!("token module: {e}"))
+            }
             _ => CracError::Operation(e),
         }
     }

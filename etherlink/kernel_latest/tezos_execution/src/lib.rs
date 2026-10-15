@@ -70,6 +70,7 @@ use tezosx_interfaces::Milligas;
 use tezosx_interfaces::{Origin, Registry};
 use tezosx_journal::TemporaryBigMapIdAllocator;
 use tezosx_journal::TezosXJournal;
+use tezosx_token::{AccountRef, Giver, Receiver, TezosHolder, Token, TokenError};
 use tezosx_types::Mutez;
 
 use crate::account_storage::{
@@ -77,6 +78,7 @@ use crate::account_storage::{
 };
 use crate::gas::Cost;
 pub use crate::gas::TezlinkOperationGas;
+use crate::ledger::{tezos_receipt, AccountsLedger, AccountsLedgerError};
 pub use crate::mir_ctx::address_from_contract;
 use crate::mir_ctx::{
     convert_big_map_diff, BlockCtx, Ctx, ExecCtx, InterpretContext, OperationCtx, TcCtx,
@@ -524,16 +526,64 @@ fn contract_from_address(address: AddressHash) -> Result<Contract, TransferError
     }
 }
 
+/// The transfer error reporting a failed move on the Michelson ledger.
+/// Failures a move between two Michelson accounts cannot produce are
+/// reported as [TransferError::UnexpectedTokenFailure].
+fn transfer_error(error: TokenError<Mutez, AccountsLedgerError>) -> TransferError {
+    match error {
+        TokenError::BalanceTooLow {
+            holder: AccountRef::Tezos(TezosHolder::Account(contract)),
+            balance,
+            amount,
+        } => TransferError::BalanceTooLow(BalanceTooLow {
+            contract,
+            balance,
+            amount,
+        }),
+        TokenError::BalanceOverflow {
+            holder: AccountRef::Tezos(TezosHolder::Account(contract)),
+            balance,
+            amount,
+        } => TransferError::BalanceOverflow(BalanceOverflow {
+            contract,
+            balance,
+            amount,
+        }),
+        TokenError::Backend(AccountsLedgerError::KeySpace(error)) => {
+            TransferError::KeySpace(error)
+        }
+        TokenError::Backend(AccountsLedgerError::Key(error)) => error.into(),
+        // TODO: https://linear.app/tezos/issue/ENG-530
+        //   Remove the unreachable cases once the token module's types
+        //   exclude them.
+        TokenError::Backend(
+            AccountsLedgerError::UnsupportedSource(_)
+            | AccountsLedgerError::UnsupportedSink(_),
+        )
+        | TokenError::BalanceTooLow { .. }
+        | TokenError::BalanceOverflow { .. }
+        | TokenError::NotDrained { .. } => {
+            TransferError::UnexpectedTokenFailure(format!("{error:?}"))
+        }
+    }
+}
+
 fn transfer_tez(
     tez_accounts: &mut impl KeySpace,
     giver_account: &impl TezosAccount,
     amount: Mutez,
     receiver_account: &impl TezosAccount,
 ) -> Result<TransferSuccess, TransferError> {
-    let balance_updates =
-        compute_balance_updates(giver_account, receiver_account, amount);
-
-    apply_balance_changes(tez_accounts, giver_account, receiver_account, amount)?;
+    let updates = Token::transfer_mutez(
+        &mut AccountsLedger::new(tez_accounts),
+        Giver::Holder(TezosHolder::Account(giver_account.contract())),
+        Receiver::Holder(TezosHolder::Account(receiver_account.contract())),
+        amount,
+    )
+    .map_err(transfer_error)?;
+    let balance_updates = tezos_receipt(updates).map_err(|account| {
+        TransferError::UnexpectedTokenFailure(format!("no Tezos balance for {account:?}"))
+    })?;
     Ok(TransferSuccess {
         storage: None,
         lazy_storage_diff: None,

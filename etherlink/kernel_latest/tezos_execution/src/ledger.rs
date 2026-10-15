@@ -3,12 +3,16 @@
 // SPDX-License-Identifier: MIT
 
 //! The Michelson ledger of the token module, over the Tezos accounts
-//! keyspace.
+//! keyspace, and the receipt entries of its moves.
 
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup_keyspace::{KeyError, KeySpace, KeySpaceError};
 use tezos_storage::error::StorageReadErrorKind;
-use tezosx_token::{AccountRef, Sink, Source, TezosHolder, TezosLedger, TokenError};
+use tezos_tezlink::operation_result::{Balance, BalanceUpdate, UpdateOrigin};
+use tezosx_token::{
+    AccountRef, Change, Sink, Source, TezosHolder, TezosLedger, TokenError,
+    TransferUpdates,
+};
 use tezosx_types::Mutez;
 
 use crate::account_storage::{TezosAccount, TezosOriginatedAccount};
@@ -141,6 +145,45 @@ impl<K: KeySpace> TezosLedger for AccountsLedger<'_, K> {
     }
 }
 
+/// The balance a receipt shows for `account`. Fails with `account` when
+/// Michelson receipts have no label for it.
+fn tezos_balance(account: AccountRef) -> core::result::Result<Balance, AccountRef> {
+    match account {
+        AccountRef::Tezos(TezosHolder::Account(contract)) => {
+            Ok(Balance::Account(contract))
+        }
+        AccountRef::Evm(_)
+        | AccountRef::Source(Source::L1Deposit)
+        | AccountRef::Sink(Sink::UnclaimedDaFee | Sink::FailedDeposit) => Err(account),
+    }
+}
+
+/// The receipt entries of a move on the Michelson ledger, debit first. A
+/// move of zero tez has none.
+///
+/// Fails with the end of the move that has no Tezos balance to show.
+pub fn tezos_receipt(
+    updates: Option<TransferUpdates<Mutez>>,
+) -> core::result::Result<Vec<BalanceUpdate>, AccountRef> {
+    let Some(TransferUpdates { from, to }) = updates else {
+        return Ok(vec![]);
+    };
+    [from, to]
+        .into_iter()
+        .map(|update| {
+            let changes = match update.change {
+                Change::Debited(amount) => -i64::from(amount),
+                Change::Credited(amount) => i64::from(amount),
+            };
+            Ok(BalanceUpdate {
+                balance: tezos_balance(update.account)?,
+                changes,
+                update_origin: UpdateOrigin::BlockApplication,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use tezos_evm_runtime::runtime::MockKernelHost;
@@ -256,6 +299,56 @@ mod tests {
             TokenError::Backend(AccountsLedgerError::UnsupportedSink(
                 Sink::FailedDeposit
             ))
+        );
+    }
+
+    #[test]
+    fn a_receipt_shows_the_debit_then_the_credit() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let (alice, _) = funded_implicit(rk.tez_accounts_mut(), 100);
+        let (contract, _) = originated();
+
+        let updates = Token::transfer_mutez(
+            &mut AccountsLedger::new(rk.tez_accounts_mut()),
+            Giver::Holder(alice),
+            Receiver::Holder(contract),
+            mutez(30),
+        )
+        .unwrap();
+
+        assert_eq!(
+            tezos_receipt(updates),
+            Ok(BalanceUpdate::transfer(
+                Contract::from_b58check(ALICE).unwrap(),
+                Contract::from_b58check(KT1).unwrap(),
+                mutez(30),
+            ))
+        );
+    }
+
+    #[test]
+    fn a_zero_move_has_no_receipt() {
+        assert_eq!(tezos_receipt(None), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_receipt_refuses_an_end_with_no_tezos_balance() {
+        let (contract, _) = originated();
+        let updates = TransferUpdates {
+            from: tezosx_token::BalanceUpdate {
+                account: AccountRef::Source(Source::L1Deposit),
+                change: Change::Debited(mutez(1)),
+            },
+            to: tezosx_token::BalanceUpdate {
+                account: AccountRef::Tezos(contract),
+                change: Change::Credited(mutez(1)),
+            },
+        };
+
+        assert_eq!(
+            tezos_receipt(Some(updates)),
+            Err(AccountRef::Source(Source::L1Deposit))
         );
     }
 }
