@@ -1579,6 +1579,14 @@ module Sapling : sig
 
   val transaction_get_memo_size : transaction -> Memo_size.t option
 
+  (** Maximal absolute value of a Sapling transaction balance. *)
+  val max_amount : int64
+
+  (** [valid_balance b] is [true] iff [-max_amount <= b <= max_amount]. *)
+  val valid_balance : int64 -> bool
+
+  val transaction_balance : transaction -> int64
+
   (**
     Tries to fetch a state from the storage.
    *)
@@ -1622,6 +1630,8 @@ module Sapling : sig
     val transaction_encoding : transaction Data_encoding.t
 
     val transaction_get_memo_size : transaction -> Memo_size.t option
+
+    val transaction_balance : transaction -> int64
 
     val transaction_in_memory_size :
       transaction -> Saturation_repr.may_saturate Saturation_repr.t
