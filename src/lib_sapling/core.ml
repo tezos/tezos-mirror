@@ -814,6 +814,8 @@ module Raw = struct
 
     let valid_amount = R.valid_amount
 
+    let valid_balance = R.valid_balance
+
     module Legacy = struct
       type transaction_new = transaction
 

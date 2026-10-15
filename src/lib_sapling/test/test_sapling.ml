@@ -454,6 +454,20 @@ let test_wrong_bound_data () =
   | Error [Example.Validator.Binding_sig_incorrect _] -> return_unit
   | _ -> assert false
 
+let test_valid_balance () =
+  let open Core.Validator.UTXO in
+  List.iter
+    (fun b -> assert (valid_balance b))
+    [0L; max_amount; Int64.neg max_amount] ;
+  List.iter
+    (fun b -> assert (not (valid_balance b)))
+    [
+      Int64.succ max_amount;
+      Int64.neg (Int64.succ max_amount);
+      Int64.max_int;
+      Int64.min_int;
+    ]
+
 let tests =
   [
     Alcotest_lwt.test_case_sync "test_get_memo_size" `Quick test_get_memo_size;
@@ -463,6 +477,7 @@ let tests =
     Tztest.tztest "simple_client" `Quick test_simple_client;
     Tztest.tztest "anti-replay" `Quick test_replay;
     Tztest.tztest "wrong_bound_data" `Quick test_wrong_bound_data;
+    Alcotest_lwt.test_case_sync "valid_balance" `Quick test_valid_balance;
   ]
 
 let () =
