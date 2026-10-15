@@ -3807,6 +3807,7 @@ name = "tezosx-token"
 version = "0.1.0"
 dependencies = [
  "primitive-types",
+ "tezos-protocol",
  "tezosx-types",
  "thiserror 1.0.69",
 ]

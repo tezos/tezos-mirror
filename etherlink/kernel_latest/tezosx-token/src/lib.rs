@@ -14,16 +14,16 @@
 //! crate's job: it belongs to the rollback frame the caller holds.
 //!
 //! The crate owns the vocabulary and the policy, not the storage: the
-//! primitive mutators are the [`EvmLedger`] methods, implemented by the
-//! crate that physically holds the balances and sealed off from
-//! everybody else (see the trait). So `grep "Token::"` enumerates every
+//! primitive mutators are the [`EvmLedger`] and [`TezosLedger`] methods,
+//! each implemented by the crate that physically holds the balances
+//! (see the traits). So `grep "Token::"` enumerates every
 //! native-token flow the kernel authors.
 
 mod ledger;
 mod token;
 
-pub use ledger::{EvmLedger, TokenError};
+pub use ledger::{EvmLedger, TezosLedger, TokenError};
 pub use token::{
-    AccountRef, BalanceUpdate, Change, EvmHolder, Giver, Receiver, Sink, Source, Token,
-    TransferUpdates,
+    AccountRef, BalanceUpdate, Change, EvmHolder, Giver, Receiver, Sink, Source,
+    TezosHolder, Token, TransferUpdates,
 };

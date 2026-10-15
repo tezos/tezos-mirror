@@ -7,10 +7,10 @@
 //!
 //! [`Token`]: crate::Token
 
-use tezosx_types::Wei;
+use tezosx_types::{Mutez, Wei};
 use thiserror::Error;
 
-use crate::token::{AccountRef, EvmHolder, Sink, Source};
+use crate::token::{AccountRef, EvmHolder, Sink, Source, TezosHolder};
 
 /// Why a native-token move failed. Generic over the amount unit, so
 /// both ledgers report failures in their own denomination without
@@ -70,4 +70,43 @@ pub trait EvmLedger {
 
     /// Account for `amount` leaving this ledger into `sink`.
     fn record_burn(&mut self, sink: &Sink, amount: Wei) -> Result<(), TokenError<Wei>>;
+}
+
+/// Primitive mutators of the mutez-denominated ledger, implemented by
+/// the crate that owns the balances.
+///
+/// The four methods are the complete set: nothing else may move value on
+/// this ledger.
+pub trait TezosLedger {
+    /// What the implementation reports when it fails for a reason of its
+    /// own.
+    type Error: core::fmt::Debug;
+
+    /// Add `amount` to `holder`'s balance.
+    fn credit(
+        &mut self,
+        holder: &TezosHolder,
+        amount: Mutez,
+    ) -> Result<(), TokenError<Mutez, Self::Error>>;
+
+    /// Take `amount` off `holder`'s balance.
+    fn debit(
+        &mut self,
+        holder: &TezosHolder,
+        amount: Mutez,
+    ) -> Result<(), TokenError<Mutez, Self::Error>>;
+
+    /// Account for `amount` entering this ledger from `source`.
+    fn record_mint(
+        &mut self,
+        source: &Source,
+        amount: Mutez,
+    ) -> Result<(), TokenError<Mutez, Self::Error>>;
+
+    /// Account for `amount` leaving this ledger into `sink`.
+    fn record_burn(
+        &mut self,
+        sink: &Sink,
+        amount: Mutez,
+    ) -> Result<(), TokenError<Mutez, Self::Error>>;
 }
