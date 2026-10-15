@@ -110,6 +110,13 @@ module UTXO : sig
 
   val transaction_encoding : transaction Data_encoding.t
 
+  (** Maximal absolute value of an amount and of a transaction balance. *)
+  val max_amount : int64
+
+  (** [valid_balance b] is [true] iff [-max_amount <= b <= max_amount]. A
+      transaction whose balance is not valid cannot be verified. *)
+  val valid_balance : int64 -> bool
+
   val binding_sig_encoding : binding_sig Data_encoding.t
 
   module Legacy : sig
