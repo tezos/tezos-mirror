@@ -196,6 +196,7 @@ pub mod context;
 pub(crate) mod counting_host;
 pub mod enshrined_contracts;
 mod gas;
+pub mod ledger;
 pub mod mir_ctx;
 pub mod scope;
 pub mod storage_fees;
