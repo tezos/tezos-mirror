@@ -59,7 +59,11 @@ where
             .load_account_mut(h160_to_alloy(address))
             .map_err(|e| TokenError::Backend(e.to_string()))?;
         let balance = *account.data.balance();
-        if account.data.incr_balance(evm_u256(amount)) {
+        // Sanctioned account-balance write: this is where the seal sends every
+        // credit on this ledger.
+        #[allow(clippy::disallowed_methods)]
+        let credited = account.data.incr_balance(evm_u256(amount));
+        if credited {
             Ok(())
         } else {
             Err(TokenError::BalanceOverflow {
@@ -79,7 +83,11 @@ where
             .load_account_mut(h160_to_alloy(address))
             .map_err(|e| TokenError::Backend(e.to_string()))?;
         let balance = *account.data.balance();
-        if account.data.decr_balance(evm_u256(amount)) {
+        // Sanctioned account-balance write: this is where the seal sends every
+        // debit on this ledger.
+        #[allow(clippy::disallowed_methods)]
+        let debited = account.data.decr_balance(evm_u256(amount));
+        if debited {
             Ok(())
         } else {
             Err(TokenError::BalanceTooLow {

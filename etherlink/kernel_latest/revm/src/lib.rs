@@ -714,6 +714,9 @@ where
     // The checkpoint spans the REVM journal, the Michelson external
     // frame and the precompile layered state. All three are open here,
     // so leaving without closing them leaks a level on each.
+    // TODO: https://linear.app/tezos/issue/ENG-25
+    //   Mint the cross-runtime credit through the token module.
+    #[allow(clippy::disallowed_methods)]
     if let Err(err) = journaled_state.balance_incr(address, wei_to_alloy(amount)) {
         abandon_credit_checkpoint(journaled_state, Some(checkpoint));
         return Err(EVMError::Database(err).into());
