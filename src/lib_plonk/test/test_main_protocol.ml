@@ -74,6 +74,61 @@ struct
     let proof' = Data_encoding.Json.destruct Main.proof_encoding b_proof in
     assert (Main.verify pp_verifier ~inputs:verifier_inputs proof')
 
+  (* [verifier_public_parameters_encoding] decodes a single [Data_encoding.bytes]
+     blob through Repr's binary decoder. Repr reads a length-prefixed [bytes]
+     field with [Bytes.create len] before checking the remaining input, and its
+     [of_bin_string] only turns [Invalid_argument] into an error, so
+     [Out_of_memory] propagates; [Data_encoding] in turn re-raises it past
+     [of_bytes_opt]. A tiny input with an oversized length prefix thus drives an
+     unbounded allocation that escapes the decoder the shell uses to parse
+     operations.
+
+     For every offset of a valid blob, the test replaces the rest of the blob
+     with an oversized LEB128 length, so that every length-prefixed field
+     (strings, bytes, map keys, lists) is hit, and checks that [of_bytes_opt]
+     never raises. *)
+  let test_oversized_length_prefix ~zero_knowledge () =
+    let open Plonk_test.Cases in
+    let module Main = H.Singleton in
+    let {circuit; _} = General.non_zero_values in
+    let _pp_prover, pp_verifier =
+      Main.setup ~zero_knowledge circuit ~srs:Plonk_test.Helpers.srs
+    in
+    let repr = Main.verifier_public_parameters_t in
+    let enc = Main.verifier_public_parameters_encoding in
+    let blob = Plompiler.Utils.to_bytes repr pp_verifier in
+    let leb128 v =
+      let b = Buffer.create 10 in
+      let rec aux v =
+        if v < 128 then Buffer.add_char b (Char.chr v)
+        else (
+          Buffer.add_char b (Char.chr (0x80 lor (v land 0x7f))) ;
+          aux (v lsr 7))
+      in
+      aux v ;
+      Buffer.to_bytes b
+    in
+    (* 2^48 bytes is above the 47-bit user address space of common 64-bit
+       platforms, so the allocation is refused immediately whatever the
+       overcommit policy, and below [Sys.max_string_length], so [Bytes.create]
+       attempts it instead of raising [Invalid_argument]. *)
+    let huge = leb128 (1 lsl 48) in
+    let frame b = Data_encoding.Binary.to_bytes_exn Data_encoding.bytes b in
+    if Option.is_none (Data_encoding.Binary.of_bytes_opt enc (frame blob)) then
+      Alcotest.fail "failed to decode valid verifier public parameters" ;
+    for p = 0 to Bytes.length blob - 1 do
+      let framed = frame (Bytes.cat (Bytes.sub blob 0 p) huge) in
+      match Data_encoding.Binary.of_bytes_opt enc framed with
+      | _ -> ()
+      | exception e ->
+          Alcotest.failf
+            "of_bytes_opt raised %s on a %d-byte input (length prefix at \
+             offset %d)"
+            (Printexc.to_string e)
+            (Bytes.length framed)
+            p
+    done
+
   let tests_quick pc_name =
     let open Plonk_test in
     let aggregated_cases =
@@ -104,7 +159,10 @@ struct
             H.run_test_case {case with name = pc_name ^ "." ^ case.name} ))
       (Cases.list @ Cases.Lookup.list)
     @ List.map (H.test_aggregated_cases ~prefix:pc_name) aggregated_cases
-    @ [("test_encodings", test_encodings)]
+    @ [
+        ("test_encodings", test_encodings);
+        ("test_oversized_length_prefix", test_oversized_length_prefix);
+      ]
 
   let tests_slow pc_name =
     let open Plonk_test in
@@ -136,6 +194,18 @@ module PP_Pack =
     (Plonk.Main_protocol.Input_commitment)
 module External_Kzg_pack = External (Plonk.Main_protocol.Make (PP_Pack))
 
+(* Valid public parameters only carry [X] and [GX] evaluation points, so the
+     sweep above never reaches the string of a [Custom] one, which an attacker
+     can still write. *)
+let test_oversized_eval_point_label ~zero_knowledge:_ () =
+  let open Plonk.Identities.Identities in
+  (* Constructor tag 2 ([Custom]) followed by a 2^48-byte label length. *)
+  let input = "\x02\x80\x80\x80\x80\x80\x80\x40" in
+  match Repr.(unstage (of_bin_string eval_point_t)) input with
+  | Ok _ -> Alcotest.fail "decoded an oversized eval point label"
+  | Error _ -> ()
+  | exception e -> Alcotest.failf "decoding raised %s" (Printexc.to_string e)
+
 let tests =
   let quick =
     let tests_kzg = External_Kzg.tests_quick "KZG" in
@@ -147,6 +217,7 @@ let tests =
           ("Subset of proofs (KZG)", External_Kzg.several_circuits_one_input);
           ( "Subset of proofs (Pack)",
             External_Kzg_pack.several_circuits_one_input );
+          ("test_oversized_eval_point_label", test_oversized_eval_point_label);
         ])
   in
   let slow =
