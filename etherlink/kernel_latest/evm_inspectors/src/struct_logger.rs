@@ -8,7 +8,7 @@ use super::{
 };
 
 use revm::{
-    context::{result::ExecutionResult, ContextTr, JournalTr},
+    context::{result::ExecutionResult, ContextTr},
     inspector::inspectors::GasInspector,
     interpreter::{
         interpreter::ReturnDataImpl,
@@ -175,6 +175,9 @@ pub struct StructLogger {
     struct_log: Option<StructLog>,
     execution_address: Address,
     gas_inspector: GasInspector,
+    /// Number of call frames open, entered by `call`/`create` and left by
+    /// `call_end`/`create_end`.
+    depth: u16,
 }
 
 impl StructLogger {
@@ -185,6 +188,7 @@ impl StructLogger {
             struct_log: None,
             execution_address: Address::ZERO,
             gas_inspector: GasInspector::new(),
+            depth: 0,
         }
     }
 
@@ -251,9 +255,9 @@ where
         self.gas_inspector.initialize_interp(&interp.gas);
     }
 
-    fn step(&mut self, interp: &mut Interpreter<INTR>, context: &mut CTX) {
+    fn step(&mut self, interp: &mut Interpreter<INTR>, _: &mut CTX) {
         self.gas_inspector.step(&interp.gas);
-        let depth = context.journal_mut().depth() as u16 + 1;
+        let depth = self.depth;
         let opcode = interp.bytecode.opcode();
         let is_sstore = opcode == 0x55;
 
@@ -306,7 +310,7 @@ where
     }
 
     fn step_end(&mut self, interp: &mut Interpreter<INTR>, context: &mut CTX) {
-        let depth = context.journal_mut().depth() as u16;
+        let depth = self.depth;
         if let Some(struct_log) = std::mem::take(&mut self.struct_log) {
             self.gas_inspector.step_end(&interp.gas);
             let error = interp
@@ -334,6 +338,7 @@ where
     }
 
     fn call(&mut self, _: &mut CTX, inputs: &mut CallInputs) -> Option<CallOutcome> {
+        self.depth = self.depth.saturating_add(1);
         self.execution_address = inputs.bytecode_address;
         // NB: Always return [None] or else the result of the call will be overriden.
         None
@@ -344,6 +349,7 @@ where
         context: &mut CTX,
         inputs: &mut CreateInputs,
     ) -> Option<CreateOutcome> {
+        self.depth = self.depth.saturating_add(1);
         if let Ok(Some(AccountInfo { nonce, .. })) =
             context.db_mut().basic(inputs.caller())
         {
@@ -354,10 +360,12 @@ where
     }
 
     fn call_end(&mut self, _: &mut CTX, _: &CallInputs, outcome: &mut CallOutcome) {
+        self.depth = self.depth.saturating_sub(1);
         self.gas_inspector.call_end(outcome);
     }
 
     fn create_end(&mut self, _: &mut CTX, _: &CreateInputs, outcome: &mut CreateOutcome) {
+        self.depth = self.depth.saturating_sub(1);
         self.gas_inspector.create_end(outcome);
     }
 }

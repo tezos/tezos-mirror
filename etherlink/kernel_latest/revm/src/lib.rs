@@ -104,8 +104,9 @@ pub enum TransactionOrigin {
     /// before executing the transaction.
     ///
     /// Note: the credit lives behind an extra `journaled_state.checkpoint()`;
-    /// the `CallTracer` keeps its own frame stack, so recorded traces are
-    /// unaffected (`test_credit_checkpoint_keeps_call_tracer_depths`).
+    /// the tracers count call frames themselves, so recorded traces are
+    /// unaffected (`test_credit_checkpoint_keeps_call_tracer_depths`,
+    /// `test_origin_checkpoints_keep_struct_logger_depths`).
     CrossRuntime { credit: Option<(Address, Wei)> },
     /// Read-only cross-runtime call: no balance credit, no journal
     /// commit, and the top-level frame runs with `is_static = true`
@@ -2552,6 +2553,134 @@ mod test {
         assert_eq!(
             without_credit, with_credit,
             "a value-carrying credit must not shift the recorded call traces"
+        );
+    }
+
+    /// The L1-deposit mint and the cross-runtime credit each wrap the run
+    /// in a journal checkpoint that is not a call frame. The depths the
+    /// `StructLogger` records must not see it: the same CALL chain is
+    /// logged at depths 1 then 2 whatever the transaction's origin.
+    #[test]
+    fn test_origin_checkpoints_keep_struct_logger_depths() {
+        use evm_inspectors::{
+            storage::struct_logs_storage,
+            struct_logger::{StructLogger, StructLoggerConfig},
+            Tracer,
+        };
+
+        let code_hex = concat!(
+            "60006000600060006000",
+            "73",
+            "3333333333333333333333333333333333333333",
+            "5af1",
+            "60005260206000f3",
+        );
+        let bytecode = Bytecode::new_raw(Bytes::from_hex(code_hex).unwrap());
+        let callee_bytecode = Bytecode::new_raw(Bytes::from_hex("00").unwrap());
+
+        let depths_under = |origin: TransactionOrigin| -> Vec<u16> {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let caller =
+                Address::from_hex("1111111111111111111111111111111111111111").unwrap();
+            let contract =
+                Address::from_hex("2222222222222222222222222222222222222222").unwrap();
+            let callee =
+                Address::from_hex("3333333333333333333333333333333333333333").unwrap();
+            StorageAccount::from_address(&caller)
+                .unwrap()
+                .set_info_without_code(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        balance: U256::from(1_000_000_000u64),
+                        nonce: 0,
+                        code_hash: Default::default(),
+                        origin: AccountOrigin::Unclassified,
+                        code: None,
+                    },
+                )
+                .unwrap();
+            for (address, code) in [(contract, &bytecode), (callee, &callee_bytecode)] {
+                StorageAccount::from_address(&address)
+                    .unwrap()
+                    .set_info(
+                        rk.eth_accounts_mut(),
+                        AccountInfo {
+                            balance: U256::ZERO,
+                            nonce: 0,
+                            code_hash: bytes_hash(code.original_byte_slice()),
+                            origin: AccountOrigin::Unclassified,
+                            code: Some(code.clone()),
+                        },
+                    )
+                    .unwrap();
+            }
+
+            let registry = Registry::new();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            journal
+                .evm
+                .set_tracer(Tracer::StructLogger(StructLogger::new(
+                    StructLoggerConfig {
+                        enable_memory: false,
+                        enable_return_data: false,
+                        disable_stack: true,
+                        disable_storage: true,
+                    },
+                    None,
+                )));
+
+            run_transaction(
+                &mut rk,
+                &registry,
+                &mut journal,
+                &block_constants,
+                None,
+                caller,
+                Some(contract),
+                Bytes::new(),
+                GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+                U256::from(42u64),
+                None,
+                false,
+                origin,
+            )
+            .unwrap();
+
+            let store = struct_logs_storage(&None).unwrap();
+            let len = store.length(rk.common_world_state()).unwrap();
+            (0..len)
+                .map(|i| {
+                    let log = store.get_value(rk.common_world_state(), i).unwrap();
+                    let depth: Vec<u8> = rlp::Rlp::new(&log).val_at(4).unwrap();
+                    u16::from_le_bytes(depth.try_into().unwrap())
+                })
+                .collect()
+        };
+
+        let user_input = depths_under(TransactionOrigin::UserInput {
+            access_list: AccessList::default(),
+        });
+        let mut expected = vec![1u16; 8];
+        expected.push(2);
+        expected.extend([1u16; 5]);
+        assert_eq!(user_input, expected, "unexpected depths under UserInput");
+        assert_eq!(
+            depths_under(TransactionOrigin::L1Deposit),
+            user_input,
+            "the deposit's checkpoint shifted the struct-log depths"
+        );
+        assert_eq!(
+            depths_under(TransactionOrigin::CrossRuntime {
+                credit: Some((
+                    Address::from_hex("1111111111111111111111111111111111111111")
+                        .unwrap(),
+                    Wei::from_u256(42u64.into()),
+                )),
+            }),
+            user_input,
+            "the credit's checkpoint shifted the struct-log depths"
         );
     }
 
