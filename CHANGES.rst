@@ -128,6 +128,11 @@ Node
   now fails with a gas-exhaustion error, also with ``--unlimited-gas`` or a
   large ``--gas``.
 
+- Fixed a crash when parsing malformed ``zk_rollup_origination`` and
+  ``zk_rollup_update`` operations: an oversized length prefix in their Plonk
+  proofs or public parameters could raise ``Out_of_memory`` while the operation
+  was decoded. Such operations are now rejected as unparsable.
+
 Client
 ------
 
