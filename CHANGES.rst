@@ -91,6 +91,11 @@ Node
   these forms before decoding them, as it does for any form it cannot
   decode, for all protocols. Valid VDF revelations are not affected.
 
+- Fixed a crash when parsing malformed ``zk_rollup_origination`` and
+  ``zk_rollup_update`` operations: an oversized length prefix in their Plonk
+  proofs or public parameters could raise ``Out_of_memory`` while the operation
+  was decoded. Such operations are now rejected as unparsable. (MR :gl:`!NNNNN`)
+
 Client
 ------
 
