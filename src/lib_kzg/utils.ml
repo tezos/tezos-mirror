@@ -65,7 +65,7 @@ module Hash = struct
 end
 
 module Transcript = struct
-  type t = bytes [@@deriving repr]
+  type t = (bytes[@repr Bounded_repr.bytes]) [@@deriving repr]
 
   let empty = Bytes.empty
 
