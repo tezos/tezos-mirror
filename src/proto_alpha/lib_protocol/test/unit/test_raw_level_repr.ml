@@ -138,6 +138,7 @@ module Test_raw_level_repr = struct
     | None -> return_unit
 
   let test_skip_succ () =
+    let open Lwt_result_syntax in
     let int32_limit = 0x7FFFFFFFl in
     let overflown_next_raw_level =
       Raw_level_repr.succ (Raw_level_repr.of_int32_exn int32_limit)
