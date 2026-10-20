@@ -7078,6 +7078,7 @@ end = struct
       let _unit =
         let modules =
           [
+            ("test_alpha_context", N.(number >= 026));
             ("test_bond_id_repr", true);
             ("test_consensus_key", true);
             ("test_contract_repr", true);
@@ -7091,6 +7092,7 @@ end = struct
             ("test_merkle_list", N.(number <= 023));
             ("test_operation_repr", true);
             ("test_qty", true);
+            ("test_raw_level_repr", N.(number >= 026));
             ("test_receipt", true);
             ("test_round_repr", true);
             ("test_saturation", true);

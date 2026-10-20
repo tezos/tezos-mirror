@@ -46,6 +46,7 @@
   -open Tezos_crypto_dal
   -open Tezos_webassembly_interpreter_extra)
  (modules
+  test_alpha_context
   test_bond_id_repr
   test_consensus_key
   test_contract_repr
@@ -58,6 +59,7 @@
   test_liquidity_baking_repr
   test_operation_repr
   test_qty
+  test_raw_level_repr
   test_receipt
   test_round_repr
   test_saturation
