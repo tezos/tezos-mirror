@@ -109,7 +109,14 @@ type cycle_era = {
   blocks_per_commitment : int32;
 }
 
-type cycle_eras = cycle_era list
+(* The newest era first, then the older ones in decreasing order. A pair,
+   so that there is always at least one era. *)
+type cycle_eras = cycle_era * cycle_era list
+
+let eras_to_list (newest_era, older_eras) = newest_era :: older_eras
+
+let oldest_era (newest_era, older_eras) =
+  Option.value ~default:newest_era (List.last_opt older_eras)
 
 type error += Invalid_cycle_eras
 
@@ -151,11 +158,12 @@ let create_cycle_eras cycle_eras =
         | [] -> return_unit
       in
       let* () = aux newest_era older_eras in
-      return cycle_eras
+      return (newest_era, older_eras)
 
-let add_cycle_era new_era cycle_eras = create_cycle_eras (new_era :: cycle_eras)
+let add_cycle_era new_era cycle_eras =
+  create_cycle_eras (new_era :: eras_to_list cycle_eras)
 
-let current_era = function [] -> assert false | cycle_era :: _ -> cycle_era
+let current_era (newest_era, _) = newest_era
 
 let update_cycle_eras cycle_eras ~(level : int32) ~prev_blocks_per_cycle
     ~new_blocks_per_cycle ~prev_blocks_per_commitment ~new_blocks_per_commitment
@@ -215,7 +223,7 @@ let cycle_era_encoding =
 
 let cycle_eras_encoding =
   Data_encoding.conv_with_guard
-    (fun eras -> eras)
+    eras_to_list
     (fun eras ->
       match create_cycle_eras eras with
       | Ok eras -> Ok eras
@@ -223,16 +231,7 @@ let cycle_eras_encoding =
     (Data_encoding.list cycle_era_encoding)
 
 let root_level cycle_eras =
-  let first_era = List.last_opt cycle_eras in
-  let first_era =
-    match first_era with
-    | Some first_era -> first_era
-    | None ->
-        (* {!create_cycle_eras} fails if the list is empty.
-           {!cycle_eras_encoding} uses {!create_cycle_eras} and so fails on empty
-           lists too. *)
-        assert false
-  in
+  let first_era = oldest_era cycle_eras in
   {
     level = first_era.first_level;
     level_position = 0l;
@@ -257,7 +256,7 @@ let era_of_level ~cycle_eras level =
         if Raw_level_repr.(level >= first_level) then era else aux previous_eras
     | [] -> assert false
   in
-  aux cycle_eras
+  aux (eras_to_list cycle_eras)
 
 (* This function returns the cycle era to which [cycle] belongs. *)
 let era_of_cycle ~cycle_eras cycle =
@@ -266,7 +265,7 @@ let era_of_cycle ~cycle_eras cycle =
         if Cycle_repr.(cycle >= first_cycle) then era else aux previous_eras
     | [] -> assert false
   in
-  aux cycle_eras
+  aux (eras_to_list cycle_eras)
 
 (* precondition: [level] belongs to [era] *)
 let cycle_from_raw_with_era era level =
@@ -298,11 +297,7 @@ let cycle_from_raw ~cycle_eras l =
   fst @@ cycle_from_raw_with_era era l
 
 let level_from_raw_aux_exn ~cycle_eras level =
-  let first_level_in_alpha_family =
-    match List.rev cycle_eras with
-    | [] -> assert false
-    | {first_level; _} :: _ -> first_level
-  in
+  let first_level_in_alpha_family = (oldest_era cycle_eras).first_level in
   let era = era_of_level ~cycle_eras level in
   level_from_raw_with_era era ~first_level_in_alpha_family level
 
@@ -328,11 +323,7 @@ let () =
 
 let level_from_raw_aux ~cycle_eras level =
   let open Result_syntax in
-  let first_level_in_alpha_family =
-    match List.rev cycle_eras with
-    | [] -> assert false
-    | {first_level; _} :: _ -> first_level
-  in
+  let first_level_in_alpha_family = (oldest_era cycle_eras).first_level in
   let+ () =
     error_when
       Raw_level_repr.(level < first_level_in_alpha_family)
@@ -371,11 +362,7 @@ let level_from_raw_with_offset ~cycle_eras ~offset raw_level =
            (Raw_level_repr.to_int32 raw_level, offset))
 
 let first_level_in_cycle_from_eras ~cycle_eras cycle =
-  let first_level_in_alpha_family =
-    match List.rev cycle_eras with
-    | [] -> assert false
-    | {first_level; _} :: _ -> first_level
-  in
+  let first_level_in_alpha_family = (oldest_era cycle_eras).first_level in
   let era = era_of_cycle ~cycle_eras cycle in
   let cycle_position = Cycle_repr.diff cycle era.first_cycle in
   let offset = Int32.mul era.blocks_per_cycle cycle_position in
