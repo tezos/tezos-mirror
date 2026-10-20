@@ -237,13 +237,22 @@ module Raw_consensus = struct
     }
 
   let set_preattestations_quorum_round round t =
+    let open Result_syntax in
     match t.preattestations_quorum_round with
     | Some round' ->
         (* If the rounds are different, an error should have already
            been raised. *)
-        assert (Round_repr.equal round round') ;
-        t
-    | None -> {t with preattestations_quorum_round = Some round}
+        if Round_repr.equal round round' then return t
+        else
+          Misc.unreachable_e
+            ~loc:__LOC__
+            "Preattestations quorum round already set to %a, cannot set it to \
+             %a"
+            Round_repr.pp
+            round'
+            Round_repr.pp
+            round
+    | None -> return {t with preattestations_quorum_round = Some round}
 
   let set_allowed_operations ~allowed_attestations ~allowed_preattestations
       ~allowed_consensus ~delegate_to_shard_count t =
@@ -2124,7 +2133,7 @@ module type CONSENSUS = sig
 
   val get_preattestations_quorum_round : t -> round option
 
-  val set_preattestations_quorum_round : t -> round -> t
+  val set_preattestations_quorum_round : t -> round -> t tzresult
 
   val locked_round_evidence : t -> (round * attesting_power) option
 
@@ -2209,7 +2218,7 @@ module Consensus :
   let[@inline] attestations_seen ctxt = ctxt.back.consensus.attestations_seen
 
   let[@inline] set_preattestations_quorum_round ctxt round =
-    update_consensus_with
+    update_consensus_with_tzresult
       ctxt
       (Raw_consensus.set_preattestations_quorum_round round)
 
