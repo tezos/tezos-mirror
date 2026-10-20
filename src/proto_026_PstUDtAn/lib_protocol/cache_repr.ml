@@ -75,18 +75,27 @@ let string_of_internal_identifier {namespace; id} =
   namespace ^ String.make 1 separator ^ id
 
 let internal_identifier_of_string raw =
+  let open Result_syntax in
   match String.index_opt raw separator with
-  | None -> assert false
+  | None ->
+      (* Unreachable: every identifier is built by
+         [string_of_internal_identifier], which inserts [separator]. *)
+      Misc.unreachable_e
+        ~loc:__LOC__
+        "Cache identifier `%s' has no `%c' separator"
+        raw
+        separator
   | Some index ->
-      {
-        (* We do not need to call sanitize here since we stop at the first '@'
-            from index 0. It is a guarantee that there is no '@' between 0 and
-           (index - 1 ). *)
-        namespace = String.sub raw 0 index;
-        id =
-          (let delim_idx = index + 1 in
-           String.sub raw delim_idx (String.length raw - delim_idx));
-      }
+      return
+        {
+          (* We do not need to call sanitize here since we stop at the first '@'
+              from index 0. It is a guarantee that there is no '@' between 0 and
+             (index - 1 ). *)
+          namespace = String.sub raw 0 index;
+          id =
+            (let delim_idx = index + 1 in
+             String.sub raw delim_idx (String.length raw - delim_idx));
+        }
 
 let internal_identifier_of_key key =
   let raw = Raw_context.Cache.identifier_of_key key in
@@ -177,13 +186,18 @@ module Admin = struct
     (* [value_of_key] is a maintenance operation: it is typically run
        when a node reboots. For this reason, this operation is not
        carbonated. *)
+    let open Lwt_result_syntax in
     let ctxt = Raw_context.set_gas_unlimited ctxt in
-    let {namespace; id} = internal_identifier_of_key key in
+    let*? {namespace; id} = internal_identifier_of_key key in
     match NamespaceMap.find namespace !value_of_key_handlers with
     | Some value_of_key -> value_of_key ctxt id
     | None ->
-        failwith
-          (Format.sprintf "No handler for key `%s%c%s'" namespace separator id)
+        Misc.unreachable_es
+          ~loc:__LOC__
+          "No handler for key `%s%c%s'"
+          namespace
+          separator
+          id
 end
 
 module type CLIENT = sig
@@ -211,7 +225,7 @@ module type INTERFACE = sig
     identifier ->
     (Raw_context.t * cached_value option) tzresult Lwt.t
 
-  val list_identifiers : Raw_context.t -> (identifier * int) list
+  val list_identifiers : Raw_context.t -> (identifier * int) list tzresult
 
   val identifier_rank : Raw_context.t -> identifier -> int option
 
@@ -275,21 +289,27 @@ let register_exn (type cvalue)
       | _ ->
           (* This execution path is impossible because all the keys of
              C's namespace (which is unique to C) are constructed with
-             [K]. This [assert false] could have been pushed into the
-             environment in exchange for extra complexity. The
-             argument that justifies this [assert false] seems
-             simple enough to keep the current design though. *)
-          assert false
+             [K]. *)
+          Misc.unreachable_es
+            ~loc:__LOC__
+            "Unexpected value for cache key `%s%c%s'"
+            C.namespace
+            separator
+            id
 
     let list_identifiers ctxt =
+      let open Result_syntax in
       Admin.list_keys ctxt ~cache_index:C.cache_index |> function
       | None ->
-          (* `cache_index` is valid. *)
-          assert false
+          (* Unreachable: [C.cache_index] is a valid index. *)
+          Misc.unreachable_e
+            ~loc:__LOC__
+            "Invalid cache index %d"
+            C.cache_index
       | Some list ->
-          List.filter_map
+          List.filter_map_e
             (fun (key, age) ->
-              let {namespace; id} = internal_identifier_of_key key in
+              let+ {namespace; id} = internal_identifier_of_key key in
               if String.equal namespace C.namespace then Some (id, age)
               else None)
             list

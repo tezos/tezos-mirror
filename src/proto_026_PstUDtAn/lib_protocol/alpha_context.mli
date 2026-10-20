@@ -4923,7 +4923,7 @@ module Cache : sig
     val find :
       context -> identifier -> (context * cached_value option) tzresult Lwt.t
 
-    val list_identifiers : context -> (string * int) list
+    val list_identifiers : context -> (string * int) list tzresult
 
     val identifier_rank : context -> string -> int option
 

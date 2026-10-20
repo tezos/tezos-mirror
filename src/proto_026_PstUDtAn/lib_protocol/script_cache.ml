@@ -113,7 +113,8 @@ let update ctxt identifier updated_script approx_size =
 
 let entries ctxt =
   let open Result_syntax in
-  Cache.list_identifiers ctxt
+  let* identifiers = Cache.list_identifiers ctxt in
+  identifiers
   |> List.map_e @@ fun (identifier, age) ->
      let+ contract = contract_of_identifier identifier in
      (contract, age)
