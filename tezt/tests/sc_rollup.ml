@@ -10570,8 +10570,9 @@ let test_refute_apply_assertion_halts_baking_2nodes =
    .tree_proof_encoding] of it as hex.
 
    The same literal is pinned by [test_dangling_hash_proof_still_raises] in
-   [src/proto_026_PtUSHuai/lib_protocol/test/unit/test_sc_rollup_wasm.ml],
-   which checks it still makes the raw PVM replay raise. Without that pin the
+   [src/proto_026_PtUSHuai/lib_protocol/test/unit/test_sc_rollup_wasm.ml]
+   (and its Alpha counterpart), which checks it still makes the raw PVM
+   replay raise. Without that pin the
    [In_protocol] tests below would pass vacuously the day it stops doing so,
    since a caught exception and an ordinary invalid proof are then
    indistinguishable. *)
@@ -10647,7 +10648,7 @@ let build_dangling_hash_refute ~replay_site ~sc_rollup client =
      ([Result.value ~default:false]), so the move counts as a failed
      refutation attempt, which is a legal move: the game advances to
      [Final_move] and the turn passes to the opponent. Nobody loses yet. This
-     is protocol 026.
+     is protocol 026 and later.
 
    Protocol 025 let the exception escape [lib_protocol] and relied on its
    block-validation plugin to keep the operation out of blocks at forging; that
@@ -11123,24 +11124,21 @@ let register ~protocols =
   test_refute_apply_assertion_failure from_proto_v ;
   test_refute_apply_assertion_gossiped_op protocols ;
   test_refute_apply_assertion_halts_baking_2nodes protocols ;
-  (* Proofs whose replay raises an Irmin exception are gated by the plugin on
-     protocol 025, and caught in [lib_protocol] on protocol 026.
-
-     Alpha has neither: the catch has not been ported there, and its plugin
-     never carried the gate. Hence [= 026] rather than [>= 026], which would
-     register three tests that Alpha cannot pass. Widen it once that port
-     lands, so that the newest protocol keeps being covered. *)
-  let proto_026 = List.filter (fun p -> Protocol.number p = 026) protocols in
+  (* Proofs whose replay raises an Irmin exception are caught in [lib_protocol]
+     from protocol 026 on. *)
+  let from_proto_026 =
+    List.filter (fun p -> Protocol.number p >= 026) protocols
+  in
   List.iter
     (fun replay_site ->
       test_refute_dangling_hash_proof
         ~mitigation:(In_protocol "applied")
         ~replay_site
-        proto_026)
+        from_proto_026)
     [Pvm_step; Input_proof_level] ;
   test_execute_outbox_dangling_hash_proof
     ~mitigation:(In_protocol "failed")
-    proto_026 ;
+    from_proto_026 ;
   test_recover_bond_of_stakers protocols ;
   test_patch_durable_storage_on_commitment protocols ;
   test_publication_after_conflicting_commitment ~kind:"arith" protocols ;
