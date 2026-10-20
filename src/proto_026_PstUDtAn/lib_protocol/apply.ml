@@ -2288,13 +2288,13 @@ let find_in_slot_map slot slot_map =
 let record_preattestation ctxt (mode : mode) (content : consensus_content) :
     (context * Kind.preattestation contents_result_list) tzresult Lwt.t =
   let open Lwt_result_syntax in
-  let ctxt =
+  let*? ctxt =
     match mode with
     | Full_construction _ -> (
         match Consensus.get_preattestations_quorum_round ctxt with
         | None -> Consensus.set_preattestations_quorum_round ctxt content.round
-        | Some _ -> ctxt)
-    | Application _ | Partial_construction _ -> ctxt
+        | Some _ -> Ok ctxt)
+    | Application _ | Partial_construction _ -> Ok ctxt
   in
   let mk_preattestation_result ({delegate; consensus_pkh; _} : Consensus_key.pk)
       consensus_power =
@@ -2507,13 +2507,13 @@ let record_preattestations_aggregate ctxt (mode : mode)
   match mode with
   | Application _ | Full_construction _ ->
       let round = content.round in
-      let ctxt =
+      let*? ctxt =
         match mode with
         | Full_construction _ -> (
             match Consensus.get_preattestations_quorum_round ctxt with
             | None -> Consensus.set_preattestations_quorum_round ctxt round
-            | Some _ -> ctxt)
-        | Application _ | Partial_construction _ -> ctxt
+            | Some _ -> Ok ctxt)
+        | Application _ | Partial_construction _ -> Ok ctxt
       in
       let slot_map = Consensus.allowed_preattestations ctxt in
       (* Accumulate the list of delegates and the total attesting power *)
