@@ -1526,6 +1526,54 @@ let () =
   | Some active_parameters ->
       check_expected_parameters ~loc:__LOC__ parameters active_parameters
 
+(* Both CLST delegate parameters are Michelson [nat]s. A value that does not
+   fit in an int32 must make the operation fail with an error, whichever of the
+   two parameters is out of range. *)
+let () =
+  register_test ~title:"Test out-of-int32 delegate parameters are rejected"
+  @@ fun () ->
+  let open Lwt_result_wrap_syntax in
+  let* b, delegate = Context.init1 ~consensus_threshold_size:0 () in
+  let too_large = Z.(succ (of_int32 Int32.max_int)) in
+  let cases =
+    [(Z.zero, too_large); (too_large, Z.zero); (too_large, too_large)]
+  in
+  let expect_rejected b operation =
+    let*! res = Block.bake ~operation b in
+    match res with
+    | Ok _ ->
+        Test.fail
+          ~__LOC__
+          "Out-of-int32 CLST delegate parameters should be rejected"
+    | Error e ->
+        Error_helpers.expect_clst_invalid_delegates_parameters ~loc:__LOC__ e
+  in
+  let* () =
+    List.iter_es
+      (fun (edge, ratio) ->
+        let* operation =
+          Op.clst_register_delegate
+            (Context.B b)
+            delegate
+            ~edge_of_clst_staking_over_baking_millionth:edge
+            ~ratio_of_clst_staking_over_direct_staking_billionth:ratio
+        in
+        expect_rejected b operation)
+      cases
+  in
+  let* b, _parameters = register_delegate_and_bake b delegate in
+  List.iter_es
+    (fun (edge, ratio) ->
+      let* operation =
+        Op.clst_update_delegate_parameters
+          (Context.B b)
+          delegate
+          ~edge_of_clst_staking_over_baking_millionth:edge
+          ~ratio_of_clst_staking_over_direct_staking_billionth:ratio
+      in
+      expect_rejected b operation)
+    cases
+
 let () =
   register_test ~title:"Test non delegate cannot register" @@ fun () ->
   let open Lwt_result_wrap_syntax in
