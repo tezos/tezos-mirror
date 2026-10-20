@@ -2581,11 +2581,11 @@ let test_backfill_replay_of_decision_level (protocol : Protocol.t)
 
    The fix has two layers: [Bitset.cardinal] is made total shell-side (so
    [compare_operations] can never raise, protecting every protocol including
-   frozen ones), and [proto_alpha] rejects negative bitsets at the encoding
-   boundary (so they cannot be parsed into an operation at all).
+   frozen ones), and protocols from 026 on reject negative bitsets at the
+   encoding boundary (so they cannot be parsed into an operation at all).
    [test_negative_dal_bitset_does_not_poison_mempool] exercises the shell layer
-   on a permissive protocol (025) that admits the bitset; proto_alpha's encoding
-   rejection is covered by the [dal_attestations_repr] unit test.
+   on a permissive protocol (025) that admits the bitset; the encoding rejection
+   is covered by the [dal_attestations_repr] unit tests.
    [test_dal_bitset_zero_control] is the negative control showing an empty
    bitset behaves normally. *)
 
