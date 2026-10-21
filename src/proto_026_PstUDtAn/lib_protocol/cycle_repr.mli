@@ -46,6 +46,11 @@ val pred : cycle -> cycle option
 
 val add : cycle -> int -> cycle
 
+(** [sub c i] is [Some (c - i)] if [c - i] is a valid (non-negative) cycle,
+    and [None] otherwise.
+
+    The offset [i] must be non-negative.
+    @raise Assert_failure if [i] is negative. *)
 val sub : cycle -> int -> cycle option
 
 val succ : cycle -> cycle
