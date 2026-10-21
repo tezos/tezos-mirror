@@ -8503,7 +8503,8 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
       only_if (active && N.(number >= 016)) @@ fun () ->
       tezt
         (["serialized_proofs"; "test_octez_conversions"]
-        @ if N.(number == 025) then ["test_sc_rollup_injector"] else [])
+        @ if has_inbox_index_proof name then ["test_sc_rollup_injector"] else []
+        )
         ~path:(path // "lib_sc_rollup_node/test")
         ~opam:"tezos-sc-rollup-node-test"
         ~synopsis:"Tests for the smart rollup node library"
@@ -8517,8 +8518,8 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
             octez_sc_rollup_layer2 |> if_some |> open_;
             octez_sc_rollup_node |> if_some |> open_;
             (* [test_sc_rollup_injector] reads the statuses the injector
-               reports, which only 025 collapses. *)
-            octez_injector_lib |> if_ N.(number == 025) |> open_;
+               reports, which only 025 and 026 collapse. *)
+            octez_injector_lib |> if_ (has_inbox_index_proof name) |> open_;
             alcotezt;
           ]
     in
