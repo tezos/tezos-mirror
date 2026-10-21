@@ -1241,6 +1241,21 @@ let test_dal_rewards () =
 
   return_unit
 
+(** Check that, in the mempool, an attestation for a level before the first
+    level of the protocol family is rejected with an error, not an
+    exception. With the head at the first level, the level just below it
+    passes the "not too old" check. *)
+let test_mempool_attestation_before_first_level () =
+  let open Lwt_result_syntax in
+  (* The protocol family starts at the genesis level, 1. *)
+  let* genesis, _contracts =
+    Context.init_n ~consensus_threshold_size:0 ~level:1l 5 ()
+  in
+  let* op = Op.raw_attestation ~level:Raw_level.root genesis in
+  let* inc = Incremental.begin_construction ~mempool_mode:true genesis in
+  let*! res = Incremental.validate_operation inc (Operation.pack op) in
+  Assert.proto_error_with_info ~loc:__LOC__ res "Level not in Alpha family"
+
 let tests =
   [
     (* Positive tests *)
@@ -1248,6 +1263,10 @@ let tests =
     Tztest.tztest "Arbitrary branch" `Quick test_arbitrary_branch;
     Tztest.tztest "Non-zero round" `Quick test_non_zero_round;
     Tztest.tztest "Fitness gap" `Quick test_fitness_gap;
+    Tztest.tztest
+      "Mempool attestation before the first level"
+      `Quick
+      test_mempool_attestation_before_first_level;
     (* Negative tests *)
     (* Wrong slot *)
     Tztest.tztest "Attestation with slot -1" `Quick test_negative_slot;

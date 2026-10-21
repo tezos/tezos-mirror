@@ -47,6 +47,13 @@ let init_consensus_info ctxt (predecessor_level, predecessor_round) =
 (** Helper used to run all the pending checks after an operation validation. *)
 let resolve_checks = List.iter_e (fun check -> check ())
 
+(** [level_of_operation ctxt raw_level] converts a level supplied by an
+    operation, which validation has not bounded yet. [Level.from_raw] raises
+    for a level before the first level of the protocol family; this fails with
+    [Level_not_in_alpha] instead. *)
+let level_of_operation ctxt raw_level =
+  Level.from_raw_with_offset ctxt ~offset:0l raw_level
+
 (** Map used to detect consensus operation conflicts. Each delegate may
     (pre)attest at most once for each level and round, so two attestations
     (resp. two DAL attestations or two preattestations) conflict when they have
@@ -619,7 +626,7 @@ module Consensus = struct
           (Consensus_operation_for_future_level {kind; expected; provided})
       else ok_unit
     in
-    let level = Level.from_raw vi.ctxt level in
+    let* level = level_of_operation vi.ctxt level in
     match consensus_info.consensus_slot_map with
     | None -> tzfail (Consensus.Slot_map_not_found {loc = __LOC__})
     | Some level_map ->
@@ -1914,7 +1921,7 @@ module Anonymous = struct
   let check_denunciation_age vi kind given_level =
     let open Result_syntax in
     let current_cycle = vi.current_level.cycle in
-    let given_cycle = (Level.from_raw vi.ctxt given_level).cycle in
+    let* {cycle = given_cycle; _} = level_of_operation vi.ctxt given_level in
     let last_denunciable_cycle =
       Cycle.add given_cycle Constants.denunciation_period
     in
@@ -2173,7 +2180,7 @@ module Anonymous = struct
         Operation_hash.(Operation.hash op1 < Operation.hash op2)
         (Invalid_denunciation kind)
     in
-    let level = Level.from_raw vi.ctxt level in
+    let*? level = level_of_operation vi.ctxt level in
     let*? () =
       check_denunciation_age vi (`Consensus_denounciation kind) level.level
     in
@@ -2850,7 +2857,7 @@ module Anonymous = struct
     let (Single (Seed_nonce_revelation {level = commitment_raw_level; nonce})) =
       operation.protocol_data.contents
     in
-    let commitment_level = Level.from_raw vi.ctxt commitment_raw_level in
+    let*? commitment_level = level_of_operation vi.ctxt commitment_raw_level in
     let* () = Nonce.check_unrevealed vi.ctxt commitment_level nonce in
     return_unit
 

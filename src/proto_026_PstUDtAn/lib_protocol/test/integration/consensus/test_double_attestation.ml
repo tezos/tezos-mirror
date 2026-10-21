@@ -1039,8 +1039,31 @@ let different_slots_under_feature_flag () =
   in
   return_unit
 
+(** Check that a double attestation evidence for a level before the first
+    level of the protocol family is rejected with an error, not an
+    exception. *)
+let test_double_attestation_before_first_level () =
+  let open Lwt_result_syntax in
+  (* Start the protocol family at level 10, so that level 0 is before it. *)
+  let* genesis, _contracts =
+    Context.init_n ~consensus_threshold_size:0 ~level:10l 10 ()
+  in
+  let* b = Block.bake genesis in
+  let level = Raw_level.root in
+  let* attestation1 =
+    Op.raw_attestation ~level ~block_payload_hash:Block_payload_hash.zero b
+  in
+  let* attestation2 = Op.raw_attestation ~level b in
+  let operation = double_attestation (B b) attestation1 attestation2 in
+  let*! res = Block.bake ~operation b in
+  Assert.proto_error_with_info ~loc:__LOC__ res "Level not in Alpha family"
+
 let tests =
   [
+    Tztest.tztest
+      "double attestation before the first level"
+      `Quick
+      test_double_attestation_before_first_level;
     Tztest.tztest
       "valid double attestation evidence"
       `Quick
