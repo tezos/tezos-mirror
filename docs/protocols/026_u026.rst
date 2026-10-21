@@ -19,6 +19,11 @@ Environment Version
 
 Protocol U026 uses environment version V17, based on V16 (used by Ushuaia).
 
+- Fixed the verification of chest keys, which accepted some invalid keys. With
+  such a key, ``OPEN_CHEST`` returned ``Some 0x`` (a malformed chest) instead
+  of ``None`` (an invalid key); it now returns ``None``. Honest chest keys are
+  not affected.
+
 - ``Timelock.chest_key_nonce`` is exposed, to bound the nonce of chest keys.
 
 - ``Timelock.open_chest`` returns ``Bogus_opening`` instead of raising on a
