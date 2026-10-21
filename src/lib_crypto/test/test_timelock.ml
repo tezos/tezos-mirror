@@ -185,7 +185,7 @@ let test_sampler_and_get_plaintext_size () =
   | _ -> assert false
 
 (* A non-positive time bound yields [Bogus_opening] with [open_chest] and
-   raises with [open_chest_exn]. *)
+   raises with [open_chest_before_env_V17]. *)
 let test_non_positive_time () =
   let open Timelock in
   let rng_state = Random.State.make [|0|] in
@@ -193,7 +193,7 @@ let test_non_positive_time () =
   List.iter
     (fun time ->
       assert (open_chest chest chest_key ~time = Bogus_opening) ;
-      match open_chest_exn chest chest_key ~time with
+      match open_chest_before_env_V17 chest chest_key ~time with
       | exception Invalid_argument msg ->
           assert (msg = "Timelock.open_chest: the time bound must be positive")
       | _ -> assert false)

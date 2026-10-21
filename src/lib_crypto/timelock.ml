@@ -212,7 +212,7 @@ let prove ~time locked_value unlocked_value =
   let vdf_tuple = {locked_value; unlocked_value; vdf_proof} in
   {vdf_tuple; nonce = Z.one}
 
-let verify_wesolowski ~time vdf_tuple =
+let verify_wesolowski_equation ~time vdf_tuple =
   let l = hash_to_prime ~time vdf_tuple.locked_value vdf_tuple.unlocked_value in
   let r = Z.(powm (of_int 2) (Z.of_int time) l) in
   vdf_tuple.unlocked_value
@@ -221,7 +221,16 @@ let verify_wesolowski ~time vdf_tuple =
       * powm vdf_tuple.locked_value r rsa2048
       mod rsa2048)
 
-let verify ~time locked_value proof =
+(* [unlocked_value] must be non-zero: with [unlocked_value] and [vdf_proof] both
+   0, the Wesolowski equation holds trivially, for any [locked_value]. Checking
+   [unlocked_value] suffices: if it is non-zero, a zero [vdf_proof] makes the
+   right-hand side 0, so the equation fails. An honest tuple never has a zero
+   [unlocked_value], as [locked_value] is invertible modulo [rsa2048]. *)
+let verify_wesolowski ~time vdf_tuple =
+  Z.Compare.(vdf_tuple.unlocked_value > Z.zero)
+  && verify_wesolowski_equation ~time vdf_tuple
+
+let verify_aux ~verify_wesolowski ~time locked_value proof =
   (* Verify link between precomputed tuple, challenge and evaluation *)
   let randomized_challenge =
     Z.powm proof.vdf_tuple.locked_value proof.nonce rsa2048
@@ -231,6 +240,8 @@ let verify ~time locked_value proof =
   let b_weso = verify_wesolowski ~time proof.vdf_tuple in
   (* Return *)
   b_exp && b_weso
+
+let verify = verify_aux ~verify_wesolowski
 
 let rec unlock_timelock ~time locked_value =
   if time = 0 then locked_value
@@ -364,7 +375,7 @@ let get_plaintext_size chest =
   Bytes.length chest.ciphertext.payload - Crypto_box.tag_length
 
 (* Assumes [time > 0]; callers must check it. *)
-let open_chest_raw chest chest_key ~time =
+let open_chest_raw ~verify chest chest_key ~time =
   if not @@ verify ~time chest.locked_value chest_key then Bogus_opening
   else
     let sym_key = timelock_proof_to_symmetric_key chest_key in
@@ -373,13 +384,23 @@ let open_chest_raw chest chest_key ~time =
     | Some plaintext -> Correct plaintext
 
 let open_chest chest chest_key ~time =
-  if time <= 0 then Bogus_opening else open_chest_raw chest chest_key ~time
+  if time <= 0 then Bogus_opening
+  else open_chest_raw ~verify chest chest_key ~time
 
-let open_chest_exn chest chest_key ~time =
+(* The [open_chest] of protocol environments V10 to V16: it both keeps raising on
+   a non-positive [time] (as before the env V17 [Bogus_opening] change) and uses
+   the verification without the non-zero unlocked-value check, so those protocols
+   keep their semantics and their past blocks replay unchanged. *)
+let open_chest_before_env_V17 chest chest_key ~time =
   if time <= 0 then
     raise
       (Invalid_argument "Timelock.open_chest: the time bound must be positive")
-  else open_chest_raw chest chest_key ~time
+  else
+    open_chest_raw
+      ~verify:(verify_aux ~verify_wesolowski:verify_wesolowski_equation)
+      chest
+      chest_key
+      ~time
 
 module Internal_for_tests = struct
   let rsa2048 = rsa2048

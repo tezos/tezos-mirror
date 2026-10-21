@@ -169,9 +169,12 @@ type opening_result = Correct of Bytes.t | Bogus_opening
     yields [Bogus_opening]. *)
 val open_chest : chest -> chest_key -> time:int -> opening_result
 
-(** Same as [open_chest], but raises [Invalid_argument] on a non-positive
-    [time]. Only kept for protocol environments V10 to V16. *)
-val open_chest_exn : chest -> chest_key -> time:int -> opening_result
+(** [open_chest_before_env_V17] is the [open_chest] of protocol environments V10
+    to V16: it raises [Invalid_argument] on a non-positive [time] (rather than
+    returning [Bogus_opening]) and verifies without the check, in [verify], that
+    the unlocked value is non-zero. Kept so that the protocols using those
+    environments keep their semantics and their past blocks replay unchanged. *)
+val open_chest_before_env_V17 : chest -> chest_key -> time:int -> opening_result
 
 (** Gives the size of the underlying plaintext in a chest in bytes.
     Used for gas accounting *)
