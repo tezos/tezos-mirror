@@ -18,7 +18,7 @@
 
 open Alpha_context
 module Payloads = Sc_rollup.Inbox_merkelized_payload_hashes
-module Inbox_index_proof = Tezos_smart_rollup_025_PsUshuai.Inbox_index_proof
+module Inbox_index_proof = Tezos_smart_rollup_026_PstUDtAn.Inbox_index_proof
 
 let register_test =
   Helpers.register_test
@@ -239,10 +239,11 @@ let () =
             Single (refute inclusion (relabel_head payloads_proof)) ))) ;
   unit
 
-(* A block in which [player] has opened a refutation game against [opponent]
-   on an arith rollup. Both commitments are one tick long, so the section at
-   the initial tick is a single tick that a Proof move may close. *)
-let game_block () =
+(* A block in which [player] may open a refutation game against [opponent] on
+   an arith rollup, and the [Start] refutation that opens it. Both commitments
+   are one tick long, so the section at the initial tick is a single tick that
+   a Proof move may close. *)
+let startable_game_block () =
   let open Lwt_result_syntax in
   let* block, (player, opponent) =
     Context.init_with_constants2
@@ -302,21 +303,22 @@ let game_block () =
   in
   (* A game may start one commitment period after the commitments. *)
   let* block = Block.bake_n (commitment_period - 1) block in
-  let opponent = Account.pkh_of_contract_exn opponent in
-  let* start =
-    Op.sc_rollup_refute
-      (B block)
-      player
-      rollup
-      opponent
-      (Sc_rollup.Game.Start
-         {
-           player_commitment_hash =
-             Sc_rollup.Commitment.hash_uncarbonated player_commitment;
-           opponent_commitment_hash =
-             Sc_rollup.Commitment.hash_uncarbonated opponent_commitment;
-         })
+  let start =
+    Sc_rollup.Game.Start
+      {
+        player_commitment_hash =
+          Sc_rollup.Commitment.hash_uncarbonated player_commitment;
+        opponent_commitment_hash =
+          Sc_rollup.Commitment.hash_uncarbonated opponent_commitment;
+      }
   in
+  return (block, rollup, player, Account.pkh_of_contract_exn opponent, start)
+
+(* A block in which [player] has opened the game of [startable_game_block]. *)
+let game_block () =
+  let open Lwt_result_syntax in
+  let* block, rollup, player, opponent, start = startable_game_block () in
+  let* start = Op.sc_rollup_refute (B block) player rollup opponent start in
   let* block = Block.bake ~operation:start block in
   return (block, rollup, Account.pkh_of_contract_exn player, opponent)
 
@@ -390,3 +392,46 @@ let () =
     block
     "relabelled indices"
     (pack (Cons (add_messages, Single (refute (relabel_head payloads_proof)))))
+
+(* The game does not exist at the start of the block, so block validation
+   cannot read it. A batch that opens the game and plays a Proof move in it is
+   checked all the same. *)
+let () =
+  register_test
+    ~title:"block validation applies the index check to a game the batch starts"
+  @@ fun () ->
+  let* block, rollup, player, opponent, start =
+    Lwt.bind (startable_game_block ()) (ok_or_fail ~__LOC__)
+  in
+  let source = Account.pkh_of_contract_exn player in
+  let* pvm_step = Lwt.bind (arith_pvm_step ()) (ok_or_fail ~__LOC__) in
+  let* inclusion, payloads_proof, index_proof =
+    Lwt.bind (honest_parts ()) (ok_or_fail ~__LOC__)
+  in
+  let start =
+    manager ~source (Sc_rollup_refute {rollup; opponent; refutation = start})
+  in
+  let refute = refute ~rollup ~source ~opponent ~pvm_step inclusion in
+  let add_messages = add_messages ~source index_proof in
+  let* () =
+    check_in_block
+      ~__LOC__
+      block
+      "accepted"
+      (pack (Cons (add_messages, Cons (start, Single (refute payloads_proof)))))
+  in
+  let* () =
+    check_in_block
+      ~__LOC__
+      block
+      "missing index proof"
+      (pack (Cons (start, Single (refute payloads_proof))))
+  in
+  check_in_block
+    ~__LOC__
+    block
+    "relabelled indices"
+    (pack
+       (Cons
+          ( add_messages,
+            Cons (start, Single (refute (relabel_head payloads_proof))) )))
