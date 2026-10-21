@@ -468,6 +468,65 @@ let test_open_chest_null_time () =
 
 let path = project_root // Filename.dirname __FILE__
 
+(** Regression test for a forged chest key.
+
+    A chest key with [unlocked_value = 0] and [vdf_proof = 0] (with nonce 1 and
+    the chest's own locked value) satisfies the Wesolowski equation for any
+    chest, without the sequential work. [OPEN_CHEST] must reject it as a
+    malicious key ([None]) instead of opening the chest as malformed
+    ([Some 0x]). *)
+let test_open_chest_forged_key () =
+  let open Lwt_result_syntax in
+  let open Tezos_crypto.Timelock in
+  let* ctx = test_context () in
+  let time = 10 in
+  let chest, chest_key =
+    chest_sampler ~rng_state:(Random.State.make [|0|]) ~plaintext_size:10 ~time
+  in
+  let forged_key =
+    {
+      vdf_tuple =
+        Internal_for_tests.to_vdf_tuple_unsafe
+          (Internal_for_tests.locked_value_to_z chest.locked_value)
+          Z.zero
+          Z.zero;
+      nonce = Z.one;
+    }
+  in
+  let to_hex encoding v =
+    "0x"
+    ^ Hex.show (Hex.of_bytes (Data_encoding.Binary.to_bytes_exn encoding v))
+  in
+  let script =
+    Printf.sprintf
+      "{ parameter (pair chest_key chest); storage (option bytes); code { CAR \
+       ; UNPAIR ; DIP 2 { PUSH nat %d } ; OPEN_CHEST ; NIL operation ; PAIR } \
+       }"
+      time
+  in
+  let open_with key =
+    let+ res, _ =
+      Contract_helpers.run_script
+        ctx
+        script
+        ~storage:"None"
+        ~parameter:
+          (Printf.sprintf
+             "Pair %s %s"
+             (to_hex chest_key_encoding key)
+             (to_hex chest_encoding chest))
+        ()
+    in
+    Expr.to_string res.storage
+  in
+  let none = Expr.to_string (Expr.from_string "None") in
+  let* honest = open_with chest_key in
+  if honest = none then
+    Alcotest.fail "OPEN_CHEST with the honest key should succeed" ;
+  let* forged = open_with forged_key in
+  Alcotest.(check string) "OPEN_CHEST with the forged key" none forged ;
+  return_unit
+
 let tests =
   [
     Tztest.tztest "bad contract error" `Quick test_bad_contract_parameter;
@@ -484,6 +543,10 @@ let tests =
       "open_chest with a null time bound"
       `Quick
       test_open_chest_null_time;
+    Tztest.tztest
+      "open_chest with a forged chest key"
+      `Quick
+      test_open_chest_forged_key;
     Tztest.tztest "stack overflow error" `Slow test_stack_overflow;
     Tztest.tztest_qcheck2
       ~name:"map instr against options"
