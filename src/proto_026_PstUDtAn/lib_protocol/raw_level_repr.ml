@@ -104,10 +104,9 @@ let of_int32_exn l =
   | Ok l -> l
   | Error _ -> invalid_arg "Level_repr.of_int32"
 
-let of_int32_non_negative l =
-  match of_int32 (Bounded.Non_negative_int32.to_value l) with
-  | Ok l -> l
-  | Error _ -> assert false (* invariant: raw_levels are non-negative *)
+(* A [Bounded.Non_negative_int32.t] is non-negative by construction, so it is
+   a valid level as is. *)
+let of_int32_non_negative l = Bounded.Non_negative_int32.to_value l
 
 let encoding =
   Data_encoding.conv_with_guard
