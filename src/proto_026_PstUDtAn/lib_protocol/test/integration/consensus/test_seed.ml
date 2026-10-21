@@ -296,6 +296,21 @@ let test_revelation_missing_and_late () =
     | Nonce_storage.Too_late_revelation -> true
     | _ -> false)
 
+(** Test that revealing a nonce for a level before the first level of the
+    protocol family is rejected with an error, not an exception. *)
+let test_revelation_before_first_level () =
+  let open Lwt_result_syntax in
+  (* Start the protocol family at level 10, so that level 0 is before it. *)
+  let* b, _contracts =
+    Context.init_n ~consensus_threshold_size:0 ~level:10l 5 ()
+  in
+  let _hash, nonce = Nonce.generate () in
+  let operation =
+    Op.seed_nonce_revelation (B b) Alpha_context.Raw_level.root nonce
+  in
+  let*! e = Block.bake ~operation b in
+  Assert.proto_error_with_info ~loc:__LOC__ e "Level not in Alpha family"
+
 (** Test that we do not distribute attesting rewards if the nonce was
     not revealed. *)
 let test_unrevealed () =
@@ -702,6 +717,10 @@ let tests =
       `Quick
       test_revelation_missing_and_late;
     Tztest.tztest "unrevealed" `Quick test_unrevealed;
+    Tztest.tztest
+      "revelation before the first level"
+      `Quick
+      test_revelation_before_first_level;
     Tztest.tztest
       "early_incorrect_unverified_correct_already_vdf"
       `Quick
