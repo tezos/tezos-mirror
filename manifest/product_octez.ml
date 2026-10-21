@@ -6773,6 +6773,12 @@ end = struct
 
   let only_if condition make = if condition then Some (make ()) else None
 
+  (* The protocols whose plugin and rollup node handle inbox index proofs
+     ([Inbox_index_proof]). 026 is still a [Dev] protocol, which [N] cannot tell
+     apart from alpha, hence the check on its name. *)
+  let has_inbox_index_proof name =
+    N.(Name.number name == 025) || Name.name_underscore name = "026_PstUDtAn"
+
   let conditional_list =
     List.filter_map (fun (x, b) -> if b then Some x else None)
 
@@ -7164,9 +7170,9 @@ end = struct
                  protocol number. *)
               plugin |> if_some |> if_ N.(number >= 025) |> open_;
               (* The inbox unit tests check the index proofs of
-                 [Inbox_index_proof], which only 025 defines. *)
+                 [Inbox_index_proof], which only 025 and 026 define. *)
               octez_sc_rollup |> if_some
-              |> if_ (N.(number == 025) || String.equal name_dash "026-PstUDtAn")
+              |> if_ (has_inbox_index_proof name)
               |> open_;
               octez_test_helpers |> open_;
               test_helpers |> if_some |> open_;
