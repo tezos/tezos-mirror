@@ -7909,7 +7909,9 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
            "test_fee_needed_to_overtake";
            "test_fee_needed_to_replace_by_fee";
          ]
-        @ if N.(number == 025) then ["test_relabelled_inbox_proof"] else [])
+        @
+        if has_inbox_index_proof name then ["test_relabelled_inbox_proof"]
+        else [])
         ~path:(path // "lib_plugin/test")
         ~with_macos_security_framework:true
         ~opam:(sf "octez-protocol-%s-libs" name_dash)
@@ -7929,8 +7931,8 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
             parameters |> if_some |> open_;
             test_helpers |> open_;
             (* [test_relabelled_inbox_proof] builds the index proofs of
-               [Inbox_index_proof], which only 025 defines. *)
-            octez_sc_rollup |> if_some |> if_ N.(number == 025);
+               [Inbox_index_proof], which only 025 and 026 define. *)
+            octez_sc_rollup |> if_some |> if_ (has_inbox_index_proof name);
           ]
     in
     let _client_tests =
