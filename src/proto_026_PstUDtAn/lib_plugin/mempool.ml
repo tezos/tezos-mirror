@@ -540,47 +540,57 @@ let prefilter_consensus_operation info config level_and_round =
       We add [config.clock_drift] time as a safety margin.
   *)
 let pre_filter info config
-    ({shell = _; protocol_data = Operation_data {contents; _} as op} :
+    ({shell = _; protocol_data = Operation_data {contents; _} as op} as
+     operation :
       Main.operation) =
-  let prefilter_manager_op manager_op =
-    match pre_filter_manager info config op manager_op with
-    | `Passed_prefilter prio -> `Passed_prefilter (manager_prio prio)
-    | (`Branch_refused _ | `Branch_delayed _ | `Refused _ | `Outdated _) as err
-      ->
-        err
-  in
-  match contents with
-  | Single (Failing_noop _) ->
-      `Refused [Environment.wrap_tzerror Wrong_operation]
-  | Single (Preattestation consensus_content)
-  | Single (Attestation {consensus_content; dal_content = _}) ->
-      let level_and_round : level_and_round =
-        {level = consensus_content.level; round = consensus_content.round}
+  (* A baker running this plugin drops at forging a refutation move whose
+     inbox proof its own batch does not back, or backs with indices the skip
+     list contradicts. Filtering it here keeps it off the network, instead of
+     letting it travel to a baker that will not use it. It is [`Refused]: a
+     batch is signed, so it can never gain the index proof it lacks, and
+     rewritten indices never become right. *)
+  match Block_validation.find_relabelled_inbox_proof operation with
+  | Some trace -> `Refused (Environment.wrap_tztrace trace)
+  | None -> (
+      let prefilter_manager_op manager_op =
+        match pre_filter_manager info config op manager_op with
+        | `Passed_prefilter prio -> `Passed_prefilter (manager_prio prio)
+        | (`Branch_refused _ | `Branch_delayed _ | `Refused _ | `Outdated _) as
+          err ->
+            err
       in
-      prefilter_consensus_operation info config level_and_round
-  | Single (Preattestations_aggregate _) ->
-      (* Aggregate are built at baking time and shouldn't be broadcasted between
+      match contents with
+      | Single (Failing_noop _) ->
+          `Refused [Environment.wrap_tzerror Wrong_operation]
+      | Single (Preattestation consensus_content)
+      | Single (Attestation {consensus_content; dal_content = _}) ->
+          let level_and_round : level_and_round =
+            {level = consensus_content.level; round = consensus_content.round}
+          in
+          prefilter_consensus_operation info config level_and_round
+      | Single (Preattestations_aggregate _) ->
+          (* Aggregate are built at baking time and shouldn't be broadcasted between
          mempools. *)
-      `Refused [Environment.wrap_tzerror Wrong_operation]
-  | Single (Attestations_aggregate _) ->
-      (* Aggregate are built at baking time and shouldn't be broadcasted between
+          `Refused [Environment.wrap_tzerror Wrong_operation]
+      | Single (Attestations_aggregate _) ->
+          (* Aggregate are built at baking time and shouldn't be broadcasted between
          mempools. *)
-      `Refused [Environment.wrap_tzerror Wrong_operation]
-  | Single (Double_baking_evidence {bh1; bh2}) -> (
-      match Block_validation.check_double_baking_evidence bh1 bh2 with
-      | Ok () -> `Passed_prefilter other_prio
-      | Error err -> `Refused [Environment.wrap_tzerror err])
-  | Single (Seed_nonce_revelation _)
-  | Single (Double_consensus_operation_evidence _)
-  | Single (Dal_entrapment_evidence _)
-  | Single (Activate_account _)
-  | Single (Proposals _)
-  | Single (Vdf_revelation _)
-  | Single (Drain_delegate _)
-  | Single (Ballot _) ->
-      `Passed_prefilter other_prio
-  | Single (Manager_operation _) as op -> prefilter_manager_op op
-  | Cons (Manager_operation _, _) as op -> prefilter_manager_op op
+          `Refused [Environment.wrap_tzerror Wrong_operation]
+      | Single (Double_baking_evidence {bh1; bh2}) -> (
+          match Block_validation.check_double_baking_evidence bh1 bh2 with
+          | Ok () -> `Passed_prefilter other_prio
+          | Error err -> `Refused [Environment.wrap_tzerror err])
+      | Single (Seed_nonce_revelation _)
+      | Single (Double_consensus_operation_evidence _)
+      | Single (Dal_entrapment_evidence _)
+      | Single (Activate_account _)
+      | Single (Proposals _)
+      | Single (Vdf_revelation _)
+      | Single (Drain_delegate _)
+      | Single (Ballot _) ->
+          `Passed_prefilter other_prio
+      | Single (Manager_operation _) as op -> prefilter_manager_op op
+      | Cons (Manager_operation _, _) as op -> prefilter_manager_op op)
 
 let syntactic_check _ = Lwt.return `Well_formed
 
