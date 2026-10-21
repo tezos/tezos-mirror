@@ -97,7 +97,8 @@ val add_cycle_era : cycle_era -> cycle_eras -> cycle_eras tzresult
 
     - Level must belong to the latest era.
     - prev_blocks_per_cycle and prev_blocks_per_commitment (of the previous
-    protocol) must be the ones of the last era.
+    protocol) must be the ones of the last era, otherwise this function fails
+    with [Misc.Unreachable_error].
 *)
 val update_cycle_eras :
   cycle_eras ->

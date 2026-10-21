@@ -168,12 +168,34 @@ let current_era (newest_era, _) = newest_era
 let update_cycle_eras cycle_eras ~(level : int32) ~prev_blocks_per_cycle
     ~new_blocks_per_cycle ~prev_blocks_per_commitment ~new_blocks_per_commitment
     =
+  let open Result_syntax in
   let previous_era = current_era cycle_eras in
   (* making sure that previous protocol's constants match the last cycle era *)
-  assert (Compare.Int32.(prev_blocks_per_cycle = previous_era.blocks_per_cycle)) ;
-  assert (
-    Compare.Int32.(
-      prev_blocks_per_commitment = previous_era.blocks_per_commitment)) ;
+  let check_previous ~loc name ~prev ~era =
+    if Compare.Int32.(prev = era) then return_unit
+    else
+      Misc.unreachable_e
+        ~loc
+        "The previous protocol's %s (%ld) differs from the last cycle era's \
+         (%ld)"
+        name
+        prev
+        era
+  in
+  let* () =
+    check_previous
+      ~loc:__LOC__
+      "blocks_per_cycle"
+      ~prev:prev_blocks_per_cycle
+      ~era:previous_era.blocks_per_cycle
+  in
+  let* () =
+    check_previous
+      ~loc:__LOC__
+      "blocks_per_commitment"
+      ~prev:prev_blocks_per_commitment
+      ~era:previous_era.blocks_per_commitment
+  in
   let current_cycle =
     let level_position =
       Int32.sub level (Raw_level_repr.to_int32 previous_era.first_level)
