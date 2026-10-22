@@ -96,7 +96,7 @@ val prepare :
 type previous_protocol =
   | Genesis of Parameters_repr.t
   | U026
-  | (* U026 predecessor *) T024 (* U026 predecessor *)
+  | (* U026 predecessor *)U025(* U026 predecessor *)
 
 (** Prepares the context for the first block of the protocol.
 

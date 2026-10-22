@@ -18,34 +18,12 @@ let save_parameters ctxt
   let open Lwt_result_syntax in
   let* past_parameters = get_past_parameters ctxt in
   let previous_parameters : Constants_parametric_repr.dal =
-    let Constants_parametric_previous_repr.
-          {
-            feature_enable;
-            incentives_enable;
-            number_of_slots;
-            attestation_lag;
-            attestation_threshold;
-            cryptobox_parameters;
-            minimal_participation_ratio;
-            rewards_ratio;
-            traps_fraction;
-          } =
+    let Constants_parametric_previous_repr.{feature_enable; incentives_enable; dynamic_lag_enable; number_of_slots; attestation_lag; attestation_lags; attestation_threshold; cryptobox_parameters; minimal_participation_ratio; rewards_ratio; traps_fraction} =
       previous_parameters
     in
-    {
-      feature_enable;
-      incentives_enable;
-      dynamic_lag_enable = false;
-      number_of_slots;
-      attestation_lag;
-      attestation_lags = [attestation_lag];
-      attestation_threshold;
-      cryptobox_parameters;
-      minimal_participation_ratio;
-      rewards_ratio;
-      traps_fraction;
-    }
+    {feature_enable; incentives_enable; dynamic_lag_enable; number_of_slots; attestation_lag; attestation_lags; attestation_threshold; cryptobox_parameters; minimal_participation_ratio; rewards_ratio; traps_fraction}
   in
+
   let*! ctxt =
     Store.Past_parameters.add
       ctxt

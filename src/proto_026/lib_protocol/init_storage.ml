@@ -130,6 +130,7 @@ let prepare ctxt ~level ~predecessor_timestamp ~timestamp =
 
 (* End of code to remove at next automatic protocol snapshot *)
 
+
 let initialize_accumulator_native_contract ctxt =
   let open Lwt_result_syntax in
   (* Please note that this is the same mecanism for originating the Liquidity
@@ -267,48 +268,15 @@ let prepare_first_block chain_id ctxt ~typecheck_smart_contract
         in
         return (ctxt, [])
         (* End of U026 stitching. Comment used for automatic snapshot *)
-        (* Start of alpha predecessor stitching. Comment used for automatic snapshot *)
-    | T024 ->
-        let* ctxt =
-          let*! ctxt = Storage.Tenderbake.First_level_of_protocol.remove ctxt in
-          Storage.Protocol_activation_level.init ctxt level
-        in
+                (* Start of alpha predecessor stitching. Comment used for automatic snapshot *)
+    | U025 ->
+        let* ctxt = Storage.Protocol_activation_level.update ctxt level in
         (* Migration of refutation games needs to be kept for each protocol. *)
         let* ctxt =
           Sc_rollup_refutation_storage.migrate_clean_refutation_games ctxt
         in
-        let*! cycles =
-          Storage.Stake.Selected_distribution_for_cycle.keys ctxt
-        in
-        let* ctxt =
-          List.fold_left_es
-            (fun ctxt c ->
-              (* [stake_info_for_cycle] will not only return the stake info but
-                 also compute and store it in the storage since it hasn't already
-                 been done. Since we only need to update the storage here,
-                 the returned stake_info is ignored. *)
-              let* ctxt, _stake_info =
-                Delegate_sampler.stake_info_for_cycle ctxt c
-              in
-              return ctxt)
-            ctxt
-            cycles
-        in
-        (* Migrate staking balances to include stez_frozen field *)
-        let* ctxt =
-          Storage.Stake.Staking_balance_up_to_T.fold
-            ctxt
-            ~order:`Undefined
-            ~init:(Ok ctxt)
-            ~f:(fun delegate balance acc ->
-              let*? ctxt = acc in
-              let*! ctxt =
-                Storage.Stake.Staking_balance.add ctxt delegate balance
-              in
-              return ctxt)
-        in
         return (ctxt, [])
-    (* End of alpha predecessor stitching. Comment used for automatic snapshot *)
+        (* End of alpha predecessor stitching. Comment used for automatic snapshot *)
   in
   let* ctxt =
     List.fold_left_es patch_script ctxt Legacy_script_patches.addresses_to_patch
