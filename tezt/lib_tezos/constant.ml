@@ -126,6 +126,9 @@ let _octez_accuser_seoul =
 let _octez_accuser_tallinn =
   Uses.make ~tag:"accuser_tallinn" ~path:"./octez-accuser-PtTALLiN" ()
 
+let _octez_accuser_ushuaia2 =
+  Uses.make ~tag:"accuser_ushuaia2" ~path:"./octez-accuser-PstUDtAn" ()
+
 let _octez_accuser_ushuaia =
   Uses.make ~tag:"accuser_ushuaia" ~path:"./octez-accuser-PsUshuai" ()
 
