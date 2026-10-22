@@ -69,6 +69,7 @@ let proto_name : Tezos_scoru_wasm.Pvm_input_kind.protocol -> string = function
   | S023 -> "S023"
   | T024 -> "T024"
   | U025 -> "U025"
+  | U026 -> "U026"
   | Proto_alpha -> "Proto_alpha"
 
 let tests =
@@ -96,6 +97,7 @@ let tests =
     [
       (V5, V6, Proto_alpha);
       (V5, V6, U025);
+      (V5, V6, U026);
       (V5, V5, T024);
       (V5, V5, S023);
       (V5, V5, R022);
