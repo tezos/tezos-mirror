@@ -8,7 +8,7 @@
 (** Testing
     -------
     Component:    Plugin.Block_validation
-    Invocation:   dune exec src/proto_025_PsUshuai/lib_plugin/test/main.exe \
+    Invocation:   dune exec src/proto_026_PstUDtAn/lib_plugin/test/main.exe \
                   -- --file test_relabelled_inbox_proof.ml
     Subject:      A refutation Proof move whose inbox proof shows rewritten
                   indices is found in its batch, using the index proof the same
