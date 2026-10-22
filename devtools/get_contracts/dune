@@ -9,6 +9,8 @@
   octez-shell-libs.store
   tezos-protocol-025-PsUshuai.protocol
   octez-protocol-025-PsUshuai-libs.client
+  tezos-protocol-026-PstUDtAn.protocol
+  octez-protocol-026-PstUDtAn-libs.client
   tezos-protocol-alpha.protocol
   octez-protocol-alpha-libs.client)
  (library_flags (:standard -linkall))
