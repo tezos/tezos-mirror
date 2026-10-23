@@ -1567,8 +1567,141 @@ let parse_timestamp ctxt :
   | expr ->
       tzfail @@ Invalid_kind (location expr, [String_kind; Int_kind], kind expr)
 
+(* ML-DSA-44 public keys, public key hashes and signatures are gated behind
+   the [tz5_account_enable] feature flag, as tz5 addresses are: when it is
+   unset, they are rejected, so that the gas costs of parsing them and of the
+   instructions using them can be set before the flag is enabled.
+
+   Strings with the base58 prefix of ML-DSA-44 public keys ([mdpk]) or
+   signatures ([mdsig]) are rejected with [Tz5_account_disabled] without being
+   decoded. *)
+let tz5_public_key_readable_prefix = "mdpk"
+
+let tz5_signature_readable_prefix = "mdsig"
+
+let check_tz5_enabled ctxt ~loc ~is_mldsa44 =
+  if is_mldsa44 && not (Constants.tz5_account_enable ctxt) then
+    Result_syntax.tzfail @@ Tz5_account_disabled loc
+  else Result_syntax.return_unit
+
+let check_tz5_readable_prefix ctxt ~loc ~prefix s =
+  if Constants.tz5_account_enable ctxt then Result_syntax.return_unit
+  else
+    (* [String.starts_with] from the stdlib 4.14, with [unsafe_get] replaced
+       by [get], comparators replaced by their versions in [Compare.*], as in
+       [Bond_id_repr]. It compares the characters in place, to avoid
+       allocating a substring. *)
+    let starts_with ~prefix s =
+      let open String in
+      let len_s = length s and len_pre = length prefix in
+      let rec aux i =
+        if Compare.Int.(i = len_pre) then true
+        else if Compare.Char.(get s i <> get prefix i) then false
+        else aux (i + 1)
+      in
+      Compare.Int.(len_s >= len_pre) && aux 0
+    in
+    check_tz5_enabled ctxt ~loc ~is_mldsa44:(starts_with ~prefix s)
+
+(* Parsing a key, a key hash or an address from a base58 string has a flat
+   cost, but base58 decoding is quadratic in the length of the string, and
+   [Base58.decode] only bounds it by the longest encoding registered in the
+   node (5298 characters, for ML-DSA-44 secret keys). Strings longer
+   than the longest valid value of their type cannot be decoded to a valid
+   value, so they are rejected with [Invalid_syntactic_constant] without being
+   decoded. Signatures do not need this check: [Signature.of_b58check_opt]
+   decodes a string only up to the length of the scheme given by its
+   prefix. *)
+
+(* [tz1] to [tz5] key hashes have 36 characters. *)
+let key_hash_readable_max_length = 36
+
+(* [tz1] to [tz5], [KT1] and [sr1] addresses have 36 characters, [epx1]
+   addresses have 37 (checked in [Contract_hash], [Sc_rollup_repr] and
+   [Zk_rollup_repr]). *)
+let address_readable_max_length = 37
+
+(* [BLpk] keys (76 characters) are the longest keys but [mdpk] (ML-DSA-44)
+   keys, which have 1802 characters. *)
+let public_key_readable_max_length ctxt =
+  if Constants.tz5_account_enable ctxt then 1802 else 76
+
+(* The prefixes and lengths above are those of the current encodings. *)
+let () =
+  Base58.check_encoded_prefix
+    Ed25519.Public_key_hash.b58check_encoding
+    "tz1"
+    key_hash_readable_max_length ;
+  Base58.check_encoded_prefix
+    Secp256k1.Public_key_hash.b58check_encoding
+    "tz2"
+    key_hash_readable_max_length ;
+  Base58.check_encoded_prefix
+    P256.Public_key_hash.b58check_encoding
+    "tz3"
+    key_hash_readable_max_length ;
+  Base58.check_encoded_prefix
+    Bls.Public_key_hash.b58check_encoding
+    "tz4"
+    key_hash_readable_max_length ;
+  Base58.check_encoded_prefix
+    Mldsa44.Public_key_hash.b58check_encoding
+    "tz5"
+    key_hash_readable_max_length ;
+  Base58.check_encoded_prefix Ed25519.Public_key.b58check_encoding "edpk" 54 ;
+  Base58.check_encoded_prefix Secp256k1.Public_key.b58check_encoding "sppk" 55 ;
+  Base58.check_encoded_prefix P256.Public_key.b58check_encoding "p2pk" 55 ;
+  Base58.check_encoded_prefix Bls.Public_key.b58check_encoding "BLpk" 76 ;
+  Base58.check_encoded_prefix
+    Mldsa44.Public_key.b58check_encoding
+    tz5_public_key_readable_prefix
+    1802 ;
+  Base58.check_encoded_prefix
+    Mldsa44.b58check_encoding
+    tz5_signature_readable_prefix
+    3316
+
+(* The maximal lengths above are correct only if the check above lists every
+   scheme. These functions are never called: their matches are exhaustive, so
+   a new scheme fails to compile until its length is added here, to the check
+   above and, if it is longer, to the maximal length. *)
+let _key_hash_readable_length : Signature.public_key_hash -> int = function
+  | Signature.Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ ->
+      key_hash_readable_max_length
+
+let _public_key_readable_length : Signature.public_key -> int = function
+  | Signature.Ed25519 _ -> 54
+  | Secp256k1 _ -> 55
+  | P256 _ -> 55
+  | Bls _ -> 76
+  | Mldsa44 _ -> 1802
+
+(* Same for addresses: a new kind of destination fails to compile until its
+   length is added here and, if it is longer, to the maximal length. *)
+let _address_readable_length : Destination.t -> int = function
+  | Contract (Implicit _) -> key_hash_readable_max_length
+  | Contract (Originated _) -> 36
+  | Sc_rollup _ -> 36
+  | Zk_rollup _ -> 37
+
+(* The error message differs from the one raised when decoding fails, to tell
+   that the string was rejected for its length, without being decoded. *)
+let check_readable_length ~loc ~max_length ~expected expr s =
+  if Compare.Int.(String.length s > max_length) then
+    Result_syntax.tzfail
+    @@ Invalid_syntactic_constant
+         ( loc,
+           strip_locations expr,
+           Format.sprintf "%s of at most %d characters" expected max_length )
+  else Result_syntax.return_unit
+
 let parse_key ctxt : Script.node -> (public_key * context) tzresult =
   let open Result_syntax in
+  let key_allowed loc (k : public_key) ctxt =
+    let is_mldsa44 = match k with Signature.Mldsa44 _ -> true | _ -> false in
+    let+ () = check_tz5_enabled ctxt ~loc ~is_mldsa44 in
+    (k, ctxt)
+  in
   function
   | Bytes (loc, bytes) as expr -> (
       (* As unparsed with [Optimized]. *)
@@ -1576,7 +1709,7 @@ let parse_key ctxt : Script.node -> (public_key * context) tzresult =
       match
         Data_encoding.Binary.of_bytes_opt Signature.Public_key.encoding bytes
       with
-      | Some k -> return (k, ctxt)
+      | Some k -> key_allowed loc k ctxt
       | None ->
           tzfail
           @@ Invalid_syntactic_constant
@@ -1584,8 +1717,23 @@ let parse_key ctxt : Script.node -> (public_key * context) tzresult =
   | String (loc, s) as expr -> (
       (* As unparsed with [Readable]. *)
       let* ctxt = Gas.consume ctxt Typecheck_costs.public_key_readable in
+      let* () =
+        check_tz5_readable_prefix
+          ctxt
+          ~loc
+          ~prefix:tz5_public_key_readable_prefix
+          s
+      in
+      let* () =
+        check_readable_length
+          ~loc
+          ~max_length:(public_key_readable_max_length ctxt)
+          ~expected:"a valid public key"
+          expr
+          s
+      in
       match Signature.Public_key.of_b58check_opt s with
-      | Some k -> return (k, ctxt)
+      | Some k -> key_allowed loc k ctxt
       | None ->
           tzfail
           @@ Invalid_syntactic_constant
@@ -1596,6 +1744,11 @@ let parse_key ctxt : Script.node -> (public_key * context) tzresult =
 
 let parse_key_hash ctxt : Script.node -> (public_key_hash * context) tzresult =
   let open Result_syntax in
+  let key_hash_allowed loc (k : public_key_hash) ctxt =
+    let is_mldsa44 = match k with Signature.Mldsa44 _ -> true | _ -> false in
+    let+ () = check_tz5_enabled ctxt ~loc ~is_mldsa44 in
+    (k, ctxt)
+  in
   function
   | Bytes (loc, bytes) as expr -> (
       (* As unparsed with [Optimized]. *)
@@ -1605,15 +1758,23 @@ let parse_key_hash ctxt : Script.node -> (public_key_hash * context) tzresult =
           Signature.Public_key_hash.encoding
           bytes
       with
-      | Some k -> return (k, ctxt)
+      | Some k -> key_hash_allowed loc k ctxt
       | None ->
           tzfail
           @@ Invalid_syntactic_constant
                (loc, strip_locations expr, "a valid key hash"))
   | String (loc, s) as expr (* As unparsed with [Readable]. *) -> (
       let* ctxt = Gas.consume ctxt Typecheck_costs.key_hash_readable in
+      let* () =
+        check_readable_length
+          ~loc
+          ~max_length:key_hash_readable_max_length
+          ~expected:"a valid key hash"
+          expr
+          s
+      in
       match Signature.Public_key_hash.of_b58check_opt s with
-      | Some k -> return (k, ctxt)
+      | Some k -> key_hash_allowed loc k ctxt
       | None ->
           tzfail
           @@ Invalid_syntactic_constant
@@ -1624,21 +1785,37 @@ let parse_key_hash ctxt : Script.node -> (public_key_hash * context) tzresult =
 
 let parse_signature ctxt : Script.node -> (signature * context) tzresult =
   let open Result_syntax in
+  let signature_allowed loc s ctxt =
+    let is_mldsa44 =
+      match Script_signature.get s with
+      | Signature.Mldsa44 _ -> true
+      | _ -> false
+    in
+    let+ () = check_tz5_enabled ctxt ~loc ~is_mldsa44 in
+    (s, ctxt)
+  in
   function
   | Bytes (loc, bytes) as expr (* As unparsed with [Optimized]. *) -> (
       let* ctxt = Gas.consume ctxt Typecheck_costs.signature_optimized in
       match
         Data_encoding.Binary.of_bytes_opt Script_signature.encoding bytes
       with
-      | Some k -> return (k, ctxt)
+      | Some k -> signature_allowed loc k ctxt
       | None ->
           tzfail
           @@ Invalid_syntactic_constant
                (loc, strip_locations expr, "a valid signature"))
   | String (loc, s) as expr (* As unparsed with [Readable]. *) -> (
       let* ctxt = Gas.consume ctxt Typecheck_costs.signature_readable in
+      let* () =
+        check_tz5_readable_prefix
+          ctxt
+          ~loc
+          ~prefix:tz5_signature_readable_prefix
+          s
+      in
       match Script_signature.of_b58check_opt s with
-      | Some s -> return (s, ctxt)
+      | Some s -> signature_allowed loc s ctxt
       | None ->
           tzfail
           @@ Invalid_syntactic_constant
@@ -1698,7 +1875,7 @@ let parse_address ctxt : Script.node -> (address * context) tzresult =
           tzfail
           @@ Invalid_syntactic_constant
                (loc, strip_locations expr, "a valid address"))
-  | String (loc, s) (* As unparsed with [Readable]. *) ->
+  | String (loc, s) as expr (* As unparsed with [Readable]. *) ->
       let* ctxt = Gas.consume ctxt Typecheck_costs.contract_readable in
       let* addr, entrypoint =
         match String.index_opt s '%' with
@@ -1708,6 +1885,14 @@ let parse_address ctxt : Script.node -> (address * context) tzresult =
             let name = String.sub s (pos + 1) len in
             let+ entrypoint = Entrypoint.of_string_strict ~loc name in
             (String.sub s 0 pos, entrypoint)
+      in
+      let* () =
+        check_readable_length
+          ~loc
+          ~max_length:address_readable_max_length
+          ~expected:"a valid address"
+          expr
+          addr
       in
       let* destination = Destination.of_b58check addr in
       destination_allowed loc {destination; entrypoint} ctxt
