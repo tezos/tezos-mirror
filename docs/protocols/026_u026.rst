@@ -62,6 +62,14 @@ Breaking Changes
   returns ``None``, so packed values lock nothing. See the Bug Fixes section for
   the reason for this restriction.
 
+- When the ``tz5_account_enable`` feature flag is disabled, as on mainnet,
+  ML-DSA-44 public keys, ``tz5`` public key hashes and ML-DSA-44 signatures
+  are no longer valid Michelson values, so such values that are already on
+  chain stop typechecking. A contract that stored one, or whose code pushes one
+  as a literal, before this protocol is activated cannot be called until the
+  flag is enabled. Until then, ``UNPACK`` of such a value returns ``None``. See
+  the Bug Fixes section for the reason for this restriction.
+
 Bug Fixes
 ---------
 
@@ -70,6 +78,25 @@ Bug Fixes
   rejected when it is parsed. Such a key previously made ``OPEN_CHEST`` perform
   modular exponentiation whose cost the gas model did not account for. This is
   also a **Breaking change**, see the Breaking Changes section.
+
+- ML-DSA-44 public keys, ``tz5`` public key hashes and ML-DSA-44 signatures
+  are now gated behind the ``tz5_account_enable`` feature flag, as ``tz5``
+  addresses already are. When the flag is disabled, as on mainnet, they are
+  rejected when they are parsed as Michelson values, with the error raised for
+  ``tz5`` addresses, so that the gas costs of parsing these values and of the
+  instructions using them (such as ``CHECK_SIGNATURE``, ``HASH_KEY``,
+  comparisons and ``UNPACK``) can be set before the flag is enabled. Strings
+  with the base58 prefix of ML-DSA-44 public keys (``mdpk``) or signatures
+  (``mdsig``) are rejected with this error without being decoded. This error,
+  ``michelson_v1.tz5_account_disabled``, is now registered, so it is rendered
+  with its id, title and location in RPC responses and receipts, for ``tz5``
+  addresses too. This is also a **Breaking change**, see the Breaking Changes
+  section.
+
+- Michelson strings longer than any valid public key, key hash or address are
+  now rejected before being decoded, to keep their parsing cost in line with
+  its gas cost. These strings were already rejected, after being decoded, so no
+  valid value is rejected.
 
 - ``OPEN_CHEST`` with a time bound of ``0`` is now a failed opening
   (``None``). Previously, ``Timelock.open_chest`` raised ``Invalid_argument``,
