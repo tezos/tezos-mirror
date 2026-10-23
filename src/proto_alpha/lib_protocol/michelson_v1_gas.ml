@@ -738,7 +738,7 @@ module Cost_of = struct
                    cost_DECODING_PUBLIC_KEY_p256
                    (max
                       cost_DECODING_PUBLIC_KEY_bls
-                      cost_DECODING_PUBLIC_KEY_HASH_mldsa44))))
+                      cost_DECODING_PUBLIC_KEY_mldsa44))))
 
     let public_key_readable =
       atomic_step_cost
