@@ -283,6 +283,17 @@ let () =
     (obj1 (req "location" Script.location_encoding))
     (function Sc_rollup_disabled loc -> Some loc | _ -> None)
     (fun loc -> Sc_rollup_disabled loc) ;
+  (* Tz5 account disabled *)
+  register_error_kind
+    `Permanent
+    ~id:"michelson_v1.tz5_account_disabled"
+    ~title:"Tz5 accounts are disabled"
+    ~description:
+      "Cannot use tz5 addresses, ML-DSA-44 public keys, tz5 public key hashes \
+       or ML-DSA-44 signatures as they are disabled."
+    (obj1 (req "location" Script.location_encoding))
+    (function Tz5_account_disabled loc -> Some loc | _ -> None)
+    (fun loc -> Tz5_account_disabled loc) ;
   (* Duplicate entrypoint *)
   register_error_kind
     `Permanent
