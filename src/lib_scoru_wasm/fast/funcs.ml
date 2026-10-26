@@ -211,6 +211,7 @@ let make ~version ~nds_host_functions_enabled ~reveal_builtins ~write_debug
         with_mem @@ fun memory ->
         let+ durable, ret =
           Host_funcs.Aux.store_write
+            ~reject_oversized:Wasm_pvm_state.(at_least version V7)
             ~durable:state.durable
             ~memory
             ~key_offset
@@ -521,7 +522,8 @@ let make ~version ~nds_host_functions_enabled ~reveal_builtins ~write_debug
         ("nds_database_get_hash", nds_database_get_hash);
       ]
   in
-  let v_experimental = v6 in
+  let v7 = v6 in
+  let v_experimental = v7 in
   let extra =
     match version with
     | Wasm_pvm_state.V0 -> []
@@ -531,6 +533,7 @@ let make ~version ~nds_host_functions_enabled ~reveal_builtins ~write_debug
     | V4 -> v4
     | V5 -> v5
     | V6 -> v6
+    | V7 -> v7
     | VExperimental -> v_experimental
   in
   List.map

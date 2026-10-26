@@ -84,7 +84,7 @@ let tests =
           ()
           (* VExperimental can only be activated through an unsafe
              patch of the rollup node. *)
-      | V0 | V1 | V2 | V3 | V4 | V5 | V6 -> ()) ;
+      | V0 | V1 | V2 | V3 | V4 | V5 | V6 | V7 -> ()) ;
       tztest
         (sf
            "protocol migration message handling by the WASM PVM (%s)"
