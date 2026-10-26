@@ -333,6 +333,8 @@ type chest_key = timelock_proof
 
 let chest_key_encoding = proof_encoding
 
+let chest_key_nonce chest_key = chest_key.nonce
+
 type opening_result = Correct of Bytes.t | Bogus_opening
 
 let create_chest_and_chest_key ?(precompute_path = None) ~payload ~time () =

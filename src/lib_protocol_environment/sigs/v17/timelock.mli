@@ -34,6 +34,9 @@ type chest_key
 
 val chest_key_encoding : chest_key Data_encoding.t
 
+(** [chest_key_nonce chest_key] is the nonce of [chest_key]. *)
+val chest_key_nonce : chest_key -> Z.t
+
 (** Result of the opening of a chest.
     The opening can fail if one provides a false unlocked_value or
     unlocked_proof, in which case we return [Bogus_opening] and the provider of

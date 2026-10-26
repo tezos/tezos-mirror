@@ -152,6 +152,9 @@ type chest_key = timelock_proof
 
 val chest_key_encoding : chest_key Data_encoding.t
 
+(** [chest_key_nonce chest_key] is the nonce of [chest_key]. *)
+val chest_key_nonce : chest_key -> Z.t
+
 (** Result of the opening of a chest.
     The opening can fail in two ways which we distinguish to blame the right
     party. One can provide a false unlocked_value or unlocked_proof, in which
