@@ -288,6 +288,8 @@ oc.build_arm64-exp:
     - octez-evm-node
     - octez-accuser-alpha
     - octez-baker-alpha
+    - octez-accuser-PstUDtAn
+    - octez-baker-PstUDtAn
     - octez-teztale-snitch
     - octez-teztale-archiver
     - octez-teztale-server
