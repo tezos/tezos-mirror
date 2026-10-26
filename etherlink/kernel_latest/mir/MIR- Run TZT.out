@@ -480,6 +480,8 @@
   "not_nat_07.tzt": true,
   "now_00.tzt": true,
   "now_01.tzt": true,
+  "open_chest_nonce_2pow128_026_026.tzt": false,
+  "open_chest_nonce_max_026_026.tzt": false,
   "or_bool-bool_00.tzt": true,
   "or_bool-bool_01.tzt": true,
   "or_bool-bool_02.tzt": true,
