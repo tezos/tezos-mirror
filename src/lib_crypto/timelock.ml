@@ -363,16 +363,23 @@ let get_plaintext_size chest =
   assert (Bytes.length chest.ciphertext.payload > Crypto_box.tag_length) ;
   Bytes.length chest.ciphertext.payload - Crypto_box.tag_length
 
-let open_chest chest chest_key ~time =
-  if time <= 0 then
-    raise
-      (Invalid_argument "Timelock.open_chest: the time bound must be positive")
-  else if not @@ verify ~time chest.locked_value chest_key then Bogus_opening
+(* Assumes [time > 0]; callers must check it. *)
+let open_chest_raw chest chest_key ~time =
+  if not @@ verify ~time chest.locked_value chest_key then Bogus_opening
   else
     let sym_key = timelock_proof_to_symmetric_key chest_key in
     match decrypt sym_key chest.ciphertext with
     | None -> Correct Bytes.empty
     | Some plaintext -> Correct plaintext
+
+let open_chest chest chest_key ~time =
+  if time <= 0 then Bogus_opening else open_chest_raw chest chest_key ~time
+
+let open_chest_exn chest chest_key ~time =
+  if time <= 0 then
+    raise
+      (Invalid_argument "Timelock.open_chest: the time bound must be positive")
+  else open_chest_raw chest chest_key ~time
 
 module Internal_for_tests = struct
   let rsa2048 = rsa2048
@@ -403,7 +410,8 @@ let gen_random_bytes_bench_unsafe ~rng_state size =
 let chest_sampler ~rng_state ~plaintext_size ~time =
   if time <= 0 then
     raise
-      (Invalid_argument "Timelock.open_chest: the time bound must be positive") ;
+      (Invalid_argument
+         "Timelock.chest_sampler: the time bound must be positive") ;
   let plaintext = gen_random_bytes_bench_unsafe ~rng_state plaintext_size in
   (* [create_chest_and_chest_key] uses random not based on [rng_state] *)
   create_chest_and_chest_key ~payload:plaintext ~time ()

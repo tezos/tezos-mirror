@@ -372,7 +372,12 @@ struct
           ]]
   end
 
-  module Timelock = Tezos_crypto.Timelock
+  module Timelock = struct
+    include Tezos_crypto.Timelock
+
+    let open_chest = open_chest_exn
+  end
+
   module Vdf = Class_group_vdf.Vdf_self_contained
 
   module S = struct
