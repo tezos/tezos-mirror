@@ -3227,6 +3227,8 @@ oc.build_arm64-exp:
     - octez-smart-rollup-node
     - octez-accuser-alpha
     - octez-baker-alpha
+    - octez-accuser-PstUDtAn
+    - octez-baker-PstUDtAn
     - octez-teztale-snitch
     - octez-teztale-archiver
     - octez-teztale-server
@@ -3566,6 +3568,8 @@ oc.build_x86_64-exp:
     - octez-smart-rollup-node
     - octez-accuser-alpha
     - octez-baker-alpha
+    - octez-accuser-PstUDtAn
+    - octez-baker-PstUDtAn
     - octez-teztale-snitch
     - octez-teztale-archiver
     - octez-teztale-server
