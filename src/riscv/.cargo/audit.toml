@@ -1,0 +1,27 @@
+# cargo-audit configuration for the RISC-V workspace.
+#
+# These advisories are inherited from the shared RISC-V dependency tree: this
+# workspace's Cargo.lock is identical to the one on tezos/tezos master, so
+# `audit_riscv_deps` (`make -C src/riscv audit`) is already red on master for
+# the same reason. They are not introduced by the U026 UAU branch.
+#
+# Neither has a usable fix in the resolved tree:
+#   * crypto-bigint 0.2.5 reaches us via the git-pinned tezos_crypto_rs 0.6.0
+#     -> p256 0.9.0 -> elliptic-curve 0.10.4. There is no patch in the 0.2.x
+#     line; fixing it requires upgrading tezos_crypto_rs's p256 to 0.13+, a
+#     core-crypto change that is out of scope for this branch.
+#   * zstd-sys reaches us via rocksdb -> librocksdb-sys.
+#
+# These are accepted here to keep CI green; the proper fix (the
+# tezos_crypto_rs / rocksdb upgrades) should be done afterwards, tracked
+# alongside the U026 UAU work, at which point these entries must be removed.
+
+[advisories]
+ignore = [
+  # RUSTSEC-2026-0387 — crypto-bigint 0.2.5: timing variability in operations
+  # intended to be constant-time. Transitive via tezos_crypto_rs; no 0.2.x fix.
+  "RUSTSEC-2026-0387",
+  # RUSTSEC-2026-0410 — zstd-sys: WebAssembly allocator shim corrupts memory on
+  # allocation failure. Transitive via rocksdb; not reachable in the sandbox.
+  "RUSTSEC-2026-0410",
+]
