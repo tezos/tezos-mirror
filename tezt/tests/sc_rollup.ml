@@ -10761,9 +10761,9 @@ let register ~protocols =
     protocols ;
   test_refutation protocols ~kind:"arith" ;
   test_refutation protocols ~kind:"wasm_2_0_0" ;
-  let from_proto_v = List.filter (fun p -> Protocol.number p > 025) protocols in
+  let from_proto_v = List.filter (fun p -> Protocol.number p > 026) protocols in
   test_refute_apply_assertion_failure from_proto_v ;
-  let before_v = List.filter (fun p -> Protocol.number p <= 025) protocols in
+  let before_v = List.filter (fun p -> Protocol.number p <= 026) protocols in
   test_refute_apply_assertion_gossiped_op_refused before_v ;
   test_refute_apply_assertion_baker_excludes_op before_v ;
   test_refute_apply_assertion_halts_baking_2nodes protocols ;
