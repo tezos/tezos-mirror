@@ -7150,7 +7150,9 @@ end = struct
               plugin |> if_some |> if_ N.(number >= 025) |> open_;
               (* The inbox unit tests check the index proofs of
                  [Inbox_index_proof], which only 025 defines. *)
-              octez_sc_rollup |> if_some |> if_ N.(number == 025) |> open_;
+              octez_sc_rollup |> if_some
+              |> if_ (N.(number == 025) || String.equal name_dash "026-PstUDtAn")
+              |> open_;
               octez_test_helpers |> open_;
               test_helpers |> if_some |> open_;
               alcotezt;
