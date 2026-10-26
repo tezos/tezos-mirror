@@ -156,6 +156,21 @@ let test_sampler_and_get_plaintext_size () =
   | Correct _ -> ()
   | _ -> assert false
 
+(* A non-positive time bound yields [Bogus_opening] with [open_chest] and
+   raises with [open_chest_exn]. *)
+let test_non_positive_time () =
+  let open Timelock in
+  let rng_state = Random.State.make [|0|] in
+  let chest, chest_key = chest_sampler ~rng_state ~plaintext_size:10 ~time:10 in
+  List.iter
+    (fun time ->
+      assert (open_chest chest chest_key ~time = Bogus_opening) ;
+      match open_chest_exn chest chest_key ~time with
+      | exception Invalid_argument msg ->
+          assert (msg = "Timelock.open_chest: the time bound must be positive")
+      | _ -> assert false)
+    [0; -1]
+
 (* Unit test checking that the memory efficient Wesolowski proof generation is
    correct *)
 (* FIXME: https://gitlab.com/tezos/tezos/-/issues/5629
@@ -197,6 +212,7 @@ let tests =
         ("negative test - high level", `Quick, test_high_level_negative);
         ("negative test - low level", `Quick, test_low_level_negative);
         ("sampler test", `Quick, test_sampler_and_get_plaintext_size);
+        ("non-positive time", `Quick, test_non_positive_time);
         ("test wesolowski", `Quick, test_wesolowski);
       ] );
   ]
