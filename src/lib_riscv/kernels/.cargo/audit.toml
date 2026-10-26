@@ -1,0 +1,19 @@
+# cargo-audit configuration for the RISC-V kernels workspace.
+#
+# The `audit_riscv_deps` CI job runs `make -C src/lib_riscv/kernels audit` in
+# addition to `make -C src/riscv audit`. This workspace's Cargo.lock pulls in
+# crypto-bigint 0.2.5 via tezos-smart-rollup 0.2.2, which triggers
+# RUSTSEC-2026-0387 (timing variability). There is no fix in the crypto-bigint
+# 0.2.x line, and this advisory is pre-existing on tezos/tezos master (the lock
+# is unchanged by this UAU branch).
+#
+# Accepted here to keep CI green; the proper fix is an upstream bump of the
+# crypto stack, after which this entry must be removed. See the matching
+# configuration in src/riscv/.cargo/audit.toml.
+
+[advisories]
+ignore = [
+  # RUSTSEC-2026-0387 — crypto-bigint 0.2.5 timing variability, via
+  # tezos-smart-rollup 0.2.2. No fix in the 0.2.x line.
+  "RUSTSEC-2026-0387",
+]
