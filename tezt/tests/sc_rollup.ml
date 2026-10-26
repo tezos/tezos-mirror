@@ -9188,14 +9188,14 @@ let build_dal_overflow_refute ~sc_rollup client =
 
    The exact accepted class depends on the protocol -- they implement different
    mitigations -- and on whether a baker is producing blocks concurrently:
-   - proto <= 025 (frozen T/U, plugin mitigation): local injection fast-paths
-     around the plugin [pre_filter], so the op is [validated] right after
-     injection. [pre_filter] (which classifies this refute op [branch_delayed])
-     re-runs on every mempool flush, i.e. on every new head, so with a baker
-     running a flush may reclassify it [branch_delayed] before we read. The plugin
-     keeps the op out of blocks, so it never leaves the mempool: we accept
-     [validated] or [branch_delayed].
-   - proto > 025 (Alpha, in-protocol fix): the overflow is a normal [tzresult], so
+   - proto <= 026 (frozen T/U and stabilised U026, plugin mitigation): local
+     injection fast-paths around the plugin [pre_filter], so the op is
+     [validated] right after injection. [pre_filter] (which classifies this
+     refute op [branch_delayed]) re-runs on every mempool flush, i.e. on every
+     new head, so with a baker running a flush may reclassify it [branch_delayed]
+     before we read. The plugin keeps the op out of blocks, so it never leaves
+     the mempool: we accept [validated] or [branch_delayed].
+   - proto > 026 (Alpha, in-protocol fix): the overflow is a normal [tzresult], so
      the op applies cleanly and there is no [pre_filter] -- it is [validated], and
      never [branch_delayed]. With a baker running it may already have been baked
      into a block by the time we read, after which it has left the mempool
@@ -9208,7 +9208,7 @@ let inject_dal_overflow_refute ~protocol ~sc_rollup client =
   let validated = List.mem oph mempool.validated in
   let branch_delayed = List.mem oph mempool.branch_delayed in
   let accepted =
-    if Protocol.number protocol <= 025 then validated || branch_delayed
+    if Protocol.number protocol <= 026 then validated || branch_delayed
     else (* Alpha: [validated], or already baked into a block (absent). *)
       validated || not (List.mem oph mempool.refused || branch_delayed)
   in
@@ -9218,7 +9218,7 @@ let inject_dal_overflow_refute ~protocol ~sc_rollup client =
        (operation validation must pass): expected %s. Mempool: validated=[%s] \
        branch_delayed=[%s] refused=[%s]"
       oph
-      (if Protocol.number protocol <= 025 then "'validated' or 'branch_delayed'"
+      (if Protocol.number protocol <= 026 then "'validated' or 'branch_delayed'"
        else "'validated' (or already included in a block)")
       (String.concat "," mempool.validated)
       (String.concat "," mempool.branch_delayed)
@@ -9464,8 +9464,9 @@ let test_refute_apply_assertion_gossiped_op_refused =
    and reclassified [branch_delayed] by the same plugin predicate. So we end the
    test by checking it is [branch_delayed] (no longer [validated]).
 
-   Registered only up to protocol 25: alpha's plugin [check_block_operation] is a
-   stub, so the op would not be dropped at forging there. *)
+   Registered only up to protocol 26: alpha's plugin [check_block_operation] is a
+   stub (it relies on the in-protocol overflow fix instead), so the op would not
+   be dropped at forging there. *)
 let test_refute_apply_assertion_baker_excludes_op =
   let commitment_period = 5 in
   register_test
