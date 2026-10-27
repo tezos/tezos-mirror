@@ -17,7 +17,6 @@
   octez-libs.stdlib-unix
   tezos-protocol-026-PstUDtAn.protocol
   octez-protocol-026-PstUDtAn-libs.plugin
-  octez-protocol-026-PstUDtAn-libs.smart-rollup
   octez-libs.test-helpers
   octez-protocol-026-PstUDtAn-libs.test-helpers
   octez-alcotezt
@@ -39,7 +38,6 @@
   -open Tezos_protocol_026_PstUDtAn_parameters
   -open Tezos_protocol_026_PstUDtAn
   -open Tezos_protocol_plugin_026_PstUDtAn
-  -open Tezos_smart_rollup_026_PstUDtAn
   -open Tezos_test_helpers
   -open Tezos_026_PstUDtAn_test_helpers
   -open Octez_alcotezt
