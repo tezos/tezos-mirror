@@ -1302,22 +1302,6 @@ module Scripts = struct
         | _ -> None)
       (fun () -> Run_operation_does_not_support_consensus_operations)
 
-  let check_increase_paid_storage
-      ({protocol_data = Operation_data {contents; _}; _} : packed_operation) =
-    let open Environment.Error_monad.Result_syntax in
-    List.iter_e
-      (fun op ->
-        match op with
-        | Contents
-            (Manager_operation
-               {operation = Increase_paid_storage {amount_in_bytes; _}; _})
-          when not (Z.fits_int64 amount_in_bytes) ->
-            tzfail
-              (Block_validation.Increase_paid_storage_amount_overflow
-                 amount_in_bytes)
-        | _ -> return_unit)
-      (Operation.to_list (Contents_list contents))
-
   (* Reject any [`stake`] operation that:
      - would mint no staking pseudotoken (see also
      {!Block_validation.stake_mints_no_pseudotoken}).
@@ -1366,30 +1350,9 @@ module Scripts = struct
         | _ -> return_unit)
       (Operation.to_list (Contents_list contents))
 
-  let check_execute_outbox_messages context
+  let check_refutation_proof context
       ({protocol_data = Operation_data {contents; _}; _} : packed_operation) =
     let open Environment.Error_monad.Lwt_result_syntax in
-    List.iter_es
-      (function
-        | Contents
-            (Manager_operation
-               {
-                 operation =
-                   Sc_rollup_execute_outbox_message {rollup; output_proof; _};
-                 _;
-               }) ->
-            Block_validation.check_execute_outbox_message
-              context
-              ~rollup
-              ~output_proof
-        | _ -> return_unit)
-      (Operation.to_list (Contents_list contents))
-
-  let check_refutation_proof context
-      ({protocol_data = Operation_data {contents; _}; _} as packed_op :
-        packed_operation) =
-    let open Environment.Error_monad.Lwt_result_syntax in
-    let index_proofs = Block_validation.index_proofs_of_batch packed_op in
     List.iter_es
       (fun op ->
         match op with
@@ -1415,7 +1378,6 @@ module Scripts = struct
                     ~rollup
                     ~stakers
                     ~choice
-                    ~index_proofs
                     ~proof
               | _ -> return_unit
             in
@@ -1440,10 +1402,8 @@ module Scripts = struct
             Run_operation_does_not_support_consensus_operations
       | _ -> Result_syntax.return_unit
     in
-    let*? () = check_increase_paid_storage packed_operation in
     let* () = check_stake_operations context packed_operation in
     let* () = check_refutation_proof context packed_operation in
-    let* () = check_execute_outbox_messages context packed_operation in
     let oph = Operation.hash_packed packed_operation in
     let validity_state = Validate.begin_no_predecessor_info context chain_id in
     let* _validate_operation_state =
@@ -1742,7 +1702,18 @@ module Scripts = struct
       in
       entrypoint_type ctxt arg_type entrypoint entrypoints
     in
-    let script_view_type = View_helpers.script_view_type in
+    let script_view_type ctxt contract expr view =
+      let ctxt = Gas.set_unlimited ctxt in
+      let open Script_ir_translator in
+      let* {views; _}, _ = parse_toplevel ctxt expr in
+      let*? view_name = Script_string.of_string view in
+      match Script_map.get view_name views with
+      | None ->
+          Environment.Error_monad.tzfail
+            (View_helpers.View_not_found (contract, view))
+      | Some Script_typed_ir.{input_ty; output_ty; _} ->
+          return (input_ty, output_ty)
+    in
     let native_view_type ctxt contract kind view =
       let*? (Ex_kind_and_types (kind, _)) =
         Script_native_types.get_typed_kind_and_types kind
@@ -2051,21 +2022,6 @@ module Scripts = struct
         in
         let contract = Contract.Originated contract_hash in
         let* balance = Contract.get_balance ctxt contract in
-        (* To execute the view and get the result, we use a wrapper
-           contract executing the VIEW instruction and storing the
-           result. Most step constants of the view execution are
-           inherited from the ones of the call to the wrapper script,
-           the notable exception is that the [SENDER] of the view is
-           the [SELF] of the wrapper script. *)
-        let*? sender_hash =
-          match sender_opt with
-          | None -> Result_syntax.return contract_hash
-          | Some (Contract.Originated sender_hash) ->
-              Result_syntax.return sender_hash
-          | Some (Contract.Implicit _ as sender) ->
-              Error_monad.error
-                (View_helpers.View_sender_must_be_originated sender)
-        in
         let ctxt, step_constants =
           compute_step_constants
             ctxt
@@ -2074,7 +2030,7 @@ module Scripts = struct
             ~chain_id
             ~sender_opt
             ~payer_opt
-            ~self:sender_hash
+            ~self:contract_hash
             ~now_opt
             ~level_opt
         in
@@ -3180,22 +3136,6 @@ module Sc_rollup = struct
         ~query:RPC_query.empty
         ~output:Data_encoding.(list int31)
         RPC_path.(path_sc_rollup / "consumed_outputs" /: Raw_level.rpc_arg)
-
-    let signals =
-      RPC_service.get_service
-        ~description:
-          "Signals recorded by the protocol when the canonical smart rollup \
-           executed a canonical_rollup_signal outbox message, each with the \
-           level of the block that recorded it. The list is not ordered: look \
-           signals up by name."
-        ~query:RPC_query.empty
-        ~output:
-          Data_encoding.(
-            list
-              (obj2
-                 (req "name" (string Plain))
-                 (req "level" Raw_level.encoding)))
-        RPC_path.(path_sc_rollups / "signals")
   end
 
   let kind ctxt block sc_rollup_address =
@@ -3233,13 +3173,6 @@ module Sc_rollup = struct
       Sc_rollup.Outbox.consumed_outputs ~level:outbox_level ctxt address
     in
     return consumed_outputs
-
-  (* Ushuaia's [lib_protocol] is frozen, so the accessor is only reachable
-     through [Internal_for_tests]; Alpha exposes it as [Sc_rollup.signals].
-     Keep that divergence when snapshotting Alpha. *)
-  let register_signals () =
-    Registration.register0 ~chunked:false S.signals (fun ctxt () () ->
-        Sc_rollup.Internal_for_tests.signals ctxt)
 
   let register_kind () =
     let open Lwt_result_syntax in
@@ -3425,7 +3358,6 @@ module Sc_rollup = struct
     register_whitelist () ;
     register_last_whitelist_update () ;
     register_consumed_outputs () ;
-    register_signals () ;
     register_genesis_info () ;
     register_last_cemented_commitment_hash_with_level () ;
     register_staked_on_commitment () ;
@@ -3445,8 +3377,6 @@ module Sc_rollup = struct
   let list ctxt block = RPC_context.make_call0 S.root ctxt block () ()
 
   let inbox ctxt block = RPC_context.make_call0 S.inbox ctxt block () ()
-
-  let signals ctxt block = RPC_context.make_call0 S.signals ctxt block () ()
 
   let whitelist ctxt block sc_rollup_address =
     RPC_context.make_call1 S.whitelist ctxt block sc_rollup_address () ()
