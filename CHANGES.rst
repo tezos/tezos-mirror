@@ -54,6 +54,14 @@ General
   error instead of recursing on the native OCaml stack. The bound is above the
   maximum nesting any protocol accepts, so no valid value is affected.
 
+- BLS12-381: the blst binding stubs now reject point encodings whose length is
+  not the expected size, returning ``BLST_BAD_ENCODING``. Previously
+  ``blst_p{1,2}_uncompress``/``deserialize`` read a fixed number of bytes
+  regardless of the OCaml buffer's length, so a shorter input read past the end
+  of the value and a longer one had its trailing bytes silently ignored. As a
+  consequence ``G1``/``G2.check_bytes`` no longer accepts a compressed encoding,
+  in line with its documentation.
+
 - Building the smart rollup node from source now requires ``libclang`` and
   clang's builtin headers, used by RocksDB's ``bindgen``. Install them from
   your system package manager: ``libclang-dev`` on Debian and Ubuntu.
