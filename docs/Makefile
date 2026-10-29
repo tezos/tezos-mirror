@@ -16,15 +16,17 @@ P2PDOCEXE     = $(TOPBUILDDIR)/default/docs/$(DOCGENDIR)/p2p_doc.exe
 RPCDOCEXE     = $(TOPBUILDDIR)/default/docs/$(DOCGENDIR)/rpc_doc.exe
 ERRDOCEXE     = $(TOPBUILDDIR)/default/docs/$(DOCERRORDIR)/error_doc.exe
 
-NAMED_PROTOS  = ushuaia
+NAMED_PROTOS  = ushuaia u026
 PROTOCOLS     = $(NAMED_PROTOS) alpha
 
 # The following variables names are lowercase, so their names can be computed
 # from the names of the corresponding protocol directories
 ushuaia_long      = PsUshuai9QapM5TGj1JpuVGkdxz5GykdnEvS6Rh8SUVrARvZLCY
+u026_long      = PstUDtAnjrUTMs7ZPGMNEchQ69aLoX72hUpTxqG3zGv5Fsux2wW
 alpha_long    = ProtoALphaALphaALphaALphaALphaALphaALphaALphaDdp3zK
 
 ushuaia_short       = PsUshuai
+u026_short       = PstUDtAn
 alpha_short   = alpha
 
 SCRIPTSDIR    = scripts
@@ -141,6 +143,7 @@ redirectcheck:
 # - on each other protocol including alpha, also checking label defs (option -l)
 .PHONY: xrefscheck
 xrefscheck:
+	$(CHECKXREFS) -l u026
 	$(CHECKXREFS) ushuaia
 	$(CHECKXREFS) -l alpha
 
@@ -190,7 +193,7 @@ user/default-acl.json: $(RPCDOCEXE)
 
 .PHONY: rpc
 rpc: user/default-acl.json shell/rpc.rst \
-	alpha/rpc.rst
+	alpha/rpc.rst u026/rpc.rst
 
 # To be triggered manually when needed
 .PHONY: rpc-protocols
@@ -316,6 +319,6 @@ fmt: black
 clean:
 	@-rm -Rf "$(BUILDDIR)" "$(BUILDDIRTXT)" linkcheck odoc.log
 	@-rm -f $(ERRDOCEXE) $(RPCDOCEXE) $(P2PDOCEXE)
-	@-rm -Rf api/errors.rst developer/metrics.csv user/node-config.json alpha/rpc.rst shell/rpc.rst shell/p2p_api.rst user/default-acl.json CHANGES-dev.rst developer/rollup_metrics.csv
-	@-rm -Rf api/octez-*.html api/octez-*.txt alpha/octez-*.html ushuaia/octez-*.html
+	@-rm -Rf api/errors.rst developer/metrics.csv user/node-config.json alpha/rpc.rst u026/rpc.rst shell/rpc.rst shell/p2p_api.rst user/default-acl.json CHANGES-dev.rst developer/rollup_metrics.csv
+	@-rm -Rf api/octez-*.html api/octez-*.txt alpha/octez-*.html u026/octez-*.html ushuaia/octez-*.html
 	@-rm -Rf ../openapi-tmp
