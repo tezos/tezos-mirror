@@ -19,7 +19,6 @@ each delegate's :ref:`voting power<voting_power_u026>` instead, which
 is computed in a similar but simpler way.
 
 
-.. _RPC_path_shortcut:
 .. _RPC_path_shortcut_u026:
 
 .. note::
@@ -34,7 +33,6 @@ is computed in a similar but simpler way.
   :ref:`changelog<delegates_RPCs_normalization>` for more information.
 
 
-.. _baking_power_overview:
 .. _baking_power_overview_u026:
 
 Overview
@@ -94,7 +92,6 @@ An **external delegator** (resp. **external staker**) is a delegator
 (resp. staker) that is not the delegate itself.
 
 
-.. _total_staked:
 .. _total_staked_u026:
 
 Staked tez
@@ -176,7 +173,6 @@ an account, called the **full balance**.
   full_balance = staked + delegated
 
 
-.. _total_delegated:
 .. _total_delegated_u026:
 
 Delegated tez to a baker
@@ -229,7 +225,6 @@ For a given delegate, we define the following:
 
   total_delegated = own_delegated + external_delegated
 
-.. _min_delegated:
 .. _min_delegated_u026:
 
 Min-delegated-in-current-cycle
@@ -396,7 +391,6 @@ here we use tez for simplicity.
     (min: ``900``, level: ``200``).
 
 
-.. _overstaking:
 .. _overstaking_u026:
 
 Overstaking
@@ -481,7 +475,6 @@ We finally have everything we need to compute the baking power
   baking_power = total_staked_after_limits + (total_delegated_after_limits / 3)
 
 
-.. _minimal_baking_power:
 .. _minimal_baking_power_u026:
 
 Minimal power and own staked requirements

@@ -58,7 +58,6 @@ Moreover, to participate in consensus and governance, the delegate
 needs to be :ref:`active<active_delegate_u026>` and to meet
 :ref:`minimal balance requirements<minimal_baking_power_u026>`.
 
-.. _security_deposit:
 .. _security_deposit_u026:
 
 Delegates and delegators may :doc:`stake<staking>` their tez. Staked
@@ -68,7 +67,6 @@ mentioned above, staked tez are weighted higher than non-staked tez
 when computing the baking power.
 
 
-.. _consensus_key:
 .. _consensus_key_u026:
 
 Consensus key
@@ -107,7 +105,6 @@ including client commands that are helpful for handling consensus keys.
 Active delegates and deactivation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-.. _active_delegate:
 .. _active_delegate_u026:
 
 A delegate can be marked as active or not. An inactive delegate stops
@@ -139,7 +136,6 @@ Tezos being proof-of-stake, the delegates' rights are selected at
 random based on their :doc:`baking power<baking_power>`. Let us detail
 the selection mechanism used in Tezos.
 
-.. _random_seed:
 .. _random_seed_u026:
 
 Random seed
@@ -151,9 +147,7 @@ values in the protocol, in particular for selecting delegates to participate in 
 
 For more information on randomness generation, see :doc:`randomness-generation<randomness_generation>`.
 
-.. _rights:
 .. _rights_u026:
-.. _slots:
 .. _slots_u026:
 
 Slot selection
@@ -185,7 +179,6 @@ simple procedure which has as its initial state: the level, the
 level belongs, and the slot.
 
 
-.. _ps_constants:
 .. _ps_constants_u026:
 
 Proof-of-stake parameters
