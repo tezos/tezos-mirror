@@ -60,6 +60,17 @@ type t
 
 type context = t
 
+(** See {!Misc.Unreachable_error}. *)
+type error += Unreachable_error of {loc : string; message : string}
+
+(** See {!Misc.unreachable_e}. *)
+val unreachable_e :
+  loc:string -> ('a, Format.formatter, unit, 'b tzresult) format4 -> 'a
+
+(** See {!Misc.unreachable_es}. *)
+val unreachable_es :
+  loc:string -> ('a, Format.formatter, unit, 'b tzresult Lwt.t) format4 -> 'a
+
 type public_key = Signature.Public_key.t
 
 type public_key_hash = Signature.Public_key_hash.t

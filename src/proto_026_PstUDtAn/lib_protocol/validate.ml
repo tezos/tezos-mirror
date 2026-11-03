@@ -4222,9 +4222,11 @@ let check_attesting_power vi bs =
     (* The attested level is the predecessor of the block's level. *)
     match Level.pred vi.ctxt vi.current_level with
     | None ->
-        (* This cannot happen because [required_attestations = true]
-           ensures that [vi.current_level >= 2]. *)
-        assert false
+        (* Unreachable: [are_attestations_required = true] means that
+           [vi.current_level] is at least two levels after the protocol
+           activation level, so its predecessor is in the protocol
+           family. *)
+        unreachable_es ~loc:__LOC__ "The current level has no predecessor"
     | Some attested_level ->
         (* We can safely drop the context: it is only updated for the
            cache of the stake info for a given level, which should

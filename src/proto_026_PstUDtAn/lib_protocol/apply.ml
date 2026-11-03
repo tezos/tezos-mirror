@@ -3310,9 +3310,11 @@ let finalize_application ctxt block_data_contents ~round ~predecessor_hash
       (* The attested level is the predecessor of the block's level. *)
       match Level.pred ctxt current_level with
       | None ->
-          (* This cannot happen because [required_attestations = true]
-             ensures that [current_level >= 2]. *)
-          assert false
+          (* Unreachable: [required_attestations = true] means that
+             [current_level] is at least two levels after the protocol
+             activation level, so its predecessor is in the protocol
+             family. *)
+          unreachable_es ~loc:__LOC__ "The current level has no predecessor"
       | Some attested_level ->
           let* ctxt, rewards_bonus =
             Baking.bonus_baking_reward ctxt ~attested_level ~attesting_power
