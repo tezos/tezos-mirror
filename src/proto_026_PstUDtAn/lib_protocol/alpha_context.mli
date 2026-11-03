@@ -1299,6 +1299,8 @@ module Level : sig
 
   val succ : context -> level -> level
 
+  (** Return the predecessor of the given level, or [None] if the given level
+      is the first level of the protocol family (or below it). *)
   val pred : context -> level -> level option
 
   val from_raw : context -> Raw_level.t -> level

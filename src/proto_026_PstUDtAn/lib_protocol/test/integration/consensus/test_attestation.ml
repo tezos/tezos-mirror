@@ -1256,6 +1256,18 @@ let test_mempool_attestation_before_first_level () =
   let*! res = Incremental.validate_operation inc (Operation.pack op) in
   Assert.proto_error_with_info ~loc:__LOC__ res "Level not in Alpha family"
 
+(** Check that the mempool can be initialised on a head at the first level
+    of the protocol family, when that level is above 1. Initialisation
+    computes the consensus rights of the level before the head, which is
+    then outside the family. *)
+let test_mempool_at_first_level_above_one () =
+  let open Lwt_result_syntax in
+  let* genesis, _contracts =
+    Context.init_n ~consensus_threshold_size:0 ~level:10l 5 ()
+  in
+  let* _inc = Incremental.begin_construction ~mempool_mode:true genesis in
+  return_unit
+
 let tests =
   [
     (* Positive tests *)
@@ -1267,6 +1279,10 @@ let tests =
       "Mempool attestation before the first level"
       `Quick
       test_mempool_attestation_before_first_level;
+    Tztest.tztest
+      "Mempool at the first level, above level 1"
+      `Quick
+      test_mempool_at_first_level_above_one;
     (* Negative tests *)
     (* Wrong slot *)
     Tztest.tztest "Attestation with slot -1" `Quick test_negative_slot;
