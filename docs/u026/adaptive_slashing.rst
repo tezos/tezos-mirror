@@ -26,13 +26,11 @@ This document presents the definition of the :ref:`adaptive slashing
 function<adaptive_slashing_fn_u026>` implementing this idea, as well as the
 :ref:`new forbidden period<new_forbidden_period_u026>`.
 
-.. _adaptive_slashing_fn:
 .. _adaptive_slashing_fn_u026:
 
 Adaptive Slashing Function
 ==========================
 
-.. _adaptive_slashing_informal:
 .. _adaptive_slashing_informal_u026:
 
 Informal presentation
@@ -87,7 +85,6 @@ takes more than 2 cycles to complete the unstaking process. This
 ensures that the baker can't decrease their at-stake funds after being
 denunciated and before facing penalties.
 
-.. _formal_adaptive_slashing:
 .. _formal_adaptive_slashing_u026:
 
 A formal definition of slashing function for double-attestations
@@ -127,7 +124,6 @@ where :math:`(b, B) \in C` means that:
 * :math:`C` is the last cycle of the denunciation period for
   :math:`B`.
 
-.. _new_forbidden_period:
 .. _new_forbidden_period_u026:
 
 New definition for the forbidden period
