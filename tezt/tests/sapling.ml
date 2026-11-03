@@ -1129,6 +1129,134 @@ let successful_roundtrip =
   let* () = check_balance ~__LOC__ c "bob" Tez.zero in
   unit
 
+(* A Sapling transaction whose balance is out of [-max_amount; max_amount] is
+   rejected when parsed, so its operation fails; the block that includes it
+   still applies. *)
+module Balance_bound = struct
+  let team = Tag.layer1
+
+  let verify_update_script =
+    "storage (sapling_state 8) ; parameter (sapling_transaction 8) ; code { \
+     UNPAIR ; SAPLING_VERIFY_UPDATE ; ASSERT_SOME ; CDR ; CDR ; NIL operation \
+     ; PAIR }"
+
+  (* Binary of an empty Sapling transaction (no inputs, no outputs, zero binding
+   signature, empty bound data) with the given [root] and [balance]. *)
+  let transaction_hex ~root_hex ~balance =
+    let empty_list = "00000000" in
+    String.concat
+      ""
+      [
+        empty_list;
+        empty_list;
+        String.make (64 * 2) '0';
+        Printf.sprintf "%016Lx" balance;
+        root_hex;
+        empty_list;
+      ]
+
+  let bytes_arg hex : JSON.u = `O [("bytes", `String hex)]
+
+  let empty_sapling_root ~client ~contract =
+    let* json =
+      Client.rpc
+        GET
+        [
+          "chains";
+          "main";
+          "blocks";
+          "head";
+          "context";
+          "contracts";
+          contract;
+          "single_sapling_get_diff";
+        ]
+        client
+    in
+    let root = JSON.(json |-> "root" |> as_string) in
+    return
+      (if String.starts_with ~prefix:"0x" root then
+         String.sub root 2 (String.length root - 2)
+       else root)
+
+  let error_id = "sapling.transaction_balance_out_of_bounds"
+
+  let has_error_id errors =
+    List.exists
+      (fun e ->
+        String.ends_with ~suffix:error_id JSON.(e |-> "id" |> as_string))
+      (JSON.as_list errors)
+
+  let test_out_of_bounds_balance =
+    Protocol.register_test
+      ~__FILE__
+      ~title:"Sapling out-of-bounds balance fails the operation"
+      ~tags:[team; "sapling"; "balance"]
+      ~supports:(Protocol.Between_protocols (026, 026))
+    @@ fun protocol ->
+    let* node, client = Client.init_with_protocol `Client ~protocol () in
+    let prg = Temp.file "sapling_verify_update.tz" in
+    let () = write_file prg ~contents:verify_update_script in
+    let* contract =
+      Client.originate_contract
+        ~wait:"none"
+        ~init:"{}"
+        ~alias:"sapling_verify_update"
+        ~amount:Tez.zero
+        ~burn_cap:(Tez.of_int 2)
+        ~src:Constant.bootstrap1.alias
+        ~prg
+        client
+    in
+    let* () = Client.bake_for_and_wait client in
+    let* root_hex = empty_sapling_root ~client ~contract in
+    let tx_hex = transaction_hex ~root_hex ~balance:Int64.max_int in
+    (* The [run_code] simulation path reports the error instead of crashing. *)
+    let* () =
+      Client.spawn_run_script ~prg ~storage:"{}" ~input:("0x" ^ tx_hex) client
+      |> Process.check_error
+           ~msg:(rex "Sapling transaction balance .* out of bounds")
+    in
+    let op =
+      Operation.Manager.(
+        make ~fee:1_000_000 ~gas_limit:100_000 ~source:Constant.bootstrap2
+        @@ call
+             ~dest:contract
+             ~amount:0
+             ~entrypoint:"default"
+             ~arg:(bytes_arg tx_hex)
+             ())
+    in
+    let* (`OpHash oph) = Operation.Manager.inject ~force:true [op] client in
+    let* level = Node.get_level node in
+    let* () = Client.bake_for_and_wait client in
+    let* new_level = Node.get_level node in
+    Check.((new_level = level + 1) int)
+      ~error_msg:"the block including the operation was not applied (%L <> %R)" ;
+    let* ops =
+      Client.RPC.call client
+      @@ RPC.get_chain_block_operations_validation_pass ~validation_pass:3 ()
+    in
+    let receipt =
+      List.find
+        (fun op -> JSON.(op |-> "hash" |> as_string) = oph)
+        (JSON.as_list ops)
+    in
+    let op_result =
+      JSON.(receipt |-> "contents" |=> 0 |-> "metadata" |-> "operation_result")
+    in
+    Check.((JSON.(op_result |-> "status" |> as_string) = "failed") string)
+      ~error_msg:"expected the operation to be %R, got %L" ;
+    Check.is_true
+      (has_error_id JSON.(op_result |-> "errors"))
+      ~error_msg:("expected error " ^ error_id) ;
+    let* () = repeat 5 (fun () -> Client.bake_for_and_wait client) in
+    let* final_level = Node.get_level node in
+    Check.((final_level = new_level + 5) int)
+      ~error_msg:"the chain did not progress (%L <> %R)" ;
+    unit
+end
+
 let register ~protocols =
   Insufficient_funds.shield protocols ;
   Insufficient_funds.transfer protocols ;
@@ -1140,4 +1268,5 @@ let register ~protocols =
   test_sapling_state_corruption protocols ;
   Memo_size.test_sapling_memo_size protocols ;
   Memo_size.test_sapling_with_different_memo_size protocols ;
-  Memo_size.test_sapling_with_right_memo_size protocols
+  Memo_size.test_sapling_with_right_memo_size protocols ;
+  Balance_bound.test_out_of_bounds_balance protocols
