@@ -122,3 +122,7 @@ Internal
   the fees. Since the protocol applies each move against the real game state,
   the plugin no longer limits a block to one refutation operation per
   refutation game.
+
+- Added the permanent error ``unreachable_error``. Some code paths that the
+  protocol considers unreachable, and that used to raise an exception, now
+  fail with this error instead.
