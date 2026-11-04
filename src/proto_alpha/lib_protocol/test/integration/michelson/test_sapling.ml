@@ -1278,6 +1278,289 @@ module Interpreter_tests = struct
     return_unit
 end
 
+(* A [sapling_transaction] whose balance is out of [-max_amount; max_amount]
+   is rejected when parsed, on every parsing path. *)
+module Balance_bound_tests = struct
+  open Sapling_helpers.Alpha_context_helpers
+  module UTXO = Tezos_sapling.Core.Validator.UTXO
+
+  let max_amount = UTXO.max_amount
+
+  let out_of_bounds_balances =
+    Int64.[succ max_amount; neg (succ max_amount); max_int; min_int]
+
+  let in_bounds_balances = [max_amount; Int64.neg max_amount; 0L]
+
+  let memo_size n =
+    match Sapling.Memo_size.parse_z (Z.of_int n) with
+    | Ok memo_size -> memo_size
+    | Error msg -> Alcotest.fail msg
+
+  let parse ctxt ty bytes =
+    let elab_conf = Script_ir_translator_config.make ~legacy:false () in
+    Script_ir_translator.parse_data
+      ctxt
+      ~elab_conf
+      ~allow_forged_tickets:false
+      ~allow_forged_lazy_storage_id:false
+      ty
+      (Micheline.Bytes (-1, bytes))
+    |> Lwt.map Environment.wrap_tzresult
+
+  let trace_has ~loc p res =
+    let open Lwt_result_syntax in
+    match res with
+    | Ok _ -> failwith "%s: expected an error" loc
+    | Error trace ->
+        if
+          List.exists
+            (function Environment.Ecoproto_error e -> p e | _ -> false)
+            trace
+        then return_unit
+        else failwith "%s: unexpected error %a" loc pp_print_trace trace
+
+  let is_out_of_bounds ?balance = function
+    | Script_tc_errors.Sapling_transaction_balance_out_of_bounds {balance = b}
+      -> (
+        match balance with None -> true | Some b' -> Int64.equal b b')
+    | _ -> false
+
+  let transactions () =
+    let w = wallet_gen () in
+    let cs = Tezos_sapling.Storage.empty ~memo_size:8 in
+    (transfer w cs [], transfer_legacy w cs [])
+
+  (* Both forms fail with the dedicated error, including a transaction with no
+     inputs and no outputs. *)
+  let test_parse_out_of_bounds () =
+    let open Lwt_result_syntax in
+    let* ctxt = init () in
+    let vt, vt_legacy = transactions () in
+    let empty = {vt with inputs = []; outputs = []} in
+    let memo_size = memo_size 8 in
+    List.iter_es
+      (fun balance ->
+        let check ty encoding tx =
+          let*! res =
+            parse ctxt ty (Data_encoding.Binary.to_bytes_exn encoding tx)
+          in
+          trace_has ~loc:__LOC__ (is_out_of_bounds ~balance) res
+        in
+        let ty = Script_typed_ir.sapling_transaction_t ~memo_size in
+        let* () = check ty UTXO.transaction_encoding {vt with balance} in
+        let* () = check ty UTXO.transaction_encoding {empty with balance} in
+        check
+          (Script_typed_ir.sapling_transaction_deprecated_t ~memo_size)
+          UTXO.Legacy.transaction_encoding
+          {vt_legacy with balance})
+      out_of_bounds_balances
+
+  (* Undecodable bytes keep their error, and the balance is checked before
+     the memo size. *)
+  let test_parse_errors_order () =
+    let open Lwt_result_syntax in
+    let* ctxt = init () in
+    let vt, _ = transactions () in
+    let ty = Script_typed_ir.sapling_transaction_t ~memo_size:(memo_size 8) in
+    let*! res = parse ctxt ty (Bytes.of_string "\000") in
+    let* () =
+      trace_has
+        ~loc:__LOC__
+        (function
+          | Script_tc_errors.Invalid_syntactic_constant _ -> true | _ -> false)
+        res
+    in
+    let ty = Script_typed_ir.sapling_transaction_t ~memo_size:(memo_size 1) in
+    let*! res =
+      parse
+        ctxt
+        ty
+        (Data_encoding.Binary.to_bytes_exn
+           UTXO.transaction_encoding
+           {vt with balance = Int64.max_int})
+    in
+    trace_has ~loc:__LOC__ is_out_of_bounds res
+
+  (* Balances within the bounds parse as before, with the same gas. *)
+  let test_parse_in_bounds () =
+    let open Lwt_result_wrap_syntax in
+    let* ctxt = init () in
+    let ctxt = Gas.set_limit ctxt (Gas.Arith.integral_of_int_exn 1_000_000) in
+    let vt, vt_legacy = transactions () in
+    let memo_size = memo_size 8 in
+    let check ty encoding tx =
+      let bytes = Data_encoding.Binary.to_bytes_exn encoding tx in
+      let* parsed, ctxt = parse ctxt ty bytes in
+      if
+        not
+          (Bytes.equal
+             bytes
+             (Data_encoding.Binary.to_bytes_exn encoding parsed))
+      then Alcotest.failf "%s: parsed value differs" __LOC__ ;
+      return (Gas.remaining_operation_gas ctxt)
+    in
+    let* gas =
+      List.map_es
+        (fun balance ->
+          let* g =
+            check
+              (Script_typed_ir.sapling_transaction_t ~memo_size)
+              UTXO.transaction_encoding
+              {vt with balance}
+          in
+          let* g_legacy =
+            check
+              (Script_typed_ir.sapling_transaction_deprecated_t ~memo_size)
+              UTXO.Legacy.transaction_encoding
+              {vt_legacy with balance}
+          in
+          return (g, g_legacy))
+        in_bounds_balances
+    in
+    match gas with
+    | [] -> return_unit
+    | g :: gs ->
+        if List.for_all (Stdlib.( = ) g) gs then return_unit
+        else Alcotest.failf "%s: gas depends on the balance" __LOC__
+
+  let init_with_gas () =
+    let open Lwt_result_syntax in
+    let+ ctxt = init () in
+    Gas.set_limit ctxt (Constants.hard_gas_limit_per_operation ctxt)
+
+  let tx_hex ~legacy balance =
+    let vt, vt_legacy = transactions () in
+    if legacy then
+      to_hex {vt_legacy with balance} UTXO.Legacy.transaction_encoding
+    else to_hex {vt with balance} UTXO.transaction_encoding
+
+  let ty_name ~legacy =
+    if legacy then "sapling_transaction_deprecated 8"
+    else "sapling_transaction 8"
+
+  (* [PUSH] literal and storage, run as an existing (legacy) contract. *)
+  let test_run_push_and_storage () =
+    let open Lwt_result_syntax in
+    let* ctxt = init_with_gas () in
+    List.iter_es
+      (fun legacy ->
+        let ty = ty_name ~legacy in
+        let hex = tx_hex ~legacy Int64.max_int in
+        let*! res =
+          Contract_helpers.run_script
+            ctxt
+            (Format.sprintf
+               "{parameter unit; storage unit; code { DROP; PUSH (%s) 0x%s; \
+                DROP; UNIT; NIL operation; PAIR }}"
+               ty
+               hex)
+            ~storage:"Unit"
+            ~parameter:"Unit"
+            ()
+        in
+        let* () = trace_has ~loc:__LOC__ is_out_of_bounds res in
+        let*! res =
+          Contract_helpers.run_script
+            ctxt
+            (Format.sprintf
+               "{parameter unit; storage (%s); code { CDR; NIL operation; PAIR \
+                }}"
+               ty)
+            ~storage:("0x" ^ hex)
+            ~parameter:"Unit"
+            ()
+        in
+        trace_has ~loc:__LOC__ is_out_of_bounds res)
+      [false; true]
+
+  (* [UNPACK] of an out-of-bounds transaction returns [None]. *)
+  let test_unpack () =
+    let open Lwt_result_wrap_syntax in
+    let* ctxt = init_with_gas () in
+    List.iter_es
+      (fun legacy ->
+        let ty = ty_name ~legacy in
+        let script =
+          Format.sprintf
+            "{parameter bytes; storage (option (%s)); code { CAR; UNPACK (%s); \
+             NIL operation; PAIR }}"
+            ty
+            ty
+        in
+        let run balance =
+          let packed =
+            Data_encoding.Binary.to_bytes_exn
+              Script.expr_encoding
+              (Micheline.strip_locations
+                 (Micheline.Bytes
+                    (-1, Hex.to_bytes_exn (`Hex (tx_hex ~legacy balance)))))
+          in
+          let parameter = "0x05" ^ Hex.show (Hex.of_bytes packed) in
+          let* res, _ =
+            Contract_helpers.run_script
+              ctxt
+              script
+              ~storage:"None"
+              ~parameter
+              ()
+          in
+          return (Micheline.root res.storage)
+        in
+        let* storage = run Int64.max_int in
+        let* () =
+          match storage with
+          | Prim (_, Script.D_None, [], _) -> return_unit
+          | _ -> Alcotest.failf "%s: expected None" __LOC__
+        in
+        let* storage = run max_amount in
+        match storage with
+        | Prim (_, Script.D_Some, [_], _) -> return_unit
+        | _ -> Alcotest.failf "%s: expected Some" __LOC__)
+      [false; true]
+
+  (* Origination of a script pushing an out-of-bounds literal, or with such a
+     storage, fails typechecking. *)
+  let test_originate () =
+    let open Lwt_result_syntax in
+    let* block, baker, source_contract, _ = Contract_helpers.init () in
+    let hex = tx_hex ~legacy:false Int64.max_int in
+    let originate ~script ~storage =
+      let*! res =
+        Contract_helpers.originate_contract_from_string
+          ~script
+          ~storage
+          ~source_contract
+          ~baker
+          block
+      in
+      match res with
+      | Ok _ -> failwith "%s: origination should fail" __LOC__
+      | Error trace ->
+          if
+            List.exists
+              (function
+                | Environment.Ecoproto_error e -> is_out_of_bounds e
+                | _ -> false)
+              trace
+          then return_unit
+          else failwith "unexpected error %a" pp_print_trace trace
+    in
+    let* () =
+      originate
+        ~script:
+          (Format.sprintf
+             "parameter unit; storage unit; code { DROP; PUSH \
+              (sapling_transaction 8) 0x%s; DROP; UNIT; NIL operation; PAIR }"
+             hex)
+        ~storage:"Unit"
+    in
+    originate
+      ~script:
+        "parameter unit; storage (sapling_transaction 8); code { CDR; NIL \
+         operation; PAIR }"
+      ~storage:("0x" ^ hex)
+end
+
 let tests =
   [
     Tztest.tztest
@@ -1294,6 +1577,30 @@ let tests =
     Tztest.tztest "root" `Quick Raw_context_tests.root_test;
     Tztest.tztest "get_memo_size" `Quick Raw_context_tests.test_get_memo_size;
     Tztest.tztest "verify_memo" `Quick Alpha_context_tests.test_verify_memo;
+    Tztest.tztest
+      "parse balance out of bounds"
+      `Quick
+      Balance_bound_tests.test_parse_out_of_bounds;
+    Tztest.tztest
+      "parse balance errors order"
+      `Quick
+      Balance_bound_tests.test_parse_errors_order;
+    Tztest.tztest
+      "parse balance in bounds"
+      `Quick
+      Balance_bound_tests.test_parse_in_bounds;
+    Tztest.tztest
+      "balance out of bounds in PUSH and storage"
+      `Quick
+      Balance_bound_tests.test_run_push_and_storage;
+    Tztest.tztest
+      "UNPACK balance out of bounds"
+      `Quick
+      Balance_bound_tests.test_unpack;
+    Tztest.tztest
+      "originate balance out of bounds"
+      `Quick
+      Balance_bound_tests.test_originate;
     Tztest.tztest "bench_phases" `Slow Alpha_context_tests.test_bench_phases;
     Tztest.tztest
       "bench_phases_legacy"
