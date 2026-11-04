@@ -148,6 +148,9 @@ Baker
   round ended is now injected only if the baker is locked on that payload at
   that round.
 
+- The baker now injects a preattestation only if it matches its latest
+  proposal, as it already did for attestations.
+
 Accuser
 -------
 
