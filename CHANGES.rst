@@ -143,6 +143,11 @@ Baker
   each delegate is now counted exactly once when tracking the progress of a
   (pre)quorum.
 
+- Made the baker stricter about late attestations for reproposals: an
+  attestation for a reproposed payload whose signature completes after its
+  round ended is now injected only if the baker is locked on that payload at
+  that round.
+
 Accuser
 -------
 
