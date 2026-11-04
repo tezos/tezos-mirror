@@ -447,15 +447,46 @@ module State_transitions = struct
       ~pp2:pp_event
       ("event", event_encoding_for_logging__cannot_decode)
 
-  let discarding_attestation =
-    declare_1
+  let discarding_preattestation =
+    declare_4
       ~section
-      ~name:"discarding_attestation"
+      ~name:"discarding_preattestation"
       ~level:Info
-      ~msg:"discarding outdated {operation_information}"
+      ~msg:
+        "discarding outdated {operation_information}: the latest proposal is \
+         {proposal} at level {level}, round {round}"
       ~pp1:pp_signed_consensus_vote
       ( "operation_information",
         signed_consensus_vote_encoding_for_logging__cannot_decode )
+      ~pp2:Block_hash.pp
+      ("proposal", Block_hash.encoding)
+      ~pp3:pp_int32
+      ("level", Data_encoding.int32)
+      ~pp4:Round.pp
+      ("round", Round.encoding)
+
+  let discarding_attestation =
+    declare_4
+      ~section
+      ~name:"discarding_attestation"
+      ~level:Info
+      ~msg:
+        "discarding outdated {operation_information}: the latest proposal is \
+         {proposal} at level {level}, round {round}"
+      ~pp1:pp_signed_consensus_vote
+      ( "operation_information",
+        signed_consensus_vote_encoding_for_logging__cannot_decode )
+      ~pp2:Block_hash.pp
+      ("proposal", Block_hash.encoding)
+      ~pp3:pp_int32
+      ("level", Data_encoding.int32)
+      ~pp4:Round.pp
+      ("round", Round.encoding)
+
+  let emit_discarding_outdated_vote event signed_vote
+      ~(latest_proposal : proposal) =
+    let {hash; shell; round; _} = latest_proposal.block in
+    emit event (signed_vote, hash, shell.level, round)
 
   let discarding_attestation_not_locked_at_its_round =
     declare_3
