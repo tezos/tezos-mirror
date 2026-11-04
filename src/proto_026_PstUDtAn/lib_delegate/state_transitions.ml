@@ -1147,14 +1147,37 @@ let handle_forged_attestation state signed_attestation =
         (do_nothing
            new_state
          [@profiler.record_s {verbosity = Debug} "prequorum not yet reached"])
-    | Idle | Awaiting_attestations | Awaiting_application ->
-        (* For these three phases, we should have already reached the prequorum.
-           If this is not the case, the attestations will not be injected. *)
-        may_inject_attestations
-          state
-          ~first_signed_attestation:signed_attestation
-          ~other_signed_attestations:[]
-        [@profiler.record_s {verbosity = Debug} "may inject attestations"]
+    | Idle | Awaiting_attestations | Awaiting_application -> (
+        (* Inject the attestation only if we locked on its payload at its
+           round, that is, if we observed a prequorum on it. This check only
+           matters in [Idle], where the signature may complete after the round
+           ended without a prequorum at that round. [Awaiting_attestations] and
+           [Awaiting_application] are entered only after a prequorum at the
+           current round, which locks at that round, so the check always holds
+           there; it is kept as a safeguard. *)
+        let ({round = att_round; block_payload_hash = att_payload_hash; _}
+              : consensus_content) =
+          signed_attestation.unsigned_consensus_vote.vote_consensus_content
+        in
+        match state.level_state.locked_round with
+        | Some {round = locked_round; payload_hash = locked_payload_hash}
+          when Round.(locked_round = att_round)
+               && Block_payload_hash.(locked_payload_hash = att_payload_hash) ->
+            may_inject_attestations
+              state
+              ~first_signed_attestation:signed_attestation
+              ~other_signed_attestations:[]
+            [@profiler.record_s {verbosity = Debug} "may inject attestations"]
+        | locked_round ->
+            let* () =
+              Events.emit_discarding_attestation_not_locked_at_its_round
+                signed_attestation
+                ~locked_round
+            in
+            (do_nothing
+               state
+             [@profiler.record_s
+               {verbosity = Debug} "discarding attestation not locked"]))
 
 let handle_forge_event state forge_event =
   match forge_event with
