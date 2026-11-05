@@ -103,6 +103,9 @@ let on_tezos_namespace = Predefined_vars.ci_project_namespace == str "tezos"
 
 let not_on_tezos_namespace = Predefined_vars.ci_project_namespace != str "tezos"
 
+let on_security_namespace =
+  Predefined_vars.ci_project_namespace == str "nomadic-labs/private"
+
 let merge_request_targets_default_branch =
   Predefined_vars.ci_merge_request_target_branch_name
   == var_term Predefined_vars.ci_default_branch
