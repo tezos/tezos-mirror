@@ -37,7 +37,8 @@
  (modules
   test_scenario
   test_dal_included_attestations_cache
-  test_preattestation_quorum_amplification))
+  test_preattestation_quorum_amplification
+  test_late_attestation_lock))
 
 (executable
  (name main)
