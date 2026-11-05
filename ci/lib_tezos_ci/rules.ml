@@ -102,6 +102,9 @@ let on_tezos_namespace = Predefined_vars.ci_project_namespace == str "tezos"
 
 let not_on_tezos_namespace = Predefined_vars.ci_project_namespace != str "tezos"
 
+let on_security_namespace =
+  Predefined_vars.ci_project_namespace == str "nomadic-labs/private"
+
 let has_tag_match tag = Predefined_vars.ci_commit_tag =~ tag
 
 let assigned_to_marge_bot =
