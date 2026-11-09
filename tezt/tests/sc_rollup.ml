@@ -10545,10 +10545,7 @@ let register ~protocols =
      because the tezt will need to originate a rollup. However,
      the tezt will not test for PVM kind specific features. *)
   test_rollup_list protocols ~kind:"wasm_2_0_0" ;
-  (* [smart_rollups/all/signals] is a master-only plugin RPC (tezos/tezos!22838)
-     that the shadow-aligned U026 plugin does not carry; run it only on the
-     protocols whose plugin exposes it. *)
-  test_signals_empty (List.filter (fun p -> Protocol.number p <> 026) protocols) ;
+  test_signals_empty protocols ;
   test_dal_commitment_with_pre_genesis_attested_levels protocols ;
   test_valid_dispute_dissection ~kind:"arith" protocols ;
   test_multitick_proof_rejected
