@@ -260,24 +260,16 @@ let test_view_step_constant =
       ~contract:lib_contract
       client
   in
-  let step_constants ~sender =
+  let expected =
     sf
       {|(Pair (Pair 0 %d) (Pair "%s" "%s") "%s")|}
       amount
       lib_contract
-      sender
+      contract
       Constant.bootstrap1.public_key_hash
   in
-  (* U026's run_script_view predates the source fix (tezos/tezos!22791): the
-     simulated view's SENDER falls back to SELF instead of honouring [~source].
-     On-chain execution (checked below) is protocol behaviour and is
-     unaffected -- it always sees the calling contract as SENDER. *)
-  let expected_run_view =
-    if Protocol.number protocol = 026 then step_constants ~sender:lib_contract
-    else step_constants ~sender:contract
-  in
   Check.(
-    (compact_whitespace actual = expected_run_view)
+    (compact_whitespace actual = expected)
       string
       ~__LOC__
       ~error_msg:"expected view result %R, got %L") ;
@@ -294,10 +286,7 @@ let test_view_step_constant =
   let* actual =
     Client.contract_storage ~unparsing_mode:Readable contract client
   in
-  Check.(
-    (compact_whitespace actual = "Some " ^ step_constants ~sender:contract)
-      string
-      ~__LOC__)
+  Check.((compact_whitespace actual = "Some " ^ expected) string ~__LOC__)
     ~error_msg:"expected storage %R, got %L" ;
   unit
 
