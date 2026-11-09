@@ -3163,12 +3163,9 @@ module Sc_rollup = struct
     in
     return consumed_outputs
 
-  (* Ushuaia's [lib_protocol] is frozen, so the accessor is only reachable
-     through [Internal_for_tests]; Alpha exposes it as [Sc_rollup.signals].
-     Keep that divergence when snapshotting Alpha. *)
   let register_signals () =
     Registration.register0 ~chunked:false S.signals (fun ctxt () () ->
-        Sc_rollup.Internal_for_tests.signals ctxt)
+        Sc_rollup.signals ctxt)
 
   let register_kind () =
     let open Lwt_result_syntax in
