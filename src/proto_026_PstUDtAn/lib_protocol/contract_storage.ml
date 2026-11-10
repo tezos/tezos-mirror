@@ -303,76 +303,6 @@ module Legacy_big_map_diff = struct
 
   let encoding = Data_encoding.list item_encoding
 
-  let to_lazy_storage_diff legacy_diffs =
-    let rev_head (diffs : (_ * (_, _, _) Lazy_storage_diff.diff) list) =
-      match diffs with
-      | [] -> []
-      | (_, Remove) :: _ -> diffs
-      | (id, Update {init; updates}) :: rest ->
-          (id, Update {init; updates = List.rev updates}) :: rest
-    in
-    (* Invariant:
-       Updates are collected one by one, in reverse order, on the head diff
-       item. So only and exactly the head diff item has its updates reversed.
-    *)
-    List.fold_left
-      (fun (new_diff : (_ * (_, _, _) Lazy_storage_diff.diff) list) item ->
-        match item with
-        | Clear id -> (id, Lazy_storage_diff.Remove) :: rev_head new_diff
-        | Copy {src; dst} ->
-            let src =
-              Lazy_storage_kind.Big_map.Id
-              .of_legacy_USE_ONLY_IN_Legacy_big_map_diff
-                src
-            in
-            (dst, Lazy_storage_diff.Update {init = Copy {src}; updates = []})
-            :: rev_head new_diff
-        | Alloc {big_map; key_type; value_type} ->
-            ( big_map,
-              Lazy_storage_diff.(
-                Update
-                  {
-                    init = Alloc Lazy_storage_kind.Big_map.{key_type; value_type};
-                    updates = [];
-                  }) )
-            :: rev_head new_diff
-        | Update
-            {
-              big_map;
-              diff_key = key;
-              diff_key_hash = key_hash;
-              diff_value = value;
-            } -> (
-            match new_diff with
-            | (id, diff) :: rest when Compare.Z.(id = big_map) ->
-                let diff =
-                  match diff with
-                  | Remove -> assert false
-                  | Update {init; updates} ->
-                      let updates =
-                        Lazy_storage_kind.Big_map.{key; key_hash; value}
-                        :: updates
-                      in
-                      Lazy_storage_diff.Update {init; updates}
-                in
-                (id, diff) :: rest
-            | new_diff ->
-                let updates =
-                  [Lazy_storage_kind.Big_map.{key; key_hash; value}]
-                in
-                (big_map, Update {init = Existing; updates})
-                :: rev_head new_diff))
-      []
-      legacy_diffs
-    |> rev_head
-    |> List.rev_map (fun (id, diff) ->
-           let id =
-             Lazy_storage_kind.Big_map.Id
-             .of_legacy_USE_ONLY_IN_Legacy_big_map_diff
-               id
-           in
-           Lazy_storage_diff.make Lazy_storage_kind.Big_map id diff)
-
   let of_lazy_storage_diff diffs =
     List.fold_left
       (fun legacy_diffs (Lazy_storage_diff.Item (kind, id, diff)) ->
@@ -416,6 +346,72 @@ module Legacy_big_map_diff = struct
       []
       diffs
     |> List.rev |> List.flatten
+
+  module Internal_for_tests = struct
+    let to_lazy_storage_diff legacy_diffs =
+      let rev_head (diffs : (_ * (_, _, _) Lazy_storage_diff.diff) list) =
+        match diffs with
+        | [] -> []
+        | (_, Remove) :: _ -> diffs
+        | (id, Update {init; updates}) :: rest ->
+            (id, Update {init; updates = List.rev updates}) :: rest
+      in
+      (* Invariant:
+         Updates are collected one by one, in reverse order, on the head diff
+         item. So only and exactly the head diff item has its updates reversed.
+      *)
+      List.fold_left
+        (fun (new_diff : (_ * (_, _, _) Lazy_storage_diff.diff) list) item ->
+          match item with
+          | Clear id -> (id, Lazy_storage_diff.Remove) :: rev_head new_diff
+          | Copy {src; dst} ->
+              let src =
+                Lazy_storage_kind.Big_map.Id
+                .of_legacy_USE_ONLY_IN_Legacy_big_map_diff
+                  src
+              in
+              (dst, Lazy_storage_diff.Update {init = Copy {src}; updates = []})
+              :: rev_head new_diff
+          | Alloc {big_map; key_type; value_type} ->
+              ( big_map,
+                Lazy_storage_diff.(
+                  Update
+                    {
+                      init = Alloc Lazy_storage_kind.Big_map.{key_type; value_type};
+                      updates = [];
+                    }) )
+              :: rev_head new_diff
+          | Update
+              {
+                big_map;
+                diff_key = key;
+                diff_key_hash = key_hash;
+                diff_value = value;
+              } -> (
+              match new_diff with
+              | (id, Update {init; updates}) :: rest
+                when Compare.Z.(id = big_map) ->
+                  let updates =
+                    Lazy_storage_kind.Big_map.{key; key_hash; value} :: updates
+                  in
+                  (id, Lazy_storage_diff.Update {init; updates}) :: rest
+              | new_diff ->
+                  let updates =
+                    [Lazy_storage_kind.Big_map.{key; key_hash; value}]
+                  in
+                  (big_map, Update {init = Existing; updates})
+                  :: rev_head new_diff))
+        []
+        legacy_diffs
+      |> rev_head
+      |> List.rev_map (fun (id, diff) ->
+             let id =
+               Lazy_storage_kind.Big_map.Id
+               .of_legacy_USE_ONLY_IN_Legacy_big_map_diff
+                 id
+             in
+             Lazy_storage_diff.make Lazy_storage_kind.Big_map id diff)
+  end
 end
 
 let update_script_lazy_storage c = function
