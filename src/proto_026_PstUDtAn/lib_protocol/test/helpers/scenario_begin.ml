@@ -248,7 +248,12 @@ let begin_test ?(bootstrap_info_list = ([] : bootstrap_info list))
       let check_finalized_every_block =
         if disable_default_checks then check_finalized_every_block
         else
-          [check_all_balances; check_misc; check_issuance_rpc]
+          [
+            check_all_balances;
+            check_misc;
+            check_pseudotoken_invariants;
+            check_issuance_rpc;
+          ]
           @ check_finalized_every_block
       in
       (* Setup bootstraps and their keys *)

@@ -36,6 +36,7 @@
   test_scenario_slashing
   test_scenario_slashing_stakers
   test_scenario_deactivation
+  test_scenario_staking_generated
   test_liquidity_baking
   test_storage_functions
   test_storage

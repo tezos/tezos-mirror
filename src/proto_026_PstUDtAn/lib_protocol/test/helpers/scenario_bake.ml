@@ -164,6 +164,85 @@ let check_misc _full_metadata (block, state) : unit tzresult Lwt.t =
     account_map
     Result.return_unit
 
+(** Checks Invariants 3 and 4 of [Staking_pseudotokens_storage] on the chain,
+    independently of the model:
+    - Invariant 3: the frozen deposits pseudotokens of a delegate equal the
+      sum of the staking pseudotokens of its delegators;
+    - Invariant 4: a delegate has no staking pseudotokens.
+    The sum ranges over the accounts of the scenario, so it assumes that
+    every staker is in the account map. *)
+let check_pseudotoken_invariants _metadata (block, state) : unit tzresult Lwt.t
+    =
+  let open Lwt_result_wrap_syntax in
+  let open Protocol.Alpha_context in
+  let State.{account_map; _} = state in
+  let* ctxt = Block.get_alpha_ctxt block in
+  let to_z = Staking_pseudotoken.Internal_for_tests.to_z in
+  let accounts = String.Map.bindings account_map in
+  (* Sum of the staking pseudotokens of the delegators of each delegate. *)
+  let* sums =
+    List.fold_left_es
+      (fun sums (name, account) ->
+        let* delegate =
+          Context.Contract.delegate_opt (B block) account.contract
+        in
+        let*@ pt =
+          Staking_pseudotokens.For_RPC.staking_pseudotokens_balance
+            ctxt
+            ~delegator:account.contract
+        in
+        let pt = to_z pt in
+        match delegate with
+        | Some delegate
+          when Signature.Public_key_hash.equal delegate account.pkh ->
+            if Z.(equal pt zero) then return sums
+            else
+              failwith
+                "Invariant 4: delegate %s has %a staking pseudotokens"
+                name
+                Z.pp_print
+                pt
+        | Some delegate ->
+            return
+              (Signature.Public_key_hash.Map.update
+                 delegate
+                 (fun s -> Some (Z.add pt (Option.value ~default:Z.zero s)))
+                 sums)
+        | None ->
+            if Z.(equal pt zero) then return sums
+            else
+              failwith
+                "Account %s has no delegate but %a staking pseudotokens"
+                name
+                Z.pp_print
+                pt)
+      Signature.Public_key_hash.Map.empty
+      accounts
+  in
+  List.iter_es
+    (fun (name, account) ->
+      let*@ total =
+        Staking_pseudotokens.For_RPC.get_frozen_deposits_pseudotokens
+          ctxt
+          ~delegate:account.pkh
+      in
+      let total = to_z total in
+      let sum =
+        Signature.Public_key_hash.Map.find account.pkh sums
+        |> Option.value ~default:Z.zero
+      in
+      if Z.equal total sum then return_unit
+      else
+        failwith
+          "Invariant 3: delegate %s has %a frozen deposits pseudotokens, but \
+           its delegators have %a staking pseudotokens"
+          name
+          Z.pp_print
+          total
+          Z.pp_print
+          sum)
+    accounts
+
 let check_issuance_rpc _metadata (block, _state) : unit tzresult Lwt.t =
   let open Lwt_result_syntax in
   (* We assume one block per minute *)
