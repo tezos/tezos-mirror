@@ -271,11 +271,14 @@ let level_zero_use_with_care =
     expected_commitment = false;
   }
 
-(* This function returns the cycle era to which [level] belongs. *)
+(* This function returns the cycle era to which [level] belongs, and the
+   position of [level] in that era, which is non-negative. *)
 let era_of_level ~cycle_eras level =
   let rec aux = function
     | ({first_level; _} as era) :: previous_eras ->
-        if Raw_level_repr.(level >= first_level) then era else aux previous_eras
+        if Raw_level_repr.(level >= first_level) then
+          (era, Raw_level_repr.diff level first_level)
+        else aux previous_eras
     | [] -> assert false
   in
   aux (eras_to_list cycle_eras)
@@ -289,22 +292,22 @@ let era_of_cycle ~cycle_eras cycle =
   in
   aux (eras_to_list cycle_eras)
 
-(* precondition: [level] belongs to [era] *)
-let cycle_from_raw_with_era era level =
-  let {first_level; first_cycle; blocks_per_cycle; _} = era in
-  let level_position_in_era = Raw_level_repr.diff level first_level in
-  assert (Compare.Int32.(level_position_in_era >= 0l)) ;
+(* [level_position_in_era] is the non-negative position of a level in [era]. *)
+let cycle_from_raw_with_era era ~level_position_in_era =
+  let {first_cycle; blocks_per_cycle; _} = era in
   let cycles_since_era_start =
     Int32.div level_position_in_era blocks_per_cycle
   in
   let cycle =
     Cycle_repr.add first_cycle (Int32.to_int cycles_since_era_start)
   in
-  (cycle, level_position_in_era)
+  cycle
 
-(* precondition: [level] belongs to [era] *)
-let level_from_raw_with_era era ~first_level_in_alpha_family level =
-  let cycle, level_position_in_era = cycle_from_raw_with_era era level in
+(* [level_position_in_era] is the non-negative position of [level] in
+   [era]. *)
+let level_from_raw_with_era era ~level_position_in_era
+    ~first_level_in_alpha_family level =
+  let cycle = cycle_from_raw_with_era era ~level_position_in_era in
   let cycle_position = Int32.rem level_position_in_era era.blocks_per_cycle in
   let level_position = Raw_level_repr.diff level first_level_in_alpha_family in
   let expected_commitment =
@@ -315,13 +318,17 @@ let level_from_raw_with_era era ~first_level_in_alpha_family level =
   {level; level_position; cycle; cycle_position; expected_commitment}
 
 let cycle_from_raw ~cycle_eras l =
-  let era = era_of_level ~cycle_eras l in
-  fst @@ cycle_from_raw_with_era era l
+  let era, level_position_in_era = era_of_level ~cycle_eras l in
+  cycle_from_raw_with_era era ~level_position_in_era
 
 let level_from_raw_aux_exn ~cycle_eras level =
   let first_level_in_alpha_family = (oldest_era cycle_eras).first_level in
-  let era = era_of_level ~cycle_eras level in
-  level_from_raw_with_era era ~first_level_in_alpha_family level
+  let era, level_position_in_era = era_of_level ~cycle_eras level in
+  level_from_raw_with_era
+    era
+    ~level_position_in_era
+    ~first_level_in_alpha_family
+    level
 
 let level_from_raw ~cycle_eras l = level_from_raw_aux_exn ~cycle_eras l
 
@@ -351,8 +358,12 @@ let level_from_raw_aux ~cycle_eras level =
       Raw_level_repr.(level < first_level_in_alpha_family)
       (Level_not_in_alpha level)
   in
-  let era = era_of_level ~cycle_eras level in
-  level_from_raw_with_era era ~first_level_in_alpha_family level
+  let era, level_position_in_era = era_of_level ~cycle_eras level in
+  level_from_raw_with_era
+    era
+    ~level_position_in_era
+    ~first_level_in_alpha_family
+    level
 
 type error += Negative_level_and_offset_sum of int32 * int32
 
@@ -386,15 +397,28 @@ let level_from_raw_with_offset ~cycle_eras ~offset raw_level =
 let first_level_in_cycle_from_eras ~cycle_eras cycle =
   let first_level_in_alpha_family = (oldest_era cycle_eras).first_level in
   let era = era_of_cycle ~cycle_eras cycle in
+  (* [era_of_cycle] returns an era with [cycle >= era.first_cycle], so
+     [cycle_position] is non-negative, and [blocks_per_cycle] is positive.
+     The check below rejects every [cycle_position] for which the product
+     overflows [int32]. *)
   let cycle_position = Cycle_repr.diff cycle era.first_cycle in
-  let offset = Int32.mul era.blocks_per_cycle cycle_position in
+  if
+    Compare.Int32.(
+      cycle_position > Int32.div Int32.max_int era.blocks_per_cycle)
+  then invalid_arg "Level_repr.first_level_in_cycle_from_eras: level overflow" ;
+  let level_position_in_era = Int32.mul era.blocks_per_cycle cycle_position in
   let first_level_in_cycle =
-    Raw_level_repr.(of_int32_exn (Int32.add (to_int32 era.first_level) offset))
+    Raw_level_repr.(
+      of_int32_exn (Int32.add (to_int32 era.first_level) level_position_in_era))
   in
-  level_from_raw_with_era era ~first_level_in_alpha_family first_level_in_cycle
+  level_from_raw_with_era
+    era
+    ~level_position_in_era
+    ~first_level_in_alpha_family
+    first_level_in_cycle
 
 let last_of_cycle ~cycle_eras level =
-  let era = era_of_level ~cycle_eras level.level in
+  let era, _ = era_of_level ~cycle_eras level.level in
   Compare.Int32.(Int32.succ level.cycle_position = era.blocks_per_cycle)
 
 module Internal_for_tests = struct
