@@ -398,6 +398,20 @@ let select_distribution_for_cycle ctxt cycle =
       ([], 0, 0L)
       stakes
   in
+  (* [Sampler.create] raises [Invalid_argument] when no weight is positive,
+     and [Swrr_sampler.select_bakers_at_cycle_end] needs a non-empty list.
+     A weight is a sum of mutez, which cannot overflow [Int64], so it is not
+     negative. Thus a positive total implies a positive weight, which covers
+     both samplers. *)
+  let*? () =
+    if Compare.Int64.(total_stake_weight > 0L) then Ok ()
+    else
+      Misc.unreachable_e
+        ~loc:__LOC__
+        "No active stake for cycle %a"
+        Cycle_repr.pp
+        cycle
+  in
   (* Cycle-end baker selection dispatch
 
      If SWRR enabled: precompute deterministic baker list via weighted round-robin
