@@ -56,8 +56,13 @@ module type S = sig
           for the two random values used by the sampling method. The first
           bound is at most the length of the list passed to [create] when
           creating [auxdata]. The second bound is at most the sum of all
-          items in the list passed to [create]. *)
-  val sample : 'a t -> (int_bound:int -> mass_bound:mass -> int * mass) -> 'a
+          items in the list passed to [create].
+
+          Fails with [Misc.Unreachable_error] if [auxdata] does not satisfy
+          the invariant that [create] establishes, for example after decoding
+          a corrupted value. *)
+  val sample :
+    'a t -> (int_bound:int -> mass_bound:mass -> int * mass) -> 'a tzresult
 
   (** [encoding e] constructs an encoding for ['a t] given an encoding for ['a]. *)
   val encoding : 'a Data_encoding.t -> 'a t Data_encoding.t
