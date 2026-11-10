@@ -179,13 +179,9 @@ let () =
 
 let originated_contract nonce = Originated (Contract_hash.of_nonce nonce)
 
-let originated_contracts
-    ~since:
-      Origination_nonce.{origination_index = first; operation_hash = first_hash}
-    ~until:
-      (Origination_nonce.{origination_index = last; operation_hash = last_hash}
-       as origination_nonce) =
-  assert (Operation_hash.equal first_hash last_hash) ;
+let originated_contracts ~since:first
+    ~until:(Origination_nonce.{origination_index = last; _} as origination_nonce)
+    =
   let rec contracts acc origination_index =
     if Compare.Int32.(origination_index < first) then acc
     else
