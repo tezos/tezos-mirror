@@ -151,13 +151,17 @@ let select_bakers_at_cycle_end ctxt ~target_cycle ~stakes_pk ~total_stake_weight
       []
       stakes_pk
   in
-  let fallback_baker =
+  let*? first_credit, other_credits =
     match init_credit_list with
-    | x :: _ -> x.consensus_pk
-    | _ ->
-        assert
-          false (* Can only happen if stakes_pk = [], which should not happen *)
+    | first_credit :: other_credits -> Ok (first_credit, other_credits)
+    | [] ->
+        Misc.unreachable_e
+          ~loc:__LOC__
+          "No active delegate for cycle %a"
+          Cycle_repr.pp
+          target_cycle
   in
+  let fallback_baker = first_credit.consensus_pk in
   (* Use a FallbackArray with fallback=fallback_baker for the selected bakers
 
      FallbackArray is used instead of list for O(1) indexed access in get_baker,
@@ -169,57 +173,49 @@ let select_bakers_at_cycle_end ctxt ~target_cycle ~stakes_pk ~total_stake_weight
      it indicates a bug in the index calculation or when populating the array
      in [loop]. *)
   let init_selected_bakers_array = FallbackArray.make nb_slots fallback_baker in
-  (* 0 <= idx < nb_slots *)
-  let rec loop idx (credit_list : credit_info list)
+  (* 0 <= idx < nb_slots. The credit list is passed as its head and its
+     tail, so that it is never empty. *)
+  let rec loop idx (first_credit : credit_info)
+      (other_credits : credit_info list)
       (acc : Raw_context.consensus_pk FallbackArray.t) :
       credit_info list * Raw_context.consensus_pk FallbackArray.t =
-    if Compare.Int.(idx >= nb_slots) then (credit_list, acc)
+    if Compare.Int.(idx >= nb_slots) then (first_credit :: other_credits, acc)
     else
-      (* Increase everyone's credit by their stake, and find the max *)
-      let best_credit_info_opt, updated_credit_list =
+      (* Increase everyone's credit by their stake, and find the max. The
+         first credit is the initial best. *)
+      let increase_credit ({credit; stake; _} as credit_info) =
+        {credit_info with credit = Z.add credit stake}
+      in
+      let best_credit_info, updated_credit_list =
         List.fold_left
-          (fun (current_best_credit_opt, updated_credit_list)
-               {consensus_pk; credit; stake}
-             ->
-            let new_credit = Z.add credit stake in
-            let new_credit_info = {consensus_pk; credit = new_credit; stake} in
-            match current_best_credit_opt with
-            (* First iteration, so the first credit is the best *)
-            | None -> (Some new_credit_info, updated_credit_list)
-            (* The new staker has better credit: we add the previous one to the list, and keep going. *)
-            | Some previous_best_credit
-              when Compare.Z.(new_credit > previous_best_credit.credit) ->
-                ( Some new_credit_info,
-                  previous_best_credit :: updated_credit_list )
-            (* The new credit is still less than the best. *)
-            | Some _ as x -> (x, new_credit_info :: updated_credit_list))
-          (None, [])
-          credit_list
+          (fun (previous_best_credit, updated_credit_list) credit_info ->
+            let new_credit_info = increase_credit credit_info in
+            if Compare.Z.(new_credit_info.credit > previous_best_credit.credit)
+            then
+              (* The new staker has better credit: we add the previous one to
+                 the list, and keep going. *)
+              (new_credit_info, previous_best_credit :: updated_credit_list)
+            else
+              (* The new credit is still less than the best. *)
+              (previous_best_credit, new_credit_info :: updated_credit_list))
+          (increase_credit first_credit, [])
+          other_credits
       in
-      (* At this point `updated_credit_list` doesn't contain `best_credit_info_opt`,
+      (* At this point `updated_credit_list` doesn't contain `best_credit_info`,
          so we can simply update it and add it to the list. *)
-      let updated_credit_list, acc =
-        match best_credit_info_opt with
-        | None -> assert false
-        (* Can only happen if credit_list is empty, which is implies stakes_pk
-           to be empty, which means no baker is active, which is,
-           if not impossible, problematic for many other reasons. *)
-        | Some ({credit; consensus_pk; _} as best_credit_info) ->
-            (* Subtract total_stake (not just proportional amount) to create "debt".
-               This ensures fairness: high-stake delegates are selected more frequently
-               but accumulate negative credit proportionally, preventing monopolization.
-               Over many iterations, this guarantees selection proportional to stake. *)
-            let updated_credit_list =
-              {best_credit_info with credit = Z.sub credit total_stake_weight}
-              :: updated_credit_list
-            in
-            FallbackArray.set acc idx consensus_pk ;
-            (updated_credit_list, acc)
+      let {credit; consensus_pk; _} = best_credit_info in
+      (* Subtract total_stake (not just proportional amount) to create "debt".
+         This ensures fairness: high-stake delegates are selected more frequently
+         but accumulate negative credit proportionally, preventing monopolization.
+         Over many iterations, this guarantees selection proportional to stake. *)
+      let best_credit_info =
+        {best_credit_info with credit = Z.sub credit total_stake_weight}
       in
-      loop (idx + 1) updated_credit_list acc
+      FallbackArray.set acc idx consensus_pk ;
+      loop (idx + 1) best_credit_info updated_credit_list acc
   in
   let new_credits, selected_bakers =
-    loop 0 init_credit_list init_selected_bakers_array
+    loop 0 first_credit other_credits init_selected_bakers_array
   in
   (* Update context: store selected bakers *)
   let* ctxt =
