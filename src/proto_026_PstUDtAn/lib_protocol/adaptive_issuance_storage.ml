@@ -376,7 +376,15 @@ let load_reward_coeff ctxt =
 let init_from_genesis ctxt =
   let open Lwt_result_syntax in
   let current_cycle = (Level_storage.current ctxt).cycle in
-  assert (Int32.equal (Cycle_repr.to_int32 current_cycle) 0l) ;
+  let*? () =
+    if Cycle_repr.(current_cycle = root) then Result_syntax.return_unit
+    else
+      Misc.unreachable_e
+        ~loc:__LOC__
+        "init_from_genesis: activation in cycle %a instead of 0"
+        Cycle_repr.pp
+        current_cycle
+  in
   let* ctxt =
     Storage.Adaptive_issuance.Activation.init ctxt (Some current_cycle)
   in
