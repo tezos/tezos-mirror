@@ -220,7 +220,7 @@ module Random = struct
       let elt, _ = take_int64 mass_bound state in
       (Int64.to_int i, elt)
     in
-    let pk = Sampler.sample state sample in
+    let*? pk = Sampler.sample state sample in
     return (c, pk)
 end
 
