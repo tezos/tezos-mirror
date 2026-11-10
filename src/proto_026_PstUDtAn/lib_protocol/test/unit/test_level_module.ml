@@ -408,8 +408,24 @@ let test_update_cycle_eras_mismatch () =
   in
   Assert.equal_int ~loc:__LOC__ number_of_eras 2
 
+let test_cycle_of_string_opt () =
+  let open Lwt_result_syntax in
+  let check s expected =
+    let actual = Option.map Cycle_repr.to_int32 (Cycle_repr.of_string_opt s) in
+    if Option.equal Int32.equal actual expected then return_unit
+    else failwith "Cycle_repr.of_string_opt %S: unexpected result" s
+  in
+  let* () = check "0" (Some 0l) in
+  let* () = check "42" (Some 42l) in
+  let* () = check "2147483647" (Some Int32.max_int) in
+  let* () = check "-1" None in
+  let* () = check "abc" None in
+  let* () = check "" None in
+  check "2147483648" None
+
 let tests =
   [
+    Tztest.tztest "Cycle_repr.of_string_opt" `Quick test_cycle_of_string_opt;
     Tztest.tztest "create_cycle_eras" `Quick test_create_cycle_eras;
     Tztest.tztest "cycle_from_raw" `Quick test_cycle_from_raw;
     Tztest.tztest "level_from_raw" `Quick test_level_from_raw;

@@ -60,11 +60,10 @@ let to_int32 i = i
 let of_int32_exn l =
   if Compare.Int32.(l >= 0l) then l else invalid_arg "Cycle_repr.of_int32_exn"
 
-let of_string_exn s =
-  let int32_opt = Int32.of_string_opt s in
-  match int32_opt with
-  | None -> invalid_arg "Cycle_repr.of_string_exn"
-  | Some int32 -> of_int32_exn int32
+let of_string_opt s =
+  match Int32.of_string_opt s with
+  | Some l when Compare.Int32.(l >= 0l) -> Some l
+  | _ -> None
 
 let ( ---> ) = Misc.( ---> )
 
