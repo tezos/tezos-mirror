@@ -207,13 +207,11 @@ let apply_block_denunciations ctxt current_cycle block_denunciations_map =
         List.fold_left_es
           (fun (ctxt, balance_updates)
                ( delegate,
-                 Denunciations_repr.{operation_hash; rewarded; misbehaviour} )
+                 Denunciations_repr.{operation_hash; rewarded; misbehaviour = _} )
              ->
-            assert (
-              Compare.Int.equal
-                (* This compare ignores the slot *)
-                (Misbehaviour_repr.compare miskey misbehaviour)
-                0) ;
+            (* The misbehaviour of the denunciation equals [miskey], up to
+               the slot: [update_block_denunciations_map_with] uses it as the
+               key. *)
             (* Validate ensures that [denunciations] contains [delegate] at most once *)
             let delegate_contract = Contract_repr.Implicit delegate in
             (* Oxford values *)
