@@ -76,10 +76,10 @@ type 'a cache = {
   index : index;
   (* [map] collects the cache entries. *)
   map : ('a * value_metadata) KeyMap.t;
-  (* [lru] maintains a fast index from [birth] to entries. In
-     particular, it provides a logarithmic access to the Least
-     Recently Used entry. *)
-  lru : key Int64Map.t;
+  (* [lru] maintains a fast index from [birth] to the key and size of
+     entries. In particular, it provides a logarithmic access to the
+     Least Recently Used entry. *)
+  lru : (key * size) Int64Map.t;
   (* [size] is the sum of all entry sizes. *)
   size : int;
   (* [limit] is the maximal size of the cache in memory.  This [limit]
@@ -185,21 +185,24 @@ let make_caches (layout : size list) =
 *)
 let fresh_entry_nonce = Bytes.of_string "__FRESH_ENTRY_NONCE__"
 
-let remove_cache_entry cache key entry =
+let remove_cache_entry_with cache key ~size ~birth =
   {
     cache with
     map = KeyMap.remove key cache.map;
-    size = cache.size - entry.size;
-    lru = Int64Map.remove entry.birth cache.lru;
+    size = cache.size - size;
+    lru = Int64Map.remove birth cache.lru;
     removed_entries = KeySet.add key cache.removed_entries;
   }
+
+let remove_cache_entry cache key (entry : value_metadata) =
+  remove_cache_entry_with cache key ~size:entry.size ~birth:entry.birth
 
 (* The dean is the oldest entry.
 
    The complexity of this operation is logarithmic in the number of
    entries in the cache. Along a given chain, [dean cache] only
    increases. *)
-let dean cache : (int64 * key) option = Int64Map.min_binding cache.lru
+let dean cache : (int64 * (key * size)) option = Int64Map.min_binding cache.lru
 
 let remove_dean cache =
   match dean cache with
@@ -207,11 +210,7 @@ let remove_dean cache =
       (* This case is unreachable because [remove_dean] is always called
          by [enforce_size_limit] with a nonempty cache. *)
       cache
-  | Some (_, key) -> (
-      match KeyMap.find key cache.map with
-      | None -> assert false
-      (* because [lru] must point to keys that are in [map]. *)
-      | Some (_, entry) -> remove_cache_entry cache key entry)
+  | Some (birth, (key, size)) -> remove_cache_entry_with cache key ~size ~birth
 
 let rec enforce_size_limit cache =
   if cache.size > cache.limit then
@@ -228,7 +227,7 @@ let insert_cache_entry cache key ((_, {size; birth; _}) as entry) =
     map = KeyMap.add key entry cache.map;
     size = cache.size + size;
     counter = max cache.counter birth;
-    lru = Int64Map.add birth key cache.lru;
+    lru = Int64Map.add birth (key, size) cache.lru;
     removed_entries = KeySet.remove key cache.removed_entries;
   }
   |> enforce_size_limit
@@ -256,7 +255,8 @@ let update t key entry =
 
 (* We maintain the number of entries removal for the last
    [entries_removals_window_width] blocks to determine the life
-   expectancy of cache entries. *)
+   expectancy of cache entries. It must be positive, otherwise the
+   bound on the length of [entries_removals] does not hold. *)
 let entries_removals_window_width = 5
 
 let median_entries_removals cache =
@@ -294,16 +294,14 @@ let future_cache_expectation t ~time_in_blocks =
 
 let record_entries_removals cache =
   let entries_removals =
-    if
-      List.compare_length_with
-        cache.entries_removals
-        entries_removals_window_width
-      >= 0
-    then
-      match cache.entries_removals with
-      | [] -> assert false
-      | _ :: entries_removals -> entries_removals
-    else cache.entries_removals
+    match cache.entries_removals with
+    | _ :: entries_removals
+      when List.compare_length_with
+             cache.entries_removals
+             entries_removals_window_width
+           >= 0 ->
+        entries_removals
+    | entries_removals -> entries_removals
   in
   let entries_removals =
     entries_removals @ [KeySet.cardinal cache.removed_entries]
@@ -479,7 +477,10 @@ let key_rank ctxt key =
         if Key.compare x y = 0 then Some n else length_until x (n + 1) ys
   in
   if not @@ KeyMap.mem key cache.map then None
-  else Int64Map.bindings cache.lru |> List.map snd |> length_until key 0
+  else
+    Int64Map.bindings cache.lru
+    |> List.map (fun (_, (k, _)) -> k)
+    |> length_until key 0
 
 module Internal_for_tests = struct
   let equal_domain d1 d2 = List.equal equal_subdomain d1 d2
