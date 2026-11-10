@@ -56,11 +56,11 @@ val in_memory_size : t -> Cache_memory_helpers.sint
 val originated_contract : Origination_nonce.t -> t
 
 (** [originated_contracts ~since ~until] is the contract addresses originated
-    from [since] until [until]. The operation hash of nonce [since] and [until]
-    must be the same or it will fail with an [assert]. [since] < [until] or the
-    returned list is empty *)
+    by the operation of nonce [until], from origination index [since] until the
+    index of [until]. [since] < the index of [until] or the returned list is
+    empty *)
 val originated_contracts :
-  since:Origination_nonce.t -> until:Origination_nonce.t -> Contract_hash.t list
+  since:int32 -> until:Origination_nonce.t -> Contract_hash.t list
 
 (** {2 Human readable notation} *)
 

@@ -549,10 +549,25 @@ let originated_from_current_nonce ~since:ctxt_since ~until:ctxt_until =
   let open Lwt_result_syntax in
   let*? since = Raw_context.get_origination_nonce ctxt_since in
   let*? until = Raw_context.get_origination_nonce ctxt_until in
+  let* () =
+    if Operation_hash.equal since.operation_hash until.operation_hash then
+      return_unit
+    else
+      Misc.unreachable_es
+        ~loc:__LOC__
+        "originated_from_current_nonce: nonces of different operations %a and \
+         %a"
+        Operation_hash.pp
+        since.operation_hash
+        Operation_hash.pp
+        until.operation_hash
+  in
   let*! result =
     List.filter_s
       (fun contract -> exists ctxt_until (Contract_repr.Originated contract))
-      (Contract_repr.originated_contracts ~since ~until)
+      (Contract_repr.originated_contracts
+         ~since:since.origination_index
+         ~until)
   in
   return result
 

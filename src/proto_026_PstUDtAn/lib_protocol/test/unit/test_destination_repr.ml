@@ -48,7 +48,9 @@ let contracts =
     | n -> incr_n_times (Origination_nonce.incr nonce) (n - 1)
   in
   let until = incr_n_times since 5 in
-  Contract_repr.originated_contracts ~since ~until
+  Contract_repr.originated_contracts
+    ~since:since.Origination_nonce.origination_index
+    ~until
   |> List.map (fun c -> Contract_repr.Originated c)
 
 let dest x = Destination_repr.Contract x
