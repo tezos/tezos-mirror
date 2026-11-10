@@ -14,8 +14,15 @@ module Selected_distribution_for_cycle = struct
     let cache_index = 1
 
     let value_of_identifier ctxt identifier =
-      let cycle = Cycle_repr.of_string_exn identifier in
-      Storage.Stake.Selected_distribution_for_cycle.get ctxt cycle
+      match Cycle_repr.of_string_opt identifier with
+      | Some cycle -> Storage.Stake.Selected_distribution_for_cycle.get ctxt cycle
+      | None ->
+          (* Unreachable: the identifiers of this cache are built by
+             [identifier_of_cycle]. *)
+          Misc.unreachable_es
+            ~loc:__LOC__
+            "Invalid cycle cache identifier %S"
+            identifier
   end
 
   module Cache = (val Cache_repr.register_exn (module Cache_client))
