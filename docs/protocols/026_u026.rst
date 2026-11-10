@@ -88,6 +88,10 @@ Bug Fixes
   ``sapling.transaction_balance_out_of_bounds``. Previously,
   ``SAPLING_VERIFY_UPDATE`` raised on it, which made block application fail.
 
+- The gas cost of ``AND`` on an ``int`` and a ``nat`` now accounts for the
+  allocation of its result, which can be as large as the ``nat`` operand.
+  Previously only the time model, bounded by the smaller operand, was charged.
+
 Internal
 --------
 
