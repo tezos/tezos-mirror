@@ -119,6 +119,11 @@ Bug Fixes
   allocation of its result, which can be as large as the ``nat`` operand.
   Previously only the time model, bounded by the smaller operand, was charged.
 
+- A baker with no own frozen stake no longer receives the frozen part of the
+  rewards of its stakers: it goes to its stakers, as in protocol 024. Since
+  protocol 025, such a baker received all of it, because its staking cap,
+  which is zero, was tested before its own frozen stake.
+
 Internal
 --------
 
