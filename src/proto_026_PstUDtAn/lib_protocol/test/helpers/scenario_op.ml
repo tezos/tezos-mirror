@@ -565,7 +565,7 @@ let update_state_denunciation (block, state)
           culprit_name
           {
             culprit_account with
-            slashed_cycles = inclusion_cycle :: culprit_account.slashed_cycles;
+            slashed_cycles = ds_cycle :: culprit_account.slashed_cycles;
           }
           state
       in
