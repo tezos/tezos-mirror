@@ -1519,6 +1519,114 @@ let test_add_remove_delegated_new_min_same_cycle () =
   in
   return_unit
 
+(* Regression test: a baker with no own frozen stake must not receive the
+   frozen rewards of its stakers, although its staking cap is zero. *)
+let test_distribution_ratios () =
+  let open Lwt_result_syntax in
+  let*? cycle_eras = cycle_eras_init ~blocks_per_cycle:10l in
+  let* level = level_from_int ~cycle_eras 52l in
+  let tez n = Tez_repr.of_mutez_exn (Int64.mul 1_000_000L (Int64.of_int n)) in
+  let check_with_limit ~limit ~loc ~own ~staked ~stez ~baker ~staker =
+    let balance =
+      Full_staking_balance_repr.Internal_for_tests_and_RPCs.init_raw
+        ~own_frozen:(tez own)
+        ~staked_frozen:(tez staked)
+        ~delegated:Tez_repr.zero
+        ~last_modified_level:level
+        ~previous_min:None
+        ~stez_frozen:(tez stez)
+    in
+    let Full_staking_balance_repr.
+          {baker_over_all_frozen; staker_over_external_frozen} =
+      Full_staking_balance_repr.distribution_ratios
+        ~adaptive_issuance_global_limit_of_staking_over_baking:5
+        ~delegate_limit_of_staking_over_baking_millionth:limit
+        balance
+    in
+    let check_ratio (num, den) (num', den') =
+      let* () = Assert.equal_int64 ~loc num num' in
+      Assert.equal_int64 ~loc den den'
+    in
+    let* () = check_ratio baker_over_all_frozen baker in
+    check_ratio staker_over_external_frozen staker
+  in
+  let check = check_with_limit ~limit:5_000_000l in
+  (* Empty balance: everything to the baker. *)
+  let* () =
+    check ~loc:__LOC__ ~own:0 ~staked:0 ~stez:0 ~baker:(1L, 1L) ~staker:(1L, 1L)
+  in
+  (* No own frozen stake: nothing to the baker. *)
+  let* () =
+    check
+      ~loc:__LOC__
+      ~own:0
+      ~staked:1_000
+      ~stez:0
+      ~baker:(0L, 1L)
+      ~staker:(1L, 1L)
+  in
+  let* () =
+    check ~loc:__LOC__ ~own:0 ~staked:0 ~stez:10 ~baker:(0L, 1L) ~staker:(0L, 1L)
+  in
+  let* () =
+    check
+      ~loc:__LOC__
+      ~own:0
+      ~staked:1_000
+      ~stez:10
+      ~baker:(0L, 1L)
+      ~staker:(0L, 1L)
+  in
+  (* No external stake: everything to the baker. *)
+  let* () =
+    check
+      ~loc:__LOC__
+      ~own:100
+      ~staked:0
+      ~stez:0
+      ~baker:(1L, 1L)
+      ~staker:(1L, 1L)
+  in
+  (* External stake capped at 5 times the own frozen stake. *)
+  let* () =
+    check
+      ~loc:__LOC__
+      ~own:100
+      ~staked:1_000
+      ~stez:0
+      ~baker:(100_000_000L, 600_000_000L)
+      ~staker:(1L, 1L)
+  in
+  (* Capped external stake and sTEZ. *)
+  let* () =
+    check
+      ~loc:__LOC__
+      ~own:100
+      ~staked:1_000
+      ~stez:10
+      ~baker:(100_000_000L, 610_000_000L)
+      ~staker:(500_000_000L, 510_000_000L)
+  in
+  (* A zero delegate limit: no staked tez counts. *)
+  let* () =
+    check_with_limit
+      ~limit:0l
+      ~loc:__LOC__
+      ~own:100
+      ~staked:1_000
+      ~stez:0
+      ~baker:(1L, 1L)
+      ~staker:(1L, 1L)
+  in
+  check_with_limit
+    ~limit:0l
+    ~loc:__LOC__
+    ~own:100
+    ~staked:1_000
+    ~stez:10
+    ~baker:(100_000_000L, 110_000_000L)
+    ~staker:(0L, 1L)
+
 let tests =
   Tztest.
     [
@@ -1557,6 +1665,7 @@ let tests =
         "add/remove delegated with new min (same cycle)"
         `Quick
         test_add_remove_delegated_new_min_same_cycle;
+      tztest "distribution ratios" `Quick test_distribution_ratios;
     ]
 
 let () =
