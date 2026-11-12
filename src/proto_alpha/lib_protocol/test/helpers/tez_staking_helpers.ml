@@ -150,8 +150,10 @@ module Frozen_tez = struct
         |> of_q ~round:`Up |> min total_current)
     in
     let self_quantity =
-      (* Special case *)
+      (* Special cases. As in the protocol, a baker with no own frozen tez
+         gets no share, only its edge over the stakers' share. *)
       if Tez.(equal total_current zero) then tez
+      else if Tez.(equal a.self_current zero) then Tez.zero
       else
         let self_portion = Tez.ratio a.self_current total_current_with_limit in
         (* Baker's advantage for the mutez *)
@@ -174,8 +176,13 @@ module Frozen_tez = struct
         mul_q a.self_current Q.(add one limit)
         |> of_q ~round:`Up |> min total_current)
     in
-    let self_portion = Tez.ratio a.self_current total_current_with_limit in
-    let self_quantity = Tez.mul_q tez self_portion |> Tez.of_q ~round:`Up in
+    let self_quantity =
+      (* As in the protocol, a baker with no own frozen tez has no share. *)
+      if Tez.(equal a.self_current zero) then Tez.zero
+      else
+        let self_portion = Tez.ratio a.self_current total_current_with_limit in
+        Tez.mul_q tez self_portion |> Tez.of_q ~round:`Up
+    in
     let self_current =
       if Tez.(self_quantity >= a.self_current) then Tez.zero
       else Tez.(a.self_current -! self_quantity)

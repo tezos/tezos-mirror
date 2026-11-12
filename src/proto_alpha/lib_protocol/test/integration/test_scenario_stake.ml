@@ -1037,6 +1037,30 @@ let unstake_all =
   --> stake "staker" (Amount Tez.one_mutez)
   --> unstake "staker" All
 
+(* A delegate with a staker unstakes all its own frozen tez, then bakes with
+   its remaining rights. The frozen part of the rewards goes to the staker,
+   and the delegate only gets its edge over it. The default checks compare
+   the balances with the model after each block. *)
+let rewards_after_baker_unstakes_all =
+  let init_params =
+    {
+      limit_of_staking_over_baking = Q.one;
+      edge_of_baking_over_staking = Q.of_float 0.1;
+    }
+  in
+  init_constants ~reward_per_block:1_000_000L ()
+  --> begin_test ~force_attest_all:true ["delegate"; "bootstrap"]
+  --> set_delegate_params "delegate" init_params
+  --> add_account_with_funds
+        "staker"
+        ~funder:"delegate"
+        (Amount (Tez.of_mutez 2_000_000_000L))
+  --> set_delegate "staker" (Some "delegate")
+  --> wait_delegate_parameters_activation --> stake "staker" Half --> next_cycle
+  --> unstake "delegate" All
+  --> next_block_with_baker "delegate"
+  --> next_block_with_baker "delegate"
+
 let tests =
   tests_of_scenarios
   @@ [
@@ -1060,6 +1084,8 @@ let tests =
        ("Test change delegates", test_change_delegates);
        ("Test pseudotokens roundings", test_pseudotokens_roundings);
        ("Test unstake all", unstake_all);
+       ( "Test rewards after baker unstakes all",
+         rewards_after_baker_unstakes_all );
      ]
 
 let () = register_tests ~__FILE__ ~tags:["protocol"; "scenario"; "stake"] tests
