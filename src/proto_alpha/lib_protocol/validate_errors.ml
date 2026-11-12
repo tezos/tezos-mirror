@@ -832,12 +832,22 @@ module Anonymous = struct
       ~id:"validate.block.invalid_double_baking_evidence"
       ~title:"Invalid double baking evidence"
       ~description:
-        "A double-baking evidence is inconsistent (two distinct levels)"
+        "The two headers of a double baking evidence must have the same level \
+         and round, increasing hashes, and different unsigned contents."
       ~pp:(fun ppf (hash1, level1, round1, hash2, level2, round2) ->
+        (* [Validate] raises this error only when one of these conditions
+           fails, so the last case is the one left. *)
+        let reason =
+          if Raw_level.(level1 <> level2) then "different levels"
+          else if Round.(round1 <> round2) then "different rounds"
+          else if Block_hash.(hash1 >= hash2) then
+            "hashes not in increasing order"
+          else "the headers differ only in their signatures"
+        in
         Format.fprintf
           ppf
           "Invalid double-baking evidence (hash: %a and %a, levels/rounds: \
-           (%ld,%ld) and (%ld,%ld))"
+           (%ld,%ld) and (%ld,%ld)): %s"
           Block_hash.pp
           hash1
           Block_hash.pp
@@ -845,7 +855,8 @@ module Anonymous = struct
           (Raw_level.to_int32 level1)
           (Round.to_int32 round1)
           (Raw_level.to_int32 level2)
-          (Round.to_int32 round2))
+          (Round.to_int32 round2)
+          reason)
       Data_encoding.(
         obj6
           (req "hash1" Block_hash.encoding)
