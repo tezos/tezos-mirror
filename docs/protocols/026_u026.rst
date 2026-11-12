@@ -154,6 +154,12 @@ Internal
   the plugin no longer limits a block to one refutation operation per
   refutation game.
 
+- Double baking evidence whose two block headers differ only in their
+  signature is now rejected directly by the protocol, instead of the plugin
+  previously in Ushuaia. Such an evidence is still never included in a block.
+  The error is now ``validate.block.invalid_double_baking_evidence``, instead
+  of the plugin error ``block_validation_plugin.invalid_double_baking_evidence``.
+
 - Added the permanent error ``unreachable_error``. Some code paths that the
   protocol considers unreachable, and that used to raise an exception, now
   fail with this error instead.
