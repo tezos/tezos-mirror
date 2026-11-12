@@ -27,24 +27,12 @@ let shell_fail err : 'a Environment.Error_monad.shell_tzresult Lwt.t =
   Lwt.return_error [Environment.wrap_tzerror err]
 
 type Environment.Error_monad.error +=
-  | Invalid_double_baking_evidence of {level : Int32.t}
   | Sc_rollup_inbox_proof_missing_index_proof of {head : Payloads.Hash.t}
   | Sc_rollup_inbox_proof_relabelled_indices of {head : Payloads.Hash.t}
   | Sc_rollup_inbox_proof_unreadable_cells of {head : Payloads.Hash.t}
 
 let () =
   let open Environment.Error_monad in
-  register_error_kind
-    `Permanent
-    ~id:"block_validation_plugin.invalid_double_baking_evidence"
-    ~title:"invalid double baking evidence"
-    ~description:"Invalid double baking evidence."
-    ~pp:(fun ppf level ->
-      Format.fprintf ppf "Invalid double baking evidence at level %ld" level)
-    Data_encoding.(obj1 (req "level" int32))
-    (function
-      | Invalid_double_baking_evidence {level} -> Some level | _ -> None)
-    (fun level -> Invalid_double_baking_evidence {level}) ;
   register_error_kind
     `Permanent
     ~id:"block_validation_plugin.sc_rollup_inbox_proof_missing_index_proof"
@@ -216,26 +204,6 @@ let find_relabelled_inbox_proof
       | _ -> None)
     (Operation.to_list (Contents_list contents))
 
-let check_double_baking_evidence (bh1 : Block_header.t) (bh2 : Block_header.t) =
-  let open Result_syntax in
-  let unsigned_header1 =
-    Data_encoding.Binary.to_bytes_opt
-      Block_header.unsigned_encoding
-      (bh1.shell, bh1.protocol_data.contents)
-  in
-  let unsigned_header2 =
-    Data_encoding.Binary.to_bytes_opt
-      Block_header.unsigned_encoding
-      (bh2.shell, bh2.protocol_data.contents)
-  in
-  match (unsigned_header1, unsigned_header2) with
-  | Some unsigned_header1, Some unsigned_header2 ->
-      if Bytes.equal unsigned_header1 unsigned_header2 then
-        Error (Invalid_double_baking_evidence {level = bh1.shell.level})
-      else return_unit
-  | None, _ | _, None ->
-      Error (Invalid_double_baking_evidence {level = bh1.shell.level})
-
 type Environment.Error_monad.error +=
   | Stake_amount_too_small of Tez.t
   | Delegate_cannot_stake_during_finalization_of_slashed_period
@@ -373,12 +341,6 @@ let check_block_operation {context}
   let* () =
     List.iter_es
       (function
-        | Contents
-            (Double_baking_evidence {bh1 : Block_header.t; bh2 : Block_header.t})
-          -> (
-            match check_double_baking_evidence bh1 bh2 with
-            | Ok () -> return_unit
-            | Error err -> shell_fail err)
         | Contents
             (Manager_operation
                {
