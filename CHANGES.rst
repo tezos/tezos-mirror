@@ -104,6 +104,12 @@ Node
   now, it now controls the value returned by the ``SENDER``
   instruction in the called view. (MR :gl:`!22791`)
 
+- Fixed a node crash on a VDF revelation whose result or proof has a zero
+  ``a`` coefficient. The VDF library divided by zero while decoding such a
+  form, which killed the node process. The protocol environment now rejects
+  these forms before decoding them, as it does for any form it cannot
+  decode, for all protocols. Valid VDF revelations are not affected.
+
 Client
 ------
 
