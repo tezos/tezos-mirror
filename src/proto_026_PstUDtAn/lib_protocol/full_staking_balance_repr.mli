@@ -97,16 +97,20 @@ type ratios = {
 (** Computes two ratio of the form [(num, den)]:
     - [baker_over_all_frozen] represents the ratio of [own_frozen] over
     [own_frozen + allowed_staked_frozen + stez_frozen];
-    - [staker_over_all_external_frozen] represents the ratio of [allowed_staked_frozen] over
+    - [staker_over_external_frozen] represents the ratio of [allowed_staked_frozen] over
     [allowed_staked_frozen + stez_frozen];
 
-    If [allowed_staked_frozen + stez_frozen] is zero, returns [(1L, 1L)] for both ratios.
+    If [own_frozen], [staked_frozen] and [stez_frozen] are all zero, returns
+    [(1L, 1L)] for both ratios.
 
-    Otherwise, if [own_frozen] is zero, returns [(0L, 1L)] for [baker_over_all_frozen].
+    Otherwise, if [own_frozen] is zero, returns [(0L, 1L)] for
+    [baker_over_all_frozen], even if [allowed_staked_frozen + stez_frozen] is
+    zero; else if [allowed_staked_frozen + stez_frozen] is zero, returns
+    [(1L, 1L)] for it.
 
-    If [stez_frozen] is zero, returns [(1L, 1L)] for [staker_over_all_external_frozen].
+    If [stez_frozen] is zero, returns [(1L, 1L)] for [staker_over_external_frozen].
 
-    Otherwise, If [allowed_staked_frozen] is zero, returns [(0L, 1L)] for [staker_over_all_external_frozen].
+    Otherwise, If [allowed_staked_frozen] is zero, returns [(0L, 1L)] for [staker_over_external_frozen].
  *)
 val distribution_ratios :
   adaptive_issuance_global_limit_of_staking_over_baking:int ->
