@@ -488,8 +488,9 @@ let distribution_ratios ~adaptive_issuance_global_limit_of_staking_over_baking
     let allowed_staked_frozen = Tez_repr.to_mutez allowed_staked_frozen in
     let total_other_staked = Int64.add allowed_staked_frozen stez_frozen in
     let baker_over_all_frozen =
-      if Compare.Int64.(total_other_staked = 0L) then (1L, 1L)
-      else if Compare.Int64.(own_frozen = 0L) then (0L, 1L)
+      (* Test [own_frozen] first: the cap is zero when [own_frozen] is. *)
+      if Compare.Int64.(own_frozen = 0L) then (0L, 1L)
+      else if Compare.Int64.(total_other_staked = 0L) then (1L, 1L)
       else (own_frozen, Int64.add own_frozen total_other_staked)
     in
     let staker_over_external_frozen =
