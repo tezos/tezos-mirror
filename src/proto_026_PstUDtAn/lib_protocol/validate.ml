@@ -2273,6 +2273,23 @@ module Anonymous = struct
       (Inconsistent_denounced_block_header
          {hash = Block_header.hash bh; shell_level; fitness_level})
 
+  (** The bytes that the signature of [bh] covers. [hash] is the hash of
+      [bh], used only in the error. *)
+  let unsigned_header_bytes (bh : Block_header.t) ~hash =
+    match
+      Data_encoding.Binary.to_bytes_opt
+        Block_header.unsigned_encoding
+        (bh.shell, bh.protocol_data.contents)
+    with
+    | Some bytes -> Ok bytes
+    | None ->
+        (* [Block_header.hash] already serialized the whole header. *)
+        unreachable_e
+          ~loc:__LOC__
+          "cannot serialize the unsigned header of %a"
+          Block_hash.pp
+          hash
+
   let check_double_baking_evidence vi
       (operation : Kind.double_baking_evidence operation) =
     let open Lwt_result_syntax in
@@ -2295,6 +2312,18 @@ module Anonymous = struct
         (* we require an order on hashes to avoid the existence of
               equivalent evidences *)
         Block_hash.(hash1 < hash2))
+        (Invalid_double_baking_evidence
+           {hash1; level1; round1; hash2; level2; round2})
+    in
+    (* A block hash covers the signature, but the signature covers only the
+       unsigned header. Some schemes, such as P256, accept more than one
+       signature of the same bytes. So two headers with distinct hashes can
+       still be one block, and the evidence must show two unsigned headers. *)
+    let*? unsigned1 = unsigned_header_bytes bh1 ~hash:hash1 in
+    let*? unsigned2 = unsigned_header_bytes bh2 ~hash:hash2 in
+    let*? () =
+      error_when
+        (Bytes.equal unsigned1 unsigned2)
         (Invalid_double_baking_evidence
            {hash1; level1; round1; hash2; level2; round2})
     in
