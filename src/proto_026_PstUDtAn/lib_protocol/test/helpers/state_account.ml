@@ -60,20 +60,17 @@ let apply_transfer amount src_name dst_name account_map =
   | None, _ -> fail_account_not_found "apply_transfer.src" src_name
   | _, None -> fail_account_not_found "apply_transfer.dst" dst_name
 
-let stake_from_unstake amount current_cycle consensus_rights_delay delegate_name
-    account_map =
+let stake_from_unstake amount ~current_cycle ~unstake_finalization_delay
+    delegate_name account_map =
   match String.Map.find delegate_name account_map with
   | None -> fail_account_not_found "stake_from_unstake" delegate_name
   | Some ({unstaked_frozen; frozen_deposits; slashed_cycles; _} as account) ->
       let oldest_slashable_cycle =
-        (* Mirrors [Unstake_requests_storage.can_stake_from_unstake]:
-           [unstake_finalization_delay + slashing_delay], with
-           [unstake_finalization_delay = consensus_rights_delay + slashing_delay]. *)
+        (* Mirrors [Unstake_requests_storage.can_stake_from_unstake]. *)
         Cycle.(
           sub
             current_cycle
-            (consensus_rights_delay
-            + (2 * Protocol.Constants_repr.slashing_delay)))
+            (unstake_finalization_delay + Protocol.Constants_repr.slashing_delay))
         |> Option.value ~default:Cycle.root
       in
       if
@@ -128,7 +125,7 @@ let stake_from_unstake amount current_cycle consensus_rights_delay delegate_name
         in
         (account_map, rem_amount)
 
-let apply_stake amount current_cycle consensus_rights_delay staker_name
+let apply_stake amount current_cycle unstake_finalization_delay staker_name
     account_map =
   match String.Map.find staker_name account_map with
   | None -> fail_account_not_found "apply_stake" staker_name
@@ -145,8 +142,8 @@ let apply_stake amount current_cycle consensus_rights_delay staker_name
             if delegate_name = staker_name then
               stake_from_unstake
                 amount
-                current_cycle
-                consensus_rights_delay
+                ~current_cycle
+                ~unstake_finalization_delay
                 staker_name
                 account_map
             else (account_map, amount)
