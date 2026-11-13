@@ -85,6 +85,13 @@ Breaking Changes
   ``block_validation_plugin.delegate_cannot_stake_during_finalization_of_slashed_period``
   error. See the Bug Fixes section.
 
+- Fee validation of a manager operation now refuses the operation when paying
+  the fees would empty the fee payer and the payer is kept in the storage only
+  by frozen rollup bonds or by unstake requests. Such a payer can no longer
+  submit its own operations, including a zero-fee ``finalize_unstake`` on its
+  own account. Its unstake requests stay recoverable: any other account can
+  finalize them for it, which credits the amount.
+
 Bug Fixes
 ---------
 

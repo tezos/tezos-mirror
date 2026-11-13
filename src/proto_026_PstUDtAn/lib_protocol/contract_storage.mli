@@ -316,9 +316,16 @@ val ensure_deallocated_if_empty :
     contract would still exist.
 
     [still_allocated] is always [true] when [new_balance] is
-    positive. When [new_balance] is zero, it depends on the contract's
-    delegated status and frozen bonds (cf {!spend_only_call_from_token}
-    and {!ensure_deallocated_if_empty}).
+    positive. When [new_balance] is zero, this function is pessimistic:
+    it keeps the contract allocated only for a reason that another
+    operation in the same block cannot remove under it, namely a
+    self-delegation or non-zero staked pseudotokens. It deliberately
+    ignores frozen bonds and unstake requests, which a refutation
+    timeout or a [finalize_unstake] from another source can remove in
+    the same block. This is stricter than the deletion rule applied
+    when fees are actually spent (cf {!ensure_deallocated_if_empty}), so
+    that a batch cannot pass validation and then fail to apply once such
+    a reason is gone.
 
     Note that this function does not retrieve the actual balance of
     the contract, nor does it update or delete it. Indeed, its purpose
