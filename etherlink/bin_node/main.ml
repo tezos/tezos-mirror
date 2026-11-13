@@ -813,8 +813,9 @@ let shadow_kernel_arg =
     ~placeholder:"evm_kernel.wasm"
     ~doc:
       "Shadow mode: also apply each blueprint with this kernel on the same \
-       pre-state, and discard the result. It never makes the node fail. It \
-       cannot be used with the preconfirmation stream."
+       pre-state, and discard the result. When its block differs from the one \
+       of the node, the divergence is reported in the metrics. It never makes \
+       the node fail. It cannot be used with the preconfirmation stream."
     Params.kernel_path
 
 let force_arg ~doc = Tezos_clic.switch ~long:"force" ~short:'f' ~doc ()

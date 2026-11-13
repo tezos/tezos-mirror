@@ -65,8 +65,9 @@ type error += Cannot_apply_blueprint of {local_state_level : Z.t}
     not for the one-shot commands sharing this function.
 
     [shadow] (observer only) makes the worker also apply with a shadow kernel
-    each blueprint it applies, see {!Shadow_kernel}. The blocks it assembles
-    from the preconfirmation stream instead are not applied with it. *)
+    each blueprint it applies, and report the divergences, see
+    {!Shadow_kernel}. The blocks it assembles from the preconfirmation stream
+    instead are not compared. *)
 val start :
   configuration:Configuration.t ->
   ?kernel_path:Pvm_types.kernel ->

@@ -5,6 +5,8 @@
 (*                                                                           *)
 (*****************************************************************************)
 
+open Ethereum_types
+
 module Event = struct
   include Internal_event.Simple
 
@@ -18,21 +20,22 @@ module Event = struct
       ~level:Notice
       ("kernel", Data_encoding.string)
 
-  let no_block =
-    declare_1
+  let diverged =
+    declare_2
       ~section
-      ~name:"shadow_kernel_no_block"
-      ~msg:"shadow mode: the shadow kernel produced no block for level {level}"
+      ~name:"shadow_kernel_diverged"
+      ~msg:
+        "shadow mode: level {level} diverged from the shadow kernel ({rows} \
+         differences)"
       ~level:Warning
       ("level", Data_encoding.z)
+      ("rows", Data_encoding.int31)
 
   let failed =
     declare_2
       ~section
       ~name:"shadow_kernel_failed"
-      ~msg:
-        "shadow mode: cannot apply level {level} with the shadow kernel: \
-         {trace}"
+      ~msg:"shadow mode: cannot compare level {level}: {trace}"
       ~level:Warning
       ~pp2:pp_print_trace
       ("level", Data_encoding.z)
@@ -79,15 +82,19 @@ end
 module Request = struct
   type ('a, 'b) t =
     | Apply : {
-        level : Z.t;
         pre_state : Evm_state.t;
         chunks : Sequencer_blueprint.unsigned_chunked_blueprint;
+        block : legacy_transaction_object block;
+        tezos_block : L2_types.Tezos_block.t option;
       }
         -> (unit, tztrace) t
 
   type view = {level : Z.t}
 
-  let view : type a b. (a, b) t -> view = function Apply {level; _} -> {level}
+  let view : type a b. (a, b) t -> view = function
+    | Apply {block; _} ->
+        let (Qty level) = block.number in
+        {level}
 
   let encoding =
     let open Data_encoding in
@@ -143,17 +150,20 @@ let init_kernel_subtree kernel =
       then return subtree
       else failwith "the grafted state differs from the written one"
 
-(** Logs the failure of the shadow execution [result] of level [level], if
-    any. *)
-let log_failure ~level result =
-  match result with
-  | Ok (Evm_state.Apply_success _) -> Lwt.return_unit
-  | Ok Apply_failure -> Event.(emit no_block) level
-  | Error trace -> Event.(emit failed) (level, trace)
+(** [shadow_failure ~level error] is the row reporting that the shadow kernel
+    failed to produce a block at [level]. *)
+let shadow_failure ~level error =
+  {
+    Block_diff.level;
+    transaction = None;
+    kind = Candidate_failure;
+    reference = "";
+    candidate = error;
+  }
 
-(** Applies [chunks] on [pre_state] with the shadow kernel. It never fails: the
-    shadow kernel is only observed, its failures are logged. *)
-let apply (state : Types.state) ~level ~pre_state ~chunks =
+(** Applies [chunks], the blueprint of level [level], on [pre_state] with the
+    shadow kernel. *)
+let apply_with_shadow (state : Types.state) ~level ~pre_state ~chunks =
   let open Lwt_syntax in
   let started_at = Unix.gettimeofday () in
   let* result =
@@ -174,7 +184,57 @@ let apply (state : Types.state) ~level ~pre_state ~chunks =
   in
   Metrics.set_shadow_execution_time ~seconds:(Unix.gettimeofday () -. started_at) ;
   Metrics.set_shadow_executed_level ~level ;
-  let* () = log_failure ~level result in
+  return result
+
+let compare_with_shadow ~level shadow_result
+    ~(block : legacy_transaction_object block) ~tezos_block =
+  let open Lwt_result_syntax in
+  let* rows =
+    match shadow_result with
+    | Error trace ->
+        let*! () = Event.(emit failed) (level, trace) in
+        return [shadow_failure ~level "the shadow kernel failed"]
+    | Ok Evm_state.Apply_failure ->
+        return [shadow_failure ~level "the shadow kernel produced no block"]
+    | Ok (Apply_success {block = Tez _; _}) ->
+        return [shadow_failure ~level "the shadow kernel produced a Tez block"]
+    | Ok
+        (Apply_success
+           {block = Eth shadow_block; tezos_block = shadow_tezos_block; _}) ->
+        return
+          (Block_diff.compare_blocks ~level block shadow_block
+          @ Block_diff.compare_tezos_blocks
+              ~level
+              tezos_block
+              shadow_tezos_block)
+  in
+  let diverged_block = not (List.is_empty rows) in
+  let*! () =
+    if diverged_block then Event.(emit diverged) (level, List.length rows)
+    else Lwt.return_unit
+  in
+  Metrics.record_shadow_comparison ~level ~diverged_block ;
+  return_unit
+
+(** Applies [chunks] on [pre_state] with the shadow kernel, and compares the
+    result with [block] and [tezos_block], produced by the node from the same
+    blueprint on the same state. It never fails: the shadow kernel is only
+    observed, its failures are reported by the comparison, and the errors of
+    the comparison are logged. *)
+let apply_and_compare state ~pre_state ~chunks
+    ~(block : legacy_transaction_object block) ~tezos_block =
+  let open Lwt_syntax in
+  let (Qty level) = block.number in
+  let* shadow_result = apply_with_shadow state ~level ~pre_state ~chunks in
+  let* result =
+    protect @@ fun () ->
+    compare_with_shadow ~level shadow_result ~block ~tezos_block
+  in
+  let* () =
+    match result with
+    | Ok () -> return_unit
+    | Error trace -> Event.(emit failed) (level, trace)
+  in
   return_ok_unit
 
 module Handlers = struct
@@ -184,8 +244,13 @@ module Handlers = struct
       t -> (r, request_error) Request.t -> (r, request_error) result Lwt.t =
    fun w request ->
     match request with
-    | Apply {level; pre_state; chunks} ->
-        apply (Worker.state w) ~level ~pre_state ~chunks
+    | Apply {pre_state; chunks; block; tezos_block} ->
+        apply_and_compare
+          (Worker.state w)
+          ~pre_state
+          ~chunks
+          ~block
+          ~tezos_block
 
   type launch_error = tztrace
 
@@ -241,11 +306,14 @@ let create ~kernel_path ~data_dir ~chain_family ~config =
 let shutdown = Worker.shutdown
 
 (** When the shadow kernel is slower than the node, requests pile up (each one
-    holding a state in memory). Beyond this number of pending requests, blocks
-    are not applied with the shadow kernel. *)
+    holding a state and a block in memory). Beyond this number of pending
+    requests, blueprints are not applied with the shadow kernel. *)
 let max_pending = 8
 
-let push_blueprint worker ~level ~pre_state ~chunks =
+let push_blueprint worker ~pre_state ~chunks ~block ~tezos_block =
   if Worker.Queue.pending_requests_length worker >= max_pending then
     Metrics.inc_shadow_skipped ()
-  else Worker.Queue.push_request_now worker (Apply {level; pre_state; chunks})
+  else
+    Worker.Queue.push_request_now
+      worker
+      (Apply {pre_state; chunks; block; tezos_block})

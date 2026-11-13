@@ -17,12 +17,14 @@
     public key of its upstream EVM node and patch its own state.
 
     If [shadow_kernel] is set, each blueprint is also applied with this kernel
-    on the same pre-state, and its result is discarded. See {!Shadow_kernel}.
+    on the same pre-state, and its (discarded) result is compared with the
+    block of the node: when they differ, the divergence is reported in the
+    metrics. See {!Shadow_kernel}.
 
     It fails if [shadow_kernel] is set while the preconfirmation stream is
     enabled: the observer then assembles its blocks from the transactions it
     already executed instead of applying their blueprint, so there is nothing
-    the shadow kernel could apply. *)
+    the shadow kernel could be compared with. *)
 val main :
   ?network:Configuration.supported_network ->
   ?kernel_path:Pvm_types.kernel ->

@@ -342,8 +342,9 @@ Run commands:
       At startup, the observer node will fetch the public key used by its remote EVM endpoint
       and patch its local state accordingly.
     --shadow-kernel <evm_kernel.wasm>: Shadow mode: also apply each blueprint with this kernel
-      on the same pre-state, and discard the result. It never makes the node fail. It cannot
-      be used with the preconfirmation stream.
+      on the same pre-state, and discard the result. When its block differs from the one of
+      the node, the divergence is reported in the metrics. It never makes the node fail. It
+      cannot be used with the preconfirmation stream.
   
   experimental run rpc [--data-dir <data-dir>] [--config-file <path>] [--rpc-addr <ADDR>]
       [--rpc-port <PORT>] [--rpc-batch-limit <unlimited|N>] [--rpc-max-request-body <BYTES>]

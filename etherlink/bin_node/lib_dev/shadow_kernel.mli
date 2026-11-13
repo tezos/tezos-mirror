@@ -5,12 +5,15 @@
 (*                                                                           *)
 (*****************************************************************************)
 
-(** Execution of the blueprints of an observer with a shadow kernel.
+(** Reporting of the divergences of an observer running a shadow kernel.
 
     Each blueprint applied by the observer is applied twice on the same
     pre-state: with the kernel of the node (whose result is committed as usual),
-    and with the shadow kernel (whose result is always discarded). The shadow
-    kernel never makes the node fail: its failures are only logged. *)
+    and with the shadow kernel (whose result is always discarded). When the two
+    blocks differ, the divergence is reported in the node's metrics and logs.
+    The shadow kernel never makes the node fail, and as its state is never kept
+    there is no cascading divergence: each block is compared on the exact same
+    pre-state. *)
 
 type t
 
@@ -28,22 +31,25 @@ val create :
     the one in progress, if any, is awaited. *)
 val shutdown : t -> unit Lwt.t
 
-(** [push_blueprint t ~level ~pre_state ~chunks] pushes to the worker the
-    request to apply [chunks], the blueprint of level [level], on top of
-    [pre_state] with the shadow kernel, and returns immediately. It is meant to
-    be called right before the node applies the same blueprint with its own
-    kernel on [pre_state], so that both run concurrently: the worker applies the
-    blueprints one at a time, in order, on a domain pool of its own. The node
-    never fails because of the shadow kernel: its failures are logged. The
-    shadow kernel can still slow the node down: each of its storage accesses
-    runs on the main thread, shared with the node.
+(** [push_blueprint t ~pre_state ~chunks ~block ~tezos_block] pushes to the
+    worker the request to apply [chunks] on top of [pre_state] with the shadow
+    kernel, and to compare the result with [block] and [tezos_block] (the
+    Michelson runtime block of Tezos X, if any), the blocks the node produced by
+    applying the same blueprint on [pre_state]. It returns immediately: the
+    worker applies the blueprints one at a time, in order, on a domain pool of
+    its own, while the node goes on with the next ones. The divergences are
+    reported in the metrics, and the comparison errors are logged. The node
+    never fails because of the shadow kernel: its failures are reported as
+    divergences. The shadow kernel can still slow the node down: each of its
+    storage accesses runs on the main thread, shared with the node.
 
     The blueprint is not applied, and counted as skipped, if too many requests
     are already pending in the worker (the shadow kernel being slower than the
     node), so that memory stays bounded. *)
 val push_blueprint :
   t ->
-  level:Z.t ->
   pre_state:Evm_state.t ->
   chunks:Sequencer_blueprint.unsigned_chunked_blueprint ->
+  block:Ethereum_types.legacy_transaction_object Ethereum_types.block ->
+  tezos_block:L2_types.Tezos_block.t option ->
   unit

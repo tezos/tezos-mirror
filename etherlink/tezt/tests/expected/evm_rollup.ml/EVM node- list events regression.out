@@ -2191,26 +2191,27 @@ sequencer_disabled_native_execution:
     { /* sequencer_disabled_native_execution version 0 */
       "sequencer_disabled_native_execution.v0": any }
   
+shadow_kernel_diverged:
+  description: shadow mode: level {level} diverged from the shadow kernel ({rows} differences)
+  level: warning
+  section: evm_node.dev.shadow
+  json format:
+    { /* shadow_kernel_diverged version 0 */
+      "shadow_kernel_diverged.v0": { "level": $bignum,
+                                     "rows": integer ∈ [-2^30, 2^30] } }
+    $bignum:
+      /* Big number
+         Decimal representation of a big number */
+      string
+  
 shadow_kernel_failed:
-  description: shadow mode: cannot apply level {level} with the shadow kernel: {trace}
+  description: shadow mode: cannot compare level {level}: {trace}
   level: warning
   section: evm_node.dev.shadow
   json format:
     { /* shadow_kernel_failed version 0 */
       "shadow_kernel_failed.v0": { "level": $bignum,
                                    "trace": any } }
-    $bignum:
-      /* Big number
-         Decimal representation of a big number */
-      string
-  
-shadow_kernel_no_block:
-  description: shadow mode: the shadow kernel produced no block for level {level}
-  level: warning
-  section: evm_node.dev.shadow
-  json format:
-    { /* shadow_kernel_no_block version 0 */
-      "shadow_kernel_no_block.v0": $bignum }
     $bignum:
       /* Big number
          Decimal representation of a big number */
