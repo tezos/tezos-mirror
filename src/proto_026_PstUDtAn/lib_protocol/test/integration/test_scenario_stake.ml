@@ -52,6 +52,12 @@ let fail_to_stake_amount_too_small ~loc staker ~amount =
         errs)
     (stake staker amount)
 
+let fail_to_finalize_unstake_empty_payer ~loc staker =
+  assert_failure
+    ~expected_error:(fun _ errs ->
+      Error_helpers.expect_empty_implicit_contract ~loc errs)
+    (finalize_unstake staker)
+
 (** Initializes of scenarios with 2 cases:
      - staker = delegate
      - staker != delegate
@@ -498,10 +504,13 @@ let unset_delegate =
   --> unstake "staker" All --> next_cycle --> set_delegate "staker" None
   --> next_cycle
   --> transfer "staker" "dummy" All
-  (* staker has an empty liquid balance, but still has unstaked frozen tokens,
-     so it doesn't get deactivated *)
+  (* The staker now has an empty spendable balance. It still exists, kept by
+     its unstaked frozen tokens, but fee validation is pessimistic and does not
+     count unstake requests, so the staker can no longer finalize its own
+     unstake. Another account can still finalize it for the staker (see
+     docs/alpha/staking.rst). *)
   --> wait_n_cycles_f (unstake_wait ++ 1)
-  --> finalize_unstake "staker"
+  --> fail_to_finalize_unstake_empty_payer ~loc:__LOC__ "staker"
 
 (* Test that external stakers cannot stake when a delegate sets the
    limit of staking over baking to zero, then can stake again when the

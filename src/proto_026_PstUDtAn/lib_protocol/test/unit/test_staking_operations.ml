@@ -773,3 +773,305 @@ let () =
       "Finn: Finn batch finalizes correctly even if one of the stakers submits \
        a finalize operation in parallel."
   @@ fun () -> finn_finalize_interferance ()
+
+(** Prepare a staker [x] without a delegate, whose only reason to stay
+    allocated once emptied is an unstake request that slashing reduced to
+    zero (the slashed amount is rounded up). Its delegate [delegate] is
+    slashed for double baking. Return the block, a baking policy that does
+    not use the forbidden [delegate], [delegate] and [x]. *)
+let init_staker_with_unstake_request_slashed_to_zero () =
+  let open Lwt_result_syntax in
+  (* Two delegates, so that the chain goes on once [delegate] is
+     forbidden. *)
+  let* b, (delegate, other) = Context.init_with_constants2 constants in
+  let* b, x = originate_implicit_unrevealed_account b delegate in
+  let* b = bake_set_delegate_parameters_until_activation b ~delegate in
+  let delegate_pkh = Context.Contract.pkh delegate in
+  let policy = Block.By_account (Context.Contract.pkh other) in
+  let* set_delegate =
+    Op.delegation ~force_reveal:true (B b) x (Some delegate_pkh)
+  in
+  let* b = Block.bake ~operation:set_delegate b in
+  let tiny = Tez.one_mutez in
+  let* stake =
+    Op.transaction
+      ~entrypoint:Protocol.Alpha_context.Entrypoint.stake
+      ~fee:Tez.zero
+      (B b)
+      x
+      x
+      tiny
+  in
+  let* b = Block.bake ~operation:stake b in
+  let* unstake =
+    Op.transaction
+      ~entrypoint:Protocol.Alpha_context.Entrypoint.unstake
+      ~fee:Tez.zero
+      (B b)
+      x
+      x
+      tiny
+  in
+  let* b = Block.bake ~operation:unstake b in
+  let* () =
+    check_balances
+      b
+      ~staker:x
+      ~spendable:Tez_helpers.(of_int 10 -! tiny)
+      ~staked:Tez.zero
+      ~unstaked_frozen:tiny
+      ()
+  in
+  (* [delegate] bakes twice at the same level and is denounced. *)
+  let* blk_a =
+    let* operation =
+      Op.transaction ~fee:Tez.zero (B b) delegate x Tez.one_mutez
+    in
+    Block.bake ~policy:(By_account delegate_pkh) ~operation b
+  in
+  let* blk_b = Block.bake ~policy:(By_account delegate_pkh) b in
+  let h1, h2 =
+    let h1 = blk_a.header and h2 = blk_b.header in
+    if Block_hash.(blk_a.Block.hash < blk_b.Block.hash) then (h1, h2)
+    else (h2, h1)
+  in
+  let* b =
+    Block.bake ~policy ~operation:(Op.double_baking (B blk_a) h1 h2) blk_a
+  in
+  (* [x] leaves its delegate, so that only the unstake request keeps it. *)
+  let* undelegate = Op.delegation ~fee:Tez.zero (B b) x None in
+  let* b = Block.bake ~policy ~operation:undelegate b in
+  let* b =
+    Block.bake_until_n_cycle_end
+      ~policy
+      (constants.consensus_rights_delay + Constants.slashing_delay + 2)
+      b
+  in
+  let* () =
+    check_balances
+      b
+      ~staker:x
+      ~spendable:Tez_helpers.(of_int 10 -! tiny +! tiny)
+      ~staked:Tez.zero
+      ~unstaked_frozen:Tez.zero
+      ~unstaked_finalizable:Tez.zero
+      ()
+  in
+  return (b, policy, delegate, x)
+
+let is_empty_implicit_contract = function
+  | Environment.Ecoproto_error (Contract_storage.Empty_implicit_contract _) ->
+      true
+  | _ -> false
+
+(** The staker [x] of {!init_staker_with_unstake_request_slashed_to_zero}
+    signs a two-content batch whose first fee is its whole spendable balance
+    and whose second fee is zero. A [finalize_unstake] call by another source
+    can remove the unstake request in the same block and credit nothing. If
+    validation counted on that request to keep [x] allocated after the first
+    fee, the batch would be valid, but once placed after the finalization,
+    the first fee would delete the account and taking the second fee would
+    fail: the block could not be applied. So validation ignores the request
+    and refuses the batch, whether or not the finalization comes first. A
+    batch that leaves [x] a non-zero balance still applies. *)
+let () =
+  register_test
+    ~title:
+      "finalize_unstake by another source: a batch emptying the payer is \
+       refused at validation"
+  @@ fun () ->
+  let open Lwt_result_syntax in
+  let* b, policy, delegate, x =
+    init_staker_with_unstake_request_slashed_to_zero ()
+  in
+  let* balance = Context.Contract.balance (B b) x in
+  let* finalize =
+    Op.transaction
+      ~entrypoint:Protocol.Alpha_context.Entrypoint.finalize_unstake
+      (B b)
+      delegate
+      x
+      Tez.zero
+  in
+  let batch ~first_fee =
+    let* first = Op.transaction ~fee:first_fee (B b) x delegate Tez.one_mutez in
+    let* second = Op.transaction ~fee:Tez.zero (B b) x delegate Tez.one_mutez in
+    Op.batch_operations ~recompute_counters:true ~source:x (B b) [first; second]
+  in
+  let* emptying_batch = batch ~first_fee:balance in
+  (* Against the predecessor context, the unstake request still exists, but
+     validation does not count on it. *)
+  let* i = Incremental.begin_construction ~policy b in
+  let*! res = Incremental.validate_operation i emptying_batch in
+  let* () = Assert.error ~loc:__LOC__ res is_empty_implicit_contract in
+  (* After the finalization, the batch is refused too. *)
+  let* i = Incremental.add_operation i finalize in
+  let*! res = Incremental.validate_operation i emptying_batch in
+  let* () = Assert.error ~loc:__LOC__ res is_empty_implicit_contract in
+  (* Control: a batch whose fees leave [x] a non-zero balance applies after
+     the finalization. *)
+  let* batch = batch ~first_fee:Tez_helpers.(balance -! Tez.one_mutez) in
+  let* i = Incremental.add_operation ~allow_manager_failure:true i batch in
+  let* (_ : Block.t) = Incremental.finalize_block i in
+  return_unit
+
+(** Single-content variant: [x] empties its spendable balance, so that only
+    the unstake request keeps it allocated. A zero-fee operation from [x] is
+    then refused at validation, because another source can remove the
+    request earlier in the same block. *)
+let () =
+  register_test
+    ~title:
+      "an operation from a payer kept only by an unstake request is refused at \
+       validation"
+  @@ fun () ->
+  let open Lwt_result_syntax in
+  let* b, policy, delegate, x =
+    init_staker_with_unstake_request_slashed_to_zero ()
+  in
+  let* balance = Context.Contract.balance (B b) x in
+  let fee = Tez.one_mutez in
+  let* empty =
+    Op.transaction ~fee (B b) x delegate Tez_helpers.(balance -! fee)
+  in
+  let* b = Block.bake ~policy ~operation:empty b in
+  let* () =
+    check_balances
+      b
+      ~staker:x
+      ~spendable:Tez.zero
+      ~staked:Tez.zero
+      ~unstaked_frozen:Tez.zero
+      ~unstaked_finalizable:Tez.zero
+      ()
+  in
+  let* op = Op.transaction ~fee:Tez.zero (B b) x delegate Tez.zero in
+  let* i = Incremental.begin_construction ~policy b in
+  let*! allocated = Contract.allocated (Incremental.alpha_ctxt i) x in
+  let* () = Assert.is_true ~loc:__LOC__ allocated in
+  let*! res = Incremental.validate_operation i op in
+  Assert.error ~loc:__LOC__ res is_empty_implicit_contract
+
+(** Prepare a staker [x] with no delegate whose only reason to stay allocated
+    once emptied is a finalizable unstake request with a positive amount (no
+    slashing). Return the block, its former [delegate] and [x]. *)
+let init_staker_with_positive_finalizable_unstake () =
+  let open Lwt_result_syntax in
+  let* b, delegate = Context.init_with_constants1 constants in
+  let* b, x = originate_implicit_unrevealed_account b delegate in
+  let* b = bake_set_delegate_parameters_until_activation b ~delegate in
+  let delegate_pkh = Context.Contract.pkh delegate in
+  let* set_delegate =
+    Op.delegation ~force_reveal:true (B b) x (Some delegate_pkh)
+  in
+  let* b = Block.bake ~operation:set_delegate b in
+  let tiny = Tez.one_mutez in
+  let* stake =
+    Op.transaction
+      ~entrypoint:Protocol.Alpha_context.Entrypoint.stake
+      ~fee:Tez.zero
+      (B b)
+      x
+      x
+      tiny
+  in
+  let* b = Block.bake ~operation:stake b in
+  let* unstake =
+    Op.transaction
+      ~entrypoint:Protocol.Alpha_context.Entrypoint.unstake
+      ~fee:Tez.zero
+      (B b)
+      x
+      x
+      tiny
+  in
+  let* b = Block.bake ~operation:unstake b in
+  (* [x] leaves its delegate, so that only the unstake request keeps it. *)
+  let* undelegate = Op.delegation ~fee:Tez.zero (B b) x None in
+  let* b = Block.bake ~operation:undelegate b in
+  let* b =
+    Block.bake_until_n_cycle_end
+      (constants.consensus_rights_delay + Constants.slashing_delay + 2)
+      b
+  in
+  (* The unstake request is now finalizable with its full (unslashed) amount. *)
+  let* () =
+    check_balances
+      b
+      ~staker:x
+      ~spendable:Tez_helpers.(of_int 10 -! tiny)
+      ~staked:Tez.zero
+      ~unstaked_frozen:Tez.zero
+      ~unstaked_finalizable:tiny
+      ()
+  in
+  return (b, delegate, x)
+
+(** [x] of {!init_staker_with_positive_finalizable_unstake} empties its
+    spendable balance, so that only the finalizable unstake request keeps it
+    allocated. The pessimistic validation rule does not count unstake requests,
+    so [x] cannot submit its own operation, not even a zero-fee
+    [finalize_unstake] on itself: it is refused with [Empty_implicit_contract].
+    The funds are not stuck. A third party can finalize the request for [x],
+    which credits the amount to [x]. *)
+let () =
+  register_test
+    ~title:
+      "a zero-balance payer kept by a finalizable unstake request cannot \
+       self-finalize, but a third party can"
+  @@ fun () ->
+  let open Lwt_result_syntax in
+  let* b, delegate, x = init_staker_with_positive_finalizable_unstake () in
+  let tiny = Tez.one_mutez in
+  let* balance = Context.Contract.balance (B b) x in
+  let* empty =
+    Op.transaction ~fee:tiny (B b) x delegate Tez_helpers.(balance -! tiny)
+  in
+  let* b = Block.bake ~operation:empty b in
+  let* () =
+    check_balances
+      b
+      ~staker:x
+      ~spendable:Tez.zero
+      ~staked:Tez.zero
+      ~unstaked_frozen:Tez.zero
+      ~unstaked_finalizable:tiny
+      ()
+  in
+  let* i = Incremental.begin_construction b in
+  (* [x] is still allocated at apply time, kept by the finalizable request. *)
+  let*! allocated = Contract.allocated (Incremental.alpha_ctxt i) x in
+  let* () = Assert.is_true ~loc:__LOC__ allocated in
+  (* [x]'s own zero-fee finalize_unstake is refused: validation treats the
+     emptied payer as unallocated. *)
+  let* own_finalize =
+    Op.transaction
+      ~entrypoint:Protocol.Alpha_context.Entrypoint.finalize_unstake
+      ~fee:Tez.zero
+      (B b)
+      x
+      x
+      Tez.zero
+  in
+  let*! res = Incremental.validate_operation i own_finalize in
+  let* () = Assert.error ~loc:__LOC__ res is_empty_implicit_contract in
+  (* A third party finalizes the request for [x], which credits the amount. *)
+  let* third_party_finalize =
+    Op.transaction
+      ~entrypoint:Protocol.Alpha_context.Entrypoint.finalize_unstake
+      ~fee:Tez.zero
+      (B b)
+      delegate
+      x
+      Tez.zero
+  in
+  let* i = Incremental.add_operation i third_party_finalize in
+  let* b = Incremental.finalize_block i in
+  check_balances
+    b
+    ~staker:x
+    ~spendable:tiny
+    ~staked:Tez.zero
+    ~unstaked_frozen:Tez.zero
+    ~unstaked_finalizable:Tez.zero
+    ()
