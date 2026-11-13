@@ -3120,15 +3120,20 @@ module Manager = struct
       | Some pk -> return pk
       | None -> Contract.get_manager_key vi.ctxt source
     in
+    (* [check_allocated_and_get_balance] ensured the source is allocated in the
+       predecessor context. But a source already at a zero balance may be kept
+       allocated only by a reason that another operation in the same block can
+       remove under it (a rollup bond, an unstake request). Decide the initial
+       allocation with the pessimistic rule used throughout fee validation, so
+       that a one-content batch from such a source cannot pass validation and
+       then fail to apply once that reason is gone. Spending zero leaves the
+       balance unchanged and, when it is positive, returns [true] without any
+       extra storage access (see {!Contract.simulate_spending}). *)
+    let* _balance, is_allocated =
+      Contract.simulate_spending vi.ctxt ~balance ~amount:Tez.zero source
+    in
     let initial_batch_state =
-      {
-        balance;
-        (* Initial contract allocation is ensured by the success of
-           the call to {!Contract.check_allocated_and_get_balance}
-           above. *)
-        is_allocated = true;
-        total_gas_used = Gas.Arith.zero;
-      }
+      {balance; is_allocated; total_gas_used = Gas.Arith.zero}
     in
     return (initial_batch_state, pk)
 

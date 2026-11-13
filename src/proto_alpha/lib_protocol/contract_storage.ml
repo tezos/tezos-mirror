@@ -828,16 +828,28 @@ let has_frozen_bonds ctxt contract =
   let*! result = Storage.Contract.Total_frozen_bonds.mem ctxt contract in
   return result
 
-let has_frozen_deposits ctxt contract =
+(* Whether an emptied implicit contract holds non-zero staked pseudotokens.
+   Unlike {!has_frozen_deposits}, this excludes unstake requests, which a
+   [finalize_unstake] from any source can remove in the same block. Staking and
+   unstaking require the owner's own operation (sender = destination), so staked
+   pseudotokens cannot be removed under the fee payer by another operation in
+   the block. *)
+let has_staked_pseudotokens ctxt contract =
   let open Lwt_result_syntax in
   let* pseudo = Storage.Contract.Staking_pseudotokens.find ctxt contract in
   match pseudo with
   | Some v when not Staking_pseudotoken_repr.(v = zero) -> return_true
-  | _ -> (
-      let* requests = Storage.Contract.Unstake_requests.find ctxt contract in
-      match requests with
-      | None | Some {delegate = _; requests = []} -> return_false
-      | Some _ -> return_true)
+  | _ -> return_false
+
+let has_frozen_deposits ctxt contract =
+  let open Lwt_result_syntax in
+  let* has_staked_pseudotokens = has_staked_pseudotokens ctxt contract in
+  if has_staked_pseudotokens then return_true
+  else
+    let* requests = Storage.Contract.Unstake_requests.find ctxt contract in
+    match requests with
+    | None | Some {delegate = _; requests = []} -> return_false
+    | Some _ -> return_true
 
 let fold_on_bond_ids ctxt contract =
   Storage.Contract.fold_bond_ids (ctxt, contract)
@@ -863,6 +875,33 @@ let should_keep_empty_implicit_contract ctxt contract =
     | None ->
         (* Delete empty implicit contract. *)
         return_false
+
+(** Pessimistic variant of {!should_keep_empty_implicit_contract} for fee
+    validation. A fee payer whose balance the fees bring to zero is treated as
+    still allocated only for a reason that another operation in the same block
+    cannot remove under it: a self-delegate, or non-zero staked pseudotokens.
+
+    It ignores frozen bonds and unstake requests. A rollup bond can be removed
+    by a refutation timeout or a final move (see
+    {!Sc_rollup_stake_storage.remove_staker}), and an unstake request by a
+    [finalize_unstake] from any source. If validation relied on either to keep
+    the payer allocated, a later content of a batch, or a one-content batch from
+    a payer that starts the block at a zero balance, could pass validation and
+    then fail to apply once that reason is gone, which makes the whole block
+    inapplicable. Ignoring them here can only make validation stricter, so it
+    never admits a block that cannot be applied.
+
+    A consequence is that a payer with a zero spendable balance cannot submit
+    its own operations, including a zero-fee [finalize_unstake] on its own
+    account. Its unstake requests stay recoverable: any other account can
+    finalize them for it, which credits the amount. *)
+let should_keep_empty_implicit_contract_for_validation ctxt contract =
+  let open Lwt_result_syntax in
+  let* has_staked_pseudotokens = has_staked_pseudotokens ctxt contract in
+  if has_staked_pseudotokens then return_true
+  else
+    let* delegate_opt = Contract_delegate_storage.find ctxt contract in
+    match delegate_opt with Some _ -> return_true | None -> return_false
 
 let ensure_deallocated_if_empty ctxt contract =
   let open Lwt_result_syntax in
@@ -893,7 +932,7 @@ let simulate_spending ctxt ~balance ~amount source =
     if Tez_repr.(new_balance > zero) then return_true
     else
       let* () = check_emptiable ctxt contract in
-      should_keep_empty_implicit_contract ctxt contract
+      should_keep_empty_implicit_contract_for_validation ctxt contract
   in
   return (new_balance, still_allocated)
 
