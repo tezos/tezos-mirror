@@ -60,6 +60,8 @@
 # TYPE octez_evm_node_shadow_compared_level gauge
 # HELP octez_evm_node_shadow_diverged_blocks Number of blocks on which the shadow kernel diverged from the kernel of the node
 # TYPE octez_evm_node_shadow_diverged_blocks counter
+# HELP octez_evm_node_shadow_diverged_transactions Number of transactions on which the shadow kernel diverged from the kernel of the node
+# TYPE octez_evm_node_shadow_diverged_transactions counter
 # HELP octez_evm_node_shadow_executed_level Last level applied with the shadow kernel
 # TYPE octez_evm_node_shadow_executed_level gauge
 # HELP octez_evm_node_shadow_execution_seconds Duration of the last execution of the shadow kernel

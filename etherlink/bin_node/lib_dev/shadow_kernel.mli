@@ -10,10 +10,10 @@
     Each blueprint applied by the observer is applied twice on the same
     pre-state: with the kernel of the node (whose result is committed as usual),
     and with the shadow kernel (whose result is always discarded). When the two
-    blocks differ, the divergence is reported in the node's metrics and logs.
-    The shadow kernel never makes the node fail, and as its state is never kept
-    there is no cascading divergence: each block is compared on the exact same
-    pre-state. *)
+    blocks differ, their receipts are compared too, and the divergence is
+    reported in the node's metrics and logs. The shadow kernel never makes the
+    node fail, and as its state is never kept there is no cascading divergence:
+    each block is compared on the exact same pre-state. *)
 
 type t
 
@@ -34,11 +34,12 @@ val create :
     the one in progress, if any, is awaited. *)
 val shutdown : t -> unit Lwt.t
 
-(** [push_blueprint t ~pre_state ~chunks ~block ~tezos_block] pushes to the
-    worker the request to apply [chunks] on top of [pre_state] with the shadow
-    kernel, and to compare the result with [block] and [tezos_block] (the
-    Michelson runtime block of Tezos X, if any), the blocks the node produced by
-    applying the same blueprint on [pre_state]. It returns immediately: the
+(** [push_blueprint t ~pre_state ~chunks ~block ~tezos_block ~post_state]
+    pushes to the worker the request to apply [chunks] on top of [pre_state]
+    with the shadow kernel, and to compare the result with [block] and
+    [tezos_block] (the Michelson runtime block of Tezos X, if any), the blocks
+    the node produced by applying the same blueprint on [pre_state], resulting
+    in [post_state] (from which the receipts of [block] are read). It returns immediately: the
     worker applies the blueprints one at a time, in order, on a domain pool of
     its own, while the node goes on with the next ones. The divergences are
     reported in the metrics, and the comparison errors are logged. The node
@@ -55,4 +56,5 @@ val push_blueprint :
   chunks:Sequencer_blueprint.unsigned_chunked_blueprint ->
   block:Ethereum_types.legacy_transaction_object Ethereum_types.block ->
   tezos_block:L2_types.Tezos_block.t option ->
+  post_state:Evm_state.t ->
   unit
