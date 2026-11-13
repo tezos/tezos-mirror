@@ -160,6 +160,11 @@ let expect_empty_implicit_delegated_contract ~loc ~contract errs =
         Implicit_account_repr.equal c (Account.pkh_of_contract_exn contract)
     | _ -> false)
 
+let expect_empty_implicit_contract ~loc errs =
+  Assert.expect_error ~loc errs (function
+    | [Contract_storage.Empty_implicit_contract _] -> true
+    | _ -> false)
+
 let expect_incorrect_bls_proof ~loc ~kind_pk ~pk errs =
   Assert.expect_error ~loc errs (function
     | [Incorrect_bls_proof {kind = err_kind; public_key = err_pk; proof = _}] ->
