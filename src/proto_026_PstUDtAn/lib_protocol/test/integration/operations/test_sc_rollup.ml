@@ -3856,28 +3856,15 @@ let test_signals_rpc () =
   let*@ storage_signals = Sc_rollup.signals (Incremental.alpha_ctxt incr) in
   Assert.is_true ~loc:__LOC__ (signals = storage_signals)
 
-(** A staker whose only reason to stay allocated is its frozen rollup bond
-    signs a two-content batch. The first fee is its whole spendable balance
-    and the second fee is zero.
-
-    Before the fix, validation trusted the bond to keep the account allocated
-    after the first fee, so the batch was valid. A timeout operation in the
-    same block could then remove the bond before the batch applied, the first
-    fee emptied and deleted the account, and taking the second fee failed, so
-    the valid block could not be applied.
-
-    The fix makes [simulate_spending] pessimistic: validation ignores the
-    bond, predicts that the first fee deallocates the account, and refuses the
-    batch with [Empty_implicit_contract]. This holds whether or not a timeout
-    precedes the batch, so the operation order can no longer turn a valid
-    block into an inapplicable one. *)
-let test_bond_removal_refused_at_validation () =
+(** Prepare a game that [loser] loses by timeout. [loser] is a fresh
+    account, not a delegate, so that only its frozen bond keeps it allocated
+    once its spendable balance is zero. The timeout period has elapsed, so
+    any account can send the timeout that removes the bond. *)
+let init_staker_losing_by_timeout () =
   let open Lwt_result_wrap_syntax in
   let* block, (account1, account2) = context_init Context.T2 in
   let* constants = Context.get_constants (B block) in
   let stake_amount = constants.parametric.sc_rollup.stake_amount in
-  (* A fresh account, not a delegate, so that only its bond keeps it
-     allocated once its spendable balance is zero. *)
   let loser_account = Account.new_account () in
   let loser_pkh = loser_account.pkh in
   let loser = Contract.Implicit loser_pkh in
@@ -3900,7 +3887,6 @@ let test_bond_removal_refused_at_validation () =
   let* block = bake_timeout_period block in
   let* frozen = Context.Contract.frozen_bonds (B block) loser in
   let* () = Assert.equal_tez ~loc:__LOC__ frozen stake_amount in
-  let* balance = Context.Contract.balance (B block) loser in
   let* timeout =
     Op.sc_rollup_timeout
       (B block)
@@ -3910,6 +3896,34 @@ let test_bond_removal_refused_at_validation () =
          loser_pkh
          (Account.pkh_of_contract_exn account1))
   in
+  return (block, account1, loser, stake_amount, timeout)
+
+let is_empty_implicit_contract = function
+  | Environment.Ecoproto_error (Contract_storage.Empty_implicit_contract _) ->
+      true
+  | _ -> false
+
+(** A staker whose only reason to stay allocated is its frozen rollup bond
+    signs a two-content batch. The first fee is its whole spendable balance
+    and the second fee is zero.
+
+    Before the fix, validation trusted the bond to keep the account allocated
+    after the first fee, so the batch was valid. A timeout operation in the
+    same block could then remove the bond before the batch applied, the first
+    fee emptied and deleted the account, and taking the second fee failed, so
+    the valid block could not be applied.
+
+    The fix makes [simulate_spending] pessimistic: validation ignores the
+    bond, predicts that the first fee deallocates the account, and refuses the
+    batch with [Empty_implicit_contract]. This holds whether or not a timeout
+    precedes the batch, so the operation order can no longer turn a valid
+    block into an inapplicable one. *)
+let test_bond_removal_refused_at_validation () =
+  let open Lwt_result_wrap_syntax in
+  let* block, account1, loser, stake_amount, timeout =
+    init_staker_losing_by_timeout ()
+  in
+  let* balance = Context.Contract.balance (B block) loser in
   let* batch =
     let* first =
       Op.transaction ~fee:balance (B block) loser account1 Tez.one_mutez
@@ -3922,11 +3936,6 @@ let test_bond_removal_refused_at_validation () =
       ~source:loser
       (B block)
       [first; second]
-  in
-  let is_empty_implicit_contract = function
-    | Environment.Ecoproto_error (Contract_storage.Empty_implicit_contract _) ->
-        true
-    | _ -> false
   in
   (* Against the predecessor context the bond is still frozen, yet validation
      now ignores it, predicts that the first fee deallocates the account, and
@@ -3943,6 +3952,45 @@ let test_bond_removal_refused_at_validation () =
   let* frozen = Context.Contract.frozen_bonds (I i) loser in
   let* () = Assert.equal_tez ~loc:__LOC__ frozen Tez.zero in
   let*! res = Incremental.validate_operation i batch in
+  Assert.error ~loc:__LOC__ res is_empty_implicit_contract
+
+(** Single-content variant of {!test_bond_removal_refused_at_validation}.
+    The staker empties its spendable balance, so that only its bond keeps it
+    allocated. A timeout from another account burns the bond and deletes the
+    staker in the same block. If validation counted on the bond, a zero-fee
+    operation from the staker would be valid against the predecessor context,
+    yet after the timeout its counter could not be incremented, so the block
+    could not be applied. Validation ignores the bond and refuses the
+    operation, whether or not the timeout comes first. *)
+let test_zero_balance_staker_refused_at_validation () =
+  let open Lwt_result_wrap_syntax in
+  let* block, account1, loser, stake_amount, timeout =
+    init_staker_losing_by_timeout ()
+  in
+  let* balance = Context.Contract.balance (B block) loser in
+  let fee = Tez.one_mutez in
+  let* empty =
+    Op.transaction ~fee (B block) loser account1 Tez_helpers.(balance -! fee)
+  in
+  let* block = Block.bake ~operation:empty block in
+  let* balance = Context.Contract.balance (B block) loser in
+  let* () = Assert.equal_tez ~loc:__LOC__ balance Tez.zero in
+  let* op = Op.transaction ~fee:Tez.zero (B block) loser account1 Tez.zero in
+  (* Against the predecessor context, the bond still keeps the staker
+     allocated, but validation does not count on it. *)
+  let* i = Incremental.begin_construction block in
+  let*! allocated = Contract.allocated (Incremental.alpha_ctxt i) loser in
+  let* () = Assert.is_true ~loc:__LOC__ allocated in
+  let* frozen = Context.Contract.frozen_bonds (I i) loser in
+  let* () = Assert.equal_tez ~loc:__LOC__ frozen stake_amount in
+  let*! res = Incremental.validate_operation i op in
+  let* () = Assert.error ~loc:__LOC__ res is_empty_implicit_contract in
+  (* With the timeout first, the staker is deleted and the operation is
+     refused too. *)
+  let* i = Incremental.add_operation i timeout in
+  let*! allocated = Contract.allocated (Incremental.alpha_ctxt i) loser in
+  let* () = Assert.is_true ~loc:__LOC__ (not allocated) in
+  let*! res = Incremental.validate_operation i op in
   Assert.error ~loc:__LOC__ res is_empty_implicit_contract
 
 let tests =
@@ -4143,6 +4191,10 @@ let tests =
       "Bond removal: the batch is refused at validation"
       `Quick
       test_bond_removal_refused_at_validation;
+    Tztest.tztest
+      "Bond removal: a zero-balance staker's operation is refused at validation"
+      `Quick
+      test_zero_balance_staker_refused_at_validation;
   ]
 
 let () =
