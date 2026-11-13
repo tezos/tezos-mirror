@@ -82,13 +82,52 @@ let block : legacy_transaction_object block =
     parentBeaconBlockRoot = None;
   }
 
-let test_identical_blocks () =
-  check_rows ~__LOC__ (Block_diff.compare_blocks ~level block block) []
+(* A kernel computing another state root yields another block hash. *)
+let block_with_other_state_root =
+  {block with hash = block_hash 'f'; stateRoot = hash '9'}
 
-let test_block_hash () =
+let test_identical_blocks () =
   check_rows
     ~__LOC__
-    (Block_diff.compare_blocks ~level block {block with hash = block_hash 'f'})
+    (Block_diff.compare_blocks ~compare_state_root:true ~level block block)
+    []
+
+let test_state_root () =
+  check_rows
+    ~__LOC__
+    (Block_diff.compare_blocks
+       ~compare_state_root:false
+       ~level
+       block
+       block_with_other_state_root)
+    [] ;
+  check_rows
+    ~__LOC__
+    (Block_diff.compare_blocks
+       ~compare_state_root:true
+       ~level
+       block
+       block_with_other_state_root)
+    [sf "7,,,block_state_root,%s,%s" (hash_s 'd') (hash_s '9')]
+
+let test_state_root_hides_no_field () =
+  check_rows
+    ~__LOC__
+    (Block_diff.compare_blocks
+       ~compare_state_root:false
+       ~level
+       block
+       {block_with_other_state_root with gasLimit = Qty (Z.of_int 40_000_000)})
+    ["7,,,block_gas_limit,30000000,40000000"]
+
+let test_unexplained_block_hash () =
+  check_rows
+    ~__LOC__
+    (Block_diff.compare_blocks
+       ~compare_state_root:true
+       ~level
+       block
+       {block with hash = block_hash 'f'})
     [sf "7,,,block_hash,%s,%s" (hash_s 'a') (hash_s 'f')]
 
 let tezos_block : L2_types.Tezos_block.t =
@@ -103,44 +142,110 @@ let tezos_block : L2_types.Tezos_block.t =
     state_root = Bytes.make 32 '\000';
   }
 
+let tezos_block_with_other_state_root =
+  {tezos_block with hash = block_hash 'f'; state_root = Bytes.make 32 '\x11'}
+
+let compare_tezos_blocks ?(compare_state_root = false) node shadow =
+  Block_diff.compare_tezos_blocks
+    ~compare_state_root
+    ~level
+    (Some node)
+    (Some shadow)
+
 let test_tezos_block_missing () =
   check_rows
     ~__LOC__
-    (Block_diff.compare_tezos_blocks ~level (Some tezos_block) None)
+    (Block_diff.compare_tezos_blocks
+       ~compare_state_root:true
+       ~level
+       (Some tezos_block)
+       None)
     [sf "7,,,tezos_block_missing_in_candidate,%s," (hash_s 'a')] ;
   check_rows
     ~__LOC__
-    (Block_diff.compare_tezos_blocks ~level None (Some tezos_block))
+    (Block_diff.compare_tezos_blocks
+       ~compare_state_root:true
+       ~level
+       None
+       (Some tezos_block))
     [sf "7,,,tezos_block_missing_in_reference,,%s" (hash_s 'a')] ;
-  check_rows ~__LOC__ (Block_diff.compare_tezos_blocks ~level None None) []
-
-let test_tezos_block_hash () =
   check_rows
     ~__LOC__
-    (Block_diff.compare_tezos_blocks
-       ~level
-       (Some tezos_block)
-       (Some tezos_block))
+    (Block_diff.compare_tezos_blocks ~compare_state_root:true ~level None None)
+    []
+
+let test_tezos_state_root () =
+  check_rows
+    ~__LOC__
+    (compare_tezos_blocks tezos_block tezos_block_with_other_state_root)
     [] ;
   check_rows
     ~__LOC__
-    (Block_diff.compare_tezos_blocks
-       ~level
-       (Some tezos_block)
-       (Some {tezos_block with hash = block_hash 'f'}))
+    (compare_tezos_blocks
+       ~compare_state_root:true
+       tezos_block
+       tezos_block_with_other_state_root)
+    [sf "7,,,tezos_state_root,%s,%s" (String.make 64 '0') (String.make 64 '1')]
+
+let test_tezos_state_root_hides_no_field () =
+  let timestamp = Time.Protocol.of_seconds 1_001L in
+  check_rows
+    ~__LOC__
+    (compare_tezos_blocks
+       tezos_block
+       {tezos_block_with_other_state_root with timestamp})
+    [
+      sf
+        "7,,,tezos_timestamp,%s,%s"
+        (Time.Protocol.to_notation tezos_block.timestamp)
+        (Time.Protocol.to_notation timestamp);
+    ]
+
+let test_tezos_unexplained_block_hash () =
+  check_rows
+    ~__LOC__
+    (compare_tezos_blocks
+       ~compare_state_root:true
+       tezos_block
+       {tezos_block with hash = block_hash 'f'})
     [sf "7,,,tezos_block_hash,%s,%s" (hash_s 'a') (hash_s 'f')]
+
+(* The first Tezos block is its own parent. *)
+let test_tezos_first_block () =
+  let first (b : L2_types.Tezos_block.t) = {b with parent_hash = b.hash} in
+  check_rows
+    ~__LOC__
+    (compare_tezos_blocks
+       (first tezos_block)
+       (first tezos_block_with_other_state_root))
+    []
 
 let tests =
   [
     ( "EVM blocks",
       [
         ("identical blocks", `Quick, test_identical_blocks);
-        ("a different block hash is reported", `Quick, test_block_hash);
+        ("the state root is compared on demand", `Quick, test_state_root);
+        ( "an ignored state root hides no other field",
+          `Quick,
+          test_state_root_hides_no_field );
+        ( "an unexplained block hash is reported",
+          `Quick,
+          test_unexplained_block_hash );
       ] );
     ( "Tezos blocks",
       [
         ("a missing block is reported", `Quick, test_tezos_block_missing);
-        ("a different block hash is reported", `Quick, test_tezos_block_hash);
+        ("the state root is compared on demand", `Quick, test_tezos_state_root);
+        ( "an ignored state root hides no other field",
+          `Quick,
+          test_tezos_state_root_hides_no_field );
+        ( "an unexplained block hash is reported",
+          `Quick,
+          test_tezos_unexplained_block_hash );
+        ( "the first block being its own parent is no difference",
+          `Quick,
+          test_tezos_first_block );
       ] );
   ]
 

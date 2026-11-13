@@ -45,6 +45,7 @@ end
 module Types = struct
   type parameters = {
     kernel_path : Pvm_types.kernel;
+    compare_state_root : bool;
     data_dir : string;
     chain_family : L2_types.ex_chain_family;
     config : Pvm_types.config;
@@ -57,6 +58,7 @@ module Types = struct
             block is expensive. Instead, it is written once, when the worker is
             launched, and the resulting subtree (whose hashes are computed
             once) is grafted into each state. *)
+    compare_state_root : bool;
     data_dir : string;
     chain_family : L2_types.ex_chain_family;
     config : Pvm_types.config;
@@ -186,7 +188,7 @@ let apply_with_shadow (state : Types.state) ~level ~pre_state ~chunks =
   Metrics.set_shadow_executed_level ~level ;
   return result
 
-let compare_with_shadow ~level shadow_result
+let compare_with_shadow ~compare_state_root ~level shadow_result
     ~(block : legacy_transaction_object block) ~tezos_block =
   let open Lwt_result_syntax in
   let* rows =
@@ -202,8 +204,13 @@ let compare_with_shadow ~level shadow_result
         (Apply_success
            {block = Eth shadow_block; tezos_block = shadow_tezos_block; _}) ->
         return
-          (Block_diff.compare_blocks ~level block shadow_block
+          (Block_diff.compare_blocks
+             ~compare_state_root
+             ~level
+             block
+             shadow_block
           @ Block_diff.compare_tezos_blocks
+              ~compare_state_root
               ~level
               tezos_block
               shadow_tezos_block)
@@ -228,7 +235,12 @@ let apply_and_compare state ~pre_state ~chunks
   let* shadow_result = apply_with_shadow state ~level ~pre_state ~chunks in
   let* result =
     protect @@ fun () ->
-    compare_with_shadow ~level shadow_result ~block ~tezos_block
+    compare_with_shadow
+      ~compare_state_root:state.compare_state_root
+      ~level
+      shadow_result
+      ~block
+      ~tezos_block
   in
   let* () =
     match result with
@@ -254,7 +266,8 @@ module Handlers = struct
 
   type launch_error = tztrace
 
-  let on_launch _w () Types.{kernel_path; data_dir; chain_family; config} =
+  let on_launch _w ()
+      Types.{kernel_path; compare_state_root; data_dir; chain_family; config} =
     let open Lwt_result_syntax in
     let* kernel, is_binary = Pvm.Kernel.read_kernel kernel_path in
     let*! kernel =
@@ -272,6 +285,7 @@ module Handlers = struct
       Types.
         {
           kernel_subtree;
+          compare_state_root;
           data_dir;
           chain_family;
           config;
@@ -296,11 +310,17 @@ end
 
 let table = Worker.create_table Queue
 
-let create ~kernel_path ~data_dir ~chain_family ~config =
+let create ~kernel_path ~compare_state_root ~data_dir ~chain_family ~config =
   Worker.launch
     table
     ()
-    {kernel_path; data_dir; chain_family = Ex_chain_family chain_family; config}
+    {
+      kernel_path;
+      compare_state_root;
+      data_dir;
+      chain_family = Ex_chain_family chain_family;
+      config;
+    }
     (module Handlers)
 
 let shutdown = Worker.shutdown
