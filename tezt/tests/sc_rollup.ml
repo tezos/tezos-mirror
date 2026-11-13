@@ -11108,11 +11108,11 @@ let register ~protocols =
     ~kind:"arith"
     (List.filter (fun p -> Protocol.number p >= 024) protocols) ;
   test_refutation_reward_and_punishment protocols ~kind:"arith" ;
-  (* The fee-validation fix is in the U026 protocol, not in 025 nor yet in
-     Alpha. Only run this regression there, where the batch is refused. *)
+  (* The fee-validation fix is in the protocol from 026 on (and Alpha), not in
+     025. Only run this regression there, where the batch is refused. *)
   test_bond_removal_breaks_fee_taking
     ~kind:"arith"
-    (List.filter (fun p -> Protocol.number p = 026) protocols) ;
+    (List.filter (fun p -> Protocol.number p >= 026) protocols) ;
   test_timeout ~kind:"arith" protocols ;
   test_no_cementation_if_parent_not_lcc_or_if_disputed_commit
     ~kind:"arith"

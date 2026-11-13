@@ -3853,6 +3853,95 @@ let test_signals_rpc () =
   let*@ storage_signals = Sc_rollup.signals (Incremental.alpha_ctxt incr) in
   Assert.is_true ~loc:__LOC__ (signals = storage_signals)
 
+(** A staker whose only reason to stay allocated is its frozen rollup bond
+    signs a two-content batch. The first fee is its whole spendable balance
+    and the second fee is zero.
+
+    Before the fix, validation trusted the bond to keep the account allocated
+    after the first fee, so the batch was valid. A timeout operation in the
+    same block could then remove the bond before the batch applied, the first
+    fee emptied and deleted the account, and taking the second fee failed, so
+    the valid block could not be applied.
+
+    The fix makes [simulate_spending] pessimistic: validation ignores the
+    bond, predicts that the first fee deallocates the account, and refuses the
+    batch with [Empty_implicit_contract]. This holds whether or not a timeout
+    precedes the batch, so the operation order can no longer turn a valid
+    block into an inapplicable one. *)
+let test_bond_removal_refused_at_validation () =
+  let open Lwt_result_wrap_syntax in
+  let* block, (account1, account2) = context_init Context.T2 in
+  let* constants = Context.get_constants (B block) in
+  let stake_amount = constants.parametric.sc_rollup.stake_amount in
+  (* A fresh account, not a delegate, so that only its bond keeps it
+     allocated once its spendable balance is zero. *)
+  let loser_account = Account.new_account () in
+  let loser_pkh = Implicit_account_repr.Forbidden.of_pkh loser_account.pkh in
+  let loser = Contract.Implicit loser_pkh in
+  let* fund =
+    Op.transaction
+      (B block)
+      account1
+      loser
+      (Tez_helpers.( +! ) stake_amount (Tez.of_mutez_exn 10_000_000L))
+  in
+  let* block = Block.bake ~operation:fund block in
+  let* reveal = Op.revelation (B block) loser_account.pk in
+  let* block = Block.bake ~operation:reveal block in
+  let* block, rollup = sc_originate block account1 in
+  (* The loser refutes first, so it is the player to move. It never moves
+     and loses by timeout. *)
+  let* block =
+    create_conflict block rollup ~first_player:loser ~second_player:account1
+  in
+  let* block = bake_timeout_period block in
+  let* frozen = Context.Contract.frozen_bonds (B block) loser in
+  let* () = Assert.equal_tez ~loc:__LOC__ frozen stake_amount in
+  let* balance = Context.Contract.balance (B block) loser in
+  let* timeout =
+    Op.sc_rollup_timeout
+      (B block)
+      account2
+      rollup
+      (Sc_rollup.Game.Index.make
+         loser_pkh
+         (Account.pkh_of_contract_exn account1))
+  in
+  let* batch =
+    let* first =
+      Op.transaction ~fee:balance (B block) loser account1 Tez.one_mutez
+    in
+    let* second =
+      Op.transaction ~fee:Tez.zero (B block) loser account1 Tez.one_mutez
+    in
+    Op.batch_operations
+      ~recompute_counters:true
+      ~source:loser
+      (B block)
+      [first; second]
+  in
+  let is_empty_implicit_contract = function
+    | Environment.Ecoproto_error (Contract_storage.Empty_implicit_contract _) ->
+        true
+    | _ -> false
+  in
+  (* Against the predecessor context the bond is still frozen, yet validation
+     now ignores it, predicts that the first fee deallocates the account, and
+     refuses the batch. Before the fix this validation succeeded. *)
+  let* i = Incremental.begin_construction block in
+  let* frozen = Context.Contract.frozen_bonds (I i) loser in
+  let* () = Assert.equal_tez ~loc:__LOC__ frozen stake_amount in
+  let*! res = Incremental.validate_operation i batch in
+  let* () = Assert.error ~loc:__LOC__ res is_empty_implicit_contract in
+  (* With the timeout first the bond is gone, so the batch is refused too: the
+     operation order no longer matters. *)
+  let* i = Incremental.begin_construction block in
+  let* i = Incremental.add_operation i timeout in
+  let* frozen = Context.Contract.frozen_bonds (I i) loser in
+  let* () = Assert.equal_tez ~loc:__LOC__ frozen Tez.zero in
+  let*! res = Incremental.validate_operation i batch in
+  Assert.error ~loc:__LOC__ res is_empty_implicit_contract
+
 let tests =
   [
     Tztest.tztest
@@ -4047,6 +4136,10 @@ let tests =
       "smart_rollups/all/signals reports recorded signals"
       `Quick
       test_signals_rpc;
+    Tztest.tztest
+      "Bond removal: the batch is refused at validation"
+      `Quick
+      test_bond_removal_refused_at_validation;
   ]
 
 let () =
