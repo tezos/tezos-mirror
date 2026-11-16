@@ -676,6 +676,149 @@ let test_mega_slash =
   --> assert_success
         (stake "big_staker" (Amount (Tez.of_mutez big_staking_amount)))
 
+(* A delegate with 1 tez of own frozen tez and a staker with 10,000 tez
+   staked, over the limit of the delegate. The baker part of the slash
+   exceeds the own frozen tez of the delegate, so it is capped at that
+   amount, and the staker pays the rest. *)
+let test_slash_baker_part_capped =
+  init_constants ()
+  --> begin_test ["delegate"; "baker"; "faucet"]
+  --> set_baker "baker"
+  --> set_delegate_params
+        "delegate"
+        {
+          limit_of_staking_over_baking = Q.one;
+          edge_of_baking_over_staking = Q.zero;
+        }
+  --> wait_delegate_parameters_activation
+  --> add_account_with_funds
+        "staker"
+        ~funder:"faucet"
+        (Amount (Tez.of_mutez 20_000_000_000L))
+  --> set_delegate "staker" (Some "delegate")
+  --> stake "staker" (Amount (Tez.of_mutez 10_000_000_000L))
+  --> unstake "delegate" All
+  --> stake "delegate" (Amount (Tez.of_mutez 1_000_000L))
+  --> double_bake "delegate" --> make_denunciations () --> wait_for_slashing
+
+(* A delegate with stakers unstakes all its own frozen tez, then bakes
+   with its remaining rights. The stakers get the rewards of the frozen
+   deposits, and the delegate only gets its edge. *)
+let test_rewards_without_own_frozen =
+  init_constants ~reward_per_block:1_000_000L ()
+  --> begin_test ["delegate"; "baker"; "faucet"]
+  --> set_baker "baker"
+  --> set_delegate_params
+        "delegate"
+        {
+          limit_of_staking_over_baking = Q.one;
+          edge_of_baking_over_staking = Q.(1 // 2);
+        }
+  --> wait_delegate_parameters_activation
+  --> add_account_with_funds
+        "staker"
+        ~funder:"faucet"
+        (Amount (Tez.of_mutez 2_000_000_000L))
+  --> set_delegate "staker" (Some "delegate")
+  --> stake "staker" (Amount (Tez.of_mutez 1_000_000_000L))
+  --> unstake "delegate" All --> set_baker "delegate" --> next_block
+
+(* "delegate" keeps 1 tez of own frozen tez, so the stakers pay most of a
+   slash. A double attestation slashes 100% of the frozen tez, which takes
+   all the frozen tez of the stakers, but "staker" keeps its
+   pseudotokens. *)
+let fully_slash_stakers =
+  init_constants ()
+  --> set S.max_slashing_per_block Protocol.Percentage.p100
+  --> set S.max_slashing_threshold {numerator = 0; denominator = 1}
+  --> begin_test ["delegate"; "baker"; "faucet"]
+  --> set_baker "baker"
+  --> set_delegate_params
+        "delegate"
+        {
+          limit_of_staking_over_baking = Q.one;
+          edge_of_baking_over_staking = Q.zero;
+        }
+  --> wait_delegate_parameters_activation
+  --> add_account_with_funds
+        "staker"
+        ~funder:"faucet"
+        (Amount (Tez.of_mutez 2_000_000_000L))
+  --> set_delegate "staker" (Some "delegate")
+  --> stake "staker" (Amount (Tez.of_mutez 1_000_000_000L))
+  --> unstake "delegate" All
+  --> stake "delegate" (Amount (Tez.of_mutez 1_000_000L))
+  --> next_cycle --> double_attest "delegate" --> make_denunciations ()
+  --> wait_for_slashing
+  --> check_balance_field "staker" `Staked Tez.zero
+
+let test_stake_on_fully_slashed_delegate =
+  fully_slash_stakers
+  --> assert_failure
+        ~expected_error:(fun _ errs ->
+          Error_helpers.check_error_constructor_name
+            ~loc:__LOC__
+            ~expected:
+              Protocol.Staking_pseudotokens_storage
+              .Cannot_stake_on_fully_slashed_delegate
+            errs)
+        (stake "staker" (Amount (Tez.of_mutez 1_000_000L)))
+
+(* An unstake request of a staker of a fully slashed delegate burns all
+   its pseudotokens. *)
+let test_unstake_from_fully_slashed_delegate =
+  fully_slash_stakers
+  --> (Tag "unstake" --> unstake "staker" (Amount (Tez.of_mutez 1_000_000L))
+      |+ Tag "change delegate" --> set_delegate "staker" (Some "baker"))
+  --> next_block
+
+(* Two misbehaviours in two cycles slash the same unstake request. Each
+   slash is rounded up separately: 5% of 1,000,000,001 mutez is 50,000,001
+   mutez, twice. *)
+let test_slash_rounding_per_cycle =
+  init_constants ()
+  --> begin_test ["delegate"; "baker"]
+  --> set_baker "baker"
+  --> unstake "delegate" (Amount (Tez.of_mutez 1_000_000_001L))
+  --> double_bake "delegate" --> next_cycle --> double_bake "delegate"
+  --> make_denunciations () --> wait_n_cycles 7
+  --> finalize_unstake "delegate"
+
+(* "staker" keeps 1 pseudotoken, and a slash makes it worth less than 1
+   mutez. An unstake request of "staker" (an unstake of 1 mutez or a change
+   of delegate) burns this pseudotoken and unstakes 0 tez, so it does not
+   finalize the finalizable request of "staker". *)
+let test_unstake_less_than_one_mutez =
+  init_constants ()
+  --> begin_test ["delegate"; "baker"; "faucet"]
+  --> set_baker "baker"
+  --> set_delegate_params
+        "delegate"
+        {
+          limit_of_staking_over_baking = Q.one;
+          edge_of_baking_over_staking = Q.zero;
+        }
+  --> wait_delegate_parameters_activation
+  --> add_account_with_funds
+        "staker"
+        ~funder:"faucet"
+        (Amount (Tez.of_mutez 2_000_000_000L))
+  --> add_account_with_funds
+        "big_staker"
+        ~funder:"faucet"
+        (Amount (Tez.of_mutez 2_000_000_000L))
+  --> set_delegate "staker" (Some "delegate")
+  --> set_delegate "big_staker" (Some "delegate")
+  --> stake "big_staker" (Amount (Tez.of_mutez 1_000_000_000L))
+  --> stake "staker" (Amount (Tez.of_mutez 1_000_001L))
+  --> unstake "staker" (Amount (Tez.of_mutez 1_000_000L))
+  --> double_bake "delegate" --> make_denunciations () --> wait_for_slashing
+  --> wait_n_cycles_f Test_scenario_stake.unstake_wait
+  --> check_balance_field "staker" `Staked Tez.zero
+  --> (Tag "unstake" --> unstake "staker" (Amount Tez.one_mutez)
+      |+ Tag "change delegate" --> set_delegate "staker" (Some "baker"))
+  --> next_block
+
 (* TODO #6645: reactivate tests *)
 let tests =
   tests_of_scenarios
@@ -694,6 +837,14 @@ let tests =
        ("Test unstake 1 mutez then slash", test_mini_slash);
        ("Test slash rounding", test_slash_rounding);
        ("Test slash 99.999999%", test_mega_slash);
+       ("Test slash baker part capped", test_slash_baker_part_capped);
+       ("Test rewards without own frozen tez", test_rewards_without_own_frozen);
+       ( "Test stake on fully slashed delegate",
+         test_stake_on_fully_slashed_delegate );
+       ( "Test unstake from fully slashed delegate",
+         test_unstake_from_fully_slashed_delegate );
+       ("Test slash rounding per cycle", test_slash_rounding_per_cycle);
+       ("Test unstake less than 1 mutez", test_unstake_less_than_one_mutez);
      ]
 
 let () =

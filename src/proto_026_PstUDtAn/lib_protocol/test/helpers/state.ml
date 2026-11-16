@@ -166,6 +166,10 @@ let apply_unstake cycle amount staker_name (state : t) : t =
   let f = apply_unstake cycle amount staker_name in
   update_map ~log_updates:[staker_name] ~f state
 
+let burn_fully_slashed_pseudotokens staker_name (state : t) : t =
+  let f = burn_fully_slashed_pseudotokens staker_name in
+  update_map ~log_updates:[staker_name] ~f state
+
 let apply_finalize staker_name (state : t) : t =
   let f = apply_finalize staker_name in
   update_map ~log_updates:[staker_name] ~f state
