@@ -124,7 +124,20 @@ let current_cycle block =
   if Block.last_block_of_cycle block then Cycle.succ predecessor_cycle
   else predecessor_cycle
 
+(* Applies an unstake request of [amount] by [src_name]. The protocol
+   finalizes the finalizable requests of [src_name] only if the request
+   unstakes some tez: a stake worth less than 1 mutez unstakes 0 tez. *)
+
 (** Set delegate for src. If [delegate_name_opt = None], then unset current delegate *)
+let apply_unstake_request cycle amount src_name state =
+  let unstaked_frozen state =
+    (balance_of_account src_name state.State.account_map).unstaked_frozen_b
+  in
+  let before = unstaked_frozen state in
+  let state = State.apply_unstake cycle amount src_name state in
+  if Tez.(unstaked_frozen state = before) then state
+  else State.apply_finalize src_name state
+
 let set_delegate src_name delegate_name_opt : (t, t) scenarios =
   exec_op (fun (block, state) ->
       let open Lwt_result_syntax in
@@ -152,14 +165,10 @@ let set_delegate src_name delegate_name_opt : (t, t) scenarios =
       in
       let balance = balance_of_account src_name state.account_map in
       let state =
-        if Q.(equal balance.staked_b zero) || is_not_changing_delegate then
-          state
-        else
-          let state =
-            State.apply_unstake current_cycle Tez.max_tez src_name state
-          in
-          (* Changing delegate applies finalize if unstake happened *)
-          State.apply_finalize src_name state
+        if is_not_changing_delegate then state
+        else if Q.(equal balance.staked_b zero) then
+          State.burn_fully_slashed_pseudotokens src_name state
+        else apply_unstake_request current_cycle Tez.max_tez src_name state
       in
       let state = State.update_delegate src_name delegate_name_opt state in
       (* update delegate activation status *)
@@ -222,10 +231,10 @@ let unstake src_name unstake_value : (t, t) scenarios =
       let cycle = current_cycle block in
       let balance = balance_of_account src_name state.account_map in
       let state =
-        if Q.(equal balance.staked_b zero) then state
-        else
-          let state = State.apply_unstake cycle amount src_name state in
-          State.apply_finalize src_name state
+        if Tez.(amount = zero) then state
+        else if Q.(equal balance.staked_b zero) then
+          State.burn_fully_slashed_pseudotokens src_name state
+        else apply_unstake_request cycle amount src_name state
       in
       return (state, [operation]))
 

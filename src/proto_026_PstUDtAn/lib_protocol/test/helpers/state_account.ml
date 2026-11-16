@@ -89,10 +89,9 @@ let stake_from_unstake amount ~current_cycle ~unstake_finalization_delay
         let rec aux acc_unstakes rem_amount rem_unstakes =
           match rem_unstakes with
           | [] -> (acc_unstakes, rem_amount)
-          | (Unstaked_frozen.{requests; slash_pct; _} as h) :: t ->
+          | (Unstaked_frozen.{requests; slash_pcts; _} as h) :: t ->
               (* Stake from unstake cannot be called when slashing happened *)
-              assert (
-                Protocol.Percentage.(Internal_for_tests.equal slash_pct p0)) ;
+              assert (List.is_empty slash_pcts) ;
               (* This ensures initial = current for each requester.
                  However, the "initial" field is for the sum of all unstakes,
                  so cannot be used here *)
@@ -124,6 +123,42 @@ let stake_from_unstake amount ~current_cycle ~unstake_finalization_delay
           update_account ~f:(fun _ -> account) delegate_name account_map
         in
         (account_map, rem_amount)
+
+(* The stakers of [delegate_name] have pseudotokens, but a slash took
+   all their frozen tez. *)
+let stakers_fully_slashed delegate_name account_map =
+  match String.Map.find delegate_name account_map with
+  | None -> false
+  | Some delegate ->
+      (not Z.(equal delegate.staking_delegate_denominator zero))
+      && Tez.(equal (Frozen_tez.total_co_current delegate.frozen_deposits) zero)
+
+(* The protocol burns all the pseudotokens of a staker on an unstake request
+   if a slash took all the frozen tez of the stakers of its delegate. This
+   request comes from an unstake operation or a change of delegate. *)
+let burn_fully_slashed_pseudotokens staker_name account_map =
+  match String.Map.find staker_name account_map with
+  | None -> fail_account_not_found "burn_fully_slashed_pseudotokens" staker_name
+  | Some staker -> (
+      match staker.delegate with
+      | Some delegate_name
+        when (not (String.equal delegate_name staker_name))
+             && stakers_fully_slashed delegate_name account_map ->
+          let pseudotokens = staker.staking_delegator_numerator in
+          account_map
+          |> update_account
+               ~f:(fun staker ->
+                 {staker with staking_delegator_numerator = Z.zero})
+               staker_name
+          |> update_account
+               ~f:(fun delegate ->
+                 {
+                   delegate with
+                   staking_delegate_denominator =
+                     Z.sub delegate.staking_delegate_denominator pseudotokens;
+                 })
+               delegate_name
+      | _ -> account_map)
 
 let apply_stake amount current_cycle unstake_finalization_delay staker_name
     account_map =
@@ -165,6 +200,9 @@ let apply_stake amount current_cycle unstake_finalization_delay staker_name
               {delegate with frozen_deposits; liquid}
             in
             update_account ~f delegate_name account_map
+          else if stakers_fully_slashed delegate_name account_map then
+            (* The protocol fails with [Cannot_stake_on_fully_slashed_delegate] *)
+            old_account_map
           else
             (* If external stake: *)
             let delegate_account =
@@ -434,9 +472,11 @@ let compute_future_frozen_rights block account_map =
                 Context.get_current_baking_power (B block) acc.pkh
               in
               let total_baking_power = Tez.of_mutez current_baking_power in
+              (* The protocol compares only the own frozen tez of the
+                 delegate with [minimal_frozen_stake]. *)
               if
                 Tez.(
-                  total_staked_after_limits
+                  acc.frozen_deposits.self_current
                   >= block.constants.minimal_frozen_stake
                   && total_baking_power >= block.constants.minimal_stake)
               then

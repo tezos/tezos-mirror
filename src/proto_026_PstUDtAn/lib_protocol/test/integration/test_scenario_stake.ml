@@ -1005,6 +1005,32 @@ let rewards_after_baker_unstakes_all =
   --> next_block_with_baker "delegate"
   --> next_block_with_baker "delegate"
 
+(* "delegate" has 550 tez of own frozen tez, under [minimal_frozen_stake]
+   (600 tez), and a staker. Its baking power is over [minimal_stake], but
+   it gets no rights, because only the own frozen tez count for
+   [minimal_frozen_stake]. "delegate" attests every block, so that it
+   stays active. *)
+let test_own_frozen_below_minimal_frozen_stake =
+  init_constants ()
+  --> begin_test ~force_attest_all:true ["delegate"; "baker"; "faucet"]
+  --> set_baker "baker"
+  --> set_delegate_params
+        "delegate"
+        {
+          limit_of_staking_over_baking = Q.of_int 5;
+          edge_of_baking_over_staking = Q.zero;
+        }
+  --> wait_delegate_parameters_activation
+  --> add_account_with_funds
+        "staker"
+        ~funder:"faucet"
+        (Amount (Tez.of_mutez 4_000_000_000L))
+  --> set_delegate "staker" (Some "delegate")
+  --> stake "staker" (Amount (Tez.of_mutez 3_000_000_000L))
+  --> unstake "delegate" All
+  --> stake "delegate" (Amount (Tez.of_mutez 550_000_000L))
+  --> wait_n_cycles 6
+
 let tests =
   tests_of_scenarios
   @@ [
@@ -1028,6 +1054,8 @@ let tests =
        ("Test unstake all", unstake_all);
        ( "Test rewards after baker unstakes all",
          rewards_after_baker_unstakes_all );
+       ( "Test own frozen below minimal frozen stake",
+         test_own_frozen_below_minimal_frozen_stake );
      ]
 
 let () = register_tests ~__FILE__ ~tags:["protocol"; "scenario"; "stake"] tests
