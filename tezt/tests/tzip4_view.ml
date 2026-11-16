@@ -135,4 +135,4 @@ let register ~protocols =
     ~tags:["client"; "michelson"; "tzip4_view"]
     ~uses_node:false
     (fun protocol -> test_run_view_loop_explicit_gas_capped ~protocol ())
-    (List.filter (fun p -> Protocol.number p = 026) protocols)
+    (List.filter (fun p -> Protocol.number p >= 026) protocols)
