@@ -26,12 +26,21 @@ WORKDIR /home/tezos
 # https://gitlab.com/dannywillems/ocaml-bls12-381/-/merge_requests/135/
 ENV BLST_PORTABLE=yes
 
+COPY --chown=tezos:tezos opam/virtual/octez-deps.opam.locked ./
+
+# We must tell Opam to assume external dependencies are installed because it is not able to
+# correctly detect and/or install Cargo and Rust compiler packages using the system package
+# manager.
 # hadolint ignore=SC2046,DL4006
-RUN opam install --yes \
-        # We must tell Opam to assume external dependencies are installed because it is not able to
-        # correctly detect and/or install Cargo and Rust compiler packages using the system package
-        # manager.
-        --assume-depexts \
+RUN \
+    # Install the dependencies of Octez like [make build-deps] does, so that it
+    # has nothing left to do with this image. In particular, this applies the
+    # [pin-depends] of the lock file, which the opam repository does not contain
+    # (see create_opam_repo.sh).
+    opam install --yes --assume-depexts --deps-only ./octez-deps.opam.locked \
+    && rm octez-deps.opam.locked \
+    # Install the other packages of the opam repository.
+    && opam install --yes --assume-depexts \
         $(opam list --all --short | grep -v ocaml-option-) \
     # Pin Tezt to its development version.
     && opam pin --yes tezt https://gitlab.com/nomadic-labs/tezt.git#8bb6f6cb6f3e22c7db335113ef9758220e34a2fd \
