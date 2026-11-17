@@ -19,6 +19,10 @@
                   signed after the end of round [r1]. The attestation matches
                   the latest proposal and the attestable payload, but must not
                   be injected without a lock at [r1].
+
+                  Also checks that, when a prequorum is reached in time, the
+                  state returned with the action that injects or prepares the
+                  attestations is already locked at the prequorum's round.
 *)
 
 open Protocol
@@ -40,9 +44,12 @@ let payload_hash = Block_payload_hash.hash_string ["locked payload"]
 let other_payload_hash = Block_payload_hash.hash_string ["other payload"]
 
 (* The baker state at the end of the scenario: the latest proposal is the
-   [r1] reproposal of the payload locked at [r0], the round [r1] has ended, and
-   the baker is in [phase] with lock [locked_round]. *)
-let make_state (env : Mockup_simulator.baker_test_env) ~phase ~locked_round =
+   [r1] reproposal of the payload locked at [r0], the round [r1] has ended
+   (unless [current_round] says otherwise), and the baker is in [phase] with
+   lock [locked_round]. *)
+let make_state ?(current_round = Round.succ r1) ?(early_attestations = [])
+    ?(awaiting_unlocking_pqc = false) (env : Mockup_simulator.baker_test_env)
+    ~phase ~locked_round =
   let open Lwt_result_syntax in
   let genesis = env.genesis_block_info in
   let level = genesis.shell.level in
@@ -82,11 +89,11 @@ let make_state (env : Mockup_simulator.baker_test_env) ~phase ~locked_round =
   in
   let round_state : Baking_state.round_state =
     {
-      current_round = Round.succ r1;
+      current_round;
       current_phase = phase;
       delayed_quorum = None;
-      early_attestations = [];
-      awaiting_unlocking_pqc = false;
+      early_attestations;
+      awaiting_unlocking_pqc;
     }
   in
   return
@@ -208,6 +215,102 @@ let test_late_attestation_lock () =
         ])
     [Idle; Awaiting_attestations; Awaiting_application]
 
+(* The baker is locked at [r0] and receives the [r1] reproposal in time: it is
+   in [Awaiting_preattestations] at round [r1]. A prequorum is then reached on
+   the reproposal. Check that the returned state is locked at [r1] on its
+   payload and in [Awaiting_attestations], and that the returned action is
+   [expected_action]. The lock must be in the state returned with the action
+   that injects or prepares the attestations, since attestations are only
+   checked against the lock when they are late. *)
+let check_lock_on_prequorum env ~early_attestations ~awaiting_unlocking_pqc
+    ~expected_action =
+  let open Lwt_result_syntax in
+  let* state =
+    make_state
+      env
+      ~current_round:r1
+      ~early_attestations
+      ~awaiting_unlocking_pqc
+      ~phase:Awaiting_preattestations
+      ~locked_round:(Some {round = r0; payload_hash})
+  in
+  let candidate : Operation_worker.candidate =
+    {
+      hash = state.level_state.latest_proposal.block.hash;
+      level_watched = state.level_state.current_level;
+      round_watched = r1;
+      payload_hash_watched = payload_hash;
+      branch_watched = None;
+    }
+  in
+  let*! state, action =
+    State_transitions.step state (Prequorum_reached (candidate, []))
+  in
+  let action_name =
+    match action with
+    | Baking_actions.Inject_attestations _ -> "Inject_attestations"
+    | Prepare_attestations _ -> "Prepare_attestations"
+    | action -> Format.asprintf "%a" Baking_actions.pp_action action
+  in
+  Check.(
+    (action_name = expected_action)
+      string
+      ~__LOC__
+      ~error_msg:"On prequorum, expected action %R, got %L") ;
+  (match state.level_state.locked_round with
+  | Some {round; payload_hash = locked_payload_hash}
+    when Round.(round = r1)
+         && Block_payload_hash.(locked_payload_hash = payload_hash) ->
+      ()
+  | locked_round ->
+      Test.fail
+        ~__LOC__
+        "On prequorum, the returned state has %a instead of being locked at \
+         round %a on its payload"
+        pp_locked_round
+        locked_round
+        Round.pp
+        r1) ;
+  if state.round_state.current_phase <> Awaiting_attestations then
+    Test.fail
+      ~__LOC__
+      "On prequorum, the returned phase is %a instead of Awaiting_attestations"
+      pp_phase
+      state.round_state.current_phase ;
+  return_unit
+
+let test_lock_on_prequorum () =
+  let open Lwt_result_syntax in
+  let* env = Mockup_simulator.create_baker_test_env ~num_delegates:1 () in
+  (* The (L, r1) attestation was forged in advance and waits for the
+     prequorum. *)
+  let* () =
+    check_lock_on_prequorum
+      env
+      ~early_attestations:[make_signed_attestation env]
+      ~awaiting_unlocking_pqc:false
+      ~expected_action:"Inject_attestations"
+  in
+  (* The baker did not forge its attestation in advance because it was waiting
+     for a prequorum to unlock. Once forged, the attestation is stepped in
+     [Awaiting_attestations] with this lock, a case covered by
+     [test_late_attestation_lock]. *)
+  check_lock_on_prequorum
+    env
+    ~early_attestations:[]
+    ~awaiting_unlocking_pqc:true
+    ~expected_action:"Prepare_attestations"
+
+let run_test test () =
+  let open Lwt_syntax in
+  (* Log the baker's events, such as the reason for discarding an attestation,
+     in the test output. *)
+  let* () = Tezt_sink.activate () in
+  let* result = test () in
+  match result with
+  | Ok () -> unit
+  | Error errs -> Test.fail ~__LOC__ "%a" Error_monad.pp_print_trace errs
+
 let () =
   Test.register
     ~__FILE__
@@ -215,12 +318,12 @@ let () =
       (Protocol.name
      ^ ": late attestation injected only when locked at its round")
     ~tags:[proto_tag; "baker"; "state_transitions"; "attestation"; "lock"]
-  @@ fun () ->
-  let open Lwt_syntax in
-  (* Log the baker's events, such as the reason for discarding an attestation,
-     in the test output. *)
-  let* () = Tezt_sink.activate () in
-  let* result = test_late_attestation_lock () in
-  match result with
-  | Ok () -> unit
-  | Error errs -> Test.fail ~__LOC__ "%a" Error_monad.pp_print_trace errs
+  @@ run_test test_late_attestation_lock
+
+let () =
+  Test.register
+    ~__FILE__
+    ~title:
+      (Protocol.name ^ ": lock taken before attestations are sent on prequorum")
+    ~tags:[proto_tag; "baker"; "state_transitions"; "prequorum"; "lock"]
+  @@ run_test test_lock_on_prequorum
