@@ -3550,6 +3550,14 @@ function hash() {
   sed -e "s/${source_hash}/${long_hash}/" -i src/lib_protocol_compiler/final_protocol_versions
   commit_no_hooks "src: update protocol hash into final_protocol_versions"
 
+  # The agnostic baker lists the active protocols by hash, see
+  # commit_12_update_agnostic_baker. Alpha is listed by its placeholder
+  # hash, which must stay.
+  if [[ ${is_snapshot} == true ]]; then
+    sed -e "s/${source_hash}/${long_hash}/" -i src/lib_agnostic_baker/parameters.ml
+    commit_no_hooks_if_changes "src: update protocol hash in agnostic_baker"
+  fi
+
   sed "s/${source_short_hash}/${short_hash}/g" -i manifest/product_octez.ml
   ocamlformat -i manifest/product_octez.ml
   commit_no_hooks_if_changes "manifest: link protocol in the node, client and codec"
