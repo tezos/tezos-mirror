@@ -3313,8 +3313,9 @@ function finalize_docs() {
       -e "s@protocols/${version}_${protocol_source}@protocols/${version}_${doc_label}@g" \
       docs/introduction/breaking_changes.rst
 
-    # Fix title underlines in docs/introduction/breaking_changes.rst
-    perl -i.old -0pe 's/^(.+)\n([=\-^]+)$/my $title = $1; my $underline = $2; my $len = length $title; my $u_len = length $underline; if ($len != $u_len) { $underline = substr($underline, 0, 1) x $len; } "$title\n$underline"/gme' docs/introduction/breaking_changes.rst
+    # Lengthen the title underlines made too short by the renaming. Longer
+    # underlines are valid and left as is, to keep unrelated sections intact.
+    perl -i.old -0pe 's/^(.+)\n([=\-^]+)$/my $title = $1; my $underline = $2; my $len = length $title; my $u_len = length $underline; if ($u_len < $len) { $underline = substr($underline, 0, 1) x $len; } "$title\n$underline"/gme' docs/introduction/breaking_changes.rst
 
     commit_if_changes "docs: update docs/introduction/breaking_changes.rst"
   fi
