@@ -3667,7 +3667,9 @@ function hash() {
 
   #fix other tests:
   sed -e "s/Protocol.${capitalized_source}/Protocol.${capitalized_label}/g" \
-    -e "s/${previous_variant}/${new_variant}/g" -i tezt/tests/*.ml
+    -e "s/${previous_variant}/${new_variant}/g" \
+    -e "s@src/proto_${protocol_source}/@src/proto_${new_protocol_name}/@g" \
+    -i tezt/tests/*.ml
   ocamlformat -i tezt/tests/*.ml
   commit_if_changes "tezt: fix other tests"
 
