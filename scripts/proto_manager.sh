@@ -3281,6 +3281,8 @@ function finalize_docs() {
       -e "s/_${protocol_source}_/_${doc_label}_/g" \
       -e "s/<${protocol_source}_/<${doc_label}_/g" \
       "${new_changelog}"
+    # The title is renamed: fit its underline to its new length.
+    perl -i.old -pe 'if ($. == 1) { $len = length($_) - 1 } elsif ($. == 2 && /^(=)+$/) { $_ = $1 x $len . "\n" }' "${new_changelog}"
     commit_if_changes "docs: update ${new_changelog}"
   else
     warning "${old_changelog} does not exist, skipping"
