@@ -3890,6 +3890,8 @@ finalize_docs)
     print_and_exit 1 "${LINENO}"
   fi
   doc_label="${protocol_target}"
+  # Prefix of the commit titles, e.g. "T024/docs: ...".
+  capitalized_label=$(tr '[:lower:]' '[:upper:]' <<< "${protocol_source:0:1}")${protocol_source:1}
   finalize_docs
   ;;
 copy)
