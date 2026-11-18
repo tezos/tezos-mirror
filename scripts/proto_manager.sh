@@ -3570,12 +3570,15 @@ function hash() {
   # remove all proto_${protocol_source} related opam files
   find . -name "*-${source_short_hash}*.opam" -exec rm {} \;
   # commit "src: remove proto_${protocol_source} related opam files"
-  rm -f "devtools/yes_wallet/get_delegates_${protocol_source}.ml"
-  rm -f "devtools/get_contracts/get_contracts_${protocol_source}.ml"
-  if [[ "${protocol_source}" != "${new_protocol_name}" ]]; then
-    mv "devtools/testnet_experiment_tools/tool_${protocol_source}.ml" "devtools/testnet_experiment_tools/tool_${new_protocol_name}.ml"
-  fi
-  sed -e "s/${protocol_source}/${new_protocol_name}/g" -i.old "devtools/testnet_experiment_tools/tool_${new_protocol_name}.ml"
+  # Rename the devtools files of the protocol rather than removing them: the
+  # manifest would regenerate missing ones from proto_alpha, which has
+  # diverged from the protocol being rehashed.
+  for devtool in yes_wallet/get_delegates get_contracts/get_contracts testnet_experiment_tools/tool; do
+    if [[ "${protocol_source}" != "${new_protocol_name}" ]]; then
+      mv "devtools/${devtool}_${protocol_source}.ml" "devtools/${devtool}_${new_protocol_name}.ml"
+    fi
+    sed -e "s/${protocol_source}/${new_protocol_name}/g" -i.old "devtools/${devtool}_${new_protocol_name}.ml"
+  done
   log_blue "Make manifest"
   make -C manifest
   find devtools -name '*.ml' -exec ocamlformat -i {} \;
