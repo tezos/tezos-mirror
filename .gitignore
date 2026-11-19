@@ -6,6 +6,8 @@ __pycache__
 
 # temporary files created during snapshotting
 *.old
+# protocol source dumped by scripts/proto_manager.sh to compute a vanity nonce
+/proto_to_hash.txt
 
 **/_build
 /_build_rust

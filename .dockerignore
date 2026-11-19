@@ -27,6 +27,7 @@ tezos-smart-rollup-client-*
 octez-node
 octez-tx-rollup-*
 octez-protocol-compiler
+proto_to_hash.txt
 octez-client
 octez-admin-client
 octez-baker-*
