@@ -22,8 +22,8 @@
 (* DEALINGS IN THE SOFTWARE.                                                 *)
 (*                                                                           *)
 (*****************************************************************************)
-open Tezos_protocol_026_PstUDtAn
-open Tezos_client_026_PstUDtAn
+open Tezos_protocol_026_PtUSHuai
+open Tezos_client_026_PtUSHuai
 open Protocol
 
 module Proto = struct

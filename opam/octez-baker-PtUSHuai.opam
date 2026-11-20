@@ -10,14 +10,12 @@ license: "MIT"
 depends: [
   "dune" { >= "3.11.1" }
   "ocaml" { >= "4.14" }
+  "octez-rust-deps" { = version }
+  "bls12-381" { = version }
   "octez-libs" { = version }
-  "tezos-protocol-026-PstUDtAn" { = version }
-  "tezos-benchmark" { = version }
-  "tezos-benchmark-026-PstUDtAn" { = version }
-  "tezos-benchmark-type-inference-026-PstUDtAn" { = version }
+  "tezos-protocol-026-PtUSHuai" { = version }
+  "octez-protocol-026-PtUSHuai-libs" { = version }
   "octez-shell-libs" { = version }
-  "octez-protocol-026-PstUDtAn-libs" { = version }
-  "octez-proto-libs" { = version }
 ]
 build: [
   ["rm" "-rf" "vendors" "contrib"]
@@ -25,4 +23,4 @@ build: [
   ["dune" "runtest" "-p" name "-j" jobs] {with-test}
 ]
 available: os-family != "windows"
-synopsis: "Tezos/Protocol: protocol benchmarks"
+synopsis: "Tezos/Protocol: baker binary"

@@ -2,12 +2,12 @@
 ; Edit file manifest/main.ml instead.
 
 (library
- (name tezos_smart_rollup_026_PstUDtAn)
- (public_name octez-protocol-026-PstUDtAn-libs.smart-rollup)
+ (name tezos_smart_rollup_026_PtUSHuai)
+ (public_name octez-protocol-026-PtUSHuai-libs.smart-rollup)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-libs.base
-  tezos-protocol-026-PstUDtAn.protocol
+  tezos-protocol-026-PtUSHuai.protocol
   octez-libs.smart-rollup-wasm-in-memory)
  (inline_tests
   (flags -verbose)
@@ -19,4 +19,4 @@
  (flags
   (:standard)
   -open Tezos_base.TzPervasives
-  -open Tezos_protocol_026_PstUDtAn))
+  -open Tezos_protocol_026_PtUSHuai))

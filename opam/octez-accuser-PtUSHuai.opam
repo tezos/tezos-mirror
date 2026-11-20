@@ -13,8 +13,8 @@ depends: [
   "octez-rust-deps" { = version }
   "bls12-381" { = version }
   "octez-libs" { = version }
-  "tezos-protocol-026-PstUDtAn" { = version }
-  "octez-protocol-026-PstUDtAn-libs" { = version }
+  "tezos-protocol-026-PtUSHuai" { = version }
+  "octez-protocol-026-PtUSHuai-libs" { = version }
   "octez-shell-libs" { = version }
 ]
 build: [

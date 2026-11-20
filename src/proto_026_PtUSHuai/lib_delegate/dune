@@ -2,21 +2,21 @@
 ; Edit file manifest/main.ml instead.
 
 (library
- (name tezos_baking_026_PstUDtAn)
- (public_name octez-protocol-026-PstUDtAn-libs.baking)
+ (name tezos_baking_026_PtUSHuai)
+ (public_name octez-protocol-026-PtUSHuai-libs.baking)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-libs.base
   octez-libs.clic
   octez-version.value
-  tezos-protocol-026-PstUDtAn.protocol
-  tezos-protocol-026-PstUDtAn.protocol.lifted
-  octez-protocol-026-PstUDtAn-libs.plugin
+  tezos-protocol-026-PtUSHuai.protocol
+  tezos-protocol-026-PtUSHuai.protocol.lifted
+  octez-protocol-026-PtUSHuai-libs.plugin
   octez-proto-libs.protocol-environment
   octez-shell-libs.shell-services
   octez-node-config
   octez-shell-libs.client-base
-  octez-protocol-026-PstUDtAn-libs.client
+  octez-protocol-026-PtUSHuai-libs.client
   octez-shell-libs.client-commands
   octez-libs.stdlib
   octez-libs.stdlib-unix
@@ -40,12 +40,12 @@
  (flags
   (:standard)
   -open Tezos_base.TzPervasives
-  -open Tezos_protocol_026_PstUDtAn
-  -open Tezos_protocol_026_PstUDtAn_lifted
-  -open Tezos_protocol_plugin_026_PstUDtAn
+  -open Tezos_protocol_026_PtUSHuai
+  -open Tezos_protocol_026_PtUSHuai_lifted
+  -open Tezos_protocol_plugin_026_PtUSHuai
   -open Tezos_shell_services
   -open Tezos_client_base
-  -open Tezos_client_026_PstUDtAn
+  -open Tezos_client_026_PtUSHuai
   -open Tezos_client_commands
   -open Tezos_stdlib
   -open Tezos_stdlib_unix
@@ -69,60 +69,60 @@
  (action (write-file %{targets} "include Tezos_client_base.Client_keys_v3")))
 
 (library
- (name tezos_baking_026_PstUDtAn_commands)
- (public_name octez-protocol-026-PstUDtAn-libs.baking-commands)
+ (name tezos_baking_026_PtUSHuai_commands)
+ (public_name octez-protocol-026-PtUSHuai-libs.baking-commands)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-libs.base
-  tezos-protocol-026-PstUDtAn.protocol
-  tezos-protocol-026-PstUDtAn.parameters
+  tezos-protocol-026-PtUSHuai.protocol
+  tezos-protocol-026-PtUSHuai.parameters
   octez-libs.stdlib-unix
   octez-proto-libs.protocol-environment
   octez-shell-libs.shell-services
   octez-shell-libs.client-base
-  octez-protocol-026-PstUDtAn-libs.client
+  octez-protocol-026-PtUSHuai-libs.client
   octez-shell-libs.client-commands
-  octez-protocol-026-PstUDtAn-libs.baking
+  octez-protocol-026-PtUSHuai-libs.baking
   octez-libs.rpc
   uri)
  (library_flags (:standard -linkall))
  (flags
   (:standard)
   -open Tezos_base.TzPervasives
-  -open Tezos_protocol_026_PstUDtAn
-  -open Tezos_protocol_026_PstUDtAn_parameters
+  -open Tezos_protocol_026_PtUSHuai
+  -open Tezos_protocol_026_PtUSHuai_parameters
   -open Tezos_stdlib_unix
   -open Tezos_shell_services
   -open Tezos_client_base
-  -open Tezos_client_026_PstUDtAn
+  -open Tezos_client_026_PtUSHuai
   -open Tezos_client_commands
-  -open Tezos_baking_026_PstUDtAn)
+  -open Tezos_baking_026_PtUSHuai)
  (modules Baking_commands))
 
 (library
- (name tezos_baking_026_PstUDtAn_commands_registration)
- (public_name octez-protocol-026-PstUDtAn-libs.baking-commands.registration)
+ (name tezos_baking_026_PtUSHuai_commands_registration)
+ (public_name octez-protocol-026-PtUSHuai-libs.baking-commands.registration)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-libs.base
-  tezos-protocol-026-PstUDtAn.protocol
+  tezos-protocol-026-PtUSHuai.protocol
   octez-proto-libs.protocol-environment
   octez-shell-libs.shell-services
   octez-shell-libs.client-base
-  octez-protocol-026-PstUDtAn-libs.client
+  octez-protocol-026-PtUSHuai-libs.client
   octez-shell-libs.client-commands
-  octez-protocol-026-PstUDtAn-libs.baking
-  octez-protocol-026-PstUDtAn-libs.baking-commands
+  octez-protocol-026-PtUSHuai-libs.baking
+  octez-protocol-026-PtUSHuai-libs.baking-commands
   octez-libs.rpc)
  (library_flags (:standard -linkall))
  (flags
   (:standard)
   -open Tezos_base.TzPervasives
-  -open Tezos_protocol_026_PstUDtAn
+  -open Tezos_protocol_026_PtUSHuai
   -open Tezos_shell_services
   -open Tezos_client_base
-  -open Tezos_client_026_PstUDtAn
+  -open Tezos_client_026_PtUSHuai
   -open Tezos_client_commands
-  -open Tezos_baking_026_PstUDtAn
-  -open Tezos_baking_026_PstUDtAn_commands)
+  -open Tezos_baking_026_PtUSHuai
+  -open Tezos_baking_026_PtUSHuai_commands)
  (modules Baking_commands_registration))

@@ -2,8 +2,8 @@
 ; Edit file manifest/main.ml instead.
 
 (library
- (name tezos_benchmark_026_PstUDtAn)
- (public_name tezos-benchmark-026-PstUDtAn)
+ (name tezos_benchmark_026_PtUSHuai)
+ (public_name tezos-benchmark-026-PtUSHuai)
  (libraries
   octez-libs.stdlib
   octez-libs.base
@@ -11,12 +11,12 @@
   octez-libs.micheline
   tezos-micheline-rewriting
   tezos-benchmark
-  tezos-benchmark-type-inference-026-PstUDtAn
-  tezos-protocol-026-PstUDtAn.protocol
+  tezos-benchmark-type-inference-026-PtUSHuai
+  tezos-protocol-026-PtUSHuai.protocol
   octez-libs.crypto
-  tezos-protocol-026-PstUDtAn.parameters
+  tezos-protocol-026-PtUSHuai.parameters
   hashcons
-  octez-protocol-026-PstUDtAn-libs.test-helpers
+  octez-protocol-026-PtUSHuai-libs.test-helpers
   prbnmcn-stats)
  (library_flags (:standard -linkall))
  (flags
@@ -27,9 +27,9 @@
   -open Tezos_micheline
   -open Tezos_micheline_rewriting
   -open Tezos_benchmark
-  -open Tezos_benchmark_type_inference_026_PstUDtAn
-  -open Tezos_protocol_026_PstUDtAn
-  -open Tezos_026_PstUDtAn_test_helpers)
+  -open Tezos_benchmark_type_inference_026_PtUSHuai
+  -open Tezos_protocol_026_PtUSHuai
+  -open Tezos_026_PtUSHuai_test_helpers)
  (private_modules kernel rules state_space))
 
 (rule

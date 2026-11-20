@@ -19,9 +19,9 @@ depends: [
   "octez-smart-rollup-node-PsUshuai" {with-test}
   "octez-injector" {with-test}
   "octez-alcotezt" {with-test}
-  "tezos-protocol-026-PstUDtAn" {with-test}
-  "octez-protocol-026-PstUDtAn-libs" {with-test}
-  "octez-smart-rollup-node-PstUDtAn" {with-test}
+  "tezos-protocol-026-PtUSHuai" {with-test}
+  "octez-protocol-026-PtUSHuai-libs" {with-test}
+  "octez-smart-rollup-node-PtUSHuai" {with-test}
   "tezos-protocol-alpha" {with-test}
   "octez-protocol-alpha-libs" {with-test}
   "octez-smart-rollup-node-alpha" {with-test}

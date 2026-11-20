@@ -25,13 +25,13 @@
 
 open Lwt_result_syntax
 open Tezos_shell_services
-open Tezos_client_026_PstUDtAn
-open Tezos_baking_026_PstUDtAn
-open Tezos_protocol_026_PstUDtAn
+open Tezos_client_026_PtUSHuai
+open Tezos_baking_026_PtUSHuai
+open Tezos_protocol_026_PtUSHuai
 open Protocol
 open Alpha_context
 
-module Alpha_services = Tezos_protocol_plugin_026_PstUDtAn.Plugin.Alpha_services
+module Alpha_services = Tezos_protocol_plugin_026_PtUSHuai.Plugin.Alpha_services
 
 (** Sync node *)
 

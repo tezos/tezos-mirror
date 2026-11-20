@@ -8,9 +8,9 @@
   bls12-381.archive
   octez-libs.base
   octez-shell-libs.client-base
-  octez-protocol-026-PstUDtAn-libs.client
-  tezos-protocol-026-PstUDtAn.protocol
-  octez-protocol-026-PstUDtAn-libs.baking.tenderbrute)
+  octez-protocol-026-PtUSHuai-libs.client
+  tezos-protocol-026-PtUSHuai.protocol
+  octez-protocol-026-PtUSHuai-libs.baking.tenderbrute)
  (link_flags
   (:standard)
   (:include %{workspace_root}/macos-link-flags.sexp)
@@ -20,6 +20,6 @@
   -open Tezos_base.TzPervasives
   -open Tezos_base
   -open Tezos_client_base
-  -open Tezos_client_026_PstUDtAn
-  -open Tezos_protocol_026_PstUDtAn
-  -open Tenderbrute_026_PstUDtAn))
+  -open Tezos_client_026_PtUSHuai
+  -open Tezos_protocol_026_PtUSHuai
+  -open Tenderbrute_026_PtUSHuai))

@@ -26,7 +26,7 @@ depopts: [
   "octez-smart-rollup-node-PsRiotum"
   "octez-smart-rollup-node-PtSeouLo"
   "octez-smart-rollup-node-PtTALLiN"
-  "octez-smart-rollup-node-PstUDtAn"
+  "octez-smart-rollup-node-PtUSHuai"
   "octez-smart-rollup-node-alpha"
 ]
 conflicts: [
@@ -37,7 +37,7 @@ conflicts: [
   "octez-smart-rollup-node-PsRiotum" { != version }
   "octez-smart-rollup-node-PtSeouLo" { != version }
   "octez-smart-rollup-node-PtTALLiN" { != version }
-  "octez-smart-rollup-node-PstUDtAn" { != version }
+  "octez-smart-rollup-node-PtUSHuai" { != version }
   "octez-smart-rollup-node-alpha" { != version }
 ]
 build: [

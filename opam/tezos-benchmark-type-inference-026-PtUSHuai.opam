@@ -12,11 +12,11 @@ depends: [
   "ocaml" { >= "4.14" }
   "octez-libs" { = version }
   "tezos-micheline-rewriting" { = version }
-  "tezos-protocol-026-PstUDtAn" { = version }
+  "tezos-protocol-026-PtUSHuai" { = version }
   "hashcons"
   "octez-rust-deps" { with-test & = version }
   "bls12-381" { with-test & = version }
-  "octez-protocol-026-PstUDtAn-libs" { with-test & = version }
+  "octez-protocol-026-PtUSHuai-libs" { with-test & = version }
 ]
 build: [
   ["rm" "-rf" "vendors" "contrib"]

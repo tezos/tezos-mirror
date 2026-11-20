@@ -2,8 +2,8 @@
 ; Edit file manifest/main.ml instead.
 
 (library
- (name tezos_dal_026_PstUDtAn)
- (public_name octez-protocol-026-PstUDtAn-libs.dal)
+ (name tezos_dal_026_PtUSHuai)
+ (public_name octez-protocol-026-PtUSHuai-libs.dal)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-libs.base
@@ -11,11 +11,11 @@
   octez-libs.stdlib-unix
   octez-shell-libs.shell-services
   tezos-dal-node-lib
-  octez-protocol-026-PstUDtAn-libs.client
-  octez-protocol-026-PstUDtAn-libs.plugin
-  tezos-protocol-026-PstUDtAn.embedded-protocol
-  octez-protocol-026-PstUDtAn-libs.layer2-utils
-  tezos-protocol-026-PstUDtAn.protocol)
+  octez-protocol-026-PtUSHuai-libs.client
+  octez-protocol-026-PtUSHuai-libs.plugin
+  tezos-protocol-026-PtUSHuai.embedded-protocol
+  octez-protocol-026-PtUSHuai-libs.layer2-utils
+  tezos-protocol-026-PtUSHuai.protocol)
  (inline_tests
   (flags -verbose)
   (modes native)
@@ -30,11 +30,11 @@
   -open Tezos_stdlib_unix
   -open Tezos_shell_services
   -open Tezos_dal_node_lib
-  -open Tezos_client_026_PstUDtAn
-  -open Tezos_protocol_plugin_026_PstUDtAn
-  -open Tezos_embedded_protocol_026_PstUDtAn
-  -open Tezos_layer2_utils_026_PstUDtAn
-  -open Tezos_protocol_026_PstUDtAn))
+  -open Tezos_client_026_PtUSHuai
+  -open Tezos_protocol_plugin_026_PtUSHuai
+  -open Tezos_embedded_protocol_026_PtUSHuai
+  -open Tezos_layer2_utils_026_PtUSHuai
+  -open Tezos_protocol_026_PtUSHuai))
 
 (rule
  (targets signature.ml)

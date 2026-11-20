@@ -2,8 +2,8 @@
 ; Edit file manifest/main.ml instead.
 
 (library
- (name tezos_benchmark_type_inference_026_PstUDtAn)
- (public_name tezos-benchmark-type-inference-026-PstUDtAn)
+ (name tezos_benchmark_type_inference_026_PtUSHuai)
+ (public_name tezos-benchmark-type-inference-026-PtUSHuai)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-libs.stdlib
@@ -11,7 +11,7 @@
   octez-libs.crypto
   octez-libs.micheline
   tezos-micheline-rewriting
-  tezos-protocol-026-PstUDtAn.protocol
+  tezos-protocol-026-PtUSHuai.protocol
   hashcons)
  (flags
   (:standard)
@@ -20,4 +20,4 @@
   -open Tezos_crypto
   -open Tezos_micheline
   -open Tezos_micheline_rewriting
-  -open Tezos_protocol_026_PstUDtAn))
+  -open Tezos_protocol_026_PtUSHuai))

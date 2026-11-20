@@ -2,19 +2,19 @@
 ; Edit file manifest/main.ml instead.
 
 (executable
- (name main_accuser_026_PstUDtAn)
- (public_name octez-accuser-PstUDtAn)
- (package octez-accuser-PstUDtAn)
+ (name main_accuser_026_PtUSHuai)
+ (public_name octez-accuser-PtUSHuai)
+ (package octez-accuser-PtUSHuai)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-rust-deps
   bls12-381.archive
   octez-libs.base
   octez-libs.clic
-  tezos-protocol-026-PstUDtAn.protocol
-  octez-protocol-026-PstUDtAn-libs.client
+  tezos-protocol-026-PtUSHuai.protocol
+  octez-protocol-026-PtUSHuai-libs.client
   octez-shell-libs.client-commands
-  octez-protocol-026-PstUDtAn-libs.baking-commands
+  octez-protocol-026-PtUSHuai-libs.baking-commands
   octez-libs.stdlib-unix
   octez-shell-libs.client-base-unix
   octez-libs.octez-profiler.backends)
@@ -25,10 +25,10 @@
  (flags
   (:standard)
   -open Tezos_base.TzPervasives
-  -open Tezos_protocol_026_PstUDtAn
-  -open Tezos_client_026_PstUDtAn
+  -open Tezos_protocol_026_PtUSHuai
+  -open Tezos_client_026_PtUSHuai
   -open Tezos_client_commands
-  -open Tezos_baking_026_PstUDtAn_commands
+  -open Tezos_baking_026_PtUSHuai_commands
   -open Tezos_stdlib_unix
   -open Tezos_client_base_unix
   -open Tezos_profiler_backends))

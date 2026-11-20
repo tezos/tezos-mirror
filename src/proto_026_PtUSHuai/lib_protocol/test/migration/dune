@@ -2,7 +2,7 @@
 ; Edit file manifest/main.ml instead.
 
 (library
- (name tezos_026_PstUDtAn_test_migration)
+ (name tezos_026_PtUSHuai_test_migration)
  (public_name octez-protocol-026-PtUSHuai-libs.test-migration)
  (instrumentation (backend bisect_ppx))
  (libraries
@@ -20,7 +20,7 @@
   -open Octez_alcotezt
   -open Tezos_base.TzPervasives
   -open Tezos_protocol_026_PtUSHuai
-  -open Tezos_026_PstUDtAn_test_helpers
+  -open Tezos_026_PtUSHuai_test_helpers
   -open Tezos_base_test_helpers
   -open Tezos_protocol_026_PtUSHuai_parameters
-  -open Tezos_protocol_plugin_026_PstUDtAn))
+  -open Tezos_protocol_plugin_026_PtUSHuai))

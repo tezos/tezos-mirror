@@ -2,7 +2,7 @@
 ; Edit file manifest/main.ml instead.
 
 (library
- (name src_proto_026_PstUDtAn_lib_protocol_test_pbt_tezt_lib)
+ (name src_proto_026_PtUSHuai_lib_protocol_test_pbt_tezt_lib)
  (instrumentation (backend bisect_ppx))
  (libraries
   tezt.core
@@ -17,8 +17,8 @@
   octez-alcotezt
   qcheck-alcotest
   tezos-benchmark
-  tezos-benchmark-026-PstUDtAn
-  tezos-benchmark-type-inference-026-PstUDtAn
+  tezos-benchmark-026-PtUSHuai
+  tezos-benchmark-type-inference-026-PtUSHuai
   octez-protocol-026-PtUSHuai-libs.smart-rollup
   octez-libs.crypto-dal
   octez-libs.base-test-helpers
@@ -31,18 +31,18 @@
   -open Tezt_core.Base
   -open Tezos_base.TzPervasives
   -open Tezos_micheline
-  -open Tezos_client_026_PstUDtAn
+  -open Tezos_client_026_PtUSHuai
   -open Tezos_protocol_026_PtUSHuai
   -open Tezos_test_helpers
-  -open Tezos_026_PstUDtAn_test_helpers
+  -open Tezos_026_PtUSHuai_test_helpers
   -open Octez_alcotezt
-  -open Tezos_benchmark_026_PstUDtAn
-  -open Tezos_benchmark_type_inference_026_PstUDtAn
-  -open Tezos_smart_rollup_026_PstUDtAn
+  -open Tezos_benchmark_026_PtUSHuai
+  -open Tezos_benchmark_type_inference_026_PtUSHuai
+  -open Tezos_smart_rollup_026_PtUSHuai
   -open Tezos_crypto_dal
   -open Tezos_base_test_helpers
   -open Tezos_protocol_026_PtUSHuai_parameters
-  -open Tezos_protocol_plugin_026_PstUDtAn)
+  -open Tezos_protocol_plugin_026_PtUSHuai)
  (modules
   liquidity_baking_pbt
   saturation_fuzzing
@@ -69,7 +69,7 @@
  (instrumentation (backend bisect_ppx --bisect-sigterm))
  (libraries
   octez-rust-deps
-  src_proto_026_PstUDtAn_lib_protocol_test_pbt_tezt_lib
+  src_proto_026_PtUSHuai_lib_protocol_test_pbt_tezt_lib
   tezt)
  (link_flags
   (:standard)
