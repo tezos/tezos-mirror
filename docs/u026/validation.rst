@@ -71,7 +71,7 @@ specified by the :package-api:`Protocol
 module in the :doc:`protocol
 environment<../shell/protocol_environment>` ``V15``, and it is
 implemented by this protocol in the
-:package-api:`Main<tezos-protocol-026-PstUDtAn/Tezos_raw_protocol_026_PstUDtAn/Main/index.html>`
+:package-api:`Main<tezos-protocol-026-PtUSHuai/Tezos_raw_protocol_026_PtUSHuai/Main/index.html>`
 module.
 
 The rest of this document is organized as follows: we first describe

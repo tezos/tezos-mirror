@@ -2,7 +2,7 @@ Mempool
 =======
 
 The economic protocol provides a :package-api:`protocol-side mempool
-module<tezos-protocol-026-PstUDtAn/Tezos_raw_protocol_026_PstUDtAn/Mempool_validation/index.html>`
+module<tezos-protocol-026-PtUSHuai/Tezos_raw_protocol_026_PtUSHuai/Mempool_validation/index.html>`
 data structure intended for use by the shell prevalidator (see
 :doc:`../shell/prevalidation`) and by ``octez-baker`` to incrementally accumulate operations
 that can be safely used to bake a new block.

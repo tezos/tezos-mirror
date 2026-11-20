@@ -128,14 +128,14 @@ The *list* of protocol constants can be found in the OCaml APIs:
 
 - fixed protocol constants are defined in the module
   :package-api:`Constants_repr
-  <tezos-protocol-026-PstUDtAn/Tezos_raw_protocol_026_PstUDtAn/Constants_repr/index.html>`
+  <tezos-protocol-026-PtUSHuai/Tezos_raw_protocol_026_PtUSHuai/Constants_repr/index.html>`
 - parametric constants are defined in the module
   :package-api:`Constants_parametric_repr
-  <tezos-protocol-026-PstUDtAn/Tezos_raw_protocol_026_PstUDtAn/Constants_parametric_repr/index.html>`
+  <tezos-protocol-026-PtUSHuai/Tezos_raw_protocol_026_PtUSHuai/Constants_parametric_repr/index.html>`
 
 - derived constants are defined in the module
   :package-api:`Constants_repr.Derived
-  <tezos-protocol-026-PstUDtAn/Tezos_raw_protocol_026_PstUDtAn/Constants_repr/Derived/index.html>`
+  <tezos-protocol-026-PtUSHuai/Tezos_raw_protocol_026_PtUSHuai/Constants_repr/Derived/index.html>`
 
 
 The *values* of protocol constants in any given protocol can be found using specific RPC calls:
