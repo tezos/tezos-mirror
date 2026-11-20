@@ -6774,10 +6774,10 @@ end = struct
   let only_if condition make = if condition then Some (make ()) else None
 
   (* The protocols whose plugin and rollup node handle inbox index proofs
-     ([Inbox_index_proof]). 026 is still a [Dev] protocol, which [N] cannot tell
-     apart from alpha, hence the check on its name. *)
+     ([Inbox_index_proof]). *)
   let has_inbox_index_proof name =
-    N.(Name.number name == 025) || Name.name_underscore name = "026_PtUSHuai"
+    let number = Name.number name in
+    N.(number == 025) || N.(number == 026)
 
   let conditional_list =
     List.filter_map (fun (x, b) -> if b then Some x else None)
@@ -8827,7 +8827,7 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
 
   let _025_PsUshuai = active (Name.v "PsUshuai" 025)
 
-  let _026_PtUSHuai = active (Name.dev "026_PtUSHuai")
+  let _026_PtUSHuai = active (Name.v "PtUSHuai" 026)
 
   let alpha = active (Name.dev "alpha")
 
