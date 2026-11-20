@@ -5152,7 +5152,7 @@ let check_single_dissecting_game ~__LOC__:loc client ~sc_rollup ~staker =
 
 (** End-to-end counterpart of the protocol-unit test
     [test_multitick_proof_rejected_by_protocol] in
-    [src/proto_026_PstUDtAn/lib_protocol/test/unit/test_sc_rollup_game.ml].
+    [src/proto_026_PtUSHuai/lib_protocol/test/unit/test_sc_rollup_game.ml].
 
     A [Proof] move submitted while the game is still [Dissecting] over a
     section whose tick distance is greater than one must be rejected. An
@@ -10147,7 +10147,7 @@ let test_refute_apply_assertion_halts_baking_2nodes =
    .tree_proof_encoding] of it as hex.
 
    The same literal is pinned by [test_dangling_hash_proof_still_raises] in
-   [src/proto_026_PstUDtAn/lib_protocol/test/unit/test_sc_rollup_wasm.ml],
+   [src/proto_026_PtUSHuai/lib_protocol/test/unit/test_sc_rollup_wasm.ml],
    which checks it still makes the raw PVM replay raise. Without that pin the
    [In_protocol] tests below would pass vacuously the day it stops doing so,
    since a caught exception and an ordinary invalid proof are then
