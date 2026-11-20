@@ -26,7 +26,7 @@
 (** Testing
     -------
     Component:  Protocol (quantities)
-    Invocation: dune exec src/proto_026_PstUDtAn/lib_protocol/test/unit/main.exe \
+    Invocation: dune exec src/proto_026_PtUSHuai/lib_protocol/test/unit/main.exe \
                   -- --file test_qty.ml
     Subject:    On tez quantities.
 *)
