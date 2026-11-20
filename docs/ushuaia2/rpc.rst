@@ -78,10 +78,10 @@
   
 
 
-.. _rpc_index_u026 :
+.. _rpc_index_ushuaia2 :
 
-U026 RPCs - Reference
-#####################
+Ushuaia2 RPCs - Reference
+#########################
 
 .. include:: /include/rpc_introduction.rst.inc
 
