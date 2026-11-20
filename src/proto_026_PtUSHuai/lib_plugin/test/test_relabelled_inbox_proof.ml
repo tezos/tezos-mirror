@@ -8,7 +8,7 @@
 (** Testing
     -------
     Component:    Plugin.Block_validation
-    Invocation:   dune exec src/proto_026_PstUDtAn/lib_plugin/test/main.exe \
+    Invocation:   dune exec src/proto_026_PtUSHuai/lib_plugin/test/main.exe \
                   -- --file test_relabelled_inbox_proof.ml
     Subject:      A refutation Proof move whose inbox proof shows rewritten
                   indices is found in its batch, using the index proof the same
@@ -18,7 +18,7 @@
 
 open Alpha_context
 module Payloads = Sc_rollup.Inbox_merkelized_payload_hashes
-module Inbox_index_proof = Tezos_smart_rollup_026_PstUDtAn.Inbox_index_proof
+module Inbox_index_proof = Tezos_smart_rollup_026_PtUSHuai.Inbox_index_proof
 
 let register_test =
   Helpers.register_test

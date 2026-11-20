@@ -8,7 +8,7 @@
 (** Testing
     -------
     Component:  Smart rollup node library, injection of refutation moves
-    Invocation: dune exec src/proto_026_PstUDtAn/lib_sc_rollup_node/test/main.exe \
+    Invocation: dune exec src/proto_026_PtUSHuai/lib_sc_rollup_node/test/main.exe \
                   -- -f test_sc_rollup_injector.ml
     Subject:    A refutation move carrying an inbox proof is injected together
                 with the operation publishing the index proof of its level.

@@ -8,7 +8,7 @@
 (** Testing
     -------
     Component:    Baker, state transitions
-    Invocation:   dune exec src/proto_026_PstUDtAn/lib_delegate/test/main.exe \
+    Invocation:   dune exec src/proto_026_PtUSHuai/lib_delegate/test/main.exe \
                    -- --file test_late_attestation_lock.ml
     Subject:      An attestation whose signature completes outside the
                   Awaiting_preattestations phase is injected only if the baker
