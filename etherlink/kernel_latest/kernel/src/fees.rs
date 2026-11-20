@@ -250,23 +250,21 @@ pub fn simulation_add_gas_for_fees(
 ///
 /// The user pre-pays this (in addition to the data availability fee) prior to execution.
 /// If execution does not use all of the execution gas limit, they will be partially refunded.
-/// If the transaction was sent through the delayed inbox, no additional fees need to be included
+/// `da_fee` is the transaction's DA fee (see `TransactionContent::da_fee`): a
+/// zero one, as for a transaction sent through the delayed inbox, reserves no gas.
 pub fn tx_execution_gas_limit(
     tx: &EthereumTransactionCommon,
     fees: &BlockFees,
-    delayed: bool,
+    da_fee: Wei,
 ) -> Result<u64, EvmKernelError> {
-    if delayed {
+    if da_fee.is_zero() {
         return Ok(tx.gas_limit_with_fees());
     }
 
-    let gas_for_fees = gas_for_fees(
-        fees.da_fee_per_byte(),
-        fees.minimum_base_fee_per_gas(),
-        &tx.data,
-        &tx.access_list,
-        tx.authorization_list.as_deref().unwrap_or_default().len(),
-    )?;
+    let gas_for_fees = u64::from(
+        wei_to_evm_gas(da_fee, fees.minimum_base_fee_per_gas())
+            .map_err(EvmKernelError::from)?,
+    );
 
     let gas_limit = tx.gas_limit_with_fees();
     gas_limit

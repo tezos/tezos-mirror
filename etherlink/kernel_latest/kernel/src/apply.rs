@@ -167,7 +167,6 @@ pub fn is_valid_ethereum_transaction_common(
     transaction: &EthereumTransactionCommon,
     block_constant: &BlockConstants,
     effective_gas_price: U256,
-    is_delayed: bool,
     // See `TransactionContent::da_fee`.
     da_fee: Wei,
     limits: &EvmLimits,
@@ -233,7 +232,7 @@ pub fn is_valid_ethereum_transaction_common(
 
     // check that enough gas is provided to cover fees
     let Ok(gas_limit) =
-        tx_execution_gas_limit(transaction, &block_constant.block_fees, is_delayed)
+        tx_execution_gas_limit(transaction, &block_constant.block_fees, da_fee)
     else {
         log!(Benchmarking, "Transaction status: ERROR_GAS_FEE.");
         return Ok(Validity::InvalidNotEnoughGasForFees);
@@ -674,7 +673,6 @@ fn apply_ethereum_transaction_common<Host>(
     block_constants: &BlockConstants,
     transaction: &EthereumTransactionCommon,
     transaction_hash: [u8; TRANSACTION_HASH_SIZE],
-    is_delayed: bool,
     // See `TransactionContent::da_fee`.
     da_fee: Wei,
     tracer_input: Option<TracerInput>,
@@ -695,7 +693,6 @@ where
         transaction,
         block_constants,
         effective_gas_price,
-        is_delayed,
         da_fee,
         limits,
     )? {
@@ -1312,36 +1309,22 @@ where
 {
     let da_fee = transaction.content.da_fee(&block_constants.block_fees);
     let apply_result = match &transaction.content {
-        TransactionContent::Ethereum(tx) => apply_ethereum_transaction_common(
-            scope,
-            registry,
-            block_constants,
-            tx,
-            transaction.tx_hash,
-            false,
-            da_fee,
-            tracer_input,
-            limits,
-            crac_id,
-            http_trace_enabled,
-            internal_operations_base,
-            debug_features,
-        )?,
-        TransactionContent::EthereumDelayed(tx) => apply_ethereum_transaction_common(
-            scope,
-            registry,
-            block_constants,
-            tx,
-            transaction.tx_hash,
-            true,
-            da_fee,
-            tracer_input,
-            limits,
-            crac_id,
-            http_trace_enabled,
-            internal_operations_base,
-            debug_features,
-        )?,
+        TransactionContent::Ethereum(tx) | TransactionContent::EthereumDelayed(tx) => {
+            apply_ethereum_transaction_common(
+                scope,
+                registry,
+                block_constants,
+                tx,
+                transaction.tx_hash,
+                da_fee,
+                tracer_input,
+                limits,
+                crac_id,
+                http_trace_enabled,
+                internal_operations_base,
+                debug_features,
+            )?
+        }
         TransactionContent::Deposit(deposit) => {
             log!(Benchmarking, "Transaction type: DEPOSIT");
             apply_tezosx_xtz_deposit(
@@ -1559,7 +1542,6 @@ pub(crate) mod tests {
             &transaction,
             &block_constants,
             gas_price,
-            false,
             transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
@@ -1624,7 +1606,6 @@ pub(crate) mod tests {
                 &eip7702_tx(vec![]),
                 &block_constants,
                 gas_price,
-                is_delayed,
                 if is_delayed {
                     Wei::ZERO
                 } else {
@@ -1656,7 +1637,6 @@ pub(crate) mod tests {
             &eip7702_tx(vec![authorization()]),
             &block_constants,
             gas_price,
-            true,
             Wei::ZERO,
             &EvmLimits::default(),
         );
@@ -1691,7 +1671,6 @@ pub(crate) mod tests {
             &transaction,
             &block_constants,
             gas_price,
-            false,
             transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
@@ -1755,7 +1734,6 @@ pub(crate) mod tests {
                     &transaction,
                     &block_constants,
                     gas_price,
-                    is_delayed,
                     if is_delayed {
                         Wei::ZERO
                     } else {
@@ -1799,7 +1777,6 @@ pub(crate) mod tests {
             &transaction,
             &block_constants,
             gas_price,
-            false,
             transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
@@ -1834,7 +1811,6 @@ pub(crate) mod tests {
             &transaction,
             &block_constants,
             gas_price,
-            false,
             transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
@@ -1871,7 +1847,6 @@ pub(crate) mod tests {
             &transaction,
             &block_constants,
             gas_price,
-            false,
             transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
@@ -1928,7 +1903,6 @@ pub(crate) mod tests {
                 &transaction,
                 &block_constants,
                 U256::from(21000),
-                is_delayed,
                 if is_delayed {
                     Wei::ZERO
                 } else {
@@ -1963,7 +1937,6 @@ pub(crate) mod tests {
                 &transaction,
                 &block_constants,
                 U256::from(21000),
-                is_delayed,
                 if is_delayed {
                     Wei::ZERO
                 } else {
@@ -2000,7 +1973,6 @@ pub(crate) mod tests {
                 &transaction,
                 &block_constants,
                 U256::from(21000),
-                is_delayed,
                 if is_delayed {
                     Wei::ZERO
                 } else {
@@ -2042,7 +2014,6 @@ pub(crate) mod tests {
             &transaction,
             &block_constants,
             gas_price,
-            false,
             transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
@@ -2105,7 +2076,6 @@ pub(crate) mod tests {
                 &transaction,
                 &block_constants,
                 gas_price,
-                is_delayed,
                 if is_delayed {
                     Wei::ZERO
                 } else {
@@ -2152,7 +2122,6 @@ pub(crate) mod tests {
             &transaction,
             &block_constants,
             gas_price,
-            false,
             transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
@@ -2189,7 +2158,6 @@ pub(crate) mod tests {
             &transaction,
             &block_constants,
             gas_price,
-            false,
             transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
@@ -2224,7 +2192,6 @@ pub(crate) mod tests {
             &transaction,
             &block_constants,
             gas_price,
-            false,
             transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
@@ -2260,7 +2227,6 @@ pub(crate) mod tests {
             &transaction,
             &block_constants,
             gas_price,
-            false,
             transaction_da_fee(&transaction, &block_constants),
             &EvmLimits::default(),
         );
@@ -2275,7 +2241,6 @@ pub(crate) mod tests {
             &transaction,
             &block_constants,
             gas_price,
-            true,
             Wei::ZERO,
             &EvmLimits::default(),
         );
@@ -2305,7 +2270,6 @@ pub(crate) mod tests {
                 &valid_tx(gas_limit),
                 &block_constants,
                 gas_price,
-                true,
                 Wei::ZERO,
                 &EvmLimits::default(),
             );
@@ -2324,7 +2288,6 @@ pub(crate) mod tests {
             &valid_tx(21000),
             &block_constants,
             gas_price,
-            true,
             Wei::ZERO,
             &EvmLimits::default(),
         );
@@ -2356,7 +2319,6 @@ pub(crate) mod tests {
             &valid_tx(fee_gas + 20999),
             &block_constants,
             gas_price,
-            false,
             transaction_da_fee(&valid_tx(fee_gas + 20999), &block_constants),
             &EvmLimits::default(),
         );
@@ -2430,7 +2392,6 @@ pub(crate) mod tests {
                     &transaction,
                     &block_constants,
                     gas_price,
-                    is_delayed,
                     if is_delayed {
                         Wei::ZERO
                     } else {
@@ -2480,7 +2441,6 @@ pub(crate) mod tests {
                 &resign(transaction),
                 &block_constants,
                 gas_price,
-                true,
                 Wei::ZERO,
                 &EvmLimits::default(),
             );
@@ -2526,7 +2486,6 @@ pub(crate) mod tests {
             &resign(transaction),
             &block_constants,
             gas_price,
-            true,
             Wei::ZERO,
             &EvmLimits::default(),
         );

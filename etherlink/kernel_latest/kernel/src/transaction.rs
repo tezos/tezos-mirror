@@ -134,9 +134,8 @@ impl Transaction {
     pub fn execution_gas_limit(&self, fees: &BlockFees) -> Result<u64, EvmKernelError> {
         match &self.content {
             TransactionContent::Deposit(_) => Ok(XTZ_DEPOSIT_EXECUTION_COST),
-            TransactionContent::Ethereum(e) => tx_execution_gas_limit(e, fees, false),
-            TransactionContent::EthereumDelayed(e) => {
-                tx_execution_gas_limit(e, fees, true)
+            TransactionContent::Ethereum(e) | TransactionContent::EthereumDelayed(e) => {
+                tx_execution_gas_limit(e, fees, self.content.da_fee(fees))
             }
             TransactionContent::FaDeposit(_) => Ok(FA_DEPOSIT_QUEUE_GAS_LIMIT),
             TransactionContent::TezosDelayed(_) => Ok(0),
