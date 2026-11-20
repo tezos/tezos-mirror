@@ -44,7 +44,7 @@ versions, see :doc:`past_breaking_changes`.
 Protocol Ushuaia2
 -----------------
 
-:doc:`Full Protocol Ushuaia2 Changelog<../protocols/026_u026>`
+:doc:`Full Protocol Ushuaia2 Changelog<../protocols/026_ushuaia2>`
 
 (No breaking changes yet.)
 
