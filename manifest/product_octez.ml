@@ -6764,7 +6764,7 @@ end = struct
      ([Inbox_index_proof]). 026 is still a [Dev] protocol, which [N] cannot tell
      apart from alpha, hence the check on its name. *)
   let has_inbox_index_proof name =
-    N.(Name.number name == 025) || Name.name_underscore name = "026_PstUDtAn"
+    N.(Name.number name == 025) || Name.name_underscore name = "026_PtUSHuai"
 
   let conditional_list =
     List.filter_map (fun (x, b) -> if b then Some x else None)
@@ -6992,7 +6992,7 @@ end = struct
             ("test_scenario_slashing_stakers", N.(number >= 019));
             ("test_scenario_deactivation", N.(number >= 019));
             ( "test_scenario_staking_generated",
-              String.equal name_dash "026-PstUDtAn" );
+              String.equal name_dash "026-PtUSHuai" );
             ("test_liquidity_baking", true);
             ("test_storage_functions", true);
             ("test_storage", true);
@@ -8811,7 +8811,7 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
 
   let _025_PsUshuai = active (Name.v "PsUshuai" 025)
 
-  let _026_PstUDtAn = active (Name.dev "026_PstUDtAn")
+  let _026_PtUSHuai = active (Name.dev "026_PtUSHuai")
 
   let alpha = active (Name.dev "alpha")
 
