@@ -1049,13 +1049,27 @@ let handle_expected_applied_proposal (state : Baking_state.t) =
   in
   do_nothing new_state
 
+(* A forged consensus vote matches the latest proposal if it is for its
+   payload, round and level. A vote that does not was requested for an
+   older proposal, e.g. before a branch switch, and must not be injected. *)
+let matches_latest_proposal state (signed_vote : signed_consensus_vote) =
+  let {vote_consensus_content = {level; round; block_payload_hash; _}; _} =
+    signed_vote.unsigned_consensus_vote
+  in
+  let {payload_hash; round = block_round; shell; _} =
+    state.level_state.latest_proposal.block
+  in
+  Block_payload_hash.(block_payload_hash = payload_hash)
+  && Round.(round = block_round)
+  && Compare.Int32.(shell.level = Raw_level.to_int32 level)
+
 let handle_forged_preattestation state signed_preattestation =
   let open Lwt_syntax in
   let check_payload state do_action =
     match state.level_state.attestable_payload with
     | None ->
-        (* No attestable payload set, we are free to inject the
-           preattestations *)
+        (* No attestable payload set: the preattestation matches the
+           latest proposal, so we are free to inject it. *)
         do_action
     | Some payload ->
         let preattestation_payload =
@@ -1075,35 +1089,35 @@ let handle_forged_preattestation state signed_preattestation =
           do_nothing state
         else do_action
   in
-  (check_payload state
-  @@ Lwt.return (state, Inject_preattestation {signed_preattestation}))
-  [@profiler.record_s {verbosity = Debug} "check payload"]
+  if not (matches_latest_proposal state signed_preattestation) then
+    (* The preattestation was requested for a proposal that is no longer
+       the latest one, e.g. before a branch switch: injecting it could
+       preattest a round higher than the one we are now voting at. *)
+    let* () =
+      Events.(
+        emit_discarding_outdated_vote
+          discarding_preattestation
+          signed_preattestation
+          ~latest_proposal:state.level_state.latest_proposal)
+    in
+    (do_nothing
+       state
+     [@profiler.record_s {verbosity = Debug} "discarding preattestation"])
+  else (
+    ((check_payload state
+     @@ Lwt.return (state, Inject_preattestation {signed_preattestation}))
+     [@profiler.record_s {verbosity = Debug} "check payload"]))
 
 let handle_forged_attestation state signed_attestation =
   let open Lwt_syntax in
-  let {
-    vote_consensus_content =
-      {
-        level;
-        round = att_round;
-        block_payload_hash = att_payload_hash;
-        slot = _;
-      };
-    _;
-  } =
-    signed_attestation.unsigned_consensus_vote
-  in
-  let att_level = Raw_level.to_int32 level in
-  let attestation_matches_proposal =
-    let {payload_hash; round = block_round; shell; _} =
-      state.level_state.latest_proposal.block
+  if not (matches_latest_proposal state signed_attestation) then
+    let* () =
+      Events.(
+        emit_discarding_outdated_vote
+          discarding_attestation
+          signed_attestation
+          ~latest_proposal:state.level_state.latest_proposal)
     in
-    Block_payload_hash.(att_payload_hash = payload_hash)
-    && Round.(att_round = block_round)
-    && Compare.Int32.(shell.level = att_level)
-  in
-  if not attestation_matches_proposal then
-    let* () = Events.(emit discarding_attestation) signed_attestation in
     (do_nothing
        state [@profiler.record_s {verbosity = Debug} "discarding attestation"])
   else
