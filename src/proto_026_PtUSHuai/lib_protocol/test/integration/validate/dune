@@ -8,26 +8,26 @@
   tezt.core
   bls12-381.archive
   octez-libs.base
-  tezos-protocol-026-PstUDtAn.protocol
+  tezos-protocol-026-PtUSHuai.protocol
   qcheck-alcotest
-  octez-protocol-026-PstUDtAn-libs.client
+  octez-protocol-026-PtUSHuai-libs.client
   octez-libs.test-helpers
-  octez-protocol-026-PstUDtAn-libs.test-helpers
+  octez-protocol-026-PtUSHuai-libs.test-helpers
   octez-libs.base-test-helpers
-  tezos-protocol-026-PstUDtAn.parameters
-  octez-protocol-026-PstUDtAn-libs.plugin)
+  tezos-protocol-026-PtUSHuai.parameters
+  octez-protocol-026-PtUSHuai-libs.plugin)
  (library_flags (:standard -linkall))
  (flags
   (:standard)
   -open Tezt_core
   -open Tezt_core.Base
   -open Tezos_base.TzPervasives
-  -open Tezos_protocol_026_PstUDtAn
+  -open Tezos_protocol_026_PtUSHuai
   -open Tezos_client_026_PstUDtAn
   -open Tezos_test_helpers
   -open Tezos_026_PstUDtAn_test_helpers
   -open Tezos_base_test_helpers
-  -open Tezos_protocol_026_PstUDtAn_parameters
+  -open Tezos_protocol_026_PtUSHuai_parameters
   -open Tezos_protocol_plugin_026_PstUDtAn)
  (modules
   generator_descriptors
@@ -56,7 +56,7 @@
 
 (rule
  (alias runtest)
- (package tezos-protocol-026-PstUDtAn-tests)
+ (package tezos-protocol-026-PtUSHuai-tests)
  (enabled_if (<> false %{env:RUNTEZTALIAS=true}))
  (action (run %{dep:./main.exe} /flaky /ci_disabled)))
 

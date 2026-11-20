@@ -925,7 +925,7 @@ module Interpreter_tests = struct
           List.exists
             (function
               | Environment.Ecoproto_error
-                  (Tezos_protocol_026_PstUDtAn.Protocol.Script_tc_errors
+                  (Tezos_protocol_026_PtUSHuai.Protocol.Script_tc_errors
                    .Unexpected_forged_value
                      _) ->
                   true

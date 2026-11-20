@@ -101,7 +101,7 @@ let compose_preludes nb_cycles descrs =
 let initiated_params descrs nb_accounts =
   let consensus_committee_size = nb_accounts in
   let initial_params =
-    Tezos_protocol_026_PstUDtAn_parameters.Default_parameters
+    Tezos_protocol_026_PtUSHuai_parameters.Default_parameters
     .parameters_of_constants
       {
         Context.default_test_constants with

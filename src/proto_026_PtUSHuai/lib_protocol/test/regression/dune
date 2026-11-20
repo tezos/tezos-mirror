@@ -9,10 +9,10 @@
   bls12-381.archive
   octez-libs.base
   tezt-tezos
-  tezos-protocol-026-PstUDtAn.protocol
-  octez-protocol-026-PstUDtAn-libs.client
-  octez-protocol-026-PstUDtAn-libs.plugin
-  octez-protocol-026-PstUDtAn-libs.test-helpers
+  tezos-protocol-026-PtUSHuai.protocol
+  octez-protocol-026-PtUSHuai-libs.client
+  octez-protocol-026-PtUSHuai-libs.plugin
+  octez-protocol-026-PtUSHuai-libs.test-helpers
   octez-libs.micheline)
  (library_flags (:standard -linkall))
  (flags
@@ -21,7 +21,7 @@
   -open Tezt_core.Base
   -open Tezos_base.TzPervasives
   -open Tezt_tezos
-  -open Tezos_protocol_026_PstUDtAn
+  -open Tezos_protocol_026_PtUSHuai
   -open Tezos_client_026_PstUDtAn
   -open Tezos_protocol_plugin_026_PstUDtAn
   -open Tezos_026_PstUDtAn_test_helpers
@@ -42,7 +42,7 @@
 
 (rule
  (alias runtest)
- (package tezos-protocol-026-PstUDtAn-tests)
+ (package tezos-protocol-026-PtUSHuai-tests)
  (deps
   (glob_files contracts/*.tz)
   (glob_files expected/test_logging.ml/*.out))
