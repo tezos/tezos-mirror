@@ -854,6 +854,8 @@ function commit_04_compute_hash_and_rename() {
     else
       read -r nonce
     fi
+    # The dump is only needed by the hasher, before the nonce is entered.
+    rm -f proto_to_hash.txt
 
     if [[ -n ${nonce} ]]; then
       sed -i.old -e "s/Vanity nonce: TBD/Vanity nonce: ${nonce}/" "src/proto_${version}/lib_protocol/main.ml"
@@ -873,7 +875,6 @@ function commit_04_compute_hash_and_rename() {
       if [[ ${continue} != "y" ]]; then
         print_and_exit 1 "${LINENO}"
       fi
-      rm -f proto_to_hash.txt
       commit_no_hooks "src: add vanity nonce"
 
       # Recompute names now that we have new hash
@@ -3462,6 +3463,8 @@ function hash() {
     else
       read -r nonce
     fi
+    # The dump is only needed by the hasher, before the nonce is entered.
+    rm -f proto_to_hash.txt
     # if nonce is not empty, sed     '(* Vanity nonce: TBD *)'  in proto_${version}/lib_protocol/main.ml
     if [[ -n ${nonce} ]]; then
       sed -i.old -e "s/Vanity nonce: TBD/Vanity nonce: ${nonce}/" "src/proto_${protocol_source}/lib_protocol/main.ml"
@@ -3478,12 +3481,10 @@ function hash() {
         read -r continue
       fi
       if [[ ${continue} != "y" ]]; then
-        rm -f proto_to_hash.txt
         print_and_exit 1 "${LINENO}"
       else
         echo "Continuing with the current hash"
       fi
-      rm -f proto_to_hash.txt
       commit_no_hooks "src: add vanity nonce"
     fi
   fi
