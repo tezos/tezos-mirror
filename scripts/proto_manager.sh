@@ -3836,6 +3836,14 @@ function hash() {
     fi
   done <<< "$(git ls-files)"
   warning "Total occurences of ${previous_tag}: ${total_occurences}"
+
+  # The old hash should be gone. Alpha is skipped: it keeps its placeholder.
+  if [[ ${is_snapshot} == true ]] &&
+    leftovers=$(git grep -c "${source_short_hash}"); then
+    while IFS=: read -r file occurences; do
+      warning "${file} contains ${occurences} occurences of ${source_short_hash}"
+    done <<< "${leftovers}"
+  fi
   log_blue "Please review the leftovers and update them manually if needed"
 
 }
