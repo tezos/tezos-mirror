@@ -10,7 +10,7 @@ For the list of changes brought by Ushuaia with respect to Tallinn, see
 An overview of breaking changes and deprecations introduced in
 protocol U026 can be found :ref:`here <ushuaia2_breaking_changes>`.
 
-The code is available in directory :src:`src/proto_026_PstUDtAn` of
+The code is available in directory :src:`src/proto_026_PtUSHuai` of
 the ``master`` branch of Octez and the full documentation in
 :doc:`this page <../u026/index>`.
 
