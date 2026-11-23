@@ -2662,7 +2662,8 @@ where
     // aggregated `/info` accounting record, charged at the exact number of
     // bytes written. `init` builds the record from the blob lengths without
     // reading it back — origination always targets a fresh KT1 — so no read is
-    // charged. The charge precedes the write inside `init`.
+    // charged. The charge precedes the write inside `init`. The zero balance
+    // `init` also writes is billed with the balance accesses below.
     //
     // `init` writes the code and storage blobs as two separate durable
     // writes (`store_write_all` each), so a code-bearing origination is
