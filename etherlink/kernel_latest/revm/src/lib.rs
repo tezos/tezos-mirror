@@ -762,6 +762,47 @@ fn abandon_credit_checkpoint<Host, R>(
     }
 }
 
+/// The checkpoints a transaction opens before its run.
+struct TxCheckpoints {
+    credit: Option<JournalCheckpoint>,
+}
+
+impl TxCheckpoints {
+    fn open<Host, R>(
+        journaled_state: &mut Journal<'_, '_, Host, R>,
+        credit: Option<(Address, Wei)>,
+    ) -> Result<Self, EvmRunError>
+    where
+        Host: StorageV1 + KeySpaceLoader,
+        R: Registry<Journal = tezosx_journal::TezosXJournal>,
+    {
+        let credit = open_credit_checkpoint(journaled_state, credit)?;
+        Ok(Self { credit })
+    }
+
+    fn close<Host, R>(
+        self,
+        journaled_state: &mut Journal<'_, '_, Host, R>,
+        success: bool,
+    ) -> Result<(), EvmRunError>
+    where
+        Host: StorageV1 + KeySpaceLoader,
+        R: Registry<Journal = tezosx_journal::TezosXJournal>,
+    {
+        let Self { credit } = self;
+        close_credit_checkpoint(journaled_state, credit, success)
+    }
+
+    fn abandon<Host, R>(self, journaled_state: &mut Journal<'_, '_, Host, R>)
+    where
+        Host: StorageV1 + KeySpaceLoader,
+        R: Registry<Journal = tezosx_journal::TezosXJournal>,
+    {
+        let Self { credit } = self;
+        abandon_credit_checkpoint(journaled_state, credit);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip_all)]
 pub fn run_transaction<
@@ -843,10 +884,8 @@ where
             alias_delegation,
         )?;
 
-        let credit_checkpoint = open_credit_checkpoint(
-            &mut evm_context.ctx.journaled_state,
-            injected_credit,
-        )?;
+        let checkpoints =
+            TxCheckpoints::open(&mut evm_context.ctx.journaled_state, injected_credit)?;
 
         // Use `EtherlinkHandler` so our `first_frame_input` override
         // fires; stock `inspect_one_tx` would bypass it.
@@ -863,27 +902,17 @@ where
         let result = match handler.inspect_run(&mut evm_context) {
             Ok(r) => r,
             Err(e) => {
-                abandon_credit_checkpoint(
-                    &mut evm_context.ctx.journaled_state,
-                    credit_checkpoint,
-                );
+                checkpoints.abandon(&mut evm_context.ctx.journaled_state);
                 return Err(e.into());
             }
         };
 
         if let Some(err) = evm_context.ctx.journaled_state.take_deferred_error() {
-            abandon_credit_checkpoint(
-                &mut evm_context.ctx.journaled_state,
-                credit_checkpoint,
-            );
+            checkpoints.abandon(&mut evm_context.ctx.journaled_state);
             return Err(EvmKernelError::Snapshot(err).into());
         }
 
-        close_credit_checkpoint(
-            &mut evm_context.ctx.journaled_state,
-            credit_checkpoint,
-            result.is_success(),
-        )?;
+        checkpoints.close(&mut evm_context.ctx.journaled_state, result.is_success())?;
 
         let withdrawals = if matches!(origin, TransactionOrigin::UserInput { .. }) {
             evm_context.commit_inner();
@@ -911,10 +940,8 @@ where
             alias_delegation,
         )?;
 
-        let credit_checkpoint = open_credit_checkpoint(
-            &mut evm_context.ctx.journaled_state,
-            injected_credit,
-        )?;
+        let checkpoints =
+            TxCheckpoints::open(&mut evm_context.ctx.journaled_state, injected_credit)?;
 
         let is_static_top_frame = matches!(origin, TransactionOrigin::CrossRuntimeStatic);
         // Note: an error can leave global checkpoints open; the blueprint then aborts.
@@ -927,27 +954,17 @@ where
         ) {
             Ok(r) => r,
             Err(e) => {
-                abandon_credit_checkpoint(
-                    &mut evm_context.ctx.journaled_state,
-                    credit_checkpoint,
-                );
+                checkpoints.abandon(&mut evm_context.ctx.journaled_state);
                 return Err(e.into());
             }
         };
 
         if let Some(err) = evm_context.ctx.journaled_state.take_deferred_error() {
-            abandon_credit_checkpoint(
-                &mut evm_context.ctx.journaled_state,
-                credit_checkpoint,
-            );
+            checkpoints.abandon(&mut evm_context.ctx.journaled_state);
             return Err(EvmKernelError::Snapshot(err).into());
         }
 
-        close_credit_checkpoint(
-            &mut evm_context.ctx.journaled_state,
-            credit_checkpoint,
-            result.is_success(),
-        )?;
+        checkpoints.close(&mut evm_context.ctx.journaled_state, result.is_success())?;
 
         let withdrawals = if matches!(origin, TransactionOrigin::UserInput { .. }) {
             evm_context.commit_inner();
