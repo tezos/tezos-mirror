@@ -110,7 +110,7 @@ opam pin add https://github.com/mattiasdrp/memtrace.git#16f4b8dfd3956768526c78ce
 # `v0.16.4` cherry-picking a work-in-progress pull request that improves the
 # mechanism to check `-mpopcnt` compatibility.
 echo "---- Pinning base"
-opam pin add https://github.com/vch9/base.git#7f6581ba5e29fd340266cb901a59f24ebfbe67f1 -y
+opam pin add https://github.com/vch9/base.git#7f6581ba5e29fd340266cb901a59f24ebfbe67f1 -n -y
 
 # Ask opam to find a solution that covers both:
 # - 'octez-deps', so that we can compile Octez;
