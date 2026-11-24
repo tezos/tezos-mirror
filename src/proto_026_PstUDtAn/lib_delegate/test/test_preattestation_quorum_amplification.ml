@@ -8,7 +8,7 @@
 (** Testing
     -------
     Component:    Baker, operation worker (pre)quorum accounting
-    Invocation:   dune exec src/proto_025_PsUshuai/lib_delegate/test/main.exe \
+    Invocation:   dune exec src/proto_026_PstUDtAn/lib_delegate/test/main.exe \
                    -- --file test_preattestation_quorum_amplification.ml
     Subject:      The quorum monitor must count each delegate's voting power
                   exactly once, and every distinct delegate that votes, across
