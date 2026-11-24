@@ -12,9 +12,9 @@ depends: [
   "ocaml" { >= "4.14" }
   "bls12-381"
   "aches" { >= "1.1.0" }
-  "caqti-driver-postgresql" { >= "2.0.1" }
-  "caqti-driver-sqlite3" { >= "2.0.1" & < "2.2.0" }
-  "caqti-lwt" { >= "2.0.1" }
+  "caqti-driver-postgresql" { >= "2.1.1" }
+  "caqti-driver-sqlite3" { >= "2.1.1" & < "2.2.0" }
+  "caqti-lwt" { >= "2.1.1" }
   "cohttp-lwt-unix" { = "5.3.1~octez" }
   "ezgzip"
   "safepass"
