@@ -8809,6 +8809,8 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
 
   let _025_PsUshuai = active (Name.v "PsUshuai" 025)
 
+  let _026_PstUDtAn = active (Name.dev "026_PstUDtAn")
+
   let alpha = active (Name.dev "alpha")
 
   let all = List.rev !all_rev
