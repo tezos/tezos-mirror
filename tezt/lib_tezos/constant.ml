@@ -105,6 +105,9 @@ let _octez_baker_seoul =
 let _octez_baker_tallinn =
   Uses.make ~tag:"baker_psd5wvtj" ~path:"./octez-baker-PtTALLiN" ()
 
+let _octez_baker_ushuaia2 =
+  Uses.make ~tag:"baker_pstudtan" ~path:"./octez-baker-PstUDtAn" ()
+
 let _octez_baker_ushuaia =
   Uses.make ~tag:"baker_psgxqmsv" ~path:"./octez-baker-PsUshuai" ()
 
