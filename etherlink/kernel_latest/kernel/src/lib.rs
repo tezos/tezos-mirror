@@ -345,7 +345,7 @@ where
     // Performing health check to recover from a potentially corrupted durable storage. We do it
     // before the stage one because stage one reboots and would clear the flag.
     if !configuration.common.evm_node_flag {
-        health_check(host, bk.base_mut(), &mut configuration)?;
+        health_check(host, &mut bk, &mut configuration)?;
     }
 
     let mut eth_accounts = host.load_or_create(

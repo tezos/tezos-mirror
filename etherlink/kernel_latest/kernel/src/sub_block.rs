@@ -12,6 +12,7 @@ use crate::{
     },
     block_in_progress::BlockInProgress,
     block_storage,
+    blueprint_storage::store_current_block_header,
     chains::{
         TezlinkBlockConstants, TezosXBlockConstants, TezosXChainConfig, TezosXTransaction,
     },
@@ -420,12 +421,14 @@ where
     // Drop the block in progress from the copy so that the promotion does not
     // carry it.
     storage::delete_block_in_progress(safe_rk.common_world_state_mut());
+    let block_header = block.header();
+    store_current_block_header(safe_rk.common_world_state_mut(), &block_header)?;
     let safe_keyspaces = safe_rk.into_keyspaces()?;
     rk.promote_from(safe_keyspaces)?;
     record_applied_block(
         &mut rk,
         &mut base,
-        block.header(),
+        block_header,
         &mut configuration,
         delayed_hashes,
     )?;

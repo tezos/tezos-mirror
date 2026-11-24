@@ -10,8 +10,8 @@ use crate::block_in_progress;
 use crate::block_storage;
 use crate::blueprint::Blueprint;
 use crate::blueprint_storage::{
-    drop_blueprint, read_blueprint, read_current_block_header,
-    store_current_block_header, BlockHeader, ChainHeader, EVMBlockHeader,
+    drop_blueprint, read_blueprint, read_next_blueprint_info, store_current_block_header,
+    BlockHeader, ChainHeader, EVMBlockHeader, NextBlueprintInfo,
 };
 use crate::chains::{
     EvmLimits, TezosXBlockConstants, TezosXChainConfig, TezosXTransaction,
@@ -39,7 +39,6 @@ use tezos_evm_runtime::extensions::WithGas;
 use tezos_evm_runtime::runtime_keyspaces::{
     BlueprintKeyspaces, RuntimeKeyspaces, SafeCopyError, TMP_PATH,
 };
-use tezos_smart_rollup::types::Timestamp;
 use tezos_smart_rollup_host::reveal::HostReveal;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
@@ -222,43 +221,21 @@ pub fn bip_from_blueprint(
     bip
 }
 
-fn get_next_bip_info(base: &impl KeySpace) -> (U256, Timestamp, EVMBlockHeader) {
-    match read_current_block_header(base) {
-        Err(_) => (
-            U256::zero(),
-            Timestamp::from(0),
-            EVMBlockHeader::genesis_header(),
-        ),
-        Ok(BlockHeader {
-            blueprint_header,
-            chain_header,
-        }) => (
-            blueprint_header.number + 1,
-            blueprint_header.timestamp,
-            chain_header,
-        ),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "benchmark", inline(never))]
 fn build_next_bip_from_blueprints<Host>(
     host: &mut Host,
     bk: &mut BlueprintKeyspaces<impl KeySpace>,
     chain_config: &TezosXChainConfig,
-    next_bip_number: U256,
-    timestamp: Timestamp,
-    chain_header: &EVMBlockHeader,
+    next: &NextBlueprintInfo,
     config: &mut Configuration,
     kernel_upgrade: &Option<KernelUpgrade>,
 ) -> anyhow::Result<BlueprintParsing<BlockInProgress>>
 where
     Host: HostReveal,
 {
-    log!(Debug, "Next blueprint number: {:?}", next_bip_number);
+    log!(Debug, "Next blueprint number: {:?}", next.number);
     let base = bk.base_mut();
-    let (blueprint, size) =
-        { read_blueprint(base, config, next_bip_number, timestamp, chain_header)? };
+    let (blueprint, size) = { read_blueprint(base, config, next)? };
     log!(Benchmarking, "Size of blueprint: {}", size);
     match blueprint {
         Some(blueprint) => {
@@ -278,8 +255,8 @@ where
             let bip: BlockInProgress = bip_from_blueprint(
                 bk.common_world_state(),
                 chain_config,
-                next_bip_number,
-                chain_header.hash(),
+                next.number,
+                next.previous_chain_header.hash(),
                 tezos_parent_hash,
                 blueprint,
             );
@@ -374,6 +351,7 @@ fn revert_block<Host>(
     config: &mut Configuration,
     block_in_progress_provenance: &BlockInProgressProvenance,
     number: U256,
+    next: &NextBlueprintInfo,
     error: anyhow::Error,
 ) -> anyhow::Result<()>
 where
@@ -394,13 +372,13 @@ where
         error
     );
     rk.revert_safe()?;
-    drop_invalid_blueprint(base, config)?;
+    drop_invalid_blueprint(base, config, next)?;
     Ok(())
 }
 
 pub fn health_check<Host>(
     host: &mut Host,
-    base: &mut impl KeySpace,
+    bk: &mut BlueprintKeyspaces<impl KeySpace>,
     config: &mut Configuration,
 ) -> Result<(), anyhow::Error>
 where
@@ -409,13 +387,13 @@ where
     if host.last_run_aborted()? {
         log!(Error, "Something went wrong during previous kernel_run");
 
-        if !inside_stage_one(base) {
+        if !inside_stage_one(bk.base()) {
             // Something went wrong outside stage one, leading us to assume this is most certainly
             // related to stage 2. We clean-up potential leftovers of the interrupted execution.
 
             allow_path_not_found(host.store_delete(&TMP_PATH))?;
 
-            drop_invalid_blueprint(base, config)?;
+            drop_next_blueprint(bk, config)?;
         }
 
         return Ok(());
@@ -424,7 +402,16 @@ where
     Ok(())
 }
 
-/// Drop the blueprint that just failed. If it is a blueprint containing
+/// Runs [`drop_invalid_blueprint`] on the blueprint after the current block header.
+fn drop_next_blueprint(
+    bk: &mut BlueprintKeyspaces<impl KeySpace>,
+    config: &mut Configuration,
+) -> anyhow::Result<()> {
+    let next = read_next_blueprint_info(bk.common_world_state())?;
+    drop_invalid_blueprint(bk.base_mut(), config, &next)
+}
+
+/// Drop the blueprint `next.number` that just failed. If it is a blueprint containing
 /// one delayed transaction, we treat it as a proof that this transaction
 /// is poisoned and we drop it from the delayed inbox.
 ///
@@ -433,17 +420,10 @@ where
 fn drop_invalid_blueprint(
     base: &mut impl KeySpace,
     config: &mut Configuration,
+    next: &NextBlueprintInfo,
 ) -> anyhow::Result<()> {
-    let (number, previous_timestamp, ref previous_chain_header) = get_next_bip_info(base);
-
-    if let (Some(blueprint), _) = read_blueprint(
-        base,
-        config,
-        number,
-        previous_timestamp,
-        previous_chain_header,
-    )? {
-        drop_blueprint(base, number)?;
+    if let (Some(blueprint), _) = read_blueprint(base, config, next)? {
+        drop_blueprint(base, next.number)?;
 
         if blueprint.transactions.len() != 1 {
             return Ok(());
@@ -493,7 +473,7 @@ fn clean_delayed_transactions(
 }
 
 /// Records the block that was just promoted as applied, on the live `rk`:
-/// drops its blueprint, stores its header and flushes the outbox queue. A
+/// drops its blueprint, stores its event and flushes the outbox queue. A
 /// failed flush is logged, not returned.
 pub fn record_applied_block<Host>(
     rk: &mut RuntimeKeyspaces<'_, Host>,
@@ -506,7 +486,6 @@ where
     Host: KeySpaceLoader + WasmHost,
 {
     drop_blueprint(base, block_header.blueprint_header.number)?;
-    store_current_block_header(base, &block_header)?;
 
     let event = Event::blueprint_applied(block_header);
 
@@ -558,7 +537,7 @@ where
     // in blocks is set to the pool address.
     let coinbase = sequencer_pool_address.unwrap_or_default();
 
-    let (next_bip_number, timestamp, chain_header) = get_next_bip_info(bk.base());
+    let next = read_next_blueprint_info(bk.common_world_state())?;
 
     let registry = chain_config.init_registry();
 
@@ -581,9 +560,7 @@ where
                 host,
                 &mut bk,
                 chain_config,
-                next_bip_number,
-                timestamp,
-                &chain_header,
+                &next,
                 config,
                 &kernel_upgrade,
             )? {
@@ -624,7 +601,7 @@ where
         tracer_input,
         da_fee_per_byte,
         coinbase,
-        chain_header,
+        next.previous_chain_header.clone(),
         http_trace_enabled,
     );
 
@@ -678,12 +655,14 @@ where
             if let BlockInProgressProvenance::Storage = block_in_progress_provenance {
                 storage::delete_block_in_progress(safe_rk.common_world_state_mut());
             }
+            let block_header = block.header();
+            store_current_block_header(safe_rk.common_world_state_mut(), &block_header)?;
             let safe_keyspaces = safe_rk.into_keyspaces()?;
             rk.promote_from(safe_keyspaces)?;
             record_applied_block(
                 &mut rk,
                 &mut base,
-                block.header(),
+                block_header,
                 config,
                 included_delayed_transactions,
             )?;
@@ -707,6 +686,7 @@ where
                 config,
                 &block_in_progress_provenance,
                 processed_blueprint,
+                &next,
                 err,
             )?;
             // The block was reverted because it failed. We don't know at
@@ -730,8 +710,10 @@ mod tests {
     };
     use crate::block_storage::{self, read_tez_current_block};
     use crate::blueprint::Blueprint;
-    use crate::blueprint_storage::blueprint_exists;
-    use crate::blueprint_storage::store_inbox_blueprint_by_number;
+    use crate::blueprint_storage::{
+        blueprint_exists, read_current_block_header, read_current_blueprint_header,
+        store_inbox_blueprint_by_number,
+    };
     use crate::blueprint_storage::{
         store_current_tez_block_header, store_inbox_blueprint, BlueprintHeader,
         TezBlockHeader,
@@ -801,8 +783,16 @@ mod tests {
     use tezos_tezlink::operation::Parameters;
     use tezos_tezlink::protocol::{Protocol, INITIAL_PROTOCOL, TARGET_TEZOS_PROTOCOL};
 
-    fn read_current_number(base: &impl KeySpace) -> anyhow::Result<U256> {
-        Ok(crate::blueprint_storage::read_current_blueprint_header(base)?.number)
+    const CURRENT_BLOCK_HEADER_PATH: RefPath =
+        RefPath::assert_from(b"/common_world_state/current_block_header");
+
+    fn read_current_number(common_world_state: &impl KeySpace) -> anyhow::Result<U256> {
+        Ok(read_current_blueprint_header(common_world_state)?.number)
+    }
+
+    /// Runs [`read_current_number`] on the `/common_world_state` of `host`.
+    fn current_number(host: &mut MockKernelHost) -> anyhow::Result<U256> {
+        read_current_number(RuntimeKeyspaces::init(host)?.common_world_state())
     }
 
     use tezos_smart_rollup_host::storage::StorageV1;
@@ -1261,6 +1251,7 @@ mod tests {
         store_blueprints(&mut base, vec![blueprint(vec![])]);
         let mut config = dummy_configuration();
         let mut live = RuntimeKeyspaces::init(&mut host).unwrap();
+        let next = read_next_blueprint_info(live.common_world_state()).unwrap();
         let mut copy = live.start_safe().unwrap();
         copy.tez_accounts_mut().set(&probe, b"block").unwrap();
         copy.tez_accounts_savepoint().unwrap();
@@ -1271,6 +1262,7 @@ mod tests {
             &mut config,
             &BlockInProgressProvenance::Blueprint,
             U256::zero(),
+            &next,
             anyhow::anyhow!("the block failed"),
         )
         .expect("the block is reverted");
@@ -1312,9 +1304,7 @@ mod tests {
         )
         .expect("the block is produced");
 
-        let base = load_base(&mut host).unwrap();
-        assert_eq!(read_current_number(&base).unwrap(), U256::zero());
-        drop(base);
+        assert_eq!(current_number(&mut host).unwrap(), U256::zero());
         let rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert_eq!(
             rk.tez_accounts().get(&probe).as_deref(),
@@ -1359,6 +1349,11 @@ mod tests {
         .expect("a current block");
         assert_eq!(block.number, U256::one());
         assert_eq!(block.transactions.len(), 2);
+        assert_eq!(current_number(&mut host).unwrap(), U256::one());
+        assert!(host
+            .store_has(&BASE_CURRENT_BLOCK_HEADER_PATH)
+            .unwrap()
+            .is_none());
         assert!(block_in_progress_in_safe_copy(&mut host).is_none());
         assert!(host
             .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
@@ -1390,9 +1385,11 @@ mod tests {
         host.store_write_all(&COMMON_BACKLOG_TIMESTAMP_PATH, &0u64.to_le_bytes())
             .unwrap();
         let mut base = load_base(&mut host).unwrap();
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut blueprint = almost_empty_blueprint();
         blueprint.timestamp = Timestamp::from(1);
-        store_inbox_blueprint(&mut base, blueprint).unwrap();
+        store_inbox_blueprint(rk.common_world_state(), &mut base, blueprint).unwrap();
+        drop(rk);
         drop(base);
         let mut bk = load_keyspaces(&mut host).unwrap();
         store_block_fees(bk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
@@ -1522,8 +1519,15 @@ mod tests {
             v72_base_fee_per_gas > chain_config.get_limits().minimum_base_fee_per_gas
         );
         let mut base = load_base(&mut host).unwrap();
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
         store_storage_version(&mut base, StorageVersion::V72).unwrap();
-        store_inbox_blueprint(&mut base, almost_empty_blueprint()).unwrap();
+        store_inbox_blueprint(
+            rk.common_world_state(),
+            &mut base,
+            almost_empty_blueprint(),
+        )
+        .unwrap();
+        drop(rk);
         drop(base);
 
         storage_migration(&mut host).unwrap();
@@ -1533,9 +1537,7 @@ mod tests {
             &mut host,
             &mut bk,
             &chain_config,
-            U256::zero(),
-            Timestamp::from(0),
-            &EVMBlockHeader::genesis_header(),
+            &NextBlueprintInfo::genesis(),
             &mut dummy_configuration(),
             &None,
         )
@@ -1544,6 +1546,228 @@ mod tests {
             panic!("the blueprint parses into a block in progress")
         };
         assert_eq!(bip.base_fee_per_gas, v72_base_fee_per_gas);
+    }
+
+    const BASE_CURRENT_BLOCK_HEADER_PATH: RefPath =
+        RefPath::assert_from(b"/base/current_block_header");
+
+    /// A block header for block `number`, with the genesis chain header.
+    fn block_header(number: u64) -> BlockHeader<ChainHeader> {
+        BlockHeader {
+            blueprint_header: BlueprintHeader {
+                number: U256::from(number),
+                timestamp: Timestamp::from(0),
+            },
+            chain_header: ChainHeader::Eth(EVMBlockHeader::genesis_header()),
+        }
+    }
+
+    /// A produced block stores its header in the live `/common_world_state`.
+    #[test]
+    fn produced_block_stores_its_header_in_common_world_state() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        store_inbox_blueprint(
+            rk.common_world_state(),
+            &mut base,
+            almost_empty_blueprint(),
+        )
+        .unwrap();
+        store_block_fees(rk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
+        drop(rk);
+        drop(base);
+        let chain_config = dummy_tezosx_config(SpecId::default());
+
+        let bk = load_keyspaces(&mut host).unwrap();
+        produce(
+            &mut host,
+            bk,
+            &chain_config,
+            &mut dummy_configuration(),
+            None,
+            None,
+        )
+        .expect("the block is produced");
+
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let header =
+            read_current_block_header::<EVMBlockHeader>(rk.common_world_state()).unwrap();
+        let block = block_storage::read_current_etherlink_block(rk.evm_world_state())
+            .unwrap()
+            .expect("a current block");
+        drop(rk);
+        assert_eq!(header.blueprint_header.number, U256::zero());
+        assert_eq!(header.chain_header.hash, block.hash);
+        assert!(host
+            .store_has(&BASE_CURRENT_BLOCK_HEADER_PATH)
+            .unwrap()
+            .is_none());
+        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
+    }
+
+    /// A failed block keeps the live header and drops its own blueprint only.
+    #[test]
+    fn failed_block_keeps_the_header_and_drops_its_blueprint() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        store_current_block_header(rk.common_world_state_mut(), &block_header(4))
+            .unwrap();
+        // A delayed transaction with a zero base fee fails the fee settlement.
+        let failing = blueprint(vec![Transaction {
+            tx_hash: [0; TRANSACTION_HASH_SIZE],
+            content: EthereumDelayed(dummy_eth_transaction_zero()),
+        }]);
+        store_blueprints_from_number(
+            &mut base,
+            U256::from(5),
+            vec![failing, almost_empty_blueprint()],
+        );
+        set_balance(
+            rk.eth_accounts_mut(),
+            &dummy_eth_caller(),
+            U256::from(10000000000000000000u64),
+        );
+        let zero_base_fee =
+            BlockFees::new(U256::zero(), U256::zero(), U256::from(DUMMY_DA_FEE));
+        store_block_fees(rk.evm_world_state_mut(), &zero_base_fee).unwrap();
+        drop(rk);
+        drop(base);
+        let header_bytes = host.store_read_all(&CURRENT_BLOCK_HEADER_PATH).unwrap();
+        let chain_config = TezosXChainConfig::create_config(
+            DUMMY_CHAIN_ID,
+            EvmLimits {
+                minimum_base_fee_per_gas: U256::zero(),
+                ..EvmLimits::default()
+            },
+            SpecId::default(),
+            ExperimentalFeatures::default(),
+            DebugFeatures::default(),
+            ChainId::try_from_bytes(&1u32.to_le_bytes()).unwrap(),
+        );
+
+        let bk = load_keyspaces(&mut host).unwrap();
+        let computation = produce(
+            &mut host,
+            bk,
+            &chain_config,
+            &mut dummy_configuration(),
+            None,
+            None,
+        )
+        .expect("A failed block is reverted, not propagated");
+
+        assert_eq!(ComputationResult::RebootNeeded, computation);
+        assert_eq!(
+            host.store_read_all(&CURRENT_BLOCK_HEADER_PATH).unwrap(),
+            header_bytes
+        );
+        let base = load_base(&mut host).unwrap();
+        assert!(!blueprint_exists(&base, U256::from(5)).unwrap());
+        assert!(blueprint_exists(&base, U256::from(6)).unwrap());
+    }
+
+    /// `drop_next_blueprint` drops the blueprint that follows the live header.
+    #[test]
+    fn drop_next_blueprint_follows_the_live_header() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        store_current_block_header(rk.common_world_state_mut(), &block_header(4))
+            .unwrap();
+        store_blueprints(
+            &mut base,
+            (0..7).map(|_| almost_empty_blueprint()).collect(),
+        );
+        drop(rk);
+        drop(base);
+
+        let mut bk = load_keyspaces(&mut host).unwrap();
+        drop_next_blueprint(&mut bk, &mut dummy_configuration()).unwrap();
+
+        for number in 0..7u64 {
+            assert_eq!(
+                blueprint_exists(bk.base(), U256::from(number)).unwrap(),
+                number != 5,
+                "blueprint {number}"
+            );
+        }
+    }
+
+    /// A block in progress from a V73 kernel resumes after the V74 migration.
+    #[test]
+    fn v74_migration_resumes_the_block_in_progress() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let sender = H160::from_str(TEST_ADDR).unwrap();
+        set_balance(
+            rk.eth_accounts_mut(),
+            &sender,
+            U256::from(10000000000000000000u64),
+        );
+        let [create_transaction, loop_300_tx, loop_300_tx2] =
+            loop_contract_transactions();
+        store_blueprints(
+            &mut base,
+            vec![
+                almost_empty_blueprint(),
+                blueprint(vec![
+                    wrap_transaction(0, create_transaction),
+                    wrap_transaction(1, loop_300_tx),
+                    wrap_transaction(2, loop_300_tx2),
+                ]),
+            ],
+        );
+        store_block_fees(rk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
+        drop(rk);
+        drop(base);
+        let mut chain_config = dummy_tezosx_config(SpecId::default());
+        chain_config.limits_mut().maximum_gas_limit = 560_000;
+        let mut configuration = dummy_configuration();
+        for _ in 0..2 {
+            host.execution_gas_used = 0;
+            let bk = load_keyspaces(&mut host).unwrap();
+            produce(&mut host, bk, &chain_config, &mut configuration, None, None)
+                .expect("Should have produced");
+        }
+        assert_eq!(current_number(&mut host).unwrap(), U256::zero());
+        let bip = block_in_progress_in_safe_copy(&mut host).expect("a block in progress");
+        assert_eq!(bip.number, U256::one());
+
+        // A V73 kernel keeps the header in `/base` and not in the safe copy.
+        let header_bytes = host.store_read_all(&CURRENT_BLOCK_HEADER_PATH).unwrap();
+        host.store_move(&CURRENT_BLOCK_HEADER_PATH, &BASE_CURRENT_BLOCK_HEADER_PATH)
+            .unwrap();
+        host.store_delete(&RefPath::assert_from(
+            b"/tmp/common_world_state/current_block_header",
+        ))
+        .unwrap();
+        let mut base = load_base(&mut host).unwrap();
+        store_storage_version(&mut base, StorageVersion::V73).unwrap();
+        drop(base);
+        storage_migration(&mut host).unwrap();
+        assert_eq!(
+            host.store_read_all(&CURRENT_BLOCK_HEADER_PATH).unwrap(),
+            header_bytes
+        );
+
+        produce_until_finished(&mut host, &chain_config, &mut configuration);
+
+        assert_eq!(current_number(&mut host).unwrap(), U256::one());
+        assert!(host
+            .store_has(&BASE_CURRENT_BLOCK_HEADER_PATH)
+            .unwrap()
+            .is_none());
+        assert!(block_in_progress_in_safe_copy(&mut host).is_none());
+        let block = block_storage::read_current_etherlink_block(
+            RuntimeKeyspaces::init(&mut host).unwrap().evm_world_state(),
+        )
+        .unwrap()
+        .expect("a current block");
+        assert_eq!(block.number, U256::one());
+        assert_eq!(block.transactions.len(), 3);
     }
 
     fn dummy_configuration() -> Configuration {
@@ -2618,10 +2842,9 @@ mod tests {
         assert_eq!(ComputationResult::Finished, computation);
 
         let expected_level = 1;
-        let base = load_base(&mut host).unwrap();
         assert_eq!(
             U256::from(expected_level),
-            read_current_number(&base).unwrap()
+            current_number(&mut host).unwrap()
         );
         let expected_timestamp = timestamp_of_call;
         // The chain id observed by the contract is the michelson runtime
@@ -4442,9 +4665,9 @@ mod tests {
         blueprint(transactions)
     }
 
-    fn check_current_block_number(base: &impl KeySpace, nb: usize) {
-        let current_nb =
-            read_current_number(base).expect("Should have manage to check block number");
+    fn check_current_block_number(common_world_state: &impl KeySpace, nb: usize) {
+        let current_nb = read_current_number(common_world_state)
+            .expect("Should have manage to check block number");
         assert_eq!(current_nb, U256::from(nb), "Incorrect block number");
     }
 
@@ -4457,7 +4680,8 @@ mod tests {
         let chain_config = dummy_tezosx_config(SpecId::default());
         // first block should be 0
         let blueprint = almost_empty_blueprint();
-        store_inbox_blueprint(&mut base, blueprint).expect("Should store a blueprint");
+        store_inbox_blueprint(rk.common_world_state(), &mut base, blueprint)
+            .expect("Should store a blueprint");
         store_block_fees(rk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
         drop(rk);
         drop(base);
@@ -4473,11 +4697,12 @@ mod tests {
         .expect("Empty block should have been produced");
         let mut base = load_base(&mut host).unwrap();
         let rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        check_current_block_number(&base, 0);
+        check_current_block_number(rk.common_world_state(), 0);
 
         // second block
         let blueprint = almost_empty_blueprint();
-        store_inbox_blueprint(&mut base, blueprint).expect("Should store a blueprint");
+        store_inbox_blueprint(rk.common_world_state(), &mut base, blueprint)
+            .expect("Should store a blueprint");
         drop(rk);
         drop(base);
         let bk = load_keyspaces(&mut host).unwrap();
@@ -4492,11 +4717,12 @@ mod tests {
         .expect("Empty block should have been produced");
         let mut base = load_base(&mut host).unwrap();
         let rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        check_current_block_number(&base, 1);
+        check_current_block_number(rk.common_world_state(), 1);
 
         // third block
         let blueprint = almost_empty_blueprint();
-        store_inbox_blueprint(&mut base, blueprint).expect("Should store a blueprint");
+        store_inbox_blueprint(rk.common_world_state(), &mut base, blueprint)
+            .expect("Should store a blueprint");
         drop(rk);
         drop(base);
         let bk = load_keyspaces(&mut host).unwrap();
@@ -4509,8 +4735,7 @@ mod tests {
             None,
         )
         .expect("Empty block should have been produced");
-        let base = load_base(&mut host).unwrap();
-        check_current_block_number(&base, 2);
+        assert_eq!(current_number(&mut host).unwrap(), U256::from(2));
     }
 
     /// Makes sure that a pending sequencer key change that does not decode
@@ -4521,8 +4746,12 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut base = load_base(&mut host).unwrap();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        store_inbox_blueprint(&mut base, almost_empty_blueprint())
-            .expect("Should store a blueprint");
+        store_inbox_blueprint(
+            rk.common_world_state(),
+            &mut base,
+            almost_empty_blueprint(),
+        )
+        .expect("Should store a blueprint");
         store_block_fees(rk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
         rk.evm_world_state_mut()
             .set(&SEQUENCER_KEY_CHANGE_KEY, b"not a key change")
@@ -4546,8 +4775,7 @@ mod tests {
             "at key /sequencer_key_change of key space /tmp/evm/world_state: \
              value does not decode as rlp: RlpExpectedToBeList"
         );
-        let base = load_base(&mut host).unwrap();
-        check_current_block_number(&base, 0);
+        assert_eq!(current_number(&mut host).unwrap(), U256::zero());
     }
 
     fn hash_from_nonce(nonce: u64) -> TransactionHash {
@@ -4639,7 +4867,7 @@ mod tests {
 
         // sanity check: no current block
         assert!(
-            read_current_number(&base).is_err(),
+            read_current_number(rk.common_world_state()).is_err(),
             "Should not have found current block number"
         );
 
@@ -4674,11 +4902,10 @@ mod tests {
         let computation_result =
             produce(&mut host, bk, &chain_config, &mut configuration, None, None)
                 .expect("Should have produced");
-        let base = load_base(&mut host).unwrap();
 
         // test no new block
         assert!(
-            read_current_number(&base).is_err(),
+            current_number(&mut host).is_err(),
             "Should not have found current block number"
         );
 
@@ -4722,7 +4949,7 @@ mod tests {
 
         // sanity check: no current block
         assert!(
-            read_current_number(&base).is_err(),
+            read_current_number(rk.common_world_state()).is_err(),
             "Should not have found current block number"
         );
         //provision sender account
@@ -4770,7 +4997,7 @@ mod tests {
 
         // test no new block
         assert_eq!(
-            read_current_number(&base).expect("should have found a block number"),
+            current_number(&mut host).expect("should have found a block number"),
             U256::zero(),
             "There should have been one block registered"
         );
@@ -4803,9 +5030,8 @@ mod tests {
         // progress anymore.
         drop(base);
         produce_until_finished(&mut host, &chain_config, &mut configuration);
-        let base = load_base(&mut host).unwrap();
         assert_eq!(
-            read_current_number(&base).expect("should have found a block number"),
+            current_number(&mut host).expect("should have found a block number"),
             U256::from(1),
             "The resumed block should have been registered"
         );
@@ -4882,8 +5108,7 @@ mod tests {
         let probe = RefPath::assert_from(b"/tmp/evm/world_state/probe");
         host.store_write_all(&probe, b"probe").unwrap();
         produce_until_finished(&mut host, &chain_config, &mut configuration);
-        let base = load_base(&mut host).unwrap();
-        assert_eq!(read_current_number(&base).unwrap(), U256::zero());
+        assert_eq!(current_number(&mut host).unwrap(), U256::zero());
         assert!(block_in_progress_in_safe_copy(&mut host).is_none());
         assert!(host
             .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
@@ -5172,8 +5397,7 @@ mod tests {
         .expect("A failed block is reverted, not propagated");
 
         assert_eq!(ComputationResult::RebootNeeded, computation);
-        let base = load_base(&mut host).unwrap();
-        assert!(read_current_number(&base).is_err());
+        assert!(current_number(&mut host).is_err());
         let rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert!(read_transaction_receipt_status(rk.evm_world_state(), &tx_hash).is_err());
     }

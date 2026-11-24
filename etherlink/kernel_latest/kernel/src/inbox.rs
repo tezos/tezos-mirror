@@ -5,7 +5,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-use crate::blueprint_storage::store_sequencer_blueprint;
+use crate::blueprint_storage::{read_next_blueprint_number, store_sequencer_blueprint};
 use crate::bridge::Deposit;
 use crate::chains::{ExperimentalFeatures, TezosXTransaction};
 use crate::configuration::{CommonConfig, SequencerConfig, TezosContracts};
@@ -254,9 +254,9 @@ impl InputHandler for SequencerInput {
                 let params = host.reveal_dal_parameters();
                 let slot_size = params.slot_size;
                 let page_size = params.page_size;
-                let base = bk.base_mut();
                 let next_blueprint_number: U256 =
-                    crate::blueprint_storage::read_next_blueprint_number(base)?;
+                    read_next_blueprint_number(bk.common_world_state())?;
+                let base = bk.base_mut();
                 for signal in signals.0.iter() {
                     let published_level = signal.published_level;
                     let slot_indices = &signal.slot_indices;
@@ -423,7 +423,7 @@ fn force_kernel_upgrade(
 /// This is called when processing DalAttestedSlots internal messages.
 fn import_dal_attested_slots<Host>(
     host: &mut Host,
-    base: &mut impl KeySpace,
+    bk: &mut BlueprintKeyspaces<impl KeySpace>,
     published_level: i32,
     slot_size: u64,
     page_size: u64,
@@ -438,7 +438,8 @@ where
     }
 
     let next_blueprint_number: U256 =
-        crate::blueprint_storage::read_next_blueprint_number(base)?;
+        read_next_blueprint_number(bk.common_world_state())?;
+    let base = bk.base_mut();
 
     log!(
         Debug,
@@ -535,7 +536,7 @@ where
         } => {
             import_dal_attested_slots(
                 host,
-                base,
+                bk,
                 published_level,
                 slot_size,
                 page_size,
@@ -687,7 +688,7 @@ where
     // during this kernel run.
     let mut inbox_is_empty = true;
     let next_blueprint_number: U256 =
-        crate::blueprint_storage::read_next_blueprint_number(bk.base())?;
+        read_next_blueprint_number(bk.common_world_state())?;
     let experimental_features = ExperimentalFeatures::read_from_storage(bk.base());
     let (legacy_dal_signals_disabled, dal_publishers_whitelist) = (
         crate::storage::is_legacy_dal_signals_disabled(bk.base()),
@@ -765,6 +766,7 @@ mod tests {
         ChainHeader, EVMBlockHeader,
     };
     use crate::configuration::TezosContracts;
+    use crate::dal::tests::{chunk_blueprint, dummy_big_blueprint, prepare_dal_slot};
     use crate::dal_slot_import_signal::{
         DalSlotIndicesList, DalSlotIndicesOfLevel, UnsignedDalSlotSignals,
     };
@@ -781,6 +783,7 @@ mod tests {
     use tezos_data_encoding::types::Bytes;
     use tezos_ethereum::transaction::TRANSACTION_HASH_SIZE;
     use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_protocol::contract::Contract;
     use tezos_smart_rollup_core::PREIMAGE_HASH_SIZE;
     use tezos_smart_rollup_encoding::inbox::ExternalMessageFrame;
@@ -1493,7 +1496,7 @@ mod tests {
     ) -> bool {
         // Prepare the host.
         let mut host = MockKernelHost::default();
-        let mut bk = load_keyspaces(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let address = smart_rollup_address();
         let evm_block_header = EVMBlockHeader {
             hash: crate::block::GENESIS_PARENT_HASH,
@@ -1501,7 +1504,7 @@ mod tests {
             transactions_root: vec![],
         };
         store_current_block_header(
-            bk.base_mut(),
+            rk.common_world_state_mut(),
             &BlockHeader {
                 blueprint_header: BlueprintHeader {
                     number: head_level,
@@ -1511,6 +1514,8 @@ mod tests {
             },
         )
         .unwrap();
+        drop(rk);
+        let mut bk = load_keyspaces(&mut host).unwrap();
 
         // Prepare the blueprint.
         let mut blueprint_bytes =
@@ -1612,5 +1617,89 @@ mod tests {
             },
         );
         assert!(!is_valid);
+    }
+
+    /// Tells if DAL blueprints 4 and 5 are stored when the live header is 4.
+    fn dal_blueprints_stored_after_header_4(
+        input: impl FnOnce(i32) -> Input<SequencerInput>,
+    ) -> (bool, bool) {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        store_current_block_header(
+            rk.common_world_state_mut(),
+            &BlockHeader {
+                blueprint_header: BlueprintHeader {
+                    number: U256::from(4),
+                    timestamp: 0.into(),
+                },
+                chain_header: ChainHeader::Eth(EVMBlockHeader::genesis_header()),
+            },
+        )
+        .unwrap();
+        drop(rk);
+        let dal_parameters = host.reveal_dal_parameters();
+        let published_level =
+            (host.host.level() - dal_parameters.attestation_lag as u32) as i32;
+        for (slot_index, number) in [(0u8, 4u64), (1, 5)] {
+            let chunks = chunk_blueprint(dummy_big_blueprint(1), U256::from(number));
+            prepare_dal_slot(&mut host, &chunks, published_level, slot_index);
+        }
+        let mut bk = load_keyspaces(&mut host).unwrap();
+        let mut delayed_inbox = DelayedInbox::from_base(bk.base()).unwrap();
+        let common = CommonConfig {
+            tezos_contracts: TezosContracts::default(),
+            maximum_allowed_ticks: MAX_ALLOWED_TICKS,
+            enable_fa_bridge: false,
+            evm_node_flag: false,
+        };
+
+        handle_input::<_, SequencerInput>(
+            &mut host,
+            &mut bk,
+            input(published_level),
+            &mut delayed_inbox,
+            &common,
+        )
+        .unwrap();
+
+        (
+            blueprint_exists(bk.base(), U256::from(4)).unwrap(),
+            blueprint_exists(bk.base(), U256::from(5)).unwrap(),
+        )
+    }
+
+    /// A DAL import signal keeps only the chunks that follow the live header.
+    #[test]
+    fn dal_signal_keeps_the_blueprints_after_the_current_block_header() {
+        let stored = dal_blueprints_stored_after_header_4(|published_level| {
+            Input::ModeSpecific(SequencerInput::DalSlotImportSignals(
+                DalSlotImportSignals {
+                    signals: UnsignedDalSlotSignals(vec![DalSlotIndicesOfLevel {
+                        published_level: published_level as u32,
+                        slot_indices: DalSlotIndicesList(vec![0, 1]),
+                    }]),
+                    signature: UnknownSignature::from_base58_check(
+                        "sigdGBG68q2vskMuac4AzyNb1xCJTfuU8MiMbQtmZLUCYydYrtTd5Lessn1EFLTDJzjXoYxRasZxXbx6tHnirbEJtikcMHt3",
+                    )
+                    .unwrap(),
+                },
+            ))
+        });
+        assert_eq!(stored, (false, true));
+    }
+
+    /// DAL attested slots keep only the chunks that follow the live header.
+    #[test]
+    fn dal_attested_slots_keep_the_blueprints_after_the_current_block_header() {
+        let stored = dal_blueprints_stored_after_header_4(|published_level| {
+            let params = MockKernelHost::default().reveal_dal_parameters();
+            Input::DalAttestedSlots {
+                published_level,
+                slot_size: params.slot_size,
+                page_size: params.page_size,
+                slot_indices: vec![0, 1],
+            }
+        });
+        assert_eq!(stored, (false, true));
     }
 }

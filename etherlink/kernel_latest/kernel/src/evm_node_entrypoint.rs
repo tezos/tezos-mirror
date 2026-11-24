@@ -289,7 +289,7 @@ where
             return;
         }
     };
-    let blueprint_header = match read_current_blueprint_header(&base) {
+    let blueprint_header = match read_current_blueprint_header(rk.common_world_state()) {
         Ok(h) => h,
         Err(err) => {
             log!(
@@ -690,7 +690,7 @@ where
             "cannot read the chain configuration: {err}"
         )),
         Some((payload, Ok(chain_config))) => {
-            run_code_from_input(&mut kernel_host, &base, &chain_config, &payload).into()
+            run_code_from_input(&mut kernel_host, &chain_config, &payload).into()
         }
     };
     let mut bytes = Vec::new();
@@ -777,7 +777,6 @@ fn run_code_params(
 /// script on the runtime keyspaces of `host`.
 fn run_code_from_input<Host>(
     host: &mut Host,
-    base: &impl KeySpace,
     chain_config: &TezosXChainConfig,
     payload: &[u8],
 ) -> Result<RunCodeOutput, RunCodeError>
@@ -787,11 +786,15 @@ where
     let input = RunCodeInput::nom_read_exact(payload)
         .map_err(|e| RunCodeError::Execution(format!("cannot decode the input: {e}")))?;
 
+    let mut rk = RuntimeKeyspaces::init(host).map_err(|err| {
+        RunCodeError::Host(format!("cannot load the runtime keyspaces: {err:?}"))
+    })?;
     // Reading the block header is durable-storage work: a failure here is
     // infrastructure, not the caller's script being wrong.
-    let blueprint_header = read_current_blueprint_header(base).map_err(|err| {
-        RunCodeError::Host(format!("cannot read the blueprint header: {err:?}"))
-    })?;
+    let blueprint_header = read_current_blueprint_header(rk.common_world_state())
+        .map_err(|err| {
+            RunCodeError::Host(format!("cannot read the blueprint header: {err:?}"))
+        })?;
 
     let params = run_code_params(
         input,
@@ -800,9 +803,6 @@ where
     )
     .map_err(RunCodeError::Execution)?;
 
-    let mut rk = RuntimeKeyspaces::init(host).map_err(|err| {
-        RunCodeError::Host(format!("cannot load the runtime keyspaces: {err:?}"))
-    })?;
     let registry = chain_config.init_registry();
     let block_in_progress = bip_from_blueprint(
         rk.common_world_state(),
@@ -1147,6 +1147,7 @@ mod tests {
         use tezos_data_encoding::enc::BinWriter;
         use tezos_data_encoding::nom::NomReader;
         use tezos_evm_runtime::runtime::MockKernelHost;
+        use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
         use tezos_execution::{RunCodeError, RunCodeOutput, TezlinkOperationGas};
         use tezos_protocol::contract::Contract;
         use tezos_smart_rollup::types::Timestamp;
@@ -1223,11 +1224,11 @@ mod tests {
             storage: Micheline<'_>,
             input: Micheline<'_>,
         ) -> Result<RunCodeOutput, RunCodeError> {
-            let mut bk = load_keyspaces(host).unwrap();
-            store_evm_chain_id(bk.evm_world_state_mut(), &U256::from(EVM_CHAIN_ID))
+            let mut rk = RuntimeKeyspaces::init(&mut *host).unwrap();
+            store_evm_chain_id(rk.evm_world_state_mut(), &U256::from(EVM_CHAIN_ID))
                 .unwrap();
             store_current_block_header(
-                bk.base_mut(),
+                rk.common_world_state_mut(),
                 &BlockHeader {
                     blueprint_header: BlueprintHeader {
                         number: 7.into(),
@@ -1241,6 +1242,8 @@ mod tests {
                 },
             )
             .unwrap();
+            drop(rk);
+            let mut bk = load_keyspaces(host).unwrap();
             let payload = encode(&RunCodeInput {
                 script: micheline_bytes(script),
                 storage: micheline_bytes(storage),
@@ -1249,8 +1252,8 @@ mod tests {
                 ..full_input()
             });
             let chain_config = fetch_tezosx_configuration(&mut bk).unwrap();
-            let base = bk.into_base();
-            run_code_from_input(host, &base, &chain_config, &payload)
+            drop(bk);
+            run_code_from_input(host, &chain_config, &payload)
         }
 
         /// The returned storage names the big map the run allocated.
@@ -1886,5 +1889,107 @@ mod compute_alias_tests {
             matches!(result, ComputeAliasResult::Error(_)),
             "expected an error, got {result:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod simulation_tests {
+    use super::{
+        tezosx_simulate_fn, TEZOSX_SIMULATION_INPUT_KEY, TEZOSX_SIMULATION_RESULT_KEY,
+    };
+    use crate::blueprint_storage::{
+        store_current_block_header, BlockHeader, BlueprintHeader, ChainHeader,
+        EVMBlockHeader,
+    };
+    use crate::configuration::EVM_CHAIN_ID;
+    use crate::load_base;
+    use crate::storage::tests::store_evm_chain_id;
+    use primitive_types::U256;
+    use rlp::RlpStream;
+    use tezos_crypto_rs::hash::SecretKeyEd25519;
+    use tezos_data_encoding::enc::BinWriter;
+    use tezos_ethereum::rlp_helpers::append_bool;
+    use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+    use tezos_execution::account_storage::{
+        key_to_tezos_account, set_tezos_account_info_at, TezosAccountInfo,
+    };
+    use tezos_smart_rollup::types::{PublicKey, PublicKeyHash};
+    use tezos_smart_rollup_encoding::timestamp::Timestamp;
+    use tezos_smart_rollup_keyspace::KeySpace;
+    use tezos_tezlink::block::TezBlock;
+    use tezos_tezlink::operation::{
+        sign_operation, ManagerOperation, ManagerOperationContentConv, Operation,
+        OperationContent, RevealContent,
+    };
+    use tezosx_types::{Mutez, RuntimeId};
+
+    /// The simulation reads the live header and writes its result.
+    #[test]
+    fn simulation_reads_the_current_block_header_in_common_world_state() {
+        let pkh =
+            PublicKeyHash::from_b58check("tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx").unwrap();
+        let pk = PublicKey::from_b58check(
+            "edpkuBknW28nW72KG6RoHtYW7p12T6GKc7nAbwYX5m8Wd9sDVC9yav",
+        )
+        .unwrap();
+        let sk = SecretKeyEd25519::from_base58_check(
+            "edsk3gUfUPyBSfrS9CCgmCiQsTCHGkviBDusMxDJstFtojtc1zcpsh",
+        )
+        .unwrap();
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        store_evm_chain_id(rk.evm_world_state_mut(), &U256::from(EVM_CHAIN_ID)).unwrap();
+        store_current_block_header(
+            rk.common_world_state_mut(),
+            &BlockHeader {
+                blueprint_header: BlueprintHeader {
+                    number: 4.into(),
+                    timestamp: Timestamp::from(10),
+                },
+                chain_header: ChainHeader::Eth(EVMBlockHeader::genesis_header()),
+            },
+        )
+        .unwrap();
+        set_tezos_account_info_at(
+            rk.tez_accounts_mut(),
+            &key_to_tezos_account(&pkh).unwrap(),
+            TezosAccountInfo {
+                balance: Mutez::try_from(10000_u64).unwrap(),
+                nonce: 0,
+                pub_key: None,
+            },
+        )
+        .unwrap();
+        drop(rk);
+        let branch = TezBlock::genesis_block_hash();
+        let content = vec![ManagerOperation {
+            source: pkh,
+            fee: 0u64.into(),
+            counter: 1u64.into(),
+            operation: OperationContent::Reveal(RevealContent { pk, proof: None }),
+            gas_limit: 500u64.into(),
+            storage_limit: 0u64.into(),
+        }
+        .into_manager_operation_content()];
+        let signature = sign_operation(&sk, &branch, &content).unwrap();
+        let operation = Operation {
+            branch,
+            content,
+            signature,
+        };
+        let mut transaction = vec![RuntimeId::Tezos as u8];
+        transaction.extend(operation.to_bytes().unwrap());
+        let mut input = RlpStream::new_list(2);
+        append_bool(&mut input, true);
+        input.append(&transaction);
+        let mut base = load_base(&mut host).unwrap();
+        base.set(&TEZOSX_SIMULATION_INPUT_KEY, input.out()).unwrap();
+        drop(base);
+
+        tezosx_simulate_fn(&mut host.host);
+
+        let base = load_base(&mut host).unwrap();
+        assert!(base.get(&TEZOSX_SIMULATION_RESULT_KEY).is_some());
     }
 }

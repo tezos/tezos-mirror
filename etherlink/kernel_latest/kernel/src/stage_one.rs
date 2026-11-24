@@ -5,8 +5,8 @@
 
 use crate::blueprint::Blueprint;
 use crate::blueprint_storage::{
-    clear_all_blueprints, read_current_blueprint_header, store_forced_blueprint,
-    store_inbox_blueprint,
+    clear_all_blueprints, read_next_blueprint_info, read_next_blueprint_number,
+    store_forced_blueprint, store_inbox_blueprint_by_number, NextBlueprintInfo,
 };
 use crate::chains::TezosXTransaction;
 use crate::configuration::{
@@ -49,7 +49,8 @@ where
             timestamp,
         };
         // Store the blueprint.
-        store_inbox_blueprint(bk.base_mut(), blueprint)?;
+        let number = read_next_blueprint_number(bk.common_world_state())?;
+        store_inbox_blueprint_by_number(bk.base_mut(), blueprint, number)?;
         Ok(StageOneStatus::Reboot)
     } else {
         Ok(StageOneStatus::Done)
@@ -57,18 +58,18 @@ where
 }
 
 fn fetch_delayed_transactions(
-    base: &mut impl KeySpace,
+    bk: &mut BlueprintKeyspaces<impl KeySpace>,
     delayed_inbox: &mut DelayedInbox,
     common: &CommonConfig,
 ) -> anyhow::Result<()> {
-    let timestamp = read_last_info_per_level_timestamp(base)?;
+    let timestamp = read_last_info_per_level_timestamp(bk.base())?;
     // Number and minimal timestamp for the first forced blueprint
-    let (base_number, minimal_timestamp) = match read_current_blueprint_header(base) {
-        Result::Ok(blueprint_header) => {
-            (blueprint_header.number + 1, blueprint_header.timestamp)
-        }
-        Err(_) => (0.into(), 0.into()),
-    };
+    let NextBlueprintInfo {
+        number: base_number,
+        previous_timestamp: minimal_timestamp,
+        ..
+    } = read_next_blueprint_info(bk.common_world_state())?;
+    let base = bk.base_mut();
     // Accumulator of how many blueprints we fetched
     let mut offset: u32 = 0;
 
@@ -136,7 +137,7 @@ where
                 .first_has_timed_out(bk.base(), evm_chain_id)?;
             if timed_out {
                 fetch_delayed_transactions(
-                    bk.base_mut(),
+                    bk,
                     &mut config_sequencer.delayed_inbox,
                     config_common,
                 )?
@@ -200,6 +201,7 @@ mod tests {
     };
     use tezos_data_encoding::types::Bytes;
     use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_protocol::contract::Contract;
     use tezos_smart_rollup::{
         michelson::{
@@ -214,8 +216,12 @@ mod tests {
 
     use crate::{
         block_storage::internal_for_tests::store_current_number,
-        blueprint_storage::{read_blueprint, read_next_blueprint},
+        blueprint_storage::{
+            blueprint_exists, read_blueprint, read_next_blueprint,
+            store_current_block_header, BlockHeader, BlueprintHeader, ChainHeader,
+        },
         dal::tests::*,
+        event::FLUSH_DELAYED_INBOX,
         parsing::RollupType,
     };
 
@@ -401,7 +407,7 @@ mod tests {
         )
         .expect("fetch failed");
 
-        match read_next_blueprint(bk.base_mut(), &mut conf)
+        match read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
         {
@@ -410,6 +416,111 @@ mod tests {
             }
             _ => panic!("There should be a blueprint"),
         }
+    }
+
+    /// A delayed inbox flush uses the level after the live header.
+    #[test]
+    fn delayed_inbox_flush_follows_the_current_block_header() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        store_current_block_header(
+            rk.common_world_state_mut(),
+            &BlockHeader {
+                blueprint_header: BlueprintHeader {
+                    number: U256::from(4),
+                    timestamp: Timestamp::from(0),
+                },
+                chain_header: ChainHeader::Eth(EVMBlockHeader::genesis_header()),
+            },
+        )
+        .unwrap();
+        drop(rk);
+        let mut bk = load_keyspaces(&mut host).unwrap();
+        let mut conf = dummy_sequencer_config(false, None);
+        let metadata = TransferMetadata::new(
+            delayed_bridge(&conf),
+            PublicKeyHash::from_b58check("tz1NiaviJwtMbpEcNqSP6neeoBYj8Brb3QPv").unwrap(),
+        );
+        for message in dummy_delayed_transaction() {
+            host.host.add_transfer(message, &metadata);
+        }
+        fetch_blueprints(
+            &mut host,
+            &mut bk,
+            DEFAULT_SR_ADDRESS,
+            &mut conf,
+            U256::from(EVM_CHAIN_ID),
+        )
+        .expect("fetch failed");
+        assert!(!delayed_inbox_is_empty(&conf, bk.base()));
+        let Configuration {
+            common,
+            mode: ConfigurationMode::Sequencer(sequencer),
+        } = &mut conf
+        else {
+            panic!("a sequencer configuration")
+        };
+
+        fetch_delayed_transactions(&mut bk, &mut sequencer.delayed_inbox, common)
+            .unwrap();
+
+        assert!(blueprint_exists(bk.base(), U256::from(5)).unwrap());
+        assert!(!blueprint_exists(bk.base(), U256::zero()).unwrap());
+        let events = tezos_indexable_storage::KeyspaceIndexableStorage::new(
+            tezos_smart_rollup_keyspace::Key::from_static(b"/rollup_events"),
+        );
+        let last = events.length(bk.base()).unwrap() - 1;
+        let event = events.get_value(bk.base(), last).unwrap();
+        let event = rlp::Rlp::new(&event);
+        assert_eq!(
+            event.at(0).unwrap().as_val::<u8>().unwrap(),
+            FLUSH_DELAYED_INBOX
+        );
+        assert_eq!(
+            event
+                .at(1)
+                .unwrap()
+                .at(2)
+                .unwrap()
+                .as_val::<U256>()
+                .unwrap(),
+            U256::from(5)
+        );
+    }
+
+    /// A proxy blueprint takes the number after the current block header.
+    #[test]
+    fn proxy_blueprint_follows_the_current_block_header() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        store_current_block_header(
+            rk.common_world_state_mut(),
+            &BlockHeader {
+                blueprint_header: BlueprintHeader {
+                    number: U256::from(4),
+                    timestamp: Timestamp::from(0),
+                },
+                chain_header: ChainHeader::Eth(EVMBlockHeader::genesis_header()),
+            },
+        )
+        .unwrap();
+        drop(rk);
+        let mut bk = load_keyspaces(&mut host).unwrap();
+        host.host
+            .add_external(Bytes::from(hex::decode(DUMMY_TRANSACTION).unwrap()));
+        let mut conf = dummy_proxy_configuration();
+
+        fetch_blueprints(
+            &mut host,
+            &mut bk,
+            DEFAULT_SR_ADDRESS,
+            &mut conf,
+            U256::from(EVM_CHAIN_ID),
+        )
+        .expect("fetch failed");
+
+        assert!(blueprint_exists(bk.base(), U256::from(5)).unwrap());
+        assert!(!blueprint_exists(bk.base(), U256::zero()).unwrap());
     }
 
     #[test]
@@ -432,7 +543,7 @@ mod tests {
         )
         .expect("fetch failed");
 
-        match read_next_blueprint(bk.base_mut(), &mut conf)
+        match read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
         {
@@ -458,7 +569,7 @@ mod tests {
         )
         .expect("fetch failed");
 
-        if read_next_blueprint(bk.base_mut(), &mut conf)
+        if read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
             .is_some()
@@ -496,7 +607,7 @@ mod tests {
         )
         .expect("fetch failed");
 
-        if read_next_blueprint(bk.base_mut(), &mut conf)
+        if read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
             .is_some()
@@ -535,9 +646,10 @@ mod tests {
         if read_blueprint(
             bk.base_mut(),
             &conf,
-            U256::from(10),
-            Timestamp::from(0),
-            &EVMBlockHeader::genesis_header(),
+            &NextBlueprintInfo {
+                number: U256::from(10),
+                ..NextBlueprintInfo::genesis()
+            },
         )
         .expect("Blueprint reading shouldn't fail")
         .0
@@ -573,7 +685,7 @@ mod tests {
         )
         .expect("fetch failed");
 
-        if read_next_blueprint(bk.base_mut(), &mut conf)
+        if read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
             .is_some()
@@ -613,7 +725,7 @@ mod tests {
 
         // The dummy chunk in the inbox is registered at block 10
         store_current_number(bk.evm_world_state_mut(), U256::from(9)).unwrap();
-        if read_next_blueprint(bk.base_mut(), &mut conf)
+        if read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
             .is_some()
@@ -652,7 +764,7 @@ mod tests {
         )
         .expect("fetch failed");
 
-        if read_next_blueprint(bk.base_mut(), &mut conf)
+        if read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
             .is_some()
@@ -695,7 +807,7 @@ mod tests {
         )
         .expect("fetch failed");
 
-        if read_next_blueprint(bk.base_mut(), &mut conf)
+        if read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
             .is_some()
@@ -739,7 +851,7 @@ mod tests {
         )
         .expect("fetch failed");
 
-        match read_next_blueprint(bk.base_mut(), &mut conf)
+        match read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail").0
         {
             None => panic!("There should be a blueprint"),
@@ -771,7 +883,7 @@ mod tests {
         )
         .expect("fetch failed");
 
-        match read_next_blueprint(bk.base_mut(), &mut conf)
+        match read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
         {
@@ -808,7 +920,7 @@ mod tests {
         )
         .expect("fetch failed");
 
-        match read_next_blueprint(bk.base_mut(), &mut conf)
+        match read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
         {
@@ -842,7 +954,7 @@ mod tests {
         )
         .expect("fetch failed");
 
-        if read_next_blueprint(bk.base_mut(), &mut conf)
+        if read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
             .is_some()
@@ -929,7 +1041,7 @@ mod tests {
 
         setup_dal_signal(&mut host, &mut bk, &mut conf, None, None);
 
-        if read_next_blueprint(bk.base_mut(), &mut conf)
+        if read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
             .is_none()
@@ -946,7 +1058,7 @@ mod tests {
 
         setup_dal_signal(&mut host, &mut bk, &mut conf, Some(vec![21]), Some(vec![]));
 
-        if read_next_blueprint(bk.base_mut(), &mut conf)
+        if read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
             .is_some()
@@ -963,7 +1075,7 @@ mod tests {
 
         setup_dal_signal(&mut host, &mut bk, &mut conf, None, None);
 
-        if read_next_blueprint(bk.base_mut(), &mut conf)
+        if read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
             .is_none()
@@ -980,7 +1092,7 @@ mod tests {
 
         setup_dal_signal(&mut host, &mut bk, &mut conf, Some(vec![6]), None);
 
-        if read_next_blueprint(bk.base_mut(), &mut conf)
+        if read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
             .is_some()
@@ -997,7 +1109,7 @@ mod tests {
 
         setup_dal_signal(&mut host, &mut bk, &mut conf, Some(vec![21]), None);
 
-        if read_next_blueprint(bk.base_mut(), &mut conf)
+        if read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
             .is_some()
@@ -1028,7 +1140,7 @@ mod tests {
             "Even with no user transactions the proxy reads the inbox and requests a reboot"
         );
 
-        match read_next_blueprint(bk.base_mut(), &mut conf)
+        match read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
         {
@@ -1070,7 +1182,7 @@ mod tests {
             "Non-empty proxy inbox should request a reboot"
         );
 
-        match read_next_blueprint(bk.base_mut(), &mut conf)
+        match read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
         {
@@ -1121,7 +1233,7 @@ mod tests {
             "Mixed tx+deposit inbox should request a reboot"
         );
 
-        match read_next_blueprint(bk.base_mut(), &mut conf)
+        match read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
         {
@@ -1163,7 +1275,7 @@ mod tests {
         let stored_ts = read_last_info_per_level_timestamp(bk.base())
             .expect("timestamp should be readable after fetch");
 
-        match read_next_blueprint(bk.base_mut(), &mut conf)
+        match read_next_blueprint(&mut bk, &mut conf)
             .expect("Blueprint reading shouldn't fail")
             .0
         {

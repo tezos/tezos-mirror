@@ -159,6 +159,10 @@ for k in backlog last_timestamp; do
   if exists /common_world_state/fees/$k; then ok "present /common_world_state/fees/$k"; else info "/common_world_state/fees/$k absent (no block ever registered a backlog)"; fi
 done
 
+hdr "V74 current block header: /common_world_state/current_block_header"
+gone /base/current_block_header
+if exists /common_world_state/current_block_header; then ok "present /common_world_state/current_block_header"; else info "/common_world_state/current_block_header absent (no block produced yet)"; fi
+
 hdr "V58 block-index inversion: blocks/indexes (not indexes/blocks)"
 echo "    /evm/world_state/blocks -> $(echo "$BLOCKS_LS" | head -5 | tr '\n' ' ')$([ "$(wc -l <<< "$BLOCKS_LS")" -gt 5 ] && echo '...')"
 if in_list indexes "$BLOCKS_LS"; then ok "present /evm/world_state/blocks/indexes"; else bad "MISSING /evm/world_state/blocks/indexes"; fi
@@ -226,7 +230,7 @@ done
 hdr "What actually lives under /base now (informational)"
 while IFS= read -r line; do echo "      $line"; done <<< "$BASE_LS"
 # governance/config that reliably persists on a synced node:
-for k in storage_version kernel_version kernel_root_hash current_block_header \
+for k in storage_version kernel_version kernel_root_hash \
   l1_level kernel_governance kernel_security_governance delayed_bridge \
   feature_flags; do
   if in_list "$k" "$BASE_LS"; then ok "present /base/$k"; else info "/base/$k absent (transient/consumed or unset on this node)"; fi
