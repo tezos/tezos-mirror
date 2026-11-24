@@ -64,12 +64,14 @@ fn mutez_cost_for_bytes(bytes: &BigUint) -> Result<Mutez, TransferError> {
 #[derive(Debug)]
 pub struct StorageBudget {
     remaining: BigUint,
+    delegated_consumed: Mutez,
 }
 
 impl StorageBudget {
     pub fn new(storage_limit: BigUint) -> Self {
         Self {
             remaining: storage_limit,
+            delegated_consumed: Mutez::ZERO,
         }
     }
 
@@ -80,6 +82,24 @@ impl StorageBudget {
             .checked_sub(bytes)
             .ok_or(ApplyOperationError::OperationQuotaExceeded)?;
         Ok(())
+    }
+
+    /// Consumes the bytes of `cost`, a part of the operation's delegated
+    /// storage cost: all the parts together consume the bytes of their
+    /// sum. `OperationQuotaExceeded` past the limit.
+    fn consume_delegated(&mut self, cost: Mutez) -> Result<(), ApplyOperationError> {
+        let consumed = self.delegated_consumed.checked_add(cost).map_err(|e| {
+            ApplyOperationError::Transfer(TransferError::StorageFeesConversion(
+                e.to_string(),
+            ))
+        })?;
+        // Dividing each part on its own would drop the remainder of each
+        // division; the difference of the running sums carries it to the
+        // next part.
+        let bytes = consumed.as_u64() / COST_PER_BYTES
+            - self.delegated_consumed.as_u64() / COST_PER_BYTES;
+        self.delegated_consumed = consumed;
+        self.consume(&BigUint::from(bytes))
     }
 
     #[cfg(test)]
@@ -178,10 +198,11 @@ fn storage_fee_for_bytes(nb_consumed_bytes: &Zarith) -> Result<Mutez, TransferEr
     mutez_cost_for_bytes(&bytes)
 }
 
-/// Charge `mutez_cost` against the payer.
+/// Charge `mutez_cost`, a part of the operation's delegated storage
+/// cost, against the payer.
 ///
-/// - Consumes `mutez_cost / COST_PER_BYTES` bytes from `budget`;
-///   overshoot raises `OperationQuotaExceeded`.
+/// - Consumes the bytes of the part from `budget`; overshoot raises
+///   `OperationQuotaExceeded`.
 /// - Burns the mutez against the payer's balance; insufficient balance raises
 ///   `CannotPayStorageFee`.
 ///
@@ -196,9 +217,7 @@ pub fn burn_storage_cost(
         return Ok(());
     }
 
-    let nb_consumed_bytes = BigUint::from(mutez_cost.as_u64() / COST_PER_BYTES);
-
-    budget.consume(&nb_consumed_bytes)?;
+    budget.consume_delegated(mutez_cost)?;
 
     burn_tez(tez_accounts, payer, mutez_cost).map_err(|err| match err {
         TransferError::BalanceTooLow(btl) => {
@@ -1544,6 +1563,34 @@ mod tests {
             burn_storage_cost(rk.tez_accounts_mut(), &payer, &mut budget, mutez_cost)
                 .expect_err("insufficient balance must surface CannotPayStorageFee");
         assert!(matches!(err, ApplyOperationError::CannotPayStorageFee(_)));
+    }
+
+    /// Two delegated parts of 10 and 5 mutez, burned in a row, add up in
+    /// the running sum and consume their bytes from the storage limit.
+    #[test]
+    fn burn_storage_cost_accumulates_the_running_sum() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let payer = init_payer(rk.tez_accounts_mut(), 1_000);
+        let mut budget = StorageBudget::new(BigUint::from(100u64));
+        for part in [10_u64, 5] {
+            burn_storage_cost(
+                rk.tez_accounts_mut(),
+                &payer,
+                &mut budget,
+                Mutez::try_from(part * COST_PER_BYTES).unwrap(),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            budget.delegated_consumed,
+            Mutez::try_from(15 * COST_PER_BYTES).unwrap()
+        );
+        assert_eq!(*budget.remaining(), BigUint::from(85u64));
+        assert_eq!(
+            payer.balance(rk.tez_accounts()).unwrap(),
+            Mutez::try_from(1_000 - 15 * COST_PER_BYTES).unwrap()
+        );
     }
 
     fn update(balance: Balance, changes: i64) -> BalanceUpdate {
