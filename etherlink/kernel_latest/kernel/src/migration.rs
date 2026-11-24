@@ -66,9 +66,6 @@ mod legacy {
     pub const BASE_CHUNKED_TRANSACTIONS_PATH: RefPath =
         RefPath::assert_from(b"/base/chunked_transactions");
 
-    pub const TMP_BLOCK_IN_PROGRESS_PATH: RefPath =
-        RefPath::assert_from(b"/tmp/evm/world_state/blocks/in_progress");
-
     pub const EVM_BACKLOG_PATH: RefPath =
         RefPath::assert_from(b"/evm/world_state/fees/backlog");
 
@@ -617,8 +614,7 @@ where
             Ok(MigrationStatus::Done)
         }
         StorageVersion::V71 => {
-            // The new kernel rebuilds a pending block from its blueprint, which stays stored until the block is promoted.
-            allow_path_not_found(host.store_delete(&legacy::TMP_BLOCK_IN_PROGRESS_PATH))?;
+            // No data to move: migration drops the previous block in progress with /tmp.
             Ok(MigrationStatus::Done)
         }
         StorageVersion::V72 => {
@@ -1216,42 +1212,18 @@ mod tests {
             .is_none());
     }
 
-    /// V71 drops a block in progress left in the safe copy, and leaves the
-    /// rest of that copy for the next one to delete.
+    /// V71 moves no data: the legacy block in progress stays, in the safe copy and live.
     #[test]
-    fn v71_migration_drops_the_block_in_progress() {
+    fn v71_migration_is_a_version_bump() {
         let mut host = MockKernelHost::default();
-        host.store_write_all(&legacy::TMP_BLOCK_IN_PROGRESS_PATH, &[0xABu8; 3000])
-            .unwrap();
-        let probe = RefPath::assert_from(b"/tmp/evm/world_state/probe");
-        host.store_write_all(&probe, b"probe").unwrap();
-
-        let status = migrate_to(&mut host, StorageVersion::V71).unwrap();
-        assert!(matches!(status, MigrationStatus::Done));
-        assert!(host
-            .store_has(&legacy::TMP_BLOCK_IN_PROGRESS_PATH)
-            .unwrap()
-            .is_none());
-        assert_eq!(host.store_read_all(&probe).unwrap(), b"probe");
-
-        let status = migrate_to(&mut host, StorageVersion::V71).unwrap();
-        assert!(matches!(status, MigrationStatus::Done));
-    }
-
-    /// V71 is a no-op when no block is in progress, and leaves the live
-    /// legacy path as is.
-    #[test]
-    fn v71_migration_without_block_in_progress_is_a_no_op() {
-        let mut host = MockKernelHost::default();
+        let safe_copy = RefPath::assert_from(b"/tmp/evm/world_state/blocks/in_progress");
         let live = RefPath::assert_from(b"/evm/world_state/blocks/in_progress");
+        host.store_write_all(&safe_copy, b"safe copy").unwrap();
         host.store_write_all(&live, b"live").unwrap();
 
         let status = migrate_to(&mut host, StorageVersion::V71).unwrap();
         assert!(matches!(status, MigrationStatus::Done));
-        assert!(host
-            .store_has(&RefPath::assert_from(b"/tmp"))
-            .unwrap()
-            .is_none());
+        assert_eq!(host.store_read_all(&safe_copy).unwrap(), b"safe copy");
         assert_eq!(host.store_read_all(&live).unwrap(), b"live");
     }
 
