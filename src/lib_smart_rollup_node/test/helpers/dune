@@ -38,6 +38,9 @@
    (octez_smart_rollup_node_PtTALLiN -> void_for_linking-octez_smart_rollup_node_PtTALLiN.empty)
    (-> void_for_linking-octez_smart_rollup_node_PtTALLiN.empty))
   octez_smart_rollup_node_PsUshuai
+  (select void_for_linking-octez_smart_rollup_node_PstUDtAn from
+   (octez_smart_rollup_node_PstUDtAn -> void_for_linking-octez_smart_rollup_node_PstUDtAn.empty)
+   (-> void_for_linking-octez_smart_rollup_node_PstUDtAn.empty))
   (select void_for_linking-octez_smart_rollup_node_alpha from
    (octez_smart_rollup_node_alpha -> void_for_linking-octez_smart_rollup_node_alpha.empty)
    (-> void_for_linking-octez_smart_rollup_node_alpha.empty)))
@@ -62,4 +65,5 @@
    (write-file void_for_linking-octez_smart_rollup_node_PsRiotum.empty "")
    (write-file void_for_linking-octez_smart_rollup_node_PtSeouLo.empty "")
    (write-file void_for_linking-octez_smart_rollup_node_PtTALLiN.empty "")
+   (write-file void_for_linking-octez_smart_rollup_node_PstUDtAn.empty "")
    (write-file void_for_linking-octez_smart_rollup_node_alpha.empty ""))))

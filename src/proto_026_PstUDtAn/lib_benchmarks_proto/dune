@@ -1,0 +1,52 @@
+; This file was automatically generated, do not edit.
+; Edit file manifest/main.ml instead.
+
+(library
+ (name tezos_benchmarks_proto_026_PstUDtAn)
+ (public_name tezos-benchmarks-proto-026-PstUDtAn)
+ (instrumentation (backend bisect_ppx))
+ (libraries
+  str
+  octez-libs.stdlib
+  octez-libs.base
+  octez-libs.error-monad
+  tezos-protocol-026-PstUDtAn.parameters
+  octez-libs.lazy-containers
+  tezos-benchmark
+  tezos-benchmark-026-PstUDtAn
+  tezos-benchmark-type-inference-026-PstUDtAn
+  tezos-protocol-026-PstUDtAn.protocol
+  octez-libs.crypto
+  octez-shell-libs.shell-benchmarks
+  octez-libs.micheline
+  octez-protocol-026-PstUDtAn-libs.test-helpers
+  octez-libs.tezos-sapling
+  octez-protocol-026-PstUDtAn-libs.client
+  octez-protocol-026-PstUDtAn-libs.plugin
+  octez-proto-libs.protocol-environment
+  octez-libs.smart-rollup-wasm-in-memory)
+ (library_flags (:standard -linkall))
+ (flags
+  (:standard)
+  -open Tezos_stdlib
+  -open Tezos_base
+  -open Tezos_base.TzPervasives
+  -open Tezos_error_monad
+  -open Tezos_protocol_026_PstUDtAn_parameters
+  -open Tezos_lazy_containers
+  -open Tezos_benchmark
+  -open Tezos_benchmark_026_PstUDtAn
+  -open Tezos_benchmark_type_inference_026_PstUDtAn
+  -open Tezos_protocol_026_PstUDtAn
+  -open Tezos_protocol_026_PstUDtAn.Protocol
+  -open Tezos_micheline
+  -open Tezos_026_PstUDtAn_test_helpers
+  -open Tezos_client_026_PstUDtAn
+  -open Tezos_protocol_plugin_026_PstUDtAn))
+
+(rule
+ (targets signature.ml)
+ (action
+  (write-file
+   %{targets}
+   "  module Bls = Tezos_crypto.Signature.Bls\n  module Ed25519 = Tezos_crypto.Signature.Ed25519\n  module P256 = Tezos_crypto.Signature.P256\n  module Secp256k1 = Tezos_crypto.Signature.Secp256k1\nmodule Mldsa44 = Tezos_crypto.Signature.Mldsa44\n  include Tezos_crypto.Signature.V3")))

@@ -18,8 +18,10 @@
   re
   tezos-protocol-genesis.embedded-protocol
   tezos-protocol-025-PsUshuai.embedded-protocol
+  tezos-protocol-026-PstUDtAn.embedded-protocol
   tezos-protocol-alpha.embedded-protocol
   octez-protocol-025-PsUshuai-libs.plugin-registerer
+  octez-protocol-026-PstUDtAn-libs.plugin-registerer
   octez-protocol-alpha-libs.plugin-registerer)
  (link_flags
   (:standard)

@@ -77,6 +77,8 @@ depopts: [
   "octez-protocol-023-PtSeouLo-libs"
   "tezos-protocol-024-PtTALLiN"
   "octez-protocol-024-PtTALLiN-libs"
+  "tezos-protocol-026-PstUDtAn"
+  "octez-protocol-026-PstUDtAn-libs"
   "tezos-protocol-alpha"
   "octez-protocol-alpha-libs"
 ]
@@ -128,6 +130,8 @@ conflicts: [
   "octez-protocol-023-PtSeouLo-libs" { != version }
   "tezos-protocol-024-PtTALLiN" { != version }
   "octez-protocol-024-PtTALLiN-libs" { != version }
+  "tezos-protocol-026-PstUDtAn" { != version }
+  "octez-protocol-026-PstUDtAn-libs" { != version }
   "tezos-protocol-alpha" { != version }
   "octez-protocol-alpha-libs" { != version }
 ]
