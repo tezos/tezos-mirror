@@ -7,7 +7,8 @@
 #   2. Generate the root hash of a kernel WASM (smart-rollup-installer)
 #   3. Generate the upgrade payload      (octez-evm-node make upgrade payload)
 #   5. Sign and submit the transfer to the admin contract (octez-client)
-#   6. (Optional) Verify by polling tez_kernelVersion on the EVM RPC
+#   6. (Optional) Verify by polling tez_kernelRootHash (or tez_kernelVersion)
+#      on the EVM RPC
 #
 # Step 4 (uploading new preimages to the smart-rollup-node) is deployment-
 # specific (scp, kubectl cp, ...) and must be done out-of-band BEFORE
@@ -24,7 +25,6 @@ Usage: kernel-upgrade.sh [options]
 Payload source — choose exactly one:
   --build-commit COMMIT             Run git checkout + build-wasm.sh on COMMIT,
                                     then use the produced WASM. Implies --kernel.
-                                    Also defaults --expected-version to COMMIT.
                                     Checks out the commit with --detach and restores
                                     the previous HEAD on exit (commit/stash changes
                                     first to avoid losing them).
@@ -57,8 +57,9 @@ Modes:
   --print-payload                   Print the generated payload and exit (no deploy).
   --dry-run                         Simulate the transfer (DEFAULT).
   --broadcast                       Actually broadcast the transaction.
-  --verify-only                     Skip generation/deploy; just poll the EVM RPC
-                                    until the kernel version matches.
+  --verify-only                     Skip generation/deploy. Poll the EVM RPC until
+                                    the kernel matches --expected-version, or
+                                    --root-hash when --expected-version is not set.
 
 Preimages push (step 4 of the runbook, optional):
   --push-preimages USER@HOST        Push preimages to a remote rollup node via
@@ -75,13 +76,21 @@ Preimages push (step 4 of the runbook, optional):
                                     [default: tezos]
 
 Verification (step 6 of the runbook):
-  --evm-rpc URL                     EVM JSON-RPC endpoint (e.g. .../rpc).
-  --expected-version VALUE          Expected `tez_kernelVersion` result
-                                    (typically the new kernel's commit hash).
+  --evm-rpc URL                     EVM JSON-RPC endpoint (e.g. .../rpc). Must
+                                    expose tez_kernelRootHash / tez_kernelVersion
+                                    (public relays usually disable them).
+  --expected-version VALUE          Expected kernel identity. A 33-byte hex root
+                                    hash (66 hex chars) is checked against
+                                    `tez_kernelRootHash`; anything else (e.g. a
+                                    commit hash) against `tez_kernelVersion`.
+                                    Defaults to the computed root hash when the
+                                    payload is generated (--build-commit /
+                                    --kernel / --root-hash).
   --verify-timeout SECONDS          How long to wait for activation [default: 600].
   --verify-interval SECONDS         Poll interval [default: 15].
-                                    If --evm-rpc AND --expected-version are set,
-                                    verification runs automatically after --broadcast.
+                                    With --broadcast, verification runs after the
+                                    transfer when --evm-rpc is set. A pre-built
+                                    payload also needs --expected-version.
 
 Other:
   --burn-cap N                      Burn cap for the transfer [default: 1].
@@ -138,7 +147,7 @@ Examples:
   etherlink/scripts/kernel-upgrade.sh \
       --verify-only \
       --evm-rpc https://parrot-observer-1.nomadic-labs.eu \
-      --expected-version <COMMIT_HASH>
+      --expected-version <ROOT_HASH or COMMIT_HASH>
 
 Reminder: upload preimages from --preimages-dir to the rollup node
 (<rollup_data>/wasm_2_0_0/) BEFORE broadcasting, or activation will stall.
@@ -166,32 +175,52 @@ run_cleanup() {
 trap run_cleanup EXIT
 add_cleanup() { cleanup_cmds+=("$1"); }
 
-# Poll the EVM JSON-RPC `tez_kernelVersion` until it matches $expected, or fail.
+# Poll the EVM JSON-RPC until the running kernel matches $expected, or fail.
+# A 33-byte hex value is a kernel root hash and is compared against
+# `tez_kernelRootHash`; anything else is compared against `tez_kernelVersion`
+# (the commit hash embedded in the kernel at build time).
 verify_kernel_version() {
   local rpc="$1" expected="$2" timeout="$3" interval="$4"
   command -v curl > /dev/null || err "curl is required for verification"
 
-  local deadline now raw got
+  local method
+  expected="${expected#0x}"
+  if [[ "$expected" =~ ^[0-9a-fA-F]{66}$ ]]; then
+    method="tez_kernelRootHash"
+  else
+    method="tez_kernelVersion"
+  fi
+  expected="$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')"
+
+  local deadline now raw got rpc_error
   deadline=$(($(date +%s) + timeout))
-  log "verifying $rpc -> tez_kernelVersion == '$expected' (timeout ${timeout}s)"
+  log "verifying $rpc -> $method == '$expected' (timeout ${timeout}s)"
 
   while true; do
     raw=""
+    # No "params" field: the EVM node rejects `"params":[]` for these methods.
     raw="$(curl --silent --max-time 10 -X POST \
       -H 'Content-Type: application/json' \
-      --data '{"jsonrpc":"2.0","method":"tez_kernelVersion","params":[],"id":1}' \
+      --data "{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"id\":1}" \
       "$rpc" 2> /dev/null || true)"
-    # Extract "result":"..." (commit hash). No jq dependency.
-    got="$(printf '%s' "$raw" | sed -nE 's/.*"result":"([^"]*)".*/\1/p' | head -n1)"
+    # Extract "result":"..." without a jq dependency.
+    got="$(printf '%s' "$raw" | sed -nE 's/.*"result":"(0x)?([^"]*)".*/\2/p' | head -n1 | tr '[:upper:]' '[:lower:]')"
 
     if [[ -n "$got" && "$got" == "$expected" ]]; then
-      log "kernel version matches: $got"
+      log "kernel matches: $method = $got"
       return 0
+    fi
+
+    # A JSON-RPC error (method disabled, invalid params, ...) will not go away
+    # by waiting: fail immediately instead of polling until the timeout.
+    if [[ -z "$got" && "$raw" == *'"error"'* ]]; then
+      rpc_error="$(printf '%s' "$raw" | sed -nE 's/.*"message":"([^"]*)".*/\1/p' | head -n1)"
+      err "$rpc rejected $method: ${rpc_error:-$raw}"
     fi
 
     now=$(date +%s)
     if ((now >= deadline)); then
-      err "timeout: kernel version is '${got:-<no response>}' (expected '$expected')"
+      err "timeout: $method is '${got:-<no response>}' (expected '$expected')"
     fi
     log "current='${got:-<no response>}' expected='$expected', retrying in ${interval}s..."
     sleep "$interval"
@@ -347,24 +376,23 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# --build-commit implicitly sets --expected-version (the kernel's identity is
-# the commit hash). Only apply this default when --evm-rpc is also set, so a
-# dry-run without verification doesn't trigger the verify-args sanity check.
-if [[ -n "$BUILD_COMMIT" && -n "$EVM_RPC" && -z "$EXPECTED_VERSION" ]]; then
-  EXPECTED_VERSION="$BUILD_COMMIT"
-fi
-
 # --verify-only short-circuits everything else
 if [[ "$VERIFY_ONLY" == "true" ]]; then
   [[ -n "$EVM_RPC" ]] || err "--verify-only requires --evm-rpc"
-  [[ -n "$EXPECTED_VERSION" ]] || err "--verify-only requires --expected-version"
+  [[ -n "$EXPECTED_VERSION" ]] || EXPECTED_VERSION="$ROOT_HASH"
+  [[ -n "$EXPECTED_VERSION" ]] || err "--verify-only requires --expected-version or --root-hash"
   verify_kernel_version "$EVM_RPC" "$EXPECTED_VERSION" "$VERIFY_TIMEOUT" "$VERIFY_INTERVAL"
   exit 0
 fi
 
-# Verification args sanity: both or neither
-if [[ -n "$EVM_RPC" && -z "$EXPECTED_VERSION" ]] || [[ -z "$EVM_RPC" && -n "$EXPECTED_VERSION" ]]; then
-  err "--evm-rpc and --expected-version must be used together"
+# Verification args sanity. When the payload is generated, --expected-version
+# defaults to the computed root hash (set after step 2), so it is only mandatory
+# with a pre-built payload.
+if [[ -z "$EVM_RPC" && -n "$EXPECTED_VERSION" ]]; then
+  err "--expected-version requires --evm-rpc"
+fi
+if [[ -n "$EVM_RPC" && -z "$EXPECTED_VERSION" && (-n "$PAYLOAD" || -n "$PAYLOAD_FILE") ]]; then
+  err "--evm-rpc with a pre-built payload requires --expected-version"
 fi
 
 # Exactly one payload source
@@ -455,6 +483,11 @@ if [[ -n "$KERNEL" ]]; then
   ROOT_HASH="$(printf '%s\n' "$raw" | sed -n 's/^ROOT_HASH:[[:space:]]*//p' | head -n1)"
   [[ -n "$ROOT_HASH" ]] || err "could not parse ROOT_HASH from smart-rollup-installer output: $raw"
   log "ROOT_HASH=$ROOT_HASH"
+fi
+
+# Default the verification target to the root hash being installed.
+if [[ -n "$EVM_RPC" && -z "$EXPECTED_VERSION" && -n "$ROOT_HASH" ]]; then
+  EXPECTED_VERSION="$ROOT_HASH"
 fi
 
 # Step 3: root hash -> payload
