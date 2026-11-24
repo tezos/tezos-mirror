@@ -220,6 +220,16 @@ you can download and import our public GPG key and use ``gpg`` to verify the sig
   ... # download the static binary you want to verify and the associated sig file
   gpg --verify <bin>.sig <bin>
 
+If ``gpg`` warns that the key "is not certified with a trusted signature", the
+signature is still valid: the warning only means that you have not certified
+the key yourself.
+If you want to silent the warning, after checking that the primary key fingerprint is
+``7AE0 89A6 1391 B6C2 0186 DE05 AB2D 2EF4 3BE1 48D3``, you can certify it
+locally with your own GPG key (first create one with ``gpg --quick-gen-key
+"<your name> <your email>"`` if you do not have one)::
+
+  gpg --lsign-key 7AE089A61391B6C20186DE05AB2D2EF43BE148D3
+
 .. _using_homebrew:
 
 Using Homebrew
