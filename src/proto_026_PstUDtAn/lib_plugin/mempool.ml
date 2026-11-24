@@ -530,18 +530,6 @@ let prefilter_consensus_operation info config level_and_round =
   else
     `Branch_refused [Environment.wrap_tzerror Consensus_operation_in_far_future]
 
-(* The refutation moves a baker running this plugin drops at forging. Filtering
-   them here keeps them off the network, instead of letting them travel to a
-   baker that will not use them.
-
-   An inbox proof its own batch does not back, or backs with indices the skip
-   list contradicts, is [`Refused]: a batch is signed, so it can never gain the
-   index proof it lacks, and rewritten indices never become right. *)
-let refute_prefilter_error operation =
-  match Block_validation.find_relabelled_inbox_proof operation with
-  | Some trace -> Some (`Refused (Environment.wrap_tztrace trace))
-  | None -> None
-
 (** A quasi infinite amount of "valid" (pre)attestations could be
       sent by a committee member, one for each possible round number.
 
@@ -555,8 +543,14 @@ let pre_filter info config
     ({shell = _; protocol_data = Operation_data {contents; _} as op} as
      operation :
       Main.operation) =
-  match refute_prefilter_error operation with
-  | Some classification -> classification
+  (* A baker running this plugin drops at forging a refutation move whose
+     inbox proof its own batch does not back, or backs with indices the skip
+     list contradicts. Filtering it here keeps it off the network, instead of
+     letting it travel to a baker that will not use it. It is [`Refused]: a
+     batch is signed, so it can never gain the index proof it lacks, and
+     rewritten indices never become right. *)
+  match Block_validation.find_relabelled_inbox_proof operation with
+  | Some trace -> `Refused (Environment.wrap_tztrace trace)
   | None -> (
       let prefilter_manager_op manager_op =
         match pre_filter_manager info config op manager_op with

@@ -1,7 +1,7 @@
 (*****************************************************************************)
 (*                                                                           *)
 (* SPDX-License-Identifier: MIT                                              *)
-(* Copyright (c) 2026 Nomadic Labs, <contact@nomadic-labs.com>               *)
+(* SPDX-FileCopyrightText: 2026 Nomadic Labs <contact@nomadic-labs.com>      *)
 (*                                                                           *)
 (*****************************************************************************)
 
@@ -119,11 +119,13 @@ let () =
 
    The level path needs no index check. [verify_inclusion_proof] follows
    authenticated back pointers only, so the path ends at a true ancestor of the
-   game's snapshot; the protocol pins that cell's level, which its
-   hash covers; and the protocol appends one cell per level. Those three fix
-   which cell the path ends at, whatever indices it declares.
+   game's snapshot; [Sc_rollup_inbox_repr.verify_proof] binds that cell's
+   level, which its hash covers, to the level the proof claims; and the
+   protocol appends one cell per level. Those three fix which cell the path
+   ends at, whatever indices it declares.
 
-   The check reads nothing but the operation, so the mempool runs it too. *)
+   The check reads nothing but the operation: neither the game nor the
+   context. *)
 let check_payload_indices ~index_proofs (proof : Proof.serialized Proof.t) =
   let open Environment.Error_monad.Result_syntax in
   match proof.Proof.input_proof with
@@ -189,10 +191,8 @@ let index_proofs_of_batch
          | _ -> [])
        (Operation.to_list (Contents_list contents)))
 
-(* Whichever refutation Proof move of [op] carries an inbox proof its own batch
-   does not back, or backs with indices the skip list contradicts. The mempool
-   runs this so a forged move stops at the first node that reads it, instead of
-   travelling to a baker that would drop it at forging. *)
+(* The error of the first refutation Proof move of [op] whose inbox proof its
+   own batch does not back, or backs with indices the skip list contradicts. *)
 let find_relabelled_inbox_proof
     ({protocol_data = Operation_data {contents; _}; _} as op : packed_operation)
     =
