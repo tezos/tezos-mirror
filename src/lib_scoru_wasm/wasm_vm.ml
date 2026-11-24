@@ -81,6 +81,7 @@ module Make_vm (Params : Params) : S = struct
     | ParisC -> V4
     | Proto_alpha -> V6
     | U025 -> V6
+    | U026 -> V6
     | T024 -> V5
     | S023 -> V5
     | R022 -> V5
