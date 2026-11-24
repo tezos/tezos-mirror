@@ -14,21 +14,9 @@ module Inbox = Sr.Inbox
 module Payloads = Sr.Inbox_merkelized_payload_hashes
 
 (* [context] is the context at the START of the block: it is not updated as
-   operations are applied. The refutation checks below therefore describe the
-   state a move will actually meet only as long as no earlier operation in the
-   block has moved that game.
-
-   That is what [check_refute_move_expected] buys, with no state to thread:
-   only the player the game expects at the start of the block may play a [Move]
-   on it. Every move [Sc_rollup_game_repr.play] accepts flips the turn, so once
-   one has applied, every other [Move] on that game fails the protocol's own
-   [Sc_rollup_wrong_turn] check before reaching [play]. At most one [Move] per
-   game per block can therefore change anything, and it is the one this context
-   describes.
-
-   [Start] is deliberately left alone: it has no turn to be out of, no check
-   here reads the state for it, and before the game exists both players may
-   legitimately open it — a race the plugin must not arbitrate. *)
+   operations are applied. The refutation-move soundness checks that needed a
+   fresh game state now live in [lib_protocol] ([Sc_rollup_game_repr.play]), so
+   the plugin no longer reads the game state here and keeps no per-game state. *)
 type block_validation_state = {context : context}
 
 let init_block_validation_state validation_state : block_validation_state =
@@ -39,22 +27,6 @@ let shell_fail err : 'a Environment.Error_monad.shell_tzresult Lwt.t =
   Lwt.return_error [Environment.wrap_tzerror err]
 
 type Environment.Error_monad.error +=
-  | Sc_rollup_proof_on_multi_tick_section_during_dissecting of Z.t
-  | Sc_rollup_proof_on_missing_start_state_during_dissecting of Z.t
-  | Sc_rollup_refute_move_out_of_turn of {
-      rollup : Sr.Address.t;
-      stakers : Game.Index.t;
-      source : Sr.Staker.t;
-      expected : Sr.Staker.t;
-    }
-  | Sc_rollup_refute_move_on_absent_game of {
-      rollup : Sr.Address.t;
-      stakers : Game.Index.t;
-    }
-  | Sc_rollup_proof_on_game_started_in_same_operation of {
-      rollup : Sr.Address.t;
-      stakers : Game.Index.t;
-    }
   | Invalid_double_baking_evidence of {level : Int32.t}
   | Sc_rollup_inbox_proof_missing_index_proof of {head : Payloads.Hash.t}
   | Sc_rollup_inbox_proof_relabelled_indices of {head : Payloads.Hash.t}
@@ -62,142 +34,6 @@ type Environment.Error_monad.error +=
 
 let () =
   let open Environment.Error_monad in
-  register_error_kind
-    `Permanent
-    ~id:
-      "block_validation_plugin.sc_rollup_proof_on_multi_tick_section_during_dissecting"
-    ~title:"Proof submitted on a multi-tick section during dissecting"
-    ~description:
-      "A refutation game player submitted a Proof move during the Dissecting \
-       phase on a section whose tick distance is greater than one."
-    ~pp:(fun ppf distance ->
-      Format.fprintf
-        ppf
-        "Proof submitted on a multi-tick section (distance %s) during \
-         dissecting"
-        (Z.to_string distance))
-    Data_encoding.(obj1 (req "distance" (conv Z.to_string Z.of_string string)))
-    (function
-      | Sc_rollup_proof_on_multi_tick_section_during_dissecting distance ->
-          Some distance
-      | _ -> None)
-    (fun distance ->
-      Sc_rollup_proof_on_multi_tick_section_during_dissecting distance) ;
-  register_error_kind
-    `Permanent
-    ~id:
-      "block_validation_plugin.sc_rollup_proof_on_missing_start_state_during_dissecting"
-    ~title:"Proof submitted on a section with no start state during dissecting"
-    ~description:
-      "A refutation game player submitted a Proof move during the Dissecting \
-       phase on a section whose agreed start state is absent."
-    ~pp:(fun ppf tick ->
-      Format.fprintf
-        ppf
-        "Proof submitted during dissecting on a section starting at tick %s \
-         whose agreed start state is absent"
-        (Z.to_string tick))
-    Data_encoding.(obj1 (req "tick" (conv Z.to_string Z.of_string string)))
-    (function
-      | Sc_rollup_proof_on_missing_start_state_during_dissecting tick ->
-          Some tick
-      | _ -> None)
-    (fun tick -> Sc_rollup_proof_on_missing_start_state_during_dissecting tick) ;
-  register_error_kind
-    `Temporary
-    ~id:"block_validation_plugin.sc_rollup_refute_move_out_of_turn"
-    ~title:"Refutation Move from a player the game does not expect"
-    ~description:
-      "A block contains a smart rollup refutation Move from a player other \
-       than the one whose turn it was at the start of the block. The player \
-       may inject it again in a later block."
-    ~pp:(fun ppf (rollup, stakers, source, expected) ->
-      Format.fprintf
-        ppf
-        "Refutation Move from %a on the game between %a and %a on rollup %a, \
-         which expects a move from %a"
-        Sr.Staker.pp
-        source
-        Sr.Staker.pp
-        stakers.Game.Index.alice
-        Sr.Staker.pp
-        stakers.Game.Index.bob
-        Sr.Address.pp
-        rollup
-        Sr.Staker.pp
-        expected)
-    Data_encoding.(
-      obj4
-        (req "rollup" Sr.Address.encoding)
-        (req "stakers" Game.Index.encoding)
-        (req "source" Sr.Staker.encoding)
-        (req "expected" Sr.Staker.encoding))
-    (function
-      | Sc_rollup_refute_move_out_of_turn {rollup; stakers; source; expected} ->
-          Some (rollup, stakers, source, expected)
-      | _ -> None)
-    (fun (rollup, stakers, source, expected) ->
-      Sc_rollup_refute_move_out_of_turn {rollup; stakers; source; expected}) ;
-  register_error_kind
-    `Temporary
-    ~id:"block_validation_plugin.sc_rollup_refute_move_on_absent_game"
-    ~title:"Refutation Move on a game that does not exist yet"
-    ~description:
-      "A block contains a smart rollup refutation Move on a refutation game \
-       that did not exist at the start of the block. The player may inject it \
-       again in a later block."
-    ~pp:(fun ppf (rollup, stakers) ->
-      Format.fprintf
-        ppf
-        "Refutation Move on the game between %a and %a on rollup %a, which \
-         does not exist at the start of the block"
-        Sr.Staker.pp
-        stakers.Game.Index.alice
-        Sr.Staker.pp
-        stakers.Game.Index.bob
-        Sr.Address.pp
-        rollup)
-    Data_encoding.(
-      obj2
-        (req "rollup" Sr.Address.encoding)
-        (req "stakers" Game.Index.encoding))
-    (function
-      | Sc_rollup_refute_move_on_absent_game {rollup; stakers} ->
-          Some (rollup, stakers)
-      | _ -> None)
-    (fun (rollup, stakers) ->
-      Sc_rollup_refute_move_on_absent_game {rollup; stakers}) ;
-  register_error_kind
-    `Permanent
-    ~id:
-      "block_validation_plugin.sc_rollup_proof_on_game_started_in_same_operation"
-    ~title:"Refutation Proof move on a game opened by the same operation"
-    ~description:
-      "A block contains an operation that both opens a smart rollup refutation \
-       game and plays a Proof move in it. That move is applied to a game the \
-       block did not start from, so it cannot be checked against the state the \
-       block started from, and it is rejected."
-    ~pp:(fun ppf (rollup, stakers) ->
-      Format.fprintf
-        ppf
-        "Refutation Proof move on the game between %a and %a on rollup %a, \
-         opened by the same operation"
-        Sr.Staker.pp
-        stakers.Game.Index.alice
-        Sr.Staker.pp
-        stakers.Game.Index.bob
-        Sr.Address.pp
-        rollup)
-    Data_encoding.(
-      obj2
-        (req "rollup" Sr.Address.encoding)
-        (req "stakers" Game.Index.encoding))
-    (function
-      | Sc_rollup_proof_on_game_started_in_same_operation {rollup; stakers} ->
-          Some (rollup, stakers)
-      | _ -> None)
-    (fun (rollup, stakers) ->
-      Sc_rollup_proof_on_game_started_in_same_operation {rollup; stakers}) ;
   register_error_kind
     `Permanent
     ~id:"block_validation_plugin.invalid_double_baking_evidence"
@@ -271,87 +107,6 @@ let () =
     (function
       | Sc_rollup_inbox_proof_unreadable_cells {head} -> Some head | _ -> None)
     (fun head -> Sc_rollup_inbox_proof_unreadable_cells {head})
-
-(* The refutation games a [Start] in this operation opens.
-
-   A game can be destroyed and reopened under the same key inside one block --
-   [Sc_rollup_timeout] removes it, a [Start] creates a new one -- and the two
-   are then different games with the same stakers. [start_game] puts its own
-   sender on turn, so only that sender can play in the game it just opened, and
-   [1M] gives a manager one operation per block: the [Start] and the move that
-   exploits it are necessarily contents of the same operation. Looking no
-   further than this operation is therefore enough. *)
-let games_started_in_operation contents =
-  List.filter_map
-    (function
-      | Contents
-          (Manager_operation
-             {
-               source;
-               operation = Sc_rollup_refute {rollup; opponent; refutation};
-               _;
-             }) -> (
-          match refutation with
-          | Game.Start _ -> Some (rollup, Game.Index.make source opponent)
-          | Game.Move _ -> None)
-      | _ -> None)
-    contents
-
-let game_key_equal (rollup1, stakers1) (rollup2, stakers2) =
-  Sr.Address.equal rollup1 rollup2
-  && Sr.Staker.equal stakers1.Game.Index.alice stakers2.Game.Index.alice
-  && Sr.Staker.equal stakers1.Game.Index.bob stakers2.Game.Index.bob
-
-(* [check_refute_move_expected] accepts a refutation [Move] only from the player
-   the game expects at the start of the block.
-
-   Refusing the others costs them nothing they cannot recover: a move played out
-   of turn can only fail at application ([Sc_rollup_wrong_turn]), and its sender
-   may inject it again once the turn is theirs — one block out of the
-   [timeout_period_in_blocks] their clock is measured in.
-
-   What it buys is that the start-of-block [context] describes the state the
-   accepted move will meet. Every move [play] accepts flips the turn, so the
-   first one to apply makes every later [Move] on that game fail before [play];
-   only one of them can change anything, and it is the one checked here. *)
-let check_refute_move_expected context rollup stakers source :
-    unit Environment.Error_monad.shell_tzresult Lwt.t =
-  let open Lwt_result_syntax in
-  let*! find_result = Sr.Refutation_storage.find_game context rollup stakers in
-  match find_result with
-  | Error _ ->
-      (* The read itself failed. That is not a missing game or a missing
-         rollup, both of which answer [Ok None]. [game_move] makes the same
-         read, so this move cannot change the game either, and nothing it does
-         can mislead a check on a later operation. Leave it in the block. *)
-      return_unit
-  | Ok (_ctxt, None) ->
-      (* No game, hence no player to expect this move from. An earlier
-         operation in the block may still have opened one — [start_game] puts
-         its own sender on turn, and a batch can hold the [Start] and the
-         [Move] — in which case the move applies against a game this context
-         knows nothing about. *)
-      shell_fail (Sc_rollup_refute_move_on_absent_game {rollup; stakers})
-  | Ok (_ctxt, Some game) ->
-      let expected =
-        match game.Game.turn with
-        | Game.Alice -> stakers.Game.Index.alice
-        | Game.Bob -> stakers.Game.Index.bob
-      in
-      if Sr.Staker.equal expected source then return_unit
-      else
-        shell_fail
-          (Sc_rollup_refute_move_out_of_turn {rollup; stakers; source; expected})
-
-let find_section_around_choice dissection choice =
-  let rec traverse = function
-    | curr :: (next :: _ as rest) ->
-        if Sr.Tick.equal curr.Sr.Dissection_chunk.tick choice then
-          Ok (curr, next)
-        else traverse rest
-    | _ -> Error `Choice_not_found
-  in
-  traverse dissection
 
 (* A payload hash cell is hashed without its index, so
    [Sc_rollup_inbox_repr.verify_proof] reads indices that nothing binds: a
@@ -460,45 +215,6 @@ let find_relabelled_inbox_proof
           | Error trace -> Some trace)
       | _ -> None)
     (Operation.to_list (Contents_list contents))
-
-let check_refute_proof context ~rollup ~stakers ~choice ~index_proofs
-    ~(proof : Proof.serialized Proof.t) :
-    unit Environment.Error_monad.tzresult Lwt.t =
-  let open Environment.Error_monad.Lwt_result_syntax in
-  let* _ctxt, game_opt =
-    Sr.Refutation_storage.find_game context rollup stakers
-  in
-  match game_opt with
-  | None -> return_unit
-  | Some game -> (
-      let*? () = check_payload_indices ~index_proofs proof in
-      match game.Game.game_state with
-      | Game.Dissecting {dissection; _} -> (
-          match find_section_around_choice dissection choice with
-          | Error `Choice_not_found -> return_unit
-          | Ok (start_chunk, stop_chunk) -> (
-              let dist =
-                Sr.Tick.distance
-                  start_chunk.Sr.Dissection_chunk.tick
-                  stop_chunk.Sr.Dissection_chunk.tick
-              in
-              if Z.compare dist Z.one > 0 then
-                tzfail
-                  (Sc_rollup_proof_on_multi_tick_section_during_dissecting dist)
-              else
-                (* Even on a single-tick section, a proof whose agreed start
-                   state is absent ([None]) is indefensible: no PVM proof can
-                   start from [None], so both players fail the start-state
-                   check, the protocol stores a [Final_move] on the [None]
-                   chunk and the game resolves as a [Draw] that burns the
-                   honest staker's bond. Reject it like a multi-tick proof. *)
-                match start_chunk.Sr.Dissection_chunk.state_hash with
-                | None ->
-                    tzfail
-                      (Sc_rollup_proof_on_missing_start_state_during_dissecting
-                         (Sr.Tick.to_z start_chunk.Sr.Dissection_chunk.tick))
-                | Some _ -> return_unit))
-      | Game.Final_move _ -> return_unit)
 
 let check_double_baking_evidence (bh1 : Block_header.t) (bh2 : Block_header.t) =
   let open Result_syntax in
@@ -649,57 +365,14 @@ let check_block_operation {context}
       packed_operation) :
     block_validation_state Environment.Error_monad.shell_tzresult Lwt.t =
   let open Lwt_result_syntax in
-  let contents_list = Operation.to_list (Contents_list contents) in
-  (* Only a batch with a refutation Proof move needs its index proofs. *)
-  let index_proofs = lazy (index_proofs_of_batch packed_op) in
-  let games_started = games_started_in_operation contents_list in
+  let* () =
+    match find_relabelled_inbox_proof packed_op with
+    | Some trace -> Lwt.return_error (Environment.wrap_tztrace trace)
+    | None -> return_unit
+  in
   let* () =
     List.iter_es
       (function
-        | Contents
-            (Manager_operation
-               {
-                 source;
-                 operation = Sc_rollup_refute {rollup; opponent; refutation};
-                 _;
-               }) -> (
-            match refutation with
-            | Game.Start _ ->
-                (* No state-dependent check reads the game for a [Start], and
-                   before the game exists both players may legitimately send
-                   one. *)
-                return_unit
-            | Game.Move {step; choice} -> (
-                let stakers = Game.Index.make source opponent in
-                let* () =
-                  check_refute_move_expected context rollup stakers source
-                in
-                match step with
-                | Game.Proof proof ->
-                    if
-                      List.exists
-                        (game_key_equal (rollup, stakers))
-                        games_started
-                    then
-                      (* This operation also opens the game, so the move is
-                         applied to one the start-of-block context never
-                         held. *)
-                      shell_fail
-                        (Sc_rollup_proof_on_game_started_in_same_operation
-                           {rollup; stakers})
-                    else
-                      (* The move is the one the game expects, and it is that
-                         same game, so the start-of-block state is the state it
-                         will be applied to. *)
-                      check_refute_proof
-                        context
-                        ~rollup
-                        ~stakers
-                        ~choice
-                        ~index_proofs:(Lazy.force index_proofs)
-                        ~proof
-                      |> Lwt.map Environment.wrap_tzresult
-                | Game.Dissection _ -> return_unit))
         | Contents
             (Double_baking_evidence {bh1 : Block_header.t; bh2 : Block_header.t})
           -> (
@@ -735,6 +408,6 @@ let check_block_operation {context}
                   Delegate_cannot_stake_during_finalization_of_slashed_period
               else return_unit
         | _ -> return_unit)
-      contents_list
+      (Operation.to_list (Contents_list contents))
   in
   return {context}

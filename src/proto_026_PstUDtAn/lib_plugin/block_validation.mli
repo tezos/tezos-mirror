@@ -89,22 +89,3 @@ val index_proofs_of_batch :
   (Protocol.Alpha_context.Sc_rollup.Inbox_merkelized_payload_hashes.Hash.t
   * Inbox_index_proof.t)
   list
-
-(** [check_refute_proof context ~rollup ~stakers ~choice ~index_proofs ~proof]
-    checks the validity of a given refutation [proof] at tick [choice] for the
-    game between [stakers]. [index_proofs] are the index proofs published by
-    the batch [proof] belongs to, as returned by {!index_proofs_of_batch}.
-    Returns an error if not the case. *)
-val check_refute_proof :
-  Protocol.Alpha_context.t ->
-  rollup:Protocol.Alpha_context.Sc_rollup.t ->
-  stakers:Protocol.Alpha_context.Sc_rollup.Game.Index.t ->
-  choice:Protocol.Alpha_context.Sc_rollup.Tick.t ->
-  index_proofs:
-    (Protocol.Alpha_context.Sc_rollup.Inbox_merkelized_payload_hashes.Hash.t
-    * Inbox_index_proof.t)
-    list ->
-  proof:
-    Protocol.Alpha_context.Sc_rollup.Proof.serialized
-    Protocol.Alpha_context.Sc_rollup.Proof.t ->
-  unit Environment.Error_monad.tzresult Lwt.t
