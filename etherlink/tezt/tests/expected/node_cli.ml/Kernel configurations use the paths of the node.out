@@ -14,7 +14,7 @@ instructions:
     to: /evm/world_state/chain_id
 - set:
     value: 4b5431445841445357587563414a3650756a5a6555534b39627270546f46744339667a36
-    to: /evm/world_state/ticketer
+    to: /common_world_state/ticketer
 
 etherlink/config/sequencer.yaml:
 instructions:
@@ -47,7 +47,7 @@ instructions:
     to: /evm/world_state/chain_id
 - set:
     value: 4b5431445841445357587563414a3650756a5a6555534b39627270546f46744339667a36
-    to: /evm/world_state/ticketer
+    to: /common_world_state/ticketer
 
 etherlink/config/benchmarking_sequencer.yaml:
 instructions:
@@ -65,7 +65,7 @@ instructions:
     to: /common_world_state/sequencer
 - set:
     value: 4b5431445841445357587563414a3650756a5a6555534b39627270546f46744339667a36
-    to: /evm/world_state/ticketer
+    to: /common_world_state/ticketer
 
 etherlink/config/dailynet.yaml:
 instructions:
@@ -92,7 +92,7 @@ instructions:
     to: /evm/world_state/chain_id
 - set:
     value: 4b543146487173766337765253337535344c363644644d5834676236514b71784a314a57
-    to: /evm/world_state/ticketer
+    to: /common_world_state/ticketer
 
 etherlink/config/ghostnet.yaml:
 instructions:
@@ -104,5 +104,5 @@ instructions:
     to: /evm/world_state/chain_id
 - set:
     value: 4b543142703959557655424a6758786635557259544d324347525550697855527178346d
-    to: /evm/world_state/ticketer
+    to: /common_world_state/ticketer
 

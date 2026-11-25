@@ -13,8 +13,9 @@
     Subject:      Storage-version gating of the trace paths
                   ([Durable_storage_path.Trace] and [Http_trace]) and of
                   the gas backlog path, of the sequencer state and pool
-                  address paths, and the current block header and
-                  sequencer key locations. *)
+                  address paths, of the installer path of the ticketer,
+                  and the current block header and sequencer key
+                  locations. *)
 
 open Evm_node_lib_dev
 
@@ -143,6 +144,47 @@ let test_sequencer_pool_address () =
       (76, "/common_world_state/sequencer_pool_address");
     ]
 
+let ticketer_paths =
+  ["/evm/ticketer"; "/evm/world_state/ticketer"; "/common_world_state/ticketer"]
+
+let test_installer_ticketer () =
+  List.iter
+    (fun (storage_version, expected) ->
+      let output = Temp.file (sf "installer_v%d.yaml" storage_version) in
+      let result =
+        Lwt_main.run
+          (Kernel_config.make
+             ~storage_version
+             ~eth_bootstrap_balance:Z.zero
+             ~tez_bootstrap_balance:
+               Evm_node_lib_dev_tezlink.Tezos_types.Tez.zero
+             ~ticketer:("ticketer", "KT1DWVsu4Jtu2ficZ1qtNheGPunm5YVniegT")
+             ~output
+             ())
+      in
+      (match result with
+      | Ok () -> ()
+      | Error err -> Test.fail "V%d: %a" storage_version pp_print_trace err) ;
+      let content = read_file output in
+      List.iter
+        (fun path ->
+          let present = content =~ rex ("to: " ^ path ^ "\\n") in
+          Check.(
+            (present = String.equal path expected)
+              bool
+              ~error_msg:
+                (sf
+                   "V%d: presence of %s expected %%R, got %%L"
+                   storage_version
+                   path)))
+        ticketer_paths)
+    [
+      (11, "/evm/ticketer");
+      (12, "/evm/world_state/ticketer");
+      (76, "/evm/world_state/ticketer");
+      (77, "/common_world_state/ticketer");
+    ]
+
 let test_sequencer_key_locations () =
   Check.(
     (Durable_storage_path.sequencer_key_locations
@@ -170,6 +212,7 @@ let tests =
         ("sequencer change counter", `Quick, test_sequencer_change_counter);
         ("sequencer key locations", `Quick, test_sequencer_key_locations);
         ("sequencer pool address", `Quick, test_sequencer_pool_address);
+        ("installer path of the ticketer", `Quick, test_installer_ticketer);
       ] );
   ]
 

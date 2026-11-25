@@ -12,7 +12,7 @@
 //! state of the two runtimes, and `/evm/world_state` and `/tez/world_state`,
 //! their chain-level state. `/common_world_state` holds the chain-level state
 //! that the runtimes share, such as the gas backlog, the current block
-//! header, the sequencer state and the sequencer pool address.
+//! header, the sequencer state, the sequencer pool address and the ticketer.
 //!
 //! `trace` and `__http_trace` are reserved children of `/common_world_state`:
 //! they hold the node-local output of `debug_trace*` and `http_trace*`, and

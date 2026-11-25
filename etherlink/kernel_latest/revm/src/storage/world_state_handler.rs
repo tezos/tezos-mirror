@@ -30,16 +30,16 @@ use crate::{
 };
 
 /// Key to the L1 address of the withdrawal ticketer, inside the
-/// `/evm/world_state` keyspace.
+/// `/common_world_state` keyspace.
 pub const NATIVE_TOKEN_TICKETER_KEY: Key = Key::from_static(b"/ticketer");
 
-/// Reads the withdrawal ticketer from the `/evm/world_state` keyspace.
+/// Reads the withdrawal ticketer from the `/common_world_state` keyspace.
 /// Returns `None` when it is absent or shorter than a base58 KT1 address, and
 /// errors when it is not a base58 KT1 address.
 pub fn read_ticketer(
-    evm_world_state: &impl KeySpace,
+    common_world_state: &impl KeySpace,
 ) -> Result<Option<ContractKt1Hash>, KeySpaceError<StorageReadErrorKind>> {
-    evm_world_state.get_b58_kt1(&NATIVE_TOKEN_TICKETER_KEY)
+    common_world_state.get_b58_kt1(&NATIVE_TOKEN_TICKETER_KEY)
 }
 
 /// Key of the pending sequencer key change that the `change_sequencer_key`

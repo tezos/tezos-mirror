@@ -364,10 +364,10 @@ where
     }
 
     fn ticketer(&self) -> Result<ContractKt1Hash, KeySpaceError<StorageReadErrorKind>> {
-        let evm_world_state = self.rk.evm_world_state();
-        read_ticketer(evm_world_state)?.ok_or_else(|| {
+        let common_world_state = self.rk.common_world_state();
+        read_ticketer(common_world_state)?.ok_or_else(|| {
             KeySpaceError::read(
-                evm_world_state.name(),
+                common_world_state.name(),
                 &NATIVE_TOKEN_TICKETER_KEY,
                 ReadKind::Ext(StorageReadErrorKind::NotFound),
             )

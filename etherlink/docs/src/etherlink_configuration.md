@@ -10,7 +10,7 @@ the migration mechanism.
 
 ## Ticketer
 
-If `/evm/ticketer` exists and contains a valid b58checked-encoded Tezos smart
+If `/common_world_state/ticketer` exists and contains a valid b58checked-encoded Tezos smart
 contract address, then FA2.1 tickets from this smart contract are used to mint
 the native token of an Etherlink instance.
 

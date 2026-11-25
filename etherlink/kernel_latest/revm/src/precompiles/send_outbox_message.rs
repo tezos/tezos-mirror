@@ -541,7 +541,7 @@ mod tests {
         use tezos_smart_rollup_keyspace::ReadKind;
 
         let error = KeySpaceError::read(
-            &"/evm/world_state".parse().unwrap(),
+            &"/common_world_state".parse().unwrap(),
             &NATIVE_TOKEN_TICKETER_KEY,
             ReadKind::Ext(StorageReadErrorKind::NotFound),
         );
