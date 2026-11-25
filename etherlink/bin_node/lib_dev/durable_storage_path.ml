@@ -280,7 +280,11 @@ let delayed_inbox ~storage_version =
   else EVM.make "/delayed-inbox"
 
 let sequencer_pool_address ~storage_version =
-  if Storage_version.evm_config_moved_to_world_state ~storage_version then
+  if
+    Storage_version.sequencer_pool_address_moved_to_common_world_state
+      ~storage_version
+  then Common_world_state.make "/sequencer_pool_address"
+  else if Storage_version.evm_config_moved_to_world_state ~storage_version then
     EVM.World_state.make "/sequencer_pool_address"
   else EVM.make "/sequencer_pool_address"
 

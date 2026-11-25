@@ -131,3 +131,7 @@ let backlog_moved_to_common_world_state ~storage_version = storage_version >= 73
 (* V75: sequencer state in [/common_world_state]. *)
 let sequencer_state_moved_to_common_world_state ~storage_version =
   storage_version >= 75
+
+(* V76: sequencer pool address in [/common_world_state]. *)
+let sequencer_pool_address_moved_to_common_world_state ~storage_version =
+  storage_version >= 76

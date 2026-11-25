@@ -163,6 +163,10 @@ val sequencer_upgrade : storage_version:int -> path
 
 val delayed_inbox : storage_version:int -> path
 
+(** The path of the address that receives the DA fees:
+    [/common_world_state/sequencer_pool_address] on V76+ kernels,
+    [/evm/world_state/sequencer_pool_address] on V58 to V75 kernels,
+    [/evm/sequencer_pool_address] before. *)
 val sequencer_pool_address : storage_version:int -> path
 
 val sequencer_key : storage_version:int -> path

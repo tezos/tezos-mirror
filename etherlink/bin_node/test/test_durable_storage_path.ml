@@ -12,8 +12,9 @@
                   dune exec ./test_durable_storage_path.exe
     Subject:      Storage-version gating of the trace paths
                   ([Durable_storage_path.Trace] and [Http_trace]) and of
-                  the gas backlog path, of the sequencer state paths, and
-                  the current block header and sequencer key locations. *)
+                  the gas backlog path, of the sequencer state and pool
+                  address paths, and the current block header and
+                  sequencer key locations. *)
 
 open Evm_node_lib_dev
 
@@ -132,6 +133,16 @@ let test_sequencer_change_counter () =
       (75, "/common_world_state/sequencer_change_counter");
     ]
 
+let test_sequencer_pool_address () =
+  check_versioned_paths
+    Durable_storage_path.sequencer_pool_address
+    [
+      (57, "/evm/sequencer_pool_address");
+      (58, "/evm/world_state/sequencer_pool_address");
+      (75, "/evm/world_state/sequencer_pool_address");
+      (76, "/common_world_state/sequencer_pool_address");
+    ]
+
 let test_sequencer_key_locations () =
   Check.(
     (Durable_storage_path.sequencer_key_locations
@@ -158,6 +169,7 @@ let tests =
         ("sequencer upgrade", `Quick, test_sequencer_upgrade);
         ("sequencer change counter", `Quick, test_sequencer_change_counter);
         ("sequencer key locations", `Quick, test_sequencer_key_locations);
+        ("sequencer pool address", `Quick, test_sequencer_pool_address);
       ] );
   ]
 
