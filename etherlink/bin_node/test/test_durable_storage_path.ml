@@ -12,8 +12,8 @@
                   dune exec ./test_durable_storage_path.exe
     Subject:      Storage-version gating of the trace paths
                   ([Durable_storage_path.Trace] and [Http_trace]) and of
-                  the gas backlog path, and the current block header
-                  locations. *)
+                  the gas backlog path, of the sequencer state paths, and
+                  the current block header and sequencer key locations. *)
 
 open Evm_node_lib_dev
 
@@ -98,6 +98,51 @@ let test_current_block_header_locations () =
       (list string)
       ~error_msg:"expected %R, got %L")
 
+let check_versioned_paths path cases =
+  List.iter
+    (fun (storage_version, expected) ->
+      check_path ~storage_version (path ~storage_version) expected)
+    cases
+
+let test_sequencer_key () =
+  check_versioned_paths
+    Durable_storage_path.sequencer_key
+    [
+      (50, "/evm/sequencer");
+      (51, "/evm/world_state/sequencer");
+      (74, "/evm/world_state/sequencer");
+      (75, "/common_world_state/sequencer");
+    ]
+
+let test_sequencer_upgrade () =
+  check_versioned_paths
+    Durable_storage_path.sequencer_upgrade
+    [
+      (50, "/evm/sequencer_upgrade");
+      (51, "/evm/world_state/sequencer_upgrade");
+      (74, "/evm/world_state/sequencer_upgrade");
+      (75, "/common_world_state/sequencer_upgrade");
+    ]
+
+let test_sequencer_change_counter () =
+  check_versioned_paths
+    Durable_storage_path.sequencer_change_counter
+    [
+      (74, "/evm/world_state/sequencer_change_counter");
+      (75, "/common_world_state/sequencer_change_counter");
+    ]
+
+let test_sequencer_key_locations () =
+  Check.(
+    (Durable_storage_path.sequencer_key_locations
+    = [
+        "/common_world_state/sequencer";
+        "/evm/world_state/sequencer";
+        "/evm/sequencer";
+      ])
+      (list string)
+      ~error_msg:"expected %R, got %L")
+
 let tests =
   [
     ( "durable_storage_path",
@@ -109,6 +154,10 @@ let tests =
         ( "current block header locations",
           `Quick,
           test_current_block_header_locations );
+        ("sequencer key", `Quick, test_sequencer_key);
+        ("sequencer upgrade", `Quick, test_sequencer_upgrade);
+        ("sequencer change counter", `Quick, test_sequencer_change_counter);
+        ("sequencer key locations", `Quick, test_sequencer_key_locations);
       ] );
   ]
 
