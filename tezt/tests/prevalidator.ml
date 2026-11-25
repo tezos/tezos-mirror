@@ -4077,7 +4077,7 @@ module Revamped = struct
     Protocol.register_test
       ~__FILE__
       ~title:"Denunciation with inconsistent level"
-      ~supports:(Protocol.Between_protocols (026, 026))
+      ~supports:(Protocol.From_protocol 026)
       ~tags:[team; "mempool"; "denunciation"; "fitness"]
       ~uses:(fun _ -> [Constant.octez_codec])
     @@ fun protocol ->
@@ -4175,7 +4175,7 @@ module Revamped = struct
     Protocol.register_test
       ~__FILE__
       ~title:"Denunciation ghost over p2p"
-      ~supports:(Protocol.Between_protocols (026, 026))
+      ~supports:(Protocol.From_protocol 026)
       ~tags:[team; "mempool"; "denunciation"; "fitness"; "p2p"]
       ~uses:(fun _ -> [Constant.octez_codec])
     @@ fun protocol ->
