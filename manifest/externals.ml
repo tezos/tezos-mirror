@@ -32,9 +32,10 @@ let sf = Printf.sprintf
 
 let rope = external_lib "rope" V.(at_least "0.6.2")
 
-let alcotest = external_lib "alcotest" V.(at_least "1.5.0")
+let alcotest = external_lib "alcotest" V.(at_least "1.5.0" && less_than "1.10")
 
-let alcotest_lwt = external_lib "alcotest-lwt" V.(at_least "1.5.0")
+let alcotest_lwt =
+  external_lib "alcotest-lwt" V.(at_least "1.5.0" && less_than "1.10")
 
 let ambient_context_lwt = external_lib "ambient-context-lwt" V.(exactly "0.1.1")
 

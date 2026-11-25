@@ -11,8 +11,8 @@ depends: [
   "dune" { >= "3.11.1" }
   "aches" { >= "1.1.0" }
   "aches-lwt" { >= "1.1.0" }
-  "alcotest" { >= "1.5.0" }
-  "alcotest-lwt" { >= "1.5.0" }
+  "alcotest" { >= "1.5.0" & < "1.10" }
+  "alcotest-lwt" { >= "1.5.0" & < "1.10" }
   "ambient-context-lwt" { = "0.1.1" }
   "asetmap" { >= "0.8.1" }
   "astring"
