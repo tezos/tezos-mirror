@@ -8,7 +8,7 @@
 (** Testing
     -------
     Component:    Staking
-    Invocation:   dune exec src/proto_026_PstUDtAn/lib_protocol/test/integration/main.exe \
+    Invocation:   dune exec src/proto_026_PtUSHuai/lib_protocol/test/integration/main.exe \
                    -- --file test_scenario_staking_generated.ml
     Subject:      Generated sequences of staking actions.
 
