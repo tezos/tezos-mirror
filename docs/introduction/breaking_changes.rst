@@ -46,7 +46,89 @@ Protocol Ushuaia2
 
 :doc:`Full Protocol Ushuaia2 Changelog<../protocols/026_ushuaia2>`
 
-(No breaking changes yet.)
+
+Stricter parsing of chest keys and ML-DSA-44 values
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Protocol Ushuaia2 rejects the following Michelson values when they are parsed:
+
+- a ``chest_key`` whose nonce exceeds 128 bits, whose opening was not
+  correctly accounted for in gas;
+
+- when the ``tz5_account_enable`` feature flag is disabled, as on mainnet,
+  ML-DSA-44 public keys, ``tz5`` public key hashes and ML-DSA-44 signatures,
+  whose gas costs are not set yet. They are rejected with the error
+  ``michelson_v1.tz5_account_disabled``, already used for ``tz5`` addresses.
+
+Such values that are already on chain stop typechecking: a contract that
+stores one, or whose code pushes one as a literal, can no longer be called
+(until the flag is enabled, for ML-DSA-44 values), and ``UNPACK`` returns
+``None`` on them. Chest keys produced by ``octez-client`` and Taquito with
+their default parameters are not affected.
+
+
+Stake operations too small to be credited
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In protocol Ushuaia, a ``stake`` operation from an external staker whose
+amount was too small to be credited anything was refused by the block
+validation plugin, with the error
+``block_validation_plugin.stake_amount_too_small``, so it could not be
+included in a block. Starting in protocol Ushuaia2, such an operation can be
+included in a block, where it fails with the new error
+``operations.stake_amount_too_small``, and its fees are paid.
+
+Simulation still reports the error, so clients that simulate operations
+before injecting them still refuse to inject them. Tools matching on the
+error id should be updated.
+
+
+Stake operations from recently slashed delegates
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In protocol Ushuaia, the block validation plugin refused any ``stake``
+operation from a delegate slashed recently, with the error
+``block_validation_plugin.delegate_cannot_stake_during_finalization_of_slashed_period``.
+Starting in protocol Ushuaia2, such an operation is valid: the staked amount
+is taken from the delegate's liquid balance. Tools matching on the error id
+should be updated.
+
+
+Error for double baking evidence differing only by signature
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Double baking evidence whose two block headers differ only in their
+signature is now refused by the protocol itself, with the error
+``validate.block.invalid_double_baking_evidence``, instead of the plugin error
+``block_validation_plugin.invalid_double_baking_evidence`` in protocol
+Ushuaia. Such an evidence is still never included in a block.
+
+
+Fee payers emptied by their fees
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Starting in protocol Ushuaia2, a manager operation is refused when paying its
+fees would empty the fee payer, unless the payer delegates to itself or has a
+non-zero staked balance. In protocol Ushuaia, frozen smart rollup bonds or
+unstake requests also kept such a payer in the storage, but another operation
+of the same block could remove them.
+
+Such a payer can no longer submit its own operations, including a zero-fee
+``finalize_unstake`` on its own account. Its unstake requests stay
+recoverable: any other account can finalize them for it, which credits the
+amount.
+
+
+Gas cap for view simulation RPCs
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The ``POST chains/<chain>/blocks/<block>/helpers/scripts/run_script_view``
+and ``POST chains/<chain>/blocks/<block>/helpers/scripts/run_view`` RPCs of
+protocol Ushuaia2 now cap the gas of a view simulation at the per-operation
+hard gas limit, also with ``unlimited_gas`` or a larger explicit ``gas``. A
+view that needs more gas than one operation can use now fails with a
+gas-exhaustion error, also with the ``--unlimited-gas`` or ``--gas`` options
+of ``octez-client``. See the :doc:`Octez changelog <../CHANGES>`.
 
 
 .. _ushuaia_breaking_changes:
