@@ -1367,6 +1367,55 @@ mod tests {
             .is_none());
     }
 
+    /// Returns the miner and the pool balance of an assembled block with `pool` at `pool_path`.
+    fn assembled_block_with_pool_address_at(
+        pool_path: &[u8],
+        pool: H160,
+    ) -> (H160, U256) {
+        let mut host = sub_block_host();
+        host.store_write_all(&RefPath::assert_from(pool_path), pool.as_bytes())
+            .unwrap();
+        let bk = load_keyspaces(&mut host).unwrap();
+        handle_run_transaction(
+            &mut host,
+            bk,
+            sub_block_input(dummy_eth_transaction_zero(), 0, 1),
+        )
+        .expect("the transaction runs");
+        let bk = load_keyspaces(&mut host).unwrap();
+        let input = AssembleBlockInput {
+            timestamp: Timestamp::from(0),
+            block_number: U256::one(),
+        };
+        assemble_block(&mut host, bk, input).expect("the block assembles");
+
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let block = block_storage::read_current_etherlink_block(rk.evm_world_state())
+            .unwrap()
+            .expect("a current block");
+        let miner = block.miner.expect("the block has a miner");
+        (miner, get_balance(rk.eth_accounts_mut(), &pool))
+    }
+
+    /// An assembled block pays the DA fee to its miner, the pool address of `/common_world_state`.
+    #[test]
+    fn assembled_block_pays_the_pool_address_of_the_common_world_state() {
+        let pool = H160::from_low_u64_be(0x9001);
+        let (miner, balance) = assembled_block_with_pool_address_at(
+            b"/common_world_state/sequencer_pool_address",
+            pool,
+        );
+        assert_eq!(miner, pool);
+        assert!(balance > U256::zero());
+
+        let (miner, balance) = assembled_block_with_pool_address_at(
+            b"/evm/world_state/sequencer_pool_address",
+            pool,
+        );
+        assert_eq!(miner, H160::zero());
+        assert_eq!(balance, U256::zero());
+    }
+
     const OLD_SEQUENCER: &str = "edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2";
     const NEW_SEQUENCER: &str = "edpkv4NmL2YPe8eiVGXUDXmPQybD725ofKirTzGRxs1X9UmaG3voKw";
     const COMMON_SEQUENCER_PATH: RefPath =
@@ -2053,6 +2102,95 @@ mod tests {
             read_sequencer_change_counter(bk.common_world_state()),
             u256_to_alloy(&U256::from(5))
         );
+    }
+
+    const EVM_POOL_ADDRESS_PATH: RefPath =
+        RefPath::assert_from(b"/evm/world_state/sequencer_pool_address");
+    const COMMON_POOL_ADDRESS_PATH: RefPath =
+        RefPath::assert_from(b"/common_world_state/sequencer_pool_address");
+
+    /// An upgrade due under a pending block writes its pool address after the block is promoted.
+    #[test]
+    fn pool_address_of_an_upgrade_due_under_a_pending_block_is_written_after_it() {
+        let (mut host, chain_config, mut configuration) = host_with_pending_block();
+        let pool = H160::from_low_u64_be(0x9001);
+        let upgrade = SequencerUpgrade {
+            sequencer: PublicKey::from_b58check(NEW_SEQUENCER).unwrap(),
+            pool_address: pool,
+            activation_timestamp: Timestamp::from(10),
+        };
+        let upgrade_path = RefPath::assert_from(b"/common_world_state/sequencer_upgrade");
+        for path in [
+            &upgrade_path,
+            &RefPath::assert_from(b"/tmp/common_world_state/sequencer_upgrade"),
+        ] {
+            host.store_write_all(path, &rlp::encode(&upgrade)).unwrap();
+        }
+        let mut base = load_base(&mut host).unwrap();
+        store_last_info_per_level_timestamp(&mut base, Timestamp::from(20)).unwrap();
+        drop(base);
+
+        // The first run keeps the gas of the previous one, so it reboots with block 1 pending.
+        let mut runs = 0;
+        while current_number(&mut host).unwrap() < U256::one() {
+            assert!(runs < 5, "block 1 should have finished within five runs");
+            if runs > 0 {
+                host.execution_gas_used = 0;
+            }
+            runs += 1;
+            let bk = load_keyspaces(&mut host).unwrap();
+            produce(&mut host, bk, &chain_config, &mut configuration, None, None)
+                .expect("Should have produced");
+            assert!(host.store_has(&COMMON_POOL_ADDRESS_PATH).unwrap().is_none());
+            assert!(host.store_has(&upgrade_path).unwrap().is_some());
+        }
+
+        host.execution_gas_used = 0;
+        let bk = load_keyspaces(&mut host).unwrap();
+        produce(&mut host, bk, &chain_config, &mut configuration, None, None)
+            .expect("Should have produced");
+
+        let bk = load_keyspaces(&mut host).unwrap();
+        assert_eq!(
+            crate::storage::read_sequencer_pool_address(bk.common_world_state()),
+            Some(pool)
+        );
+        assert!(host.store_has(&upgrade_path).unwrap().is_none());
+        assert!(host.store_has(&EVM_POOL_ADDRESS_PATH).unwrap().is_none());
+        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
+    }
+
+    /// The V76 migration under a pending block moves the pool address, and the rebuilt block keeps it.
+    #[test]
+    fn v76_migration_under_a_pending_block_keeps_the_pool_address() {
+        let (mut host, chain_config, mut configuration) = host_with_pending_block();
+        let pool = H160::from_low_u64_be(0x9001);
+        for path in [
+            &EVM_POOL_ADDRESS_PATH,
+            &RefPath::assert_from(b"/tmp/evm/world_state/sequencer_pool_address"),
+        ] {
+            host.store_write_all(path, pool.as_bytes()).unwrap();
+        }
+
+        migrate_from(&mut host, StorageVersion::V75);
+
+        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
+        assert_eq!(
+            host.store_read_all(&COMMON_POOL_ADDRESS_PATH).unwrap(),
+            pool.as_bytes()
+        );
+        assert!(host.store_has(&EVM_POOL_ADDRESS_PATH).unwrap().is_none());
+
+        produce_until_finished(&mut host, &chain_config, &mut configuration);
+
+        assert_eq!(current_number(&mut host).unwrap(), U256::one());
+        let bk = load_keyspaces(&mut host).unwrap();
+        assert_eq!(
+            crate::storage::read_sequencer_pool_address(bk.common_world_state()),
+            Some(pool)
+        );
+        drop(bk);
+        assert!(host.store_has(&EVM_POOL_ADDRESS_PATH).unwrap().is_none());
     }
 
     fn dummy_configuration() -> Configuration {

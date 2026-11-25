@@ -340,7 +340,7 @@ where
     // 3. Fetch the per mode configuration of the kernel. Returns the default
     //    configuration if it fails.
     let mut configuration = fetch_configuration(&bk);
-    let sequencer_pool_address = read_sequencer_pool_address(bk.evm_world_state());
+    let sequencer_pool_address = read_sequencer_pool_address(bk.common_world_state());
 
     // Performing health check to recover from a potentially corrupted durable storage. We do it
     // before the stage one because stage one reboots and would clear the flag.
@@ -511,6 +511,7 @@ mod tests {
     use tezos_smart_rollup::types::Entrypoint;
     use tezos_smart_rollup_encoding::inbox::ExternalMessageFrame;
     use tezos_smart_rollup_encoding::smart_rollup::SmartRollupAddress;
+    use tezos_smart_rollup_host::path::RefPath;
     use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_smart_rollup_keyspace::KeySpace;
     use tezos_smart_rollup_mock::TransferMetadata;
@@ -727,6 +728,50 @@ mod tests {
             OutboxMessage::AtomicTransactionBatch(vec![expected_transaction].into());
 
         assert_eq!(expected_message, decoded_message);
+    }
+
+    /// Returns the miner of the block that a run makes with `pool` at `pool_path`.
+    fn miner_of_a_block_with_pool_address_at(pool_path: &[u8], pool: H160) -> H160 {
+        let mut host = MockKernelHost::default();
+        host.store_write_all(&RefPath::assert_from(pool_path), pool.as_bytes())
+            .unwrap();
+        {
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            store_evm_chain_id(rk.evm_world_state_mut(), &DUMMY_CHAIN_ID).unwrap();
+        }
+        host.host.run_level(|_| ());
+
+        let bk = crate::load_keyspaces(&mut host).unwrap();
+        run(&mut host, bk).expect("Kernel error");
+        let bk = crate::load_keyspaces(&mut host).unwrap();
+        run(&mut host, bk).expect("Kernel error");
+
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        crate::block_storage::read_current_etherlink_block(rk.evm_world_state())
+            .unwrap()
+            .expect("a block is produced")
+            .miner
+            .expect("the block has a miner")
+    }
+
+    /// The miner of a block is the pool address of `/common_world_state`.
+    #[test]
+    fn block_miner_is_the_pool_address_of_the_common_world_state() {
+        let pool = H160::from_low_u64_be(0x9001);
+        assert_eq!(
+            miner_of_a_block_with_pool_address_at(
+                b"/common_world_state/sequencer_pool_address",
+                pool
+            ),
+            pool
+        );
+        assert_eq!(
+            miner_of_a_block_with_pool_address_at(
+                b"/evm/world_state/sequencer_pool_address",
+                pool
+            ),
+            H160::zero()
+        );
     }
 
     fn send_fa_deposit(enable_fa_bridge: bool) -> Option<TransactionStatus> {

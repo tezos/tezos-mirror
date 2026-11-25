@@ -245,7 +245,7 @@ fn sequencer_upgrade(
     // L1 before activation. Bumping here (rather than at store-time) thus keeps
     // the counter at exactly +1 per applied governance change.
     increment_sequencer_change_counter(bk.common_world_state_mut())?;
-    store_sequencer_pool_address(bk.evm_world_state_mut(), pool_address)?;
+    store_sequencer_pool_address(bk.common_world_state_mut(), pool_address)?;
     delete_sequencer_upgrade(bk.common_world_state_mut());
     delete_sequencer_key_change(bk.common_world_state_mut());
     log!(Info, "Sequencer has been updated.");
@@ -406,6 +406,15 @@ mod tests {
             U256::ZERO
         );
         assert_eq!(read_sequencer(bk.common_world_state()).unwrap(), None);
+        for pool_path in [
+            &b"/common_world_state/sequencer_pool_address"[..],
+            b"/evm/world_state/sequencer_pool_address",
+        ] {
+            assert!(host
+                .store_has(&RefPath::assert_from(pool_path))
+                .unwrap()
+                .is_none());
+        }
 
         // At/after activation the upgrade applies exactly once: counter is +1.
         storage::store_last_info_per_level_timestamp(
@@ -423,7 +432,7 @@ mod tests {
             Some(test_public_key())
         );
 
-        // The pool address stays in `/evm/world_state`; the rest is in `/common_world_state`.
+        // The applied upgrade is in `/common_world_state`.
         assert_eq!(
             host.store_read_all(&RefPath::assert_from(b"/common_world_state/sequencer"))
                 .unwrap(),
@@ -441,6 +450,7 @@ mod tests {
             b"/common_world_state/sequencer_key_change",
             b"/evm/world_state/sequencer",
             b"/evm/world_state/sequencer_change_counter",
+            b"/evm/world_state/sequencer_pool_address",
         ] {
             assert!(host
                 .store_has(&RefPath::assert_from(deleted))
@@ -449,7 +459,7 @@ mod tests {
         }
         assert_eq!(
             host.store_read_all(&RefPath::assert_from(
-                b"/evm/world_state/sequencer_pool_address"
+                b"/common_world_state/sequencer_pool_address"
             ))
             .unwrap(),
             pool_address.as_bytes()

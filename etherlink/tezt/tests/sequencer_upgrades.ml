@@ -205,6 +205,20 @@ let test_sequencer_upgrade =
       ~result_f:has_sequencer_changed
       ()
   in
+  let* pool_address_in_rollup =
+    Sc_rollup_node.RPC.call sc_rollup_node ~rpc_hooks:Tezos_regression.rpc_hooks
+    @@ Sc_rollup_rpc.get_global_block_durable_state_value
+         ~pvm_kind:"wasm_2_0_0"
+         ~operation:Sc_rollup_rpc.Value
+         ~key:(Durable_storage_path.sequencer_pool_address kernel)
+         ()
+  in
+  let pool_address = Eth_account.bootstrap_accounts.(0).address in
+  Check.(
+    (Option.map String.lowercase_ascii pool_address_in_rollup
+    = Some (Durable_storage_path.normalize pool_address))
+      (option string))
+    ~error_msg:"The pool address in the rollup should be %R, got %L" ;
 
   (* upgrade is not triggered until a blueprint with a superior
      timestamp is applied *)
@@ -319,6 +333,16 @@ let test_sequencer_upgrade =
   Check.((Int32.add previous_rollup_head 1l = current_head_number) int32)
     ~error_msg:
       "The block number should have incremented (previous: %L, current: %R)" ;
+  let*@ coinbase = Rpc.coinbase new_sequencer in
+  Check.(
+    (String.lowercase_ascii coinbase = String.lowercase_ascii pool_address)
+      string)
+    ~error_msg:"eth_coinbase of the new sequencer should be %R, got %L" ;
+  let*@ block = Rpc.get_block_by_number ~block:"latest" new_sequencer in
+  Check.(
+    (String.lowercase_ascii block.miner = String.lowercase_ascii pool_address)
+      string)
+    ~error_msg:"The miner of the new sequencer's block should be %R, got %L" ;
 
   Log.info
     "Transforming the old sequencer to a observer so it should receive and \

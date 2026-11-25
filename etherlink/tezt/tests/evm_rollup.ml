@@ -333,7 +333,7 @@ let setup_evm_kernel ?additional_config ?(setup_kernel_root_hash = true)
     ?maximum_allowed_ticks ?maximum_gas_per_transaction ?restricted_rpcs
     ?(enable_dal = false) ?dal_slots ?websockets ?(enable_fa_bridge = false)
     ?(enable_fast_withdrawal = false) ?with_runtimes
-    ?tezosx_target_sunrise_levels protocol =
+    ?tezosx_target_sunrise_levels ?sequencer_pool_address protocol =
   let _, kernel_installee = Kernel.to_uses_and_tags kernel in
   let* node, client =
     setup_l1 ?commitment_period ?challenge_window ?timestamp protocol
@@ -404,6 +404,7 @@ let setup_evm_kernel ?additional_config ?(setup_kernel_root_hash = true)
                sequencer_governance))
         ?maximum_allowed_ticks
         ?maximum_gas_per_transaction
+        ?sequencer_pool_address
         ~enable_dal
         ~enable_fa_bridge
         ~enable_fast_withdrawal
@@ -3775,12 +3776,13 @@ type storage_migration_results = {
    - everytime a new path/rpc/object is stored in the kernel, a new sanity check
      MUST be generated. *)
 let gen_kernel_migration_test ~from ~to_ ?eth_bootstrap_accounts ?chain_id
-    ?(admin = Constant.bootstrap5) ?enable_fa_bridge ~scenario_prior
-    ~scenario_after protocol =
+    ?(admin = Constant.bootstrap5) ?enable_fa_bridge ?sequencer_pool_address
+    ~scenario_prior ~scenario_after protocol =
   let* common_setup, mode =
     setup_evm_kernel
       ?chain_id
       ?eth_bootstrap_accounts
+      ?sequencer_pool_address
       ~da_fee_per_byte:Wei.zero
       ~minimum_base_fee_per_gas:(Wei.of_string "21000")
       ?enable_fa_bridge
@@ -4142,7 +4144,15 @@ let test_latest_kernel_migration protocols =
         Eth_account.bootstrap_accounts.(2) )
     in
     let* simple_storage = simple_storage (Kernel.select_evm_version from) in
+    let sequencer_pool_address = "0x8aad6553cf769aa7b89174be824ed0e53768ed70" in
+    let check_coinbase evm_setup =
+      let*@ coinbase = Rpc.coinbase evm_setup.evm_node in
+      Check.((String.lowercase_ascii coinbase = sequencer_pool_address) string)
+        ~error_msg:"eth_coinbase should be %R, got %L" ;
+      unit
+    in
     let scenario_prior ~evm_setup =
+      let* () = check_coinbase evm_setup in
       let* transfer_result =
         make_transfer
           ~value:Wei.(default_bootstrap_account_balance - one_eth)
@@ -4179,6 +4189,30 @@ let test_latest_kernel_migration protocols =
         ensure_block_integrity ~block_result:sanity_check.block_result evm_setup
       in
       let* () = ensure_current_block_header_integrity evm_setup in
+      let* () = check_coinbase evm_setup in
+      let durable_value key =
+        Sc_rollup_node.RPC.call
+          evm_setup.sc_rollup_node
+          ~rpc_hooks:Tezos_regression.rpc_hooks
+        @@ Sc_rollup_rpc.get_global_block_durable_state_value
+             ~pvm_kind
+             ~operation:Sc_rollup_rpc.Value
+             ~key
+             ()
+      in
+      let* pool_address =
+        durable_value (Durable_storage_path.sequencer_pool_address Latest)
+      in
+      Check.(
+        (Option.map String.lowercase_ascii pool_address
+        = Some (Durable_storage_path.normalize sequencer_pool_address))
+          (option string))
+        ~error_msg:"The migrated pool address should be %R, got %L" ;
+      let* old_pool_address =
+        durable_value (Durable_storage_path.sequencer_pool_address from)
+      in
+      Check.((old_pool_address = None) (option string))
+        ~error_msg:"The pool address should be gone from its old path, got %L" ;
       let* () =
         set_and_get_simple_storage_check
           simple_storage
@@ -4188,6 +4222,13 @@ let test_latest_kernel_migration protocols =
           ~error_prefix:"After migration"
           evm_setup
       in
+      let*@ block =
+        Rpc.get_block_by_number ~block:"latest" evm_setup.evm_node
+      in
+      Check.(
+        (String.lowercase_ascii block.miner = sequencer_pool_address) string)
+        ~error_msg:
+          "The miner of a block after the migration should be %R, got %L" ;
       let* seconde_simple_storage_address, _ =
         deploy ~contract:simple_storage ~sender:deployer evm_setup
       in
@@ -4207,6 +4248,7 @@ let test_latest_kernel_migration protocols =
     gen_kernel_migration_test
       ~from
       ~to_:Latest
+      ~sequencer_pool_address
       ~scenario_prior
       ~scenario_after
       protocol

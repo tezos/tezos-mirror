@@ -529,12 +529,16 @@ let make ~storage_version ~eth_bootstrap_balance ?l2_chain_ids
         da_fee_per_byte
     @ make_governance_instr ~convert:le_int64_bytes delayed_inbox_timeout
     @ make_governance_instr ~convert:le_int64_bytes delayed_inbox_min_levels
-    @ make_evm_config_instr
-        ~convert:(fun addr ->
-          match Misc.normalize_hex addr with
-          | Ok hex -> Hex.to_bytes_exn hex |> String.of_bytes
-          | Error _ -> raise (Invalid_argument "sequencer_pool_address"))
-        sequencer_pool_address
+    @ (let convert addr =
+         match Misc.normalize_hex addr with
+         | Ok hex -> Hex.to_bytes_exn hex |> String.of_bytes
+         | Error _ -> raise (Invalid_argument "sequencer_pool_address")
+       in
+       if
+         Storage_version.sequencer_pool_address_moved_to_common_world_state
+           ~storage_version
+       then make_common_world_state_instr ~convert sequencer_pool_address
+       else make_evm_config_instr ~convert sequencer_pool_address)
     @ make_governance_instr ~convert:le_int64_bytes maximum_allowed_ticks
     @ make_evm_config_instr ~convert:le_int64_bytes maximum_gas_per_transaction
     @ make_governance_instr

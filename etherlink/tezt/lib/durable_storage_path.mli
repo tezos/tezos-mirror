@@ -83,8 +83,10 @@ val kernel_security_governance : Kernel.t -> path
     [/evm/world_state/sequencer] before. *)
 val sequencer : Kernel.t -> path
 
-(** [sequencer_pool_address] is the path to the L2 address credited with DA fees. *)
-val sequencer_pool_address : path
+(** [sequencer_pool_address kernel] is the path to the L2 address credited
+    with DA fees: [/common_world_state/sequencer_pool_address] from storage
+    version 76, [/evm/world_state/sequencer_pool_address] before. *)
+val sequencer_pool_address : Kernel.t -> path
 
 (** [dal_publishers_whitelist] is the path to the whitelist of authorized DAL publishers. *)
 val dal_publishers_whitelist : Kernel.t -> path

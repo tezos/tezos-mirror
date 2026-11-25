@@ -114,6 +114,12 @@ mod legacy {
     pub const COMMON_SEQUENCER_GOVERNANCE_PATH: RefPath =
         RefPath::assert_from(b"/common_world_state/sequencer_governance");
 
+    pub const EVM_SEQUENCER_POOL_ADDRESS_PATH: RefPath =
+        RefPath::assert_from(b"/evm/world_state/sequencer_pool_address");
+
+    pub const COMMON_SEQUENCER_POOL_ADDRESS_PATH: RefPath =
+        RefPath::assert_from(b"/common_world_state/sequencer_pool_address");
+
     pub fn migration_read_storage_version(
         host: &impl StorageV1,
     ) -> Result<StorageVersion, Error> {
@@ -693,6 +699,14 @@ where
             ] {
                 allow_path_not_found(host.store_move(from, to))?;
             }
+            Ok(MigrationStatus::Done)
+        }
+        StorageVersion::V76 => {
+            // The pool address is configuration of both runtimes.
+            allow_path_not_found(host.store_move(
+                &legacy::EVM_SEQUENCER_POOL_ADDRESS_PATH,
+                &legacy::COMMON_SEQUENCER_POOL_ADDRESS_PATH,
+            ))?;
             Ok(MigrationStatus::Done)
         }
     }
@@ -1456,6 +1470,43 @@ mod tests {
                 .store_has(&RefPath::assert_from(new))
                 .unwrap()
                 .is_none());
+        }
+    }
+
+    const EVM_POOL_ADDRESS: RefPath =
+        RefPath::assert_from(b"/evm/world_state/sequencer_pool_address");
+    const COMMON_POOL_ADDRESS: RefPath =
+        RefPath::assert_from(b"/common_world_state/sequencer_pool_address");
+
+    /// V76 moves the pool address over any value at the destination, keeps its siblings, and is idempotent.
+    #[test]
+    fn v76_migration_moves_the_pool_address() {
+        let mut host = MockKernelHost::default();
+        let sibling = RefPath::assert_from(b"/evm/world_state/fees/da_fee_per_byte");
+        let address = [7u8; 20];
+        host.store_write_all(&EVM_POOL_ADDRESS, &address).unwrap();
+        host.store_write_all(&COMMON_POOL_ADDRESS, b"stale destination")
+            .unwrap();
+        host.store_write_all(&sibling, b"sibling").unwrap();
+
+        for _ in 0..2 {
+            let status = migrate_to(&mut host, StorageVersion::V76).unwrap();
+            assert!(matches!(status, MigrationStatus::Done));
+            assert!(host.store_has(&EVM_POOL_ADDRESS).unwrap().is_none());
+            assert_eq!(host.store_read_all(&COMMON_POOL_ADDRESS).unwrap(), address);
+            assert_eq!(host.store_read_all(&sibling).unwrap(), b"sibling");
+        }
+    }
+
+    /// V76 is a no-op on a state without pool address.
+    #[test]
+    fn v76_migration_without_pool_address_is_a_no_op() {
+        let mut host = MockKernelHost::default();
+
+        let status = migrate_to(&mut host, StorageVersion::V76).unwrap();
+        assert!(matches!(status, MigrationStatus::Done));
+        for path in [&EVM_POOL_ADDRESS, &COMMON_POOL_ADDRESS] {
+            assert!(host.store_has(path).unwrap().is_none());
         }
     }
 

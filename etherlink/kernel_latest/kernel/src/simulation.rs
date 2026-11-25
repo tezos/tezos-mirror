@@ -405,7 +405,7 @@ impl Evaluation {
             crate::retrieve_minimum_base_fee_per_gas(rk.evm_world_state_mut());
         let da_fee = crate::retrieve_da_fee(rk.evm_world_state_mut())?;
         let coinbase =
-            read_sequencer_pool_address(rk.evm_world_state()).unwrap_or_default();
+            read_sequencer_pool_address(rk.common_world_state()).unwrap_or_default();
         let experimental_features = ExperimentalFeatures::read_from_storage(base);
         let debug_features = DebugFeatures::read_from_storage(base);
 
@@ -761,6 +761,7 @@ mod tests {
     };
     use tezos_ethereum::{block::BlockConstants, tx_signature::TxSignature};
     use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_smart_rollup_host::path::RefPath;
 
     use tezosx_journal::TezosXJournal;
 
@@ -845,6 +846,17 @@ mod tests {
     where
         Host: StorageV1 + KeySpaceLoader,
     {
+        create_contract_from(rk, base, STORAGE_CONTRACT_INITIALIZATION)
+    }
+
+    fn create_contract_from<Host>(
+        rk: &mut RuntimeKeyspaces<'_, Host>,
+        base: &mut Host::KeySpace,
+        initialization: &str,
+    ) -> H160
+    where
+        Host: StorageV1 + KeySpaceLoader,
+    {
         let timestamp =
             read_last_info_per_level_timestamp(base).unwrap_or(Timestamp::from(0));
         let timestamp = U256::from(timestamp.as_u64());
@@ -874,7 +886,7 @@ mod tests {
         caller_account
             .set_info_without_code(rk.eth_accounts_mut(), info)
             .unwrap();
-        let call_data: Vec<u8> = hex::decode(STORAGE_CONTRACT_INITIALIZATION).unwrap();
+        let call_data: Vec<u8> = hex::decode(initialization).unwrap();
 
         // gas limit was estimated using Remix on Shanghai network (256,842)
         // plus a safety margin for gas accounting discrepancies
@@ -973,6 +985,64 @@ mod tests {
         } else {
             panic!("evaluation should have reached outcome");
         }
+    }
+
+    // Deploys runtime code `4160005260206000f3`, which returns `COINBASE` as a word.
+    const COINBASE_CONTRACT_INITIALIZATION: &str = "684160005260206000f360005260096017f3";
+
+    /// Returns the `COINBASE` word of a simulated call with `pool` at `pool_path`.
+    fn simulated_coinbase_with_pool_address_at(pool_path: &[u8], pool: H160) -> Vec<u8> {
+        let mut host = MockKernelHost::default();
+        host.store_write_all(&RefPath::assert_from(pool_path), pool.as_bytes())
+            .unwrap();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let registry = RegistryImpl::default();
+        let address =
+            create_contract_from(&mut rk, &mut base, COINBASE_CONTRACT_INITIALIZATION);
+
+        let evaluation = Evaluation {
+            from: None,
+            gas_price: None,
+            to: Some(address),
+            data: vec![],
+            gas: Some(100000),
+            value: None,
+            with_da_fees: false,
+            timestamp: None,
+        };
+        let (outcome, _traces) = evaluation
+            .run(&mut rk, &mut base, &registry, None, &SpecId::default())
+            .unwrap();
+        match outcome {
+            SimulationResult::Ok(SimulationResult::Ok(ExecutionResult {
+                value: Some(value),
+                gas_used: _,
+            })) => value,
+            _ => panic!("evaluation should have returned a value"),
+        }
+    }
+
+    /// The coinbase of a simulation is the pool address of `/common_world_state`.
+    #[test]
+    fn simulation_coinbase_is_the_pool_address() {
+        let pool = H160::from_low_u64_be(0x9001);
+        let mut expected = vec![0u8; 12];
+        expected.extend_from_slice(pool.as_bytes());
+        assert_eq!(
+            simulated_coinbase_with_pool_address_at(
+                b"/common_world_state/sequencer_pool_address",
+                pool
+            ),
+            expected
+        );
+        assert_eq!(
+            simulated_coinbase_with_pool_address_at(
+                b"/evm/world_state/sequencer_pool_address",
+                pool
+            ),
+            vec![0u8; 32]
+        );
     }
 
     #[test]
