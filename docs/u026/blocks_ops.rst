@@ -39,7 +39,7 @@ those available to end-users on Tezos Mainnet. The complete list of
 operations, including those corresponding to features in development
 or available only on test networks, is given in the
 :package-api:`OCaml Documentation
-<tezos-protocol-026-PstUDtAn/Tezos_raw_protocol_026_PstUDtAn/Operation_repr/index.html>`.
+<tezos-protocol-026-PtUSHuai/Tezos_raw_protocol_026_PtUSHuai/Operation_repr/index.html>`.
 
 .. _validation_passes_u026:
 
