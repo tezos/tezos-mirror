@@ -13,6 +13,13 @@ use tezos_evm_runtime::snapshot::SnapshotError;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezosx_types::{OriginalSource, RuntimeId};
 
+/// Depth of the global checkpoint stack of each runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlobalCheckpointDepths {
+    pub michelson: usize,
+    pub evm: usize,
+}
+
 /// Domain tags for the synthetic hash derivations below. Each names the
 /// identifier being produced, not its source.
 const SYNTHETIC_MICHELSON_OP_TAG: &[u8] = b"michelson";
@@ -358,6 +365,15 @@ impl TezosXJournal {
     pub fn global_checkpoint(&mut self) {
         self.michelson.push_external_checkpoint();
         self.evm.layered_state.checkpoint();
+    }
+
+    /// Open global checkpoints, counted on the stack of each runtime.
+    #[inline]
+    pub fn global_checkpoint_depths(&self) -> GlobalCheckpointDepths {
+        GlobalCheckpointDepths {
+            michelson: self.michelson.open_frame_count(),
+            evm: self.evm.layered_state.open_checkpoints(),
+        }
     }
 
     /// Commit the innermost global checkpoint opened by

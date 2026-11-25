@@ -99,7 +99,8 @@ where
             SharedMemory::new_with_buffer(ctx.local().shared_memory_buffer().clone());
         memory.set_memory_limit(ctx.cfg().memory_limit());
 
-        // Note: an Err here leaves the revm pre-execution checkpoint open.
+        // Note: an Err here leaves the pre-execution checkpoint open;
+        // `Journal::abort_to_mark` closes it.
         let Some(mut frame_input) = create_init_frame(ctx, gas)? else {
             // Note: EIP-2780 only (Amsterdam); revm then reverts its checkpoint.
             return Ok(None);

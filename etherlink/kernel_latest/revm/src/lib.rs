@@ -1015,18 +1015,6 @@ impl TxCheckpoints {
         }
         close_credit_checkpoint(journaled_state, credit, success)
     }
-
-    /// Revert the deposit, then the credit, on an exit that is already
-    /// failing.
-    fn abandon<Host, R>(self, journaled_state: &mut Journal<'_, '_, Host, R>)
-    where
-        Host: StorageV1 + KeySpaceLoader,
-        R: Registry<Journal = tezosx_journal::TezosXJournal>,
-    {
-        let Self { credit, deposit } = self;
-        abandon_deposit(journaled_state, deposit);
-        abandon_credit_checkpoint(journaled_state, credit);
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1110,6 +1098,7 @@ where
             alias_delegation,
         )?;
 
+        let mark = evm_context.ctx.journaled_state.checkpoint_mark();
         let checkpoints = TxCheckpoints::open(
             &mut evm_context.ctx.journaled_state,
             injected_credit,
@@ -1129,18 +1118,19 @@ where
                 EtherlinkHandler::default()
             }
             .with_call_depth(call_depth);
-        // Note: an error can leave global checkpoints open; the blueprint then aborts.
         let result = match handler.inspect_run(&mut evm_context) {
             Ok(r) => r,
             Err(e) => {
-                checkpoints.abandon(&mut evm_context.ctx.journaled_state);
-                return Err(e.into());
+                let journaled_state = &mut evm_context.ctx.journaled_state;
+                return Err(journaled_state.abort_to_mark(mark, e.into()));
             }
         };
 
         if let Some(err) = evm_context.ctx.journaled_state.take_deferred_error() {
-            checkpoints.abandon(&mut evm_context.ctx.journaled_state);
-            return Err(EvmKernelError::Snapshot(err).into());
+            let journaled_state = &mut evm_context.ctx.journaled_state;
+            return Err(
+                journaled_state.abort_to_mark(mark, EvmKernelError::Snapshot(err).into())
+            );
         }
 
         checkpoints.close(
@@ -1178,6 +1168,7 @@ where
             alias_delegation,
         )?;
 
+        let mark = evm_context.ctx.journaled_state.checkpoint_mark();
         let checkpoints = TxCheckpoints::open(
             &mut evm_context.ctx.journaled_state,
             injected_credit,
@@ -1187,7 +1178,6 @@ where
         )?;
 
         let is_static_top_frame = matches!(origin, TransactionOrigin::CrossRuntimeStatic);
-        // Note: an error can leave global checkpoints open; the blueprint then aborts.
         let result = match execute_transaction(
             &mut evm_context,
             &tx,
@@ -1197,14 +1187,16 @@ where
         ) {
             Ok(r) => r,
             Err(e) => {
-                checkpoints.abandon(&mut evm_context.ctx.journaled_state);
-                return Err(e.into());
+                let journaled_state = &mut evm_context.ctx.journaled_state;
+                return Err(journaled_state.abort_to_mark(mark, e.into()));
             }
         };
 
         if let Some(err) = evm_context.ctx.journaled_state.take_deferred_error() {
-            checkpoints.abandon(&mut evm_context.ctx.journaled_state);
-            return Err(EvmKernelError::Snapshot(err).into());
+            let journaled_state = &mut evm_context.ctx.journaled_state;
+            return Err(
+                journaled_state.abort_to_mark(mark, EvmKernelError::Snapshot(err).into())
+            );
         }
 
         checkpoints.close(
@@ -1367,6 +1359,12 @@ mod test {
             ethereum: EthereumRuntime,
             /// When `true`, materializing a Michelson alias runs out of gas.
             tezos_alias_creation_out_of_gas: bool,
+            /// When `true`, every cross-runtime call fails with a 500.
+            serve_error: bool,
+            /// When `true`, every cross-runtime call fails with a 400 after
+            /// tracking a Michelson savepoint the snapshot does not hold, so
+            /// reverting the calling frame fails.
+            serve_snapshot_error: bool,
         }
 
         impl Registry {
@@ -1375,12 +1373,26 @@ mod test {
                     mock_tezos: MockTezosRuntime,
                     ethereum: EthereumRuntime::default(),
                     tezos_alias_creation_out_of_gas: false,
+                    serve_error: false,
+                    serve_snapshot_error: false,
                 }
             }
 
             /// Have the materialization of a Michelson alias run out of gas.
             pub(crate) fn with_tezos_alias_creation_out_of_gas(mut self) -> Self {
                 self.tezos_alias_creation_out_of_gas = true;
+                self
+            }
+
+            /// Have every cross-runtime call fail with a 500.
+            pub(crate) fn with_serve_error(mut self) -> Self {
+                self.serve_error = true;
+                self
+            }
+
+            /// See `serve_snapshot_error`.
+            pub(crate) fn with_serve_snapshot_error(mut self) -> Self {
+                self.serve_snapshot_error = true;
                 self
             }
 
@@ -1569,6 +1581,20 @@ mod test {
             where
                 Host: StorageV1 + KeySpaceLoader,
             {
+                if self.serve_error {
+                    return http::Response::builder()
+                        .status(http::StatusCode::INTERNAL_SERVER_ERROR)
+                        .body(vec![])
+                        .unwrap();
+                }
+                if self.serve_snapshot_error {
+                    journal.michelson.checkpoint(rk).unwrap();
+                    rk.tez_accounts_release_all();
+                    return http::Response::builder()
+                        .status(http::StatusCode::BAD_REQUEST)
+                        .body(vec![])
+                        .unwrap();
+                }
                 match request.uri().host() {
                     Some("tezos") | Some("stub") => {
                         self.mock_tezos.serve(self, rk, journal, request)
@@ -8601,6 +8627,526 @@ mod test {
                 "opcode {opcode:#x} must execute, got {:?}",
                 outcome.result
             );
+        }
+    }
+
+    mod checkpoint_balance {
+        use alloy_sol_types::SolInterface;
+        use evm_inspectors::{
+            call_tracer::{CallTracer, CallTracerConfig},
+            Tracer,
+        };
+        use libsecp256k1::{sign, Message, SecretKey};
+        use revm::{
+            context::{
+                result::{EVMError, ExecutionResult, InvalidTransaction},
+                transaction::{AccessList, Authorization, SignedAuthorization},
+            },
+            primitives::{Address, Bytes, Log, LogData, U256},
+            state::Bytecode,
+        };
+        use tezos_ethereum::block::BlockConstants;
+        use tezos_evm_runtime::runtime::MockKernelHost;
+        use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+        use tezos_evm_runtime::snapshot::SnapshotError;
+        use tezos_smart_rollup_host::runtime::RuntimeError;
+        use tezos_smart_rollup_keyspace::{Key, KeySpace};
+        use tezosx_interfaces::RuntimeId;
+        use tezosx_journal::TezosXJournal;
+        use tezosx_types::Wei;
+
+        use super::utilities::Registry;
+        use crate::error::{EvmDbError, EvmKernelError};
+        use crate::helpers::storage::bytes_hash;
+        use crate::precompiles::constants::RUNTIME_GATEWAY_PRECOMPILE_ADDRESS;
+        use crate::precompiles::runtime_gateway::RuntimeGateway::{
+            callCall, RuntimeGatewayCalls,
+        };
+        use crate::storage::world_state_handler::{
+            account_key, AccountInfo, AccountOrigin, StorageAccount,
+        };
+        use crate::{
+            run_transaction, EvmRunError, ExecutionOutcome, GasData, TransactionOrigin,
+        };
+
+        const GAS_LIMIT: u64 = 1_000_000;
+        // Below the 21_000 intrinsic cost: the run fails validation.
+        const LOW_GAS_LIMIT: u64 = 20_000;
+        const CALLER: Address = Address::new([0x11; 20]);
+        const TARGET: Address = Address::new([0x22; 20]);
+        // Emitter of the log the gateway frame holds before the run.
+        const GATEWAY: Address = Address::new([0x33; 20]);
+        // 1 ETH: low enough for the 1 wei credit to show on the balance.
+        const CALLER_BALANCE: U256 =
+            U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
+
+        // STOP
+        const SUCCEED: &[u8] = &[0x00];
+        // PUSH0 PUSH0 REVERT
+        const REVERT: &[u8] = &[0x5f, 0x5f, 0xfd];
+
+        fn set_code(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            address: Address,
+            code: &[u8],
+        ) {
+            let bytecode = Bytecode::new_raw(Bytes::copy_from_slice(code));
+            StorageAccount::from_address(&address)
+                .unwrap()
+                .set_info(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        balance: U256::ZERO,
+                        nonce: 0,
+                        code_hash: bytes_hash(bytecode.original_byte_slice()),
+                        origin: AccountOrigin::Unclassified,
+                        code: Some(bytecode),
+                    },
+                )
+                .unwrap();
+        }
+
+        // Make every read of the account info fail with a database error.
+        fn break_account(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            address: Address,
+        ) {
+            let info = account_key(&address)
+                .unwrap()
+                .concat(Key::from_static(b"/info"))
+                .unwrap();
+            rk.eth_accounts_mut().set(&info, [0xff]).unwrap();
+        }
+
+        fn authorization(sk: &SecretKey, delegate: Address) -> SignedAuthorization {
+            let inner = Authorization {
+                chain_id: U256::from(BlockConstants::TEST_CHAIN_ID),
+                address: delegate,
+                nonce: 0,
+            };
+            let (sig, recovery_id) = sign(&Message::parse(&inner.signature_hash().0), sk);
+            SignedAuthorization::new_unchecked(
+                inner,
+                recovery_id.serialize(),
+                U256::from_be_bytes(sig.r.b32()),
+                U256::from_be_bytes(sig.s.b32()),
+            )
+        }
+
+        fn run(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            journal: &mut TezosXJournal,
+            target: Address,
+            authorization_list: Option<Vec<SignedAuthorization>>,
+            origin: TransactionOrigin,
+        ) -> Result<ExecutionOutcome, EvmRunError> {
+            run_with(
+                &Registry::new(),
+                rk,
+                journal,
+                target,
+                Bytes::new(),
+                GAS_LIMIT,
+                authorization_list,
+                origin,
+            )
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn run_with(
+            registry: &Registry,
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            journal: &mut TezosXJournal,
+            target: Address,
+            call_data: Bytes,
+            gas_limit: u64,
+            authorization_list: Option<Vec<SignedAuthorization>>,
+            origin: TransactionOrigin,
+        ) -> Result<ExecutionOutcome, EvmRunError> {
+            run_transaction(
+                rk,
+                registry,
+                journal,
+                &BlockConstants::test_block_with_no_fees(),
+                None,
+                CALLER,
+                Some(target),
+                call_data,
+                GasData::new(gas_limit, 0, GAS_LIMIT),
+                U256::ZERO,
+                authorization_list,
+                false,
+                origin,
+            )
+        }
+
+        fn user_input() -> TransactionOrigin {
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            }
+        }
+
+        fn credit() -> TransactionOrigin {
+            TransactionOrigin::CrossRuntime {
+                credit: Some((CALLER, Wei::from_u256(1u64.into()))),
+            }
+        }
+
+        // A journal with or without a tracer: `run_transaction` handles
+        // errors in two branches, one for each.
+        fn new_journal(traced: bool) -> TezosXJournal {
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            if traced {
+                journal.evm.set_tracer(Tracer::CallTracer(CallTracer::new(
+                    CallTracerConfig {
+                        only_top_call: false,
+                        with_logs: false,
+                    },
+                    None,
+                )));
+            }
+            journal
+        }
+
+        // The error of reading an account broken by `break_account`.
+        fn assert_broken_account<T: std::fmt::Debug>(result: Result<T, EvmRunError>) {
+            assert!(
+                matches!(
+                    result,
+                    Err(EvmRunError::RevmDB(EVMError::Database(
+                        EvmDbError::Runtime(RuntimeError::DecodingError)
+                    )))
+                ),
+                "unexpected result: {result:?}"
+            );
+        }
+
+        // (revm, Michelson, EVM layered state) checkpoint depths
+        fn depths(journal: &TezosXJournal) -> (usize, usize, usize) {
+            let global = journal.global_checkpoint_depths();
+            (journal.evm.inner.depth, global.michelson, global.evm)
+        }
+
+        fn gateway_log() -> Log {
+            Log {
+                address: GATEWAY,
+                data: LogData::default(),
+            }
+        }
+
+        // An inbound CRAC runs inside the frame of the gateway call, which
+        // already holds a log: reverting past the mark would drop it.
+        fn open_gateway_frame(journal: &mut TezosXJournal) {
+            journal.evm.inner.checkpoint();
+            journal.global_checkpoint();
+            journal.evm.inner.logs.push(gateway_log());
+        }
+
+        // Balance of `CALLER` in the revm journal, where a CRAC leaves it.
+        fn caller_balance(journal: &TezosXJournal) -> Option<U256> {
+            journal
+                .evm
+                .inner
+                .state
+                .get(&CALLER)
+                .map(|account| account.info.balance)
+        }
+
+        // A failed CRAC leaves the gateway frame as it found it: open, with
+        // its log, and without the credit.
+        fn assert_unwound(journal: &TezosXJournal) {
+            assert_eq!(depths(journal), (1, 1, 1));
+            assert_eq!(journal.evm.inner.logs, vec![gateway_log()]);
+            assert_eq!(caller_balance(journal), Some(CALLER_BALANCE));
+        }
+
+        fn setup(host: &mut MockKernelHost) -> RuntimeKeyspaces<'_, MockKernelHost> {
+            let mut rk = RuntimeKeyspaces::init(host).unwrap();
+            StorageAccount::from_address(&CALLER)
+                .unwrap()
+                .set_info(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        balance: CALLER_BALANCE,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            rk
+        }
+
+        #[test]
+        fn plain_transaction_balances_checkpoints() {
+            let mut host = MockKernelHost::default();
+            let mut rk = setup(&mut host);
+            set_code(&mut rk, TARGET, SUCCEED);
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+
+            let outcome = run(&mut rk, &mut journal, TARGET, None, user_input()).unwrap();
+
+            assert!(outcome.result.is_success());
+            assert_eq!(depths(&journal), (0, 0, 0));
+        }
+
+        #[test]
+        fn eip7702_transaction_balances_checkpoints() {
+            let mut host = MockKernelHost::default();
+            let mut rk = setup(&mut host);
+            set_code(&mut rk, TARGET, SUCCEED);
+            let sk = SecretKey::parse(&[0x42; 32]).unwrap();
+            let auth = authorization(&sk, TARGET);
+            let authority = auth.recover_authority().unwrap();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+
+            let outcome = run(
+                &mut rk,
+                &mut journal,
+                authority,
+                Some(vec![auth]),
+                user_input(),
+            )
+            .unwrap();
+
+            assert!(outcome.result.is_success());
+            let info = StorageAccount::from_address(&authority)
+                .unwrap()
+                .info(rk.eth_accounts_mut())
+                .unwrap();
+            assert_eq!(info.nonce, 1, "the authorization must be applied");
+            assert_eq!(depths(&journal), (0, 0, 0));
+        }
+
+        #[test]
+        fn eip7702_error_balances_checkpoints() {
+            let mut host = MockKernelHost::default();
+            let mut rk = setup(&mut host);
+            set_code(&mut rk, TARGET, SUCCEED);
+            let sk = SecretKey::parse(&[0x42; 32]).unwrap();
+            let auth = authorization(&sk, TARGET);
+            let authority = auth.recover_authority().unwrap();
+            break_account(&mut rk, authority);
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+
+            let result = run(
+                &mut rk,
+                &mut journal,
+                TARGET,
+                Some(vec![auth]),
+                user_input(),
+            );
+
+            assert_broken_account(result);
+            assert_eq!(depths(&journal), (0, 0, 0));
+        }
+
+        #[test]
+        fn crac_without_credit_balances_checkpoints() {
+            let mut host = MockKernelHost::default();
+            let mut rk = setup(&mut host);
+            set_code(&mut rk, TARGET, SUCCEED);
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            open_gateway_frame(&mut journal);
+
+            let outcome = run(
+                &mut rk,
+                &mut journal,
+                TARGET,
+                None,
+                TransactionOrigin::CrossRuntime { credit: None },
+            )
+            .unwrap();
+
+            assert!(outcome.result.is_success());
+            assert_eq!(depths(&journal), (1, 1, 1));
+        }
+
+        #[test]
+        fn crac_with_credit_balances_checkpoints() {
+            let mut host = MockKernelHost::default();
+            let mut rk = setup(&mut host);
+            set_code(&mut rk, TARGET, SUCCEED);
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            open_gateway_frame(&mut journal);
+
+            let outcome = run(&mut rk, &mut journal, TARGET, None, credit()).unwrap();
+
+            assert!(outcome.result.is_success());
+            assert_eq!(depths(&journal), (1, 1, 1));
+            assert_eq!(journal.evm.inner.logs, vec![gateway_log()]);
+            assert_eq!(
+                caller_balance(&journal),
+                Some(CALLER_BALANCE + U256::from(1)),
+                "a successful CRAC keeps its credit"
+            );
+        }
+
+        #[test]
+        fn reverted_crac_balances_checkpoints() {
+            let mut host = MockKernelHost::default();
+            let mut rk = setup(&mut host);
+            set_code(&mut rk, TARGET, REVERT);
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            open_gateway_frame(&mut journal);
+
+            let outcome = run(&mut rk, &mut journal, TARGET, None, credit()).unwrap();
+
+            assert!(matches!(outcome.result, ExecutionResult::Revert { .. }));
+            assert_unwound(&journal);
+        }
+
+        #[test]
+        fn crac_error_before_first_frame_balances_checkpoints() {
+            for traced in [false, true] {
+                for origin in [TransactionOrigin::CrossRuntime { credit: None }, credit()]
+                {
+                    let mut host = MockKernelHost::default();
+                    let mut rk = setup(&mut host);
+                    break_account(&mut rk, TARGET);
+                    let mut journal = new_journal(traced);
+                    open_gateway_frame(&mut journal);
+
+                    let result = run(&mut rk, &mut journal, TARGET, None, origin);
+
+                    assert_broken_account(result);
+                    assert_unwound(&journal);
+                }
+            }
+        }
+
+        // Call data of a cross-runtime call through the gateway.
+        fn gateway_call() -> Bytes {
+            RuntimeGatewayCalls::call(callCall {
+                url: "http://tezos/KT1abc".to_string(),
+                headers: vec![],
+                body: vec![].into(),
+                method: 1,
+            })
+            .abi_encode()
+            .into()
+        }
+
+        #[test]
+        fn crac_abort_inside_frame_balances_checkpoints() {
+            let registry = Registry::new().with_serve_error();
+            for traced in [false, true] {
+                for origin in [TransactionOrigin::CrossRuntime { credit: None }, credit()]
+                {
+                    let mut host = MockKernelHost::default();
+                    let mut rk = setup(&mut host);
+                    let mut journal = new_journal(traced);
+                    open_gateway_frame(&mut journal);
+
+                    let result = run_with(
+                        &registry,
+                        &mut rk,
+                        &mut journal,
+                        RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                        gateway_call(),
+                        GAS_LIMIT,
+                        None,
+                        origin,
+                    );
+
+                    // The gateway turns the 500 into a block abort.
+                    assert!(
+                        matches!(
+                            &result,
+                            Err(EvmRunError::RevmDB(EVMError::Custom(msg)))
+                                if msg.starts_with("cross-runtime call block abort")
+                        ),
+                        "unexpected result: {result:?}"
+                    );
+                    assert_unwound(&journal);
+                }
+            }
+        }
+
+        // Reverting the gateway frame fails and defers a storage error. The
+        // run reports it, whether it then succeeds or fails (broken coinbase).
+        #[test]
+        fn crac_deferred_error_balances_checkpoints() {
+            let registry = Registry::new().with_serve_snapshot_error();
+            for traced in [false, true] {
+                for (broken_coinbase, origin) in [
+                    (false, TransactionOrigin::CrossRuntime { credit: None }),
+                    (false, credit()),
+                    (true, TransactionOrigin::CrossRuntime { credit: None }),
+                    (true, credit()),
+                ] {
+                    let mut host = MockKernelHost::default();
+                    let mut rk = setup(&mut host);
+                    if broken_coinbase {
+                        break_account(&mut rk, Address::ZERO);
+                    }
+                    let mut journal = new_journal(traced);
+                    open_gateway_frame(&mut journal);
+
+                    let result = run_with(
+                        &registry,
+                        &mut rk,
+                        &mut journal,
+                        RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                        gateway_call(),
+                        GAS_LIMIT,
+                        None,
+                        origin,
+                    );
+
+                    assert!(
+                        matches!(
+                            result,
+                            Err(EvmRunError::Kernel(EvmKernelError::Snapshot(
+                                SnapshotError::NoSavepoint
+                            )))
+                        ),
+                        "unexpected result: {result:?}"
+                    );
+                    assert_unwound(&journal);
+                }
+            }
+        }
+
+        // A validation error is a catchable 400: the caller keeps running on
+        // the journal, so the run must leave the gateway frame as it found it.
+        #[test]
+        fn crac_validation_error_balances_checkpoints() {
+            for traced in [false, true] {
+                for (origin, balance) in [
+                    // Validation fails before the caller is loaded.
+                    (TransactionOrigin::CrossRuntime { credit: None }, None),
+                    (credit(), Some(CALLER_BALANCE)),
+                ] {
+                    let mut host = MockKernelHost::default();
+                    let mut rk = setup(&mut host);
+                    set_code(&mut rk, TARGET, SUCCEED);
+                    let mut journal = new_journal(traced);
+                    open_gateway_frame(&mut journal);
+
+                    let result = run_with(
+                        &Registry::new(),
+                        &mut rk,
+                        &mut journal,
+                        TARGET,
+                        Bytes::new(),
+                        LOW_GAS_LIMIT,
+                        None,
+                        origin,
+                    );
+
+                    assert!(
+                        matches!(
+                            result,
+                            Err(EvmRunError::RevmDB(EVMError::Transaction(
+                                InvalidTransaction::CallGasCostMoreThanGasLimit { .. }
+                            )))
+                        ),
+                        "unexpected result: {result:?}"
+                    );
+                    assert_eq!(depths(&journal), (1, 1, 1));
+                    assert_eq!(journal.evm.inner.logs, vec![gateway_log()]);
+                    assert_eq!(caller_balance(&journal), balance);
+                }
+            }
         }
     }
 }
