@@ -94,7 +94,7 @@ let active_protocols =
     "Psbm9fXge5noCDc2pcwtjnUs4FuAuxmRh6ts8kyPk3CpJVFFQhN";
     "PsD5wVTJc9Rg228rXbXbeoeEo8g3fgWH211U7V3qjUed11g5Gqk";
     "PsGXQmSv1UDDm2brdEFsuJCHjajS9Cv8mp44w93wNS2TpXFSvTC";
-    "PstUDtAnjrUTMs7ZPGMNEchQ69aLoX72hUpTxqG3zGv5Fsux2wW";
+    "PtUSHuaiA2pg9vB3Lruk6qkuvu55J41qxECxUuNRXj3HDFmykQy";
     "ProtoALphaALphaALphaALphaALphaALphaALphaALphaDdp3zK";
   ]
 
