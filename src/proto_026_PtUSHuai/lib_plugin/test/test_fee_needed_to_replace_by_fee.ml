@@ -26,7 +26,7 @@
 (** Testing
     -------
     Component:    Plugin.Mempool
-    Invocation:   dune exec src/proto_026_PstUDtAn/lib_plugin/test/main.exe \
+    Invocation:   dune exec src/proto_026_PtUSHuai/lib_plugin/test/main.exe \
                   -- --file test_fee_needed_to_replace_by_fee.ml
     Subject:      Unit tests the fee_needed_to_replace_by_fee function
                   of the mempool plugin
