@@ -2,21 +2,21 @@
 ; Edit file manifest/main.ml instead.
 
 (library
- (name tezos_protocol_plugin_026_PstUDtAn)
- (public_name octez-protocol-026-PstUDtAn-libs.plugin)
+ (name tezos_protocol_plugin_026_PtUSHuai)
+ (public_name octez-protocol-026-PtUSHuai-libs.plugin)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-libs.base
-  tezos-protocol-026-PstUDtAn.protocol
-  octez-protocol-026-PstUDtAn-libs.smart-rollup)
+  tezos-protocol-026-PtUSHuai.protocol
+  octez-protocol-026-PtUSHuai-libs.smart-rollup)
  (flags
   (:standard)
   -open Tezos_base.TzPervasives
-  -open Tezos_protocol_026_PstUDtAn
-  -open Tezos_smart_rollup_026_PstUDtAn)
+  -open Tezos_protocol_026_PtUSHuai
+  -open Tezos_smart_rollup_026_PtUSHuai)
  (modules (:standard \ Plugin_registerer)))
 
-(documentation (package octez-protocol-026-PstUDtAn-libs))
+(documentation (package octez-protocol-026-PtUSHuai-libs))
 
 (rule
  (targets signature.ml)
@@ -26,18 +26,18 @@
    "  module Bls = Tezos_crypto.Signature.Bls\n  module Ed25519 = Tezos_crypto.Signature.Ed25519\n  module P256 = Tezos_crypto.Signature.P256\n  module Secp256k1 = Tezos_crypto.Signature.Secp256k1\nmodule Mldsa44 = Tezos_crypto.Signature.Mldsa44\n  include Tezos_crypto.Signature.V3")))
 
 (library
- (name tezos_protocol_plugin_026_PstUDtAn_registerer)
- (public_name octez-protocol-026-PstUDtAn-libs.plugin-registerer)
+ (name tezos_protocol_plugin_026_PtUSHuai_registerer)
+ (public_name octez-protocol-026-PtUSHuai-libs.plugin-registerer)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-libs.base
-  tezos-protocol-026-PstUDtAn.embedded-protocol
-  octez-protocol-026-PstUDtAn-libs.plugin
+  tezos-protocol-026-PtUSHuai.embedded-protocol
+  octez-protocol-026-PtUSHuai-libs.plugin
   octez-shell-libs.validation)
  (flags
   (:standard)
   -open Tezos_base.TzPervasives
-  -open Tezos_embedded_protocol_026_PstUDtAn
-  -open Tezos_protocol_plugin_026_PstUDtAn
+  -open Tezos_embedded_protocol_026_PtUSHuai
+  -open Tezos_protocol_plugin_026_PtUSHuai
   -open Tezos_validation)
  (modules Plugin_registerer))

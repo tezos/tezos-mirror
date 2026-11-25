@@ -11,10 +11,15 @@ depends: [
   "dune" { >= "3.11.1" }
   "ocaml" { >= "4.14" }
   "octez-libs" { = version }
-  "tezos-protocol-026-PstUDtAn" { = version }
-  "octez-injector" { = version }
-  "octez-protocol-026-PstUDtAn-libs" { = version }
-  "octez-shell-libs" { = version }
+  "tezos-micheline-rewriting" { = version }
+  "tezos-benchmark" { = version }
+  "tezos-benchmark-type-inference-026-PtUSHuai" { = version }
+  "tezos-protocol-026-PtUSHuai" { = version }
+  "hashcons"
+  "octez-protocol-026-PtUSHuai-libs" { = version }
+  "prbnmcn-stats" { = "0.0.6" }
+  "octez-rust-deps" { with-test & = version }
+  "bls12-381" { with-test & = version }
 ]
 build: [
   ["rm" "-rf" "vendors" "contrib"]
@@ -22,4 +27,4 @@ build: [
   ["dune" "runtest" "-p" name "-j" jobs] {with-test}
 ]
 available: os-family != "windows"
-synopsis: "Tezos/Protocol: protocol-specific library for the injector binary"
+synopsis: "Tezos/Protocol: library for writing benchmarks (protocol-specific part)"

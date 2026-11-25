@@ -2,20 +2,20 @@
 ; Edit file manifest/main.ml instead.
 
 (library
- (name tezos_protocol_environment_026_PstUDtAn)
+ (name tezos_protocol_environment_026_PtUSHuai)
  (public_name tezos-protocol-026-PtUSHuai.protocol.environment)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-proto-libs.protocol-environment)
  (library_flags (:standard -linkall))
- (modules Tezos_protocol_environment_026_PstUDtAn))
+ (modules Tezos_protocol_environment_026_PtUSHuai))
 
 (rule
- (targets tezos_protocol_environment_026_PstUDtAn.ml)
+ (targets tezos_protocol_environment_026_PtUSHuai.ml)
  (action
   (write-file
    %{targets}
-   "module Name = struct let name = \"026-PstUDtAn\" end\ninclude Tezos_protocol_environment.V17.Make(Name)()\n")))
+   "module Name = struct let name = \"026-PtUSHuai\" end\ninclude Tezos_protocol_environment.V17.Make(Name)()\n")))
 
 (library
  (name tezos_raw_protocol_026_PtUSHuai)
@@ -28,9 +28,9 @@
   (:standard)
   -nostdlib
   -nopervasives
-  -open Tezos_protocol_environment_026_PstUDtAn
-  -open Tezos_protocol_environment_026_PstUDtAn.Pervasives
-  -open Tezos_protocol_environment_026_PstUDtAn.Error_monad)
+  -open Tezos_protocol_environment_026_PtUSHuai
+  -open Tezos_protocol_environment_026_PtUSHuai.Pervasives
+  -open Tezos_protocol_environment_026_PtUSHuai.Error_monad)
  (modules
   Misc
   Non_empty_string
@@ -331,14 +331,14 @@
  (action
   (write-file
    %{targets}
-   "\nlet hash = Tezos_crypto.Hashed.Protocol_hash.of_b58check_exn \"PstUDtAnjrUTMs7ZPGMNEchQ69aLoX72hUpTxqG3zGv5Fsux2wW\"\nlet name = Tezos_protocol_environment_026_PstUDtAn.Name.name\ninclude Tezos_raw_protocol_026_PtUSHuai\ninclude Tezos_raw_protocol_026_PstUDtAn.Main\n")))
+   "\nlet hash = Tezos_crypto.Hashed.Protocol_hash.of_b58check_exn \"PtUSHuaiA2pg9vB3Lruk6qkuvu55J41qxECxUuNRXj3HDFmykQy\"\nlet name = Tezos_protocol_environment_026_PtUSHuai.Name.name\ninclude Tezos_raw_protocol_026_PtUSHuai\ninclude Tezos_raw_protocol_026_PtUSHuai.Main\n")))
 
 (rule
  (targets tezos_protocol_026_PtUSHuai.ml)
  (action
   (write-file
    %{targets}
-   "\nmodule Environment = Tezos_protocol_environment_026_PstUDtAn\nmodule Protocol = Protocol\n")))
+   "\nmodule Environment = Tezos_protocol_environment_026_PtUSHuai\nmodule Protocol = Protocol\n")))
 
 (rule
  (alias runtest_compile_protocol)
@@ -1246,4 +1246,4 @@
    %{targets}
    (chdir
     %{workspace_root}
-    (run %{bin:octez-embedded-protocol-packer} %{src_dir} 026_PstUDtAn)))))
+    (run %{bin:octez-embedded-protocol-packer} %{src_dir} 026_PtUSHuai)))))

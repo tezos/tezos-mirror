@@ -2,23 +2,23 @@
 ; Edit file manifest/main.ml instead.
 
 (library
- (name tezos_client_026_PstUDtAn)
- (public_name octez-protocol-026-PstUDtAn-libs.client)
+ (name tezos_client_026_PtUSHuai)
+ (public_name octez-protocol-026-PtUSHuai-libs.client)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-libs.base
   octez-libs.clic
   octez-shell-libs.shell-services
   octez-shell-libs.client-base
-  tezos-protocol-026-PstUDtAn.protocol
-  tezos-protocol-026-PstUDtAn.protocol.lifted
+  tezos-protocol-026-PtUSHuai.protocol
+  tezos-protocol-026-PtUSHuai.protocol.lifted
   octez-shell-libs.mockup-registration
   octez-shell-libs.proxy
   octez-shell-libs.signer-backends
-  octez-protocol-026-PstUDtAn-libs.plugin
-  tezos-protocol-026-PstUDtAn.parameters
+  octez-protocol-026-PtUSHuai-libs.plugin
+  tezos-protocol-026-PtUSHuai.parameters
   octez-libs.rpc
-  octez-protocol-026-PstUDtAn-libs.smart-rollup
+  octez-protocol-026-PtUSHuai-libs.smart-rollup
   uri)
  (inline_tests
   (flags -verbose)
@@ -32,11 +32,11 @@
   -open Tezos_base.TzPervasives
   -open Tezos_shell_services
   -open Tezos_client_base
-  -open Tezos_protocol_026_PstUDtAn
-  -open Tezos_protocol_026_PstUDtAn_lifted
-  -open Tezos_protocol_plugin_026_PstUDtAn
-  -open Tezos_protocol_026_PstUDtAn_parameters
-  -open Tezos_smart_rollup_026_PstUDtAn))
+  -open Tezos_protocol_026_PtUSHuai
+  -open Tezos_protocol_026_PtUSHuai_lifted
+  -open Tezos_protocol_plugin_026_PtUSHuai
+  -open Tezos_protocol_026_PtUSHuai_parameters
+  -open Tezos_smart_rollup_026_PtUSHuai))
 
 (rule
  (targets client_keys.ml)

@@ -2,25 +2,25 @@
 ; Edit file manifest/main.ml instead.
 
 (library
- (name octez_injector_PstUDtAn)
- (package tezos-injector-026-PstUDtAn)
+ (name octez_injector_PtUSHuai)
+ (package tezos-injector-026-PtUSHuai)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-libs.base
-  tezos-protocol-026-PstUDtAn.protocol
+  tezos-protocol-026-PtUSHuai.protocol
   octez-injector
-  octez-protocol-026-PstUDtAn-libs.client
+  octez-protocol-026-PtUSHuai-libs.client
   octez-shell-libs.client-base
-  octez-protocol-026-PstUDtAn-libs.plugin)
+  octez-protocol-026-PtUSHuai-libs.plugin)
  (library_flags (:standard -linkall))
  (flags
   (:standard)
   -open Tezos_base.TzPervasives
-  -open Tezos_protocol_026_PstUDtAn
+  -open Tezos_protocol_026_PtUSHuai
   -open Octez_injector
-  -open Tezos_client_026_PstUDtAn
+  -open Tezos_client_026_PtUSHuai
   -open Tezos_client_base
-  -open Tezos_protocol_plugin_026_PstUDtAn))
+  -open Tezos_protocol_plugin_026_PtUSHuai))
 
 (rule
  (targets client_keys.ml)

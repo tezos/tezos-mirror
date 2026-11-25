@@ -2,34 +2,34 @@
 ; Edit file manifest/main.ml instead.
 
 (library
- (name tezos_026_PstUDtAn_mockup_simulator)
- (public_name octez-protocol-026-PstUDtAn-libs.bakings.mockup-simulator)
+ (name tezos_026_PtUSHuai_mockup_simulator)
+ (public_name octez-protocol-026-PtUSHuai-libs.bakings.mockup-simulator)
  (libraries
   octez-libs.base
-  tezos-protocol-026-PstUDtAn.protocol
-  octez-protocol-026-PstUDtAn-libs.client
+  tezos-protocol-026-PtUSHuai.protocol
+  octez-protocol-026-PtUSHuai-libs.client
   octez-shell-libs.client-commands
-  octez-protocol-026-PstUDtAn-libs.baking
+  octez-protocol-026-PtUSHuai-libs.baking
   octez-libs.stdlib-unix
   octez-shell-libs.client-base-unix
-  tezos-protocol-026-PstUDtAn.parameters
+  tezos-protocol-026-PtUSHuai.parameters
   octez-shell-libs.mockup
   octez-shell-libs.mockup-proxy
   octez-shell-libs.mockup-commands
-  octez-protocol-026-PstUDtAn-libs.baking.tenderbrute
+  octez-protocol-026-PtUSHuai-libs.baking.tenderbrute
   tezt.core)
  (flags
   (:standard)
   -open Tezos_base.TzPervasives
-  -open Tezos_protocol_026_PstUDtAn
-  -open Tezos_protocol_026_PstUDtAn.Protocol
-  -open Tezos_client_026_PstUDtAn
+  -open Tezos_protocol_026_PtUSHuai
+  -open Tezos_protocol_026_PtUSHuai.Protocol
+  -open Tezos_client_026_PtUSHuai
   -open Tezos_client_commands
-  -open Tezos_baking_026_PstUDtAn
+  -open Tezos_baking_026_PtUSHuai
   -open Tezos_stdlib_unix
   -open Tezos_client_base_unix
-  -open Tezos_protocol_026_PstUDtAn_parameters
-  -open Tenderbrute_026_PstUDtAn
+  -open Tezos_protocol_026_PtUSHuai_parameters
+  -open Tenderbrute_026_PtUSHuai
   -open Tezt_core))
 
 (rule

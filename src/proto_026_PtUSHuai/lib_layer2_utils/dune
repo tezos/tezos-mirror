@@ -2,13 +2,13 @@
 ; Edit file manifest/main.ml instead.
 
 (library
- (name tezos_layer2_utils_026_PstUDtAn)
- (public_name octez-protocol-026-PstUDtAn-libs.layer2-utils)
+ (name tezos_layer2_utils_026_PtUSHuai)
+ (public_name octez-protocol-026-PtUSHuai-libs.layer2-utils)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-libs.base
-  tezos-protocol-026-PstUDtAn.protocol
-  octez-protocol-026-PstUDtAn-libs.client)
+  tezos-protocol-026-PtUSHuai.protocol
+  octez-protocol-026-PtUSHuai-libs.client)
  (inline_tests
   (flags -verbose)
   (modes native)
@@ -19,5 +19,5 @@
  (flags
   (:standard)
   -open Tezos_base.TzPervasives
-  -open Tezos_protocol_026_PstUDtAn
-  -open Tezos_client_026_PstUDtAn))
+  -open Tezos_protocol_026_PtUSHuai
+  -open Tezos_client_026_PtUSHuai))

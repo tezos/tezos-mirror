@@ -18,12 +18,12 @@ depends: [
 ]
 depopts: [
   "tezos-injector-025-PsUshuai"
-  "tezos-injector-026-PstUDtAn"
+  "tezos-injector-026-PtUSHuai"
   "tezos-injector-alpha"
 ]
 conflicts: [
   "tezos-injector-025-PsUshuai" { != version }
-  "tezos-injector-026-PstUDtAn" { != version }
+  "tezos-injector-026-PtUSHuai" { != version }
   "tezos-injector-alpha" { != version }
 ]
 build: [

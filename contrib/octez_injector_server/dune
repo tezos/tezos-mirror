@@ -20,9 +20,9 @@
   (select void_for_linking-octez_injector_PsUshuai from
    (octez_injector_PsUshuai -> void_for_linking-octez_injector_PsUshuai.empty)
    (-> void_for_linking-octez_injector_PsUshuai.empty))
-  (select void_for_linking-octez_injector_PstUDtAn from
-   (octez_injector_PstUDtAn -> void_for_linking-octez_injector_PstUDtAn.empty)
-   (-> void_for_linking-octez_injector_PstUDtAn.empty))
+  (select void_for_linking-octez_injector_PtUSHuai from
+   (octez_injector_PtUSHuai -> void_for_linking-octez_injector_PtUSHuai.empty)
+   (-> void_for_linking-octez_injector_PtUSHuai.empty))
   (select void_for_linking-octez_injector_alpha from
    (octez_injector_alpha -> void_for_linking-octez_injector_alpha.empty)
    (-> void_for_linking-octez_injector_alpha.empty)))
@@ -45,5 +45,5 @@
  (action
   (progn
    (write-file void_for_linking-octez_injector_PsUshuai.empty "")
-   (write-file void_for_linking-octez_injector_PstUDtAn.empty "")
+   (write-file void_for_linking-octez_injector_PtUSHuai.empty "")
    (write-file void_for_linking-octez_injector_alpha.empty ""))))

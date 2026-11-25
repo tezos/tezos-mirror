@@ -8,24 +8,24 @@
   bls12-381.archive
   octez-libs.micheline
   tezos-micheline-rewriting
-  tezos-benchmark-type-inference-026-PstUDtAn
-  tezos-protocol-026-PstUDtAn.protocol
+  tezos-benchmark-type-inference-026-PtUSHuai
+  tezos-protocol-026-PtUSHuai.protocol
   octez-libs.error-monad
-  octez-protocol-026-PstUDtAn-libs.client)
+  octez-protocol-026-PtUSHuai-libs.client)
  (link_flags
   (:standard)
   (:include %{workspace_root}/macos-link-flags.sexp))
  (flags
   (:standard)
   -open Tezos_micheline
-  -open Tezos_benchmark_type_inference_026_PstUDtAn))
+  -open Tezos_benchmark_type_inference_026_PtUSHuai))
 
 (rule
  (alias runtest)
- (package tezos-benchmark-type-inference-026-PstUDtAn)
+ (package tezos-benchmark-type-inference-026-PtUSHuai)
  (action (run %{dep:./test_uf.exe})))
 
 (rule
  (alias runtest)
- (package tezos-benchmark-type-inference-026-PstUDtAn)
+ (package tezos-benchmark-type-inference-026-PtUSHuai)
  (action (run %{dep:./test_inference.exe})))
