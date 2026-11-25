@@ -3,7 +3,7 @@
 
 (library
  (name tezos_026_PstUDtAn_test_helpers)
- (public_name octez-protocol-026-PstUDtAn-libs.test-helpers)
+ (public_name octez-protocol-026-PtUSHuai-libs.test-helpers)
  (instrumentation (backend bisect_ppx))
  (libraries
   tezt.core
@@ -14,15 +14,15 @@
   octez-libs.base
   octez-libs.micheline
   octez-libs.stdlib-unix
-  tezos-protocol-026-PstUDtAn.protocol
-  octez-protocol-026-PstUDtAn-libs.client
-  tezos-protocol-026-PstUDtAn.parameters
+  tezos-protocol-026-PtUSHuai.protocol
+  octez-protocol-026-PtUSHuai-libs.client
+  tezos-protocol-026-PtUSHuai.parameters
   octez-proto-libs.protocol-environment
-  octez-protocol-026-PstUDtAn-libs.plugin
+  octez-protocol-026-PtUSHuai-libs.plugin
   octez-shell-libs.shell-services
   octez-libs.plompiler
   octez-libs.crypto-dal
-  octez-protocol-026-PstUDtAn-libs.smart-rollup)
+  octez-protocol-026-PtUSHuai-libs.smart-rollup)
  (flags
   (:standard)
   -open Tezt_core
@@ -30,9 +30,9 @@
   -open Tezos_base.TzPervasives
   -open Tezos_micheline
   -open Tezos_stdlib_unix
-  -open Tezos_protocol_026_PstUDtAn
+  -open Tezos_protocol_026_PtUSHuai
   -open Tezos_client_026_PstUDtAn
-  -open Tezos_protocol_026_PstUDtAn_parameters
+  -open Tezos_protocol_026_PtUSHuai_parameters
   -open Tezos_protocol_plugin_026_PstUDtAn
   -open Tezos_shell_services
   -open Tezos_crypto_dal

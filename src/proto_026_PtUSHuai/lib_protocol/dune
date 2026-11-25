@@ -3,7 +3,7 @@
 
 (library
  (name tezos_protocol_environment_026_PstUDtAn)
- (public_name tezos-protocol-026-PstUDtAn.protocol.environment)
+ (public_name tezos-protocol-026-PtUSHuai.protocol.environment)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-proto-libs.protocol-environment)
@@ -18,11 +18,11 @@
    "module Name = struct let name = \"026-PstUDtAn\" end\ninclude Tezos_protocol_environment.V17.Make(Name)()\n")))
 
 (library
- (name tezos_raw_protocol_026_PstUDtAn)
- (public_name tezos-protocol-026-PstUDtAn.protocol.raw)
+ (name tezos_raw_protocol_026_PtUSHuai)
+ (public_name tezos-protocol-026-PtUSHuai.protocol.raw)
  (instrumentation (backend bisect_ppx))
  (libraries
-  tezos-protocol-026-PstUDtAn.protocol.environment)
+  tezos-protocol-026-PtUSHuai.protocol.environment)
  (library_flags (:standard -linkall))
  (flags
   (:standard)
@@ -309,20 +309,20 @@
   Main))
 
 (library
- (name tezos_protocol_026_PstUDtAn)
- (public_name tezos-protocol-026-PstUDtAn.protocol)
+ (name tezos_protocol_026_PtUSHuai)
+ (public_name tezos-protocol-026-PtUSHuai.protocol)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-proto-libs.protocol-environment
   octez-proto-libs.protocol-environment.sigs
-  tezos-protocol-026-PstUDtAn.protocol.raw)
+  tezos-protocol-026-PtUSHuai.protocol.raw)
  (flags
   (:standard)
   -nopervasives)
- (modules Protocol Tezos_protocol_026_PstUDtAn))
+ (modules Protocol Tezos_protocol_026_PtUSHuai))
 
 (install
- (package tezos-protocol-026-PstUDtAn)
+ (package tezos-protocol-026-PtUSHuai)
  (section lib)
  (files (TEZOS_PROTOCOL as protocol/raw/TEZOS_PROTOCOL)))
 
@@ -331,10 +331,10 @@
  (action
   (write-file
    %{targets}
-   "\nlet hash = Tezos_crypto.Hashed.Protocol_hash.of_b58check_exn \"PstUDtAnjrUTMs7ZPGMNEchQ69aLoX72hUpTxqG3zGv5Fsux2wW\"\nlet name = Tezos_protocol_environment_026_PstUDtAn.Name.name\ninclude Tezos_raw_protocol_026_PstUDtAn\ninclude Tezos_raw_protocol_026_PstUDtAn.Main\n")))
+   "\nlet hash = Tezos_crypto.Hashed.Protocol_hash.of_b58check_exn \"PstUDtAnjrUTMs7ZPGMNEchQ69aLoX72hUpTxqG3zGv5Fsux2wW\"\nlet name = Tezos_protocol_environment_026_PstUDtAn.Name.name\ninclude Tezos_raw_protocol_026_PtUSHuai\ninclude Tezos_raw_protocol_026_PstUDtAn.Main\n")))
 
 (rule
- (targets tezos_protocol_026_PstUDtAn.ml)
+ (targets tezos_protocol_026_PtUSHuai.ml)
  (action
   (write-file
    %{targets}
@@ -627,17 +627,17 @@
  (action (run %{bin:octez-protocol-compiler} -no-hash-check -warn-error +a .)))
 
 (library
- (name tezos_protocol_026_PstUDtAn_lifted)
- (public_name tezos-protocol-026-PstUDtAn.protocol.lifted)
+ (name tezos_protocol_026_PtUSHuai_lifted)
+ (public_name tezos-protocol-026-PtUSHuai.protocol.lifted)
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-proto-libs.protocol-environment
   octez-proto-libs.protocol-environment.sigs
-  tezos-protocol-026-PstUDtAn.protocol)
+  tezos-protocol-026-PtUSHuai.protocol)
  (flags
   (:standard)
   -nopervasives
-  -open Tezos_protocol_026_PstUDtAn)
+  -open Tezos_protocol_026_PtUSHuai)
  (modules Lifted_protocol))
 
 (rule
@@ -648,7 +648,7 @@
    "\ninclude Environment.Lift (Protocol)\nlet hash = Protocol.hash\n")))
 
 (library
- (name tezos_protocol_026_PstUDtAn_functor)
+ (name tezos_protocol_026_PtUSHuai_functor)
  (libraries
   octez-proto-libs.protocol-environment
   octez-proto-libs.protocol-environment.sigs)
@@ -948,11 +948,11 @@
     (run %{bin:octez-protocol-compiler.octez-protocol-packer} %{src_dir})))))
 
 (library
- (name tezos_embedded_protocol_026_PstUDtAn)
- (public_name tezos-protocol-026-PstUDtAn.embedded-protocol)
+ (name tezos_embedded_protocol_026_PtUSHuai)
+ (public_name tezos-protocol-026-PtUSHuai.embedded-protocol)
  (instrumentation (backend bisect_ppx))
  (libraries
-  tezos-protocol-026-PstUDtAn.protocol
+  tezos-protocol-026-PtUSHuai.protocol
   octez-shell-libs.protocol-updater
   octez-proto-libs.protocol-environment)
  (library_flags (:standard -linkall))

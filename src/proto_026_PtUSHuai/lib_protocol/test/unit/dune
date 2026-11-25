@@ -10,16 +10,16 @@
   octez-libs.base
   octez-libs.base-test-helpers
   octez-libs.micheline
-  octez-protocol-026-PstUDtAn-libs.client
+  octez-protocol-026-PtUSHuai-libs.client
   octez-shell-libs.client-base
-  tezos-protocol-026-PstUDtAn.parameters
+  tezos-protocol-026-PtUSHuai.parameters
   octez-proto-libs.protocol-environment
   octez-libs.stdlib-unix
-  tezos-protocol-026-PstUDtAn.protocol
-  octez-protocol-026-PstUDtAn-libs.plugin
-  octez-protocol-026-PstUDtAn-libs.smart-rollup
+  tezos-protocol-026-PtUSHuai.protocol
+  octez-protocol-026-PtUSHuai-libs.plugin
+  octez-protocol-026-PtUSHuai-libs.smart-rollup
   octez-libs.test-helpers
-  octez-protocol-026-PstUDtAn-libs.test-helpers
+  octez-protocol-026-PtUSHuai-libs.test-helpers
   octez-alcotezt
   octez-l2-libs.scoru-wasm-helpers
   octez-libs.stdlib
@@ -36,8 +36,8 @@
   -open Tezos_base_test_helpers
   -open Tezos_micheline
   -open Tezos_client_026_PstUDtAn
-  -open Tezos_protocol_026_PstUDtAn_parameters
-  -open Tezos_protocol_026_PstUDtAn
+  -open Tezos_protocol_026_PtUSHuai_parameters
+  -open Tezos_protocol_026_PtUSHuai
   -open Tezos_protocol_plugin_026_PstUDtAn
   -open Tezos_smart_rollup_026_PstUDtAn
   -open Tezos_test_helpers
@@ -104,7 +104,7 @@
 
 (rule
  (alias runtest)
- (package tezos-protocol-026-PstUDtAn-tests)
+ (package tezos-protocol-026-PtUSHuai-tests)
  (enabled_if (<> false %{env:RUNTEZTALIAS=true}))
  (action (run %{dep:./main.exe} /flaky /ci_disabled)))
 

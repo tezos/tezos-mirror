@@ -282,7 +282,7 @@ struct
 end
 
 let () =
-  let open Tezos_protocol_026_PstUDtAn_parameters.Default_parameters in
+  let open Tezos_protocol_026_PtUSHuai_parameters.Default_parameters in
   let module Test = Make (struct
     let name = "test"
 
