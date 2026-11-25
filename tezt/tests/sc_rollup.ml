@@ -6523,6 +6523,251 @@ let test_refutation_reward_and_punishment ~kind =
 
   unit
 
+(** [test_bond_removal_breaks_fee_taking] checks, end to end, that the fix
+    holds: a batch that a rollup bond removal would make unappliable is refused
+    at validation, so the chain stays live.
+
+    A rollup staker that is not a delegate keeps its account allocated only
+    through its frozen bond. It signs a batch of two transfers. The first fee
+    equals its whole spendable balance and the second fee is zero. A timeout
+    operation from another account ends the staker's game and removes the bond.
+
+    With the pessimistic fee validation, a payer the fees bring to zero is not
+    kept allocated by a bond, so the node refuses the batch: its second content
+    sees a deallocated source. The timeout stays valid. A baker then proposes a
+    normal block that holds only the timeout, and the head advances, so no
+    validated block fails to apply.
+
+    The game is set up with manual round-0 bakes (every bootstrap delegate is
+    passed, so round 0 is always owned). Then an agnostic baker is started at
+    round 0, which is where the earlier bug would have proposed the unappliable
+    block. *)
+let test_bond_removal_breaks_fee_taking ~kind =
+  let timeout_period = 3 in
+  let commitment_period = 2 in
+  register_test
+    ~kind
+    ~__FILE__
+    ~tags:["refutation"; "timeout"; "bond"; "fee"; "baker"; Tag.flaky]
+    ~uses:(fun _protocol -> [Constant.octez_agnostic_baker])
+    ~title:(sf "%s - bond removal is refused at validation" kind)
+  @@ fun protocol ->
+  (* [timestamp:Now] keeps the chain aligned with the wall clock, so the baker
+     proposes at round 0. With the default one-year-old genesis the baker would
+     bake at a huge round, where it applies during construction and drops the
+     un-appliable batch. *)
+  let* node, client =
+    setup_l1
+      ~timestamp:Now
+      ~commitment_period
+      ~timeout:timeout_period
+      ~minimal_block_delay:1
+      protocol
+  in
+  let* sc_rollup = originate_sc_rollup ~kind client in
+  let all_delegates =
+    List.map
+      (fun (k : Account.key) -> k.alias)
+      [
+        Constant.bootstrap1;
+        Constant.bootstrap2;
+        Constant.bootstrap3;
+        Constant.bootstrap4;
+        Constant.bootstrap5;
+      ]
+  in
+  (* Every bootstrap delegate owns some round-0 rights, so baking with all of
+     them keeps the manual bakes at round 0 and the chain aligned. *)
+  let bake () = Client.bake_for_and_wait ~keys:all_delegates client in
+  let* {commitment_period_in_blocks; stake_amount; _} =
+    get_sc_rollup_constants client
+  in
+
+  (* The loser is a fresh account. It is not a delegate, so once its spendable
+     balance is zero, only its rollup bond keeps it allocated. *)
+  let* loser = Client.gen_and_show_keys ~alias:"loser" client in
+  let* () =
+    Client.transfer
+      ~giver:Constant.bootstrap1.alias
+      ~receiver:loser.alias
+      ~amount:Tez.(stake_amount + of_int 5)
+      ~burn_cap:(Tez.of_int 1)
+      client
+  in
+  let* () = bake () in
+  let* (`OpHash _) =
+    Operation.Manager.(inject [make ~source:loser (reveal loser ())] client)
+  in
+  let* () = bake () in
+
+  let winner = Constant.bootstrap2 in
+  let* loser_commitment_full, loser_commitment =
+    bake_period_then_publish_commitment
+      ~keys:all_delegates
+      ~number_of_ticks:1
+      ~sc_rollup
+      ~src:loser.public_key_hash
+      client
+  in
+  let* _, winner_commitment =
+    forge_and_publish_commitment
+      ~keys:all_delegates
+      ~inbox_level:loser_commitment_full.inbox_level
+      ~predecessor:loser_commitment_full.predecessor
+      ~sc_rollup
+      ~number_of_ticks:2
+      ~src:winner.public_key_hash
+      client
+  in
+  (* The loser starts the game, so it is the player to move, and it never
+     moves. *)
+  let* () =
+    Client.bake_for_and_wait
+      ~keys:all_delegates
+      ~count:(commitment_period_in_blocks - 1)
+      client
+  in
+  let* () =
+    start_refute
+      ~keys:all_delegates
+      client
+      ~source:loser
+      ~opponent:winner.public_key_hash
+      ~sc_rollup
+      ~player_commitment_hash:loser_commitment
+      ~opponent_commitment_hash:winner_commitment
+  in
+  let* () = repeat (timeout_period + 1) (fun () -> bake ()) in
+  let* balances = contract_balances ~pkh:loser.public_key_hash client in
+  Check.(
+    (balances.frozen = Tez.to_mutez stake_amount)
+      int
+      ~__LOC__
+      ~error_msg:"the loser should hold a bond of %R, got %L") ;
+  Log.info
+    "Loser %s: liquid %d mutez, frozen %d mutez."
+    loser.public_key_hash
+    balances.liquid
+    balances.frozen ;
+
+  (* Record any block that this node validates but then cannot apply. With the
+     fix there should be none, because the batch is refused at validation. *)
+  let failed_blocks = ref [] in
+  List.iter
+    (fun name ->
+      Node.on_event node (fun (event : Node.event) ->
+          if event.name = name then
+            let hash = JSON.(event.value |-> "block" |> as_string) in
+            if not (List.mem hash !failed_blocks) then
+              failed_blocks := hash :: !failed_blocks))
+    [
+      "application_failure_after_validation.v0";
+      "validation_or_application_failed.v0";
+    ] ;
+
+  let module M = Operation.Manager in
+  (* Operation A ends the game and removes the loser's bond. Any account can
+     send it; here bootstrap3 pays its fee. *)
+  let* (`OpHash timeout_oph) =
+    M.inject
+      ~signer:Constant.bootstrap3
+      [
+        M.make
+          ~source:Constant.bootstrap3
+          ~fee:(Tez.to_mutez (Tez.of_int 1))
+          ~gas_limit:4_000
+          (M.sc_rollup_timeout
+             ~sc_rollup
+             ~alice:loser.public_key_hash
+             ~bob:winner.public_key_hash
+             ());
+      ]
+      client
+  in
+  (* Operation B spends the whole spendable balance as the fee of its first
+     content. Applying it would empty and deallocate the loser, so the second
+     content could not take its fee. With the fix, fee validation ignores the
+     bond, predicts the deallocation, and refuses the batch. Inject with [~force]
+     so the refused batch still lands in the mempool, where the test can observe
+     its classification. *)
+  let* counter = M.get_next_counter ~source:loser client in
+  let* (`OpHash batch_oph) =
+    M.inject
+      ~force:true
+      ~signer:loser
+      [
+        M.make
+          ~source:loser
+          ~counter
+          ~fee:balances.liquid
+          ~gas_limit:3_040
+          (M.transfer ~dest:Constant.bootstrap4 ~amount:0 ());
+        M.make
+          ~source:loser
+          ~counter:(counter + 1)
+          ~fee:0
+          ~gas_limit:3_040
+          (M.transfer ~dest:Constant.bootstrap4 ~amount:0 ());
+      ]
+      client
+  in
+  let* mempool = Mempool.get_mempool client in
+  (* The fix: the timeout is valid, but the batch is refused against the same
+     predecessor context, so no proposer can put it into a block. *)
+  Check.is_true
+    (List.mem timeout_oph mempool.validated)
+    ~__LOC__
+    ~error_msg:"the timeout should be validated" ;
+  (* [Empty_implicit_contract] is a [branch] error, so the prevalidator puts the
+     batch in [branch_refused], not [refused]. Either way it is not validated,
+     so no proposer includes it. *)
+  Check.is_true
+    (List.mem batch_oph mempool.branch_refused)
+    ~__LOC__
+    ~error_msg:"the batch should be branch_refused at validation" ;
+  Check.is_true
+    (not (List.mem batch_oph mempool.validated))
+    ~__LOC__
+    ~error_msg:"the batch must not be validated" ;
+  Log.info "The timeout is validated and the batch is refused." ;
+
+  (* Start the baker. It includes only validated operations, so it proposes a
+     normal block that holds the timeout and not the refused batch. The block
+     applies and the head advances; no validated block fails to apply. *)
+  let* level_before = Node.get_level node in
+  let* baker =
+    Agnostic_baker.init ~name:"baker" ~delegates:all_delegates node client
+  in
+  let rec wait remaining =
+    if !failed_blocks <> [] then return `Failed
+    else if remaining <= 0 then return `Timeout
+    else
+      let* level = Node.get_level node in
+      if level > level_before + 1 then return (`Advanced level)
+      else
+        let* () = Lwt_unix.sleep 1. in
+        wait (remaining - 1)
+  in
+  let* outcome = wait 60 in
+  let* () = Agnostic_baker.terminate baker in
+  (match outcome with
+  | `Advanced level ->
+      Log.info "The head advanced to %d; no block failed to apply." level
+  | `Failed ->
+      Test.fail
+        "a validated block failed to apply (%d event(s)); the batch was not \
+         refused"
+        (List.length !failed_blocks)
+  | `Timeout ->
+      Test.fail
+        "the head did not advance past %d within the watch window"
+        level_before) ;
+  Check.is_true
+    (!failed_blocks = [])
+    ~__LOC__
+    ~error_msg:"no validated block should fail to apply" ;
+  unit
+
 let originate_outbox_target_contract ~storage_ty ~init_storage ~sc_rollup
     ~executor ~originator client =
   Log.info "Originate target contract" ;
@@ -11087,6 +11332,11 @@ let register ~protocols =
     ~kind:"arith"
     (List.filter (fun p -> Protocol.number p >= 024) protocols) ;
   test_refutation_reward_and_punishment protocols ~kind:"arith" ;
+  (* The fee-validation fix is in the U026 protocol, not in 025 nor yet in
+     Alpha. Only run this regression there, where the batch is refused. *)
+  test_bond_removal_breaks_fee_taking
+    ~kind:"arith"
+    (List.filter (fun p -> Protocol.number p = 026) protocols) ;
   test_timeout ~kind:"arith" protocols ;
   test_no_cementation_if_parent_not_lcc_or_if_disputed_commit
     ~kind:"arith"
