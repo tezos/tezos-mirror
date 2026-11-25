@@ -409,17 +409,12 @@ let propagate_validateable_bad_block_payload =
    original header plus the mutated header as [double_baking_evidence]
    used to be accepted, slashing a baker who only ever baked once.
 
-   The fix (src/proto_025_PsUshuai/lib_plugin/block_validation.ml,
-   [check_double_baking_evidence]) rejects evidence whose two headers share
-   the same unsigned content. It is enforced both at mempool pre-filter
-   time and by the shell during block validation (via
-   [check_block_operation]). This test drives the full attack path through
-   the normal injection RPC and asserts the forged evidence is REFUSED and
-   never applies a slash.
-
-   Registered for U025 only: this is where the plugin fix lives. On
-   unfixed protocols the forged evidence is still accepted, so running it
-   there would (correctly) fail. *)
+   The fix rejects evidence whose two headers share the same unsigned
+   content. In U025 it is in the block validation plugin
+   ([check_double_baking_evidence]), at mempool pre-filter time and in
+   [check_block_operation]. In U026 it is in the protocol validation.
+   This test drives the full attack path through the normal injection RPC
+   and asserts the forged evidence is REFUSED and never applies a slash. *)
 
 let hex_to_bytes hex = Hex.to_bytes (`Hex hex)
 
@@ -688,4 +683,4 @@ let register ~protocols =
   propagate_validateable_bad_block protocols ;
   propagate_validateable_bad_block_payload protocols ;
   double_baking_evidence_p256_signature_malleability
-    (List.filter (fun protocol -> Protocol.number protocol = 025) protocols)
+    (List.filter (fun protocol -> Protocol.number protocol <= 026) protocols)
