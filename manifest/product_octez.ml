@@ -8193,12 +8193,15 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
       only_if active @@ fun () ->
       tezt
         (["test_scenario"]
+        @ (if N.(number >= 025) then
+             [
+               "test_dal_included_attestations_cache";
+               "test_preattestation_quorum_amplification";
+             ]
+           else [])
         @
-        if N.(number >= 025) then
-          [
-            "test_dal_included_attestations_cache";
-            "test_preattestation_quorum_amplification";
-          ]
+        if Name.name_underscore name = "026_PstUDtAn" then
+          ["test_late_attestation_lock"]
         else [])
         ~path:(path // "lib_delegate/test")
         ~with_macos_security_framework:true
