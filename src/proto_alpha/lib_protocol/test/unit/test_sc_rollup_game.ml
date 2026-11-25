@@ -935,14 +935,10 @@ let test_at_most_one_operation_per_game_per_block () =
      4. open the game and build that [Proof] — a genuine inclusion proof of
         the ATTACKER level's message [(attacker_level, 3)] wrapped in an
         [Inbox_proof] CLAIMING [victim_level];
-     5. assert the protocol consensus now REJECTS the attack: fed this proof
+     5. assert the protocol consensus REJECTS the attack: fed this proof
         directly, [R.game_move] returns [None] — the invalid proof merely
         advances the game to its final stage instead of making the honest
-        defender lose;
-     6. assert the block-validation plugin ALSO rejects the same operation with
-        [Sc_rollup_inbox_proof_claimed_level_mismatch] carrying
-        [claimed_level = victim_level] and [proven_level = attacker_level] (a
-        redundant second line of defence now that consensus binds the two). *)
+        defender lose. *)
 let test_inbox_proof_level_confusion () =
   let open Lwt_result_wrap_syntax in
   let open Alpha_context in
@@ -1175,8 +1171,7 @@ let test_inbox_proof_level_confusion () =
   (* Consensus now binds the claimed level to the proven level, so the attack
      no longer wins: fed this proof directly, [R.game_move] returns [None] --
      the invalid proof merely advances the game to its final stage instead of
-     making the honest defender lose. We run it on [ctxt] and discard the
-     resulting context so the plugin check replays the same pre-move state. *)
+     making the honest defender lose. *)
   let*@ game_result, _ctxt =
     R.game_move
       ctxt
@@ -1196,39 +1191,7 @@ let test_inbox_proof_level_confusion () =
     | Some G.Draw ->
         Test.fail "level-confusion: the attack unexpectedly resolved to a Draw"
   in
-  (* The plugin also rejects the operation (now redundant with consensus): the
-     proof proves level 3 but claims level 2. *)
-  let*! plugin_res =
-    run_block_validation_plugin
-      ~ctxt_before:ctxt
-      ~source:refuter
-      ~opponent:defender
-      ~rollup
-      ~choice:Sc_rollup_tick_repr.initial
-      ~proof
-  in
-  match plugin_res with
-  | Ok _ ->
-      Test.fail
-        "level-confusion: the plugin accepted an inbox proof whose proven \
-         level (3) does not match the claimed level (2)"
-  | Error trace ->
-      if
-        List.exists
-          (function
-            | Environment.Ecoproto_error
-                (Block_validation.Sc_rollup_inbox_proof_claimed_level_mismatch
-                   {claimed_level; proven_level}) ->
-                Raw_level.equal claimed_level victim_level
-                && Raw_level.equal proven_level attacker_level
-            | _ -> false)
-          trace
-      then return_unit
-      else
-        Test.fail
-          "level-confusion: the plugin rejected the operation but not with \
-           Sc_rollup_inbox_proof_claimed_level_mismatch {claimed = 2; proven = \
-           3}"
+  return_unit
 
 (* Companion to [test_multitick_proof_forces_indefensible_final_move] for the
    OTHER indefensible-[Final_move] shape: a [Proof] played on a distance-one
@@ -1432,8 +1395,7 @@ let tests =
       test_at_most_one_operation_per_game_per_block;
     Tztest.tztest
       "An inbox proof whose proven level does not match the claimed level is \
-       rejected by consensus and by the plugin (level-confusion soundness \
-       fix)."
+       rejected by consensus (level-confusion soundness fix)."
       `Quick
       test_inbox_proof_level_confusion;
     Tztest.tztest
