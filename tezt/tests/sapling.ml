@@ -1192,7 +1192,7 @@ module Balance_bound = struct
       ~__FILE__
       ~title:"Sapling out-of-bounds balance fails the operation"
       ~tags:[team; "sapling"; "balance"]
-      ~supports:(Protocol.Between_protocols (026, 026))
+      ~supports:(Protocol.From_protocol 026)
     @@ fun protocol ->
     let* node, client = Client.init_with_protocol `Client ~protocol () in
     let prg = Temp.file "sapling_verify_update.tz" in
