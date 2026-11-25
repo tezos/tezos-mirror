@@ -10,24 +10,24 @@ Enshrined Liquid Staking (sTEZ)
 
 sTEZ is a protocol-native liquid staking mechanism that complements
 the existing :doc:`staking mechanism <staking>`. With staking, users
-freeze tez towards a :ref:`delegate's <def_delegate_u026>` security
-deposit to earn :ref:`participation rewards <adaptive_rewards_u026>`,
+freeze tez towards a :ref:`delegate's <def_delegate_ushuaia2>` security
+deposit to earn :ref:`participation rewards <adaptive_rewards_ushuaia2>`,
 with the frozen funds subject to :doc:`slashing
 <adaptive_slashing>`. sTEZ offers a liquid alternative: users deposit
 tez into a protocol-managed contract and receive transferable `FA2.1
 <https://tzip.tezosagora.org/proposal/tzip-26/>`__ tokens in return.
 The token quantity stays constant in the account's balance, and its
-value accrues through an :ref:`exchange rate <exchange_rate_u026>`,
+value accrues through an :ref:`exchange rate <exchange_rate_ushuaia2>`,
 simplifying integration with DeFi protocols and accounting tools. sTEZ
 tokens can also be bridged to :doc:`smart rollups
 <../shell/smart_rollup_node>` via protocol-native tickets (see
-:ref:`FA2.1 <stez_fa21_u026>`).
+:ref:`FA2.1 <stez_fa21_ushuaia2>`).
 
 The mechanism is enshrined in the protocol, i.e., its parameters can
 only be modified through :doc:`on-chain governance <voting>`, and the
 system requires no multisig wallet or admin key. The protocol
 automatically :ref:`distributes deposited staking power
-<stez_staking_power_u026>` across registered delegates each cycle.
+<stez_staking_power_ushuaia2>` across registered delegates each cycle.
 Direct stakers retain priority over liquid stakers, so sTEZ is
 designed to coexist with direct staking, not to replace it. Unlike
 staked or delegated funds, sTEZ stake holdings carry no :doc:`voting
@@ -37,15 +37,15 @@ How It Works
 ------------
 
 This section describes the core mechanisms behind sTEZ: the
-:ref:`internal ledgers <stez_staking_ledger_u026>` that track funds,
-the :ref:`exchange rate <exchange_rate_u026>` that determines token
-value, the :ref:`fee auction <stez_global_fee_u026>` that determines
+:ref:`internal ledgers <stez_staking_ledger_ushuaia2>` that track funds,
+the :ref:`exchange rate <exchange_rate_ushuaia2>` that determines token
+value, the :ref:`fee auction <stez_global_fee_ushuaia2>` that determines
 delegate fees, the :ref:`allocation algorithm
-<stez_staking_power_u026>` that distributes staking power, and the
-:ref:`rules and constants <stez_safeguards_u026>` that govern the
+<stez_staking_power_ushuaia2>` that distributes staking power, and the
+:ref:`rules and constants <stez_safeguards_ushuaia2>` that govern the
 system.
 
-.. _stez_staking_ledger_u026:
+.. _stez_staking_ledger_ushuaia2:
 
 sTEZ Staking and Unstaked Frozen Ledgers
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -60,10 +60,10 @@ contract are accounted for in one of these two ledgers.
 contract, the funds are moved from the user's spendable balance to the
 **sTEZ staking ledger**. This ledger holds the tez backing all sTEZ
 tokens in circulation. The protocol handles :ref:`staking rewards
-<adaptive_rewards_u026>` and :doc:`slashing <adaptive_slashing>` for
+<adaptive_rewards_ushuaia2>` and :doc:`slashing <adaptive_slashing>` for
 the sTEZ staking ledger automatically -- rewards increase it and
 slashing decreases it, which in turn affects the :ref:`exchange rate
-<exchange_rate_u026>`. In :ref:`receipts <stez_receipts_u026>`, this
+<exchange_rate_ushuaia2>`. In :ref:`receipts <stez_receipts_ushuaia2>`, this
 ledger appears as ``stez_deposits``.
 
 **sTEZ Unstaked Frozen Ledger**: When a user redeems their sTEZ
@@ -74,11 +74,11 @@ and **slashable** for ``UNSTAKE_FINALIZATION_DELAY + 1`` cycles. After
 this delay, the funds are no longer frozen nor slashable and can be
 transferred back to the redeemer's spendable balance by calling the
 ``finalize_redeem`` entrypoint of the sTEZ contract (see
-:ref:`Finalizing a Redemption <stez_user_operations_u026>`). In
-:ref:`receipts <stez_receipts_u026>`, this ledger appears as
+:ref:`Finalizing a Redemption <stez_user_operations_ushuaia2>`). In
+:ref:`receipts <stez_receipts_ushuaia2>`, this ledger appears as
 ``stez_redeemed_deposits``.
 
-.. _exchange_rate_u026:
+.. _exchange_rate_ushuaia2:
 
 Exchange Rate
 ^^^^^^^^^^^^^
@@ -91,9 +91,9 @@ It is computed as:
    exchange_rate = total_amount_of_tez / total_supply
 
 where ``total_amount_of_tez`` is the total tez held in the :ref:`sTEZ
-staking ledger <stez_staking_ledger_u026>` and ``total_supply`` is the total number of sTEZ tokens
+staking ledger <stez_staking_ledger_ushuaia2>` and ``total_supply`` is the total number of sTEZ tokens
 in existence. Both values can be queried via the :ref:`sTEZ RPCs
-<stez_rpc_u026>`.
+<stez_rpc_ushuaia2>`.
 
 If no sTEZ has been issued yet, the exchange rate starts at 1:1 (one
 sTEZ equals one tez) and evolves as follows:
@@ -120,7 +120,7 @@ tez. The user can either redeem their sTEZ to receive ~105 tez, or
 sell the sTEZ tokens directly on an exchange.
 
 
-.. _stez_global_fee_u026:
+.. _stez_global_fee_ushuaia2:
 
 Global Fee Mechanism
 ^^^^^^^^^^^^^^^^^^^^
@@ -131,8 +131,8 @@ competitive bid, the protocol selects the lowest-fee delegates
 rate -- the **global fee**, defined as the highest declared fee among
 all selected delegates in a given cycle. The remainder of sTEZ staking
 rewards (after the global fee) goes to the :ref:`sTEZ staking ledger
-<stez_staking_ledger_u026>`,
-increasing the :ref:`exchange rate <exchange_rate_u026>` for all sTEZ
+<stez_staking_ledger_ushuaia2>`,
+increasing the :ref:`exchange rate <exchange_rate_ushuaia2>` for all sTEZ
 holders.
 
 This auction design creates a self-correcting dynamic: delegates are
@@ -144,16 +144,16 @@ attractiveness of the token and creating redemption pressure, which in
 turn pressures delegates to lower their fees.
 
 For details on how :ref:`participation rewards
-<adaptive_rewards_u026>` are computed and distributed, see
+<adaptive_rewards_ushuaia2>` are computed and distributed, see
 :doc:`adaptive_issuance`.
 
-.. _stez_staking_power_u026:
+.. _stez_staking_power_ushuaia2:
 
 Staking Power Distribution Across Delegates
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 At the end of each cycle, the protocol allocates sTEZ staking power
-across :ref:`registered <stez_delegate_operations_u026>`
+across :ref:`registered <stez_delegate_operations_ushuaia2>`
 delegates. sTEZ stake contributes to a delegate's :doc:`baking power
 <baking_power>` but **not** their :doc:`voting <voting>` power.
 
@@ -223,7 +223,7 @@ tez). If the delegate raised their capacity to the global maximum
 (``20%``), up to ``1800`` tez of sTEZ could have their rights
 allocated to them.
 
-.. _stez_safeguards_u026:
+.. _stez_safeguards_ushuaia2:
 
 Protocol Rules and Constants
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -233,7 +233,7 @@ They can be adjusted through on-chain governance as conditions change:
 
 - **Delegate allocation maximum** (``GLOBAL_STEZ_BAKER_CAPACITY``):
   the maximum proportion of a delegate's :ref:`maximum allowed
-  external stake <stez_staking_power_u026>` that can be filled by
+  external stake <stez_staking_power_ushuaia2>` that can be filled by
   sTEZ staking power, expressed in billionths. Delegates can declare a
   lower capacity but cannot exceed this global maximum.
 - **Delegate fee maximum** (``GLOBAL_STEZ_BAKER_EDGE``): the maximum
@@ -241,15 +241,15 @@ They can be adjusted through on-chain governance as conditions change:
   between 0 and 1). The effective fee determines the fraction of sTEZ
   staking rewards that accrues to the delegate's frozen deposit; the
   remainder goes to the :ref:`sTEZ staking ledger
-  <stez_staking_ledger_u026>`. See :ref:`Global Fee
-  <stez_global_fee_u026>` for how bids determine delegate selection
+  <stez_staking_ledger_ushuaia2>`. See :ref:`Global Fee
+  <stez_global_fee_ushuaia2>` for how bids determine delegate selection
   and the effective fee.
 - **Eligibility**: delegates must maintain a clean slashing history to
   receive sTEZ staking power allocations. Deactivated delegates are
   automatically excluded and may re-register once they are active
   again.
 
-.. _stez_constants_u026:
+.. _stez_constants_ushuaia2:
 
 .. list-table:: sTEZ protocol constants
    :widths: 50 30 20
@@ -274,7 +274,7 @@ Protocol constants can be queried via::
 
    octez-client rpc get /chains/<chain>/blocks/<block>/context/constants
 
-.. _stez_user_operations_u026:
+.. _stez_user_operations_ushuaia2:
 
 User Operations
 ---------------
@@ -285,7 +285,7 @@ background on how staking works in general, see :doc:`staking`.
 sTEZ user operations -- **deposit**, **redeem**, and **finalize
 redeem** -- mirror the ``stake``, ``unstake``, and
 ``finalize_unstake`` operations of :doc:`staking <staking>`. Staking
-uses :ref:`pseudo-operations <pseudo_operations_u026>`
+uses :ref:`pseudo-operations <pseudo_operations_ushuaia2>`
 (self-transfers) where funds remain within the staker's account. sTEZ
 operations are entrypoints of the sTEZ FA2.1 contract that transfer
 tez between the user's account and the contract and back. The protocol
@@ -322,9 +322,9 @@ Depositing Tez
 ^^^^^^^^^^^^^^
 
 The ``deposit`` entrypoint deposits tez into the :ref:`sTEZ staking
-ledger <stez_staking_ledger_u026>`
+ledger <stez_staking_ledger_ushuaia2>`
 and mints an equivalent value of sTEZ tokens (based on the current
-:ref:`exchange rate <exchange_rate_u026>`), which are fully
+:ref:`exchange rate <exchange_rate_ushuaia2>`), which are fully
 transferable.
 
 The specified amount of tez is transferred from the user's spendable
@@ -344,15 +344,15 @@ Redeeming sTEZ
 The ``redeem`` entrypoint initiates a redemption request by burning
 the specified amount of sTEZ tokens and transferring the equivalent
 tez (computed using the current :ref:`exchange rate
-<exchange_rate_u026>`) from the :ref:`sTEZ staking ledger
-<stez_staking_ledger_u026>` to the :ref:`sTEZ Unstaked Frozen Ledger
-<stez_staking_ledger_u026>`. The amount is specified in **sTEZ
+<exchange_rate_ushuaia2>`) from the :ref:`sTEZ staking ledger
+<stez_staking_ledger_ushuaia2>` to the :ref:`sTEZ Unstaked Frozen Ledger
+<stez_staking_ledger_ushuaia2>`. The amount is specified in **sTEZ
 tokens** (not tez).
 
 The redeemed funds remain **frozen and slashable** for at least
 ``UNSTAKE_FINALIZATION_DELAY+1`` (currently 4) cycles (the same delay
 as :ref:`staking unstake requests
-<staked_funds_management_u026>`). During this period, the funds may
+<staked_funds_management_ushuaia2>`). During this period, the funds may
 be subject to :doc:`slashing <adaptive_slashing>` if an sTEZ delegate
 misbehaves. This is also similar to direct staking, but the impact of
 slashing is likely much smaller in this case, because weighted by the
@@ -387,19 +387,19 @@ or more conveniently::
 
    octez-client stez finalize redeem for <redeemer>
 
-.. _stez_delegate_operations_u026:
+.. _stez_delegate_operations_ushuaia2:
 
 Delegate Operations
 -------------------
 
 Delegates can opt in to the sTEZ system to receive additional staking
 power from the protocol-managed :ref:`sTEZ staking ledger
-<stez_staking_ledger_u026>`. Delegates
+<stez_staking_ledger_ushuaia2>`. Delegates
 register with the sTEZ contract, declare their parameters, and the
 protocol handles allocation automatically.
 
 Delegates must satisfy the eligibility criteria defined in
-:ref:`Protocol Rules and Constants <stez_safeguards_u026>`.
+:ref:`Protocol Rules and Constants <stez_safeguards_ushuaia2>`.
 
 .. list-table:: Comparison with staking delegate commands
    :widths: 30 35 35
@@ -428,14 +428,14 @@ registration takes effect after ``CONSENSUS_RIGHTS_DELAY`` (currently
 - **Fee**: the delegate's fee bid, expressed in millionths (range
   ``0`` -- ``GLOBAL_STEZ_BAKER_EDGE``). This is a competitive bid, not
   the actual fee charged. See :ref:`Global Fee
-  <stez_global_fee_u026>` for how bids determine delegate selection
+  <stez_global_fee_ushuaia2>` for how bids determine delegate selection
   and the effective fee.
 
 - **Capacity**: the maximum proportion of the delegate's maximum
   allowed external stake that can be filled by sTEZ, expressed in
   billionths (e.g., ``150_000_000`` = 15%), capped by
   ``GLOBAL_STEZ_BAKER_CAPACITY``. See :ref:`Staking Power Distribution
-  <stez_staking_power_u026>` for how capacity is used in the
+  <stez_staking_power_ushuaia2>` for how capacity is used in the
   allocation.
 
 ::
@@ -482,7 +482,7 @@ or more conveniently::
 
    octez-client stez unregister key <delegate> as delegate
 
-.. _stez_fa21_u026:
+.. _stez_fa21_ushuaia2:
 
 FA2.1 Token Standard
 --------------------
@@ -531,7 +531,7 @@ Entrypoints emit events (``transfer_event``, ``balance_update``,
 ``total_supply_update``, ``operator_update``, ``allowance_update``,
 ``token_metadata_update``) to support indexer discoverability.
 
-.. _stez_reference_u026:
+.. _stez_reference_ushuaia2:
 
 Reference
 ---------
@@ -539,7 +539,7 @@ Reference
 This section provides the RPC endpoints and receipt formats for
 interacting with and monitoring the sTEZ system.
 
-.. _stez_rpc_u026:
+.. _stez_rpc_ushuaia2:
 
 RPC Endpoints
 ^^^^^^^^^^^^^
@@ -687,7 +687,7 @@ Base path: ``/chains/<chain>/blocks/<block>/context/delegates/<delegate>``
    * - ``../stez_staking_power``
      - Current staking power from sTEZ allocated to this delegate.
 
-.. _stez_receipts_u026:
+.. _stez_receipts_ushuaia2:
 
 Receipts
 ^^^^^^^^
@@ -704,7 +704,7 @@ introduces two new balance update categories.  Both use ``"kind":
 
 - ``stez_deposits`` -- the global sTEZ staking ledger (frozen tez
   backing all sTEZ tokens). Credits increase the :ref:`exchange rate
-  <exchange_rate_u026>` and debits (from slashing) decrease it.
+  <exchange_rate_ushuaia2>` and debits (from slashing) decrease it.
 - ``stez_redeemed_deposits`` -- per-user redeemed funds still frozen
   during the finalization delay, tagged with the staker address and
   cycle. These funds remain slashable until the finalization delay
