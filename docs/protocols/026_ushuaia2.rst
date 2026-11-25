@@ -1,23 +1,23 @@
-Protocol U026
-==============
+Protocol Ushuaia2
+=================
 
-Protocol U026 (Ushuaia2) is an emergency successor of Ushuaia (U025),
+Protocol Ushuaia2 (U026) is an emergency successor of Ushuaia (U025),
 deployed through a user-activated upgrade. This page lists the changes brought
-by U026 with respect to Ushuaia (see :ref:`naming_convention`).
+by Ushuaia2 with respect to Ushuaia (see :ref:`naming_convention`).
 For the list of changes brought by Ushuaia with respect to Tallinn, see
 :doc:`./025_ushuaia`.
 
 An overview of breaking changes and deprecations introduced in
-protocol U026 can be found :ref:`here <ushuaia2_breaking_changes>`.
+protocol Ushuaia2 can be found :ref:`here <ushuaia2_breaking_changes>`.
 
 The code is available in directory :src:`src/proto_026_PtUSHuai` of
 the ``master`` branch of Octez and the full documentation in
-:doc:`this page <../u026/index>`.
+:doc:`this page <../ushuaia2/index>`.
 
 Environment Version
 -------------------
 
-Protocol U026 uses environment version V17, based on V16 (used by Ushuaia).
+Protocol Ushuaia2 uses environment version V17, based on V16 (used by Ushuaia).
 
 - Fixed the verification of chest keys, which accepted some invalid keys. With
   such a key, ``OPEN_CHEST`` returned ``Some 0x`` (a malformed chest) instead
