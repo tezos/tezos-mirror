@@ -103,8 +103,8 @@ depends: [
   "ptime" { >= "1.1.0" }
   "pure-splitmix" { = "0.3" }
   "pyml" { >= "20220905" }
-  "qcheck-alcotest" { >= "0.20" }
-  "qcheck-core"
+  "qcheck-alcotest" { >= "0.20" & < "0.90" }
+  "qcheck-core" { < "0.90" }
   "re" { >= "1.10.0" }
   "repr"
   "ringo" { >= "1.1.0" }

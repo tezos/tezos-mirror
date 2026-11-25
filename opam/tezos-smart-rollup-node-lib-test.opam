@@ -16,8 +16,8 @@ depends: [
   "octez-libs" {with-test}
   "octez-l2-libs" {with-test}
   "octez-smart-rollup-node-lib" {with-test}
-  "qcheck-alcotest" { with-test & >= "0.20" }
-  "qcheck-core" {with-test}
+  "qcheck-alcotest" { with-test & >= "0.20" & < "0.90" }
+  "qcheck-core" { with-test & < "0.90" }
   "logs" {with-test}
   "octez-alcotezt" {with-test}
   "octez-shell-libs" {with-test}

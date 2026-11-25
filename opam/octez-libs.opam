@@ -31,9 +31,9 @@ depends: [
   "logs"
   "alcotest-lwt" { >= "1.5.0" & < "1.10" }
   "conduit-lwt-unix" { >= "7.1.0" }
-  "qcheck-core"
+  "qcheck-core" { < "0.90" }
   "tezt" { >= "4.1.0" & < "5.0.0" }
-  "qcheck-alcotest" { >= "0.20" }
+  "qcheck-alcotest" { >= "0.20" & < "0.90" }
   "pure-splitmix" { = "0.3" }
   "aches" { >= "1.1.0" }
   "seqes" { >= "0.2" }

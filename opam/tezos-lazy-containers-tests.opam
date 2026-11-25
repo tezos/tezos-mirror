@@ -13,8 +13,8 @@ depends: [
   "tezt" { with-test & >= "4.1.0" & < "5.0.0" }
   "bls12-381" {with-test}
   "octez-libs" {with-test}
-  "qcheck-core" {with-test}
-  "qcheck-alcotest" { with-test & >= "0.20" }
+  "qcheck-core" { with-test & < "0.90" }
+  "qcheck-alcotest" { with-test & >= "0.20" & < "0.90" }
   "lwt" { with-test & >= "5.7.0" & < "5.9.0" }
   "octez-alcotezt" {with-test}
 ]

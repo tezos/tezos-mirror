@@ -269,9 +269,10 @@ let progress = external_lib "progress" V.(at_least "0.1.0")
 
 let pyml = external_lib "pyml" V.(at_least "20220905")
 
-let qcheck_alcotest = external_lib "qcheck-alcotest" V.(at_least "0.20")
+let qcheck_alcotest =
+  external_lib "qcheck-alcotest" V.(at_least "0.20" && less_than "0.90")
 
-let qcheck_core = external_lib "qcheck-core" V.True
+let qcheck_core = external_lib "qcheck-core" V.(less_than "0.90")
 
 let re = external_lib "re" V.(at_least "1.10.0")
 

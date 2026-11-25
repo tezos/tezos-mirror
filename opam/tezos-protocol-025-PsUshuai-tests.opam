@@ -20,7 +20,7 @@ depends: [
   "tezos-benchmark" {with-test}
   "tezos-benchmark-025-PsUshuai" {with-test}
   "tezos-benchmark-type-inference-025-PsUshuai" {with-test}
-  "qcheck-alcotest" { with-test & >= "0.20" }
+  "qcheck-alcotest" { with-test & >= "0.20" & < "0.90" }
   "tezt-tezos" {with-test}
   "octez-shell-libs" {with-test}
   "octez-proto-libs" {with-test}
