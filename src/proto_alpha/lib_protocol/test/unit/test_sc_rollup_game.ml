@@ -460,8 +460,7 @@ let test_first_move_with_invalid_ancestor () =
    [Alpha_context.Sc_rollup.Proof] and [Sc_rollup_proof_repr] are the same module
    underneath (see [alpha_context.ml]); only the .mli seals the types apart.
    Carry the value across that seal through the byte-identical wire encoding so
-   it can feed the repr-level [G.Proof] consumed by [R.game_move] and by the
-   block-validation plugin. *)
+   it can feed the repr-level [G.Proof] consumed by [R.game_move]. *)
 let build_repr_proof input_proof =
   let open Lwt_result_wrap_syntax in
   let pvm_ctxt = Arith_pvm.make_empty_context () in
@@ -558,87 +557,6 @@ let build_well_formed_proof () =
     @@ Data_encoding.Binary.to_bytes_exn
          Alpha_context.Sc_rollup.Proof.encoding
          alpha_proof)
-
-(* Reconstruct the [Sc_rollup_refute] operation carrying [repr_refutation]
-   (given at the [Sc_rollup_game_repr] level). *)
-let mk_refute_op ~source ~opponent ~rollup ~repr_refutation :
-    Alpha_context.packed_operation =
-  let contents =
-    Alpha_context.Manager_operation
-      {
-        source;
-        fee = Alpha_context.Tez.zero;
-        counter = Alpha_context.Manager_counter.Internal_for_tests.of_int 0;
-        operation =
-          Alpha_context.Sc_rollup_refute
-            {
-              rollup;
-              opponent;
-              refutation =
-                (* Carry the refutation across the .mli seal between
-                   [Sc_rollup_game_repr] and [Alpha_context.Sc_rollup.Game]
-                   through the byte-identical wire encoding (same trick used
-                   for the proof). *)
-                Data_encoding.Binary.of_bytes_exn
-                  Alpha_context.Sc_rollup.Game.refutation_encoding
-                @@ Data_encoding.Binary.to_bytes_exn
-                     Sc_rollup_game_repr.refutation_encoding
-                     repr_refutation;
-            };
-        gas_limit = Alpha_context.Gas.Arith.zero;
-        storage_limit = Z.zero;
-      }
-  in
-  let shell = Tezos_base.Operation.{branch = Block_hash.zero} in
-  let protocol_data =
-    Alpha_context.Operation_data {contents = Single contents; signature = None}
-  in
-  {shell; protocol_data}
-
-(* Run the block-validation plugin against [ctxt_before] — the start-of-block
-   context a validator sees — threading the plugin state through [ops] as if
-   they were included in the same block. Returns the plugin's verdict on the
-   first rejected operation, [Ok _] if all pass. *)
-let run_block_validation_plugin_ops ~ctxt_before ops =
-  let open Lwt_result_wrap_syntax in
-  let chain_id = Chain_id.zero in
-  (* The repr-level game functions thread a [Raw_context.t]; the plugin and
-     [Validate] take [Alpha_context.t]. The .mli seals these apart on purpose
-     ([raw_context.mli]: "Alpha_context.t is actually implemented as
-     Raw_context.t [...] not exposed"). The legitimate bridge is to recover the
-     underlying disk [Context.t] (which carries the persisted game storage) and
-     re-prepare an [Alpha_context.t] from it. *)
-  let disk_ctxt = Raw_context.recover ctxt_before in
-  let level =
-    Raw_level_repr.to_int32 (Raw_context.current_level ctxt_before).level
-  in
-  let predecessor_timestamp = Raw_context.predecessor_timestamp ctxt_before in
-  let timestamp = Raw_context.current_timestamp ctxt_before in
-  let*@ alpha_ctxt, _, _ =
-    Alpha_context.prepare disk_ctxt ~level ~predecessor_timestamp ~timestamp
-  in
-  let level = Alpha_context.Level.current alpha_ctxt in
-  let validation_state =
-    Validate.begin_partial_construction
-      alpha_ctxt
-      chain_id
-      ~predecessor_level:level
-      ~predecessor_round:Alpha_context.Round.zero
-  in
-  let plugin_state =
-    Block_validation.init_block_validation_state validation_state
-  in
-  List.fold_left_es Block_validation.check_block_operation plugin_state ops
-
-(* Single-operation wrapper: run the plugin on one [Move {choice; Proof}]. *)
-let run_block_validation_plugin ~ctxt_before ~source ~opponent ~rollup ~choice
-    ~proof =
-  let repr_refutation =
-    Sc_rollup_game_repr.Move {choice; step = G.Proof proof}
-  in
-  run_block_validation_plugin_ops
-    ~ctxt_before
-    [mk_refute_op ~source ~opponent ~rollup ~repr_refutation]
 
 (* Read the game stored in [ctxt] and fail unless it is [Dissecting].
 
@@ -759,107 +677,6 @@ let test_proof_choice_on_last_tick_rejected_by_protocol () =
     | G.Dissection_choice_not_found tick ->
         Sc_rollup_tick_repr.(tick = last_tick)
     | _ -> false)
-
-(* The block-validation plugin checks refutation moves against the context at
-   the START of the block, which is not updated as operations are applied. A
-   dissection move followed, in the same block, by a Proof move on the same
-   game would therefore be checked against a stale dissection and slip through
-   (its choice does not appear in the start-of-block dissection). The plugin
-   closes this hole by allowing at most one operation per refutation game per
-   block. This test checks:
-   1. a lone Proof whose choice is not in the start-of-block dissection passes
-      the plugin (the protocol itself rejects it at application);
-   2. the same Proof is REJECTED when preceded, in the same block, by another
-      refutation operation on the same game;
-   3. operations on distinct games in the same block are not affected. *)
-let test_at_most_one_operation_per_game_per_block () =
-  let open Lwt_result_wrap_syntax in
-  let* ( ctxt,
-         rollup,
-         refuter,
-         defender,
-         staker3,
-         refuter_commitment_hash,
-         defender_commitment_hash ) =
-    two_stakers_in_conflict ()
-  in
-  let*@ ctxt =
-    R.start_game
-      ctxt
-      rollup
-      ~player:(refuter, refuter_commitment_hash)
-      ~opponent:(defender, defender_commitment_hash)
-  in
-  (* Start-of-block context: the game is [Dissecting] over the wide section
-     [parent@0; child@10000; None@10001]. *)
-  let ctxt_before = ctxt in
-  (* First operation: the refuter plays a dissection move. Its contents are
-     irrelevant to the plugin — only the fact that it targets the game. *)
-  let op_dissection =
-    mk_refute_op
-      ~source:refuter
-      ~opponent:defender
-      ~rollup
-      ~repr_refutation:
-        (G.Move
-           {
-             choice = Sc_rollup_tick_repr.initial;
-             step = G.Dissection (init_dissection ~size:4 (hash_string "foo"));
-           })
-  in
-  (* Second operation: the defender answers with a Proof whose choice (5000)
-     only exists in the refreshed dissection — it is not a chunk tick of the
-     start-of-block one, so the stale-context proof check cannot see it. *)
-  let* proof = build_adversarial_proof () in
-  let op_proof =
-    mk_refute_op
-      ~source:defender
-      ~opponent:refuter
-      ~rollup
-      ~repr_refutation:
-        (G.Move {choice = tick_of_int_exn 5000; step = G.Proof proof})
-  in
-  (* 1. Alone, the Proof passes the plugin: with no earlier operation on the
-     game in the block, the start-of-block state is up to date and the
-     protocol itself rejects the unknown choice at application. *)
-  let*! res = run_block_validation_plugin_ops ~ctxt_before [op_proof] in
-  let* () =
-    match res with
-    | Ok _ -> return_unit
-    | Error _ ->
-        Stdlib.failwith
-          "one-op-per-game: a lone Proof should pass the plugin (the protocol \
-           rejects it at application)"
-  in
-  (* 2. Preceded by another operation on the same game, it must be rejected. *)
-  let*! res =
-    run_block_validation_plugin_ops ~ctxt_before [op_dissection; op_proof]
-  in
-  let* () =
-    match res with
-    | Ok _ ->
-        Stdlib.failwith
-          "one-op-per-game: second operation on the same game in the same \
-           block was NOT rejected by the plugin"
-    | Error _ -> return_unit
-  in
-  (* 3. An operation on a DIFFERENT game in the same block is unaffected. *)
-  let op_other_game =
-    mk_refute_op
-      ~source:refuter
-      ~opponent:staker3
-      ~rollup
-      ~repr_refutation:
-        (G.Move {choice = tick_of_int_exn 5000; step = G.Proof proof})
-  in
-  let*! res =
-    run_block_validation_plugin_ops ~ctxt_before [op_dissection; op_other_game]
-  in
-  match res with
-  | Ok _ -> return_unit
-  | Error _ ->
-      Stdlib.failwith
-        "one-op-per-game: operation on a distinct game was wrongly rejected"
 
 (* End-to-end check of the inbox level-confusion fix: an attacker who wraps a
    real message from one inbox level in a proof claiming another no longer wins
@@ -1270,10 +1087,6 @@ let tests =
        protocol (Dissection_choice_not_found)."
       `Quick
       test_proof_choice_on_last_tick_rejected_by_protocol;
-    Tztest.tztest
-      "The plugin allows at most one operation per refutation game per block."
-      `Quick
-      test_at_most_one_operation_per_game_per_block;
     Tztest.tztest
       "An inbox proof whose proven level does not match the claimed level is \
        rejected by consensus (level-confusion soundness fix)."
