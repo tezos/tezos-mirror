@@ -21,12 +21,12 @@ information on the subject.
 ## Sequencer
 
 The Etherlink kernel is meant to be configured to delegate block production
-to a _sequencer_, but in the absence of `/evm/sequencer` in the context, it
+to a _sequencer_, but in the absence of `/common_world_state/sequencer` in the context, it
 will fallback to operating in proxy mode, where it fetches Ethereum
 transactions from the Smart Rollups’ shared inbox and creates one
 Ethereum-compatible block for every Tezos level following its origination.
 
-If the file `/evm/sequencer` exists and if its contents is a b58checked encoded
+If the file `/common_world_state/sequencer` exists and if its contents is a b58checked encoded
 valid Tezos implicit account public key (only  public keys for `tz1`, `tz2` and
 `tz3` are supported, `tz4` are not), then the instance will operate in
 sequencer mode.
@@ -115,7 +115,7 @@ more information.
 
 An Etherlink instance supports receiving sequencer upgrade payload from
 one smart contract, as specified by the content (b58-checked encoded) of
-the `/evm/world_state/sequencer_governance` file.
+the `/common_world_state/sequencer_governance` file.
 
 The payload expected from this contract is a RLP-encoded structure containing
 three fields: the public key of the sequencer, the L2 address to be used to

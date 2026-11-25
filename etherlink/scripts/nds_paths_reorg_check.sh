@@ -148,7 +148,7 @@ for old in eth_accounts eth_codes indexes single_tx assemble_block \
   if in_list "$old" "$WS_LS"; then bad "stale /evm/world_state/$old"; else ok "gone /evm/world_state/$old"; fi
 done
 # NEW members that SHOULD be present in world_state
-for new in chain_id evm_version sequencer sequencer_governance \
+for new in chain_id evm_version \
   sequencer_pool_address maximum_gas_per_transaction blocks fees; do
   if in_list "$new" "$WS_LS"; then ok "present /evm/world_state/$new"; else info "/evm/world_state/$new absent (may be unset on this network)"; fi
 done
@@ -162,6 +162,12 @@ done
 hdr "V74 current block header: /common_world_state/current_block_header"
 gone /base/current_block_header
 if exists /common_world_state/current_block_header; then ok "present /common_world_state/current_block_header"; else info "/common_world_state/current_block_header absent (no block produced yet)"; fi
+
+hdr "V75 sequencer state: /common_world_state"
+for k in sequencer sequencer_upgrade sequencer_key_change sequencer_change_counter sequencer_governance; do
+  gone /evm/world_state/$k
+  if exists /common_world_state/$k; then ok "present /common_world_state/$k"; else info "/common_world_state/$k absent (may be unset on this network)"; fi
+done
 
 hdr "V58 block-index inversion: blocks/indexes (not indexes/blocks)"
 echo "    /evm/world_state/blocks -> $(echo "$BLOCKS_LS" | head -5 | tr '\n' ' ')$([ "$(wc -l <<< "$BLOCKS_LS")" -gt 5 ] && echo '...')"
@@ -288,7 +294,7 @@ CONTRACT='0x258DE7184aF00052813AE7Cf1dc70c48A2Bb038F'
 func "tez_kernelVersion   (/base/kernel_version)" tez_kernelVersion '["latest"]'
 func "tez_kernelRootHash  (/base/kernel_root_hash)" tez_kernelRootHash '["latest"]'
 # tez_sequencer takes the block param UNWRAPPED (bare extended_encoding, not tup1)
-func "tez_sequencer       (world_state/sequencer V50)" tez_sequencer '"latest"'
+func "tez_sequencer       (common_world_state/sequencer V75)" tez_sequencer '"latest"'
 
 # ---- chain identity (world_state/chain_id, chain_configurations) ----
 func "eth_chainId         (world_state/chain_id)" eth_chainId '[]'

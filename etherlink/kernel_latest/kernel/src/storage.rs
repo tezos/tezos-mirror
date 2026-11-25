@@ -88,6 +88,7 @@ pub enum StorageVersion {
     V72,
     V73,
     V74,
+    V75,
 }
 
 impl From<StorageVersion> for u64 {
@@ -102,7 +103,7 @@ impl StorageVersion {
     }
 }
 
-pub const STORAGE_VERSION: StorageVersion = StorageVersion::V74;
+pub const STORAGE_VERSION: StorageVersion = StorageVersion::V75;
 
 // Key to the storage version, inside the `/base` keyspace. Resolves to the
 // durable path `/base/storage_version`.
@@ -116,8 +117,8 @@ const KERNEL_VERSION_KEY: Key = Key::from_static(b"/kernel_version");
 // `/base/admin`.
 pub(crate) const ADMIN_KEY: Key = Key::from_static(b"/admin");
 // The sequencer-governance contract is written by the installer at its
-// absolute path; the kernel reads it through the `/evm/world_state` keyspace
-// at this relative key.
+// absolute path; the kernel reads it through the `/common_world_state`
+// keyspace at this relative key.
 pub(crate) const SEQUENCER_GOVERNANCE_KEY: Key =
     Key::from_static(b"/sequencer_governance");
 pub(crate) const KERNEL_GOVERNANCE_KEY: Key = Key::from_static(b"/kernel_governance");
@@ -804,9 +805,9 @@ pub fn read_admin(
 }
 
 pub fn read_sequencer_governance(
-    evm_world_state: &impl KeySpace,
+    common_world_state: &impl KeySpace,
 ) -> Result<Option<ContractKt1Hash>, KeySpaceError<StorageReadErrorKind>> {
-    evm_world_state.get_b58_kt1(&SEQUENCER_GOVERNANCE_KEY)
+    common_world_state.get_b58_kt1(&SEQUENCER_GOVERNANCE_KEY)
 }
 
 pub fn read_kernel_governance(
@@ -1030,23 +1031,23 @@ pub fn read_dal_publishers_whitelist(
     }
 }
 
-/// Removes the sequencer public key from the `/evm/world_state` keyspace.
+/// Removes the sequencer public key from the `/common_world_state` keyspace.
 /// Does nothing when no key is stored.
-pub fn remove_sequencer(evm_world_state: &mut impl KeySpace) {
-    evm_world_state.delete(&SEQUENCER_KEY_KEY);
+pub fn remove_sequencer(common_world_state: &mut impl KeySpace) {
+    common_world_state.delete(&SEQUENCER_KEY_KEY);
 }
 
 /// Stores the base58check encoding of `public_key` in the
-/// `/evm/world_state` keyspace.
+/// `/common_world_state` keyspace.
 ///
 /// Returns an error when the write fails.
 pub fn store_sequencer(
-    evm_world_state: &mut impl KeySpace,
+    common_world_state: &mut impl KeySpace,
     public_key: &PublicKey,
 ) -> Result<(), KeySpaceError> {
     let pk_b58 = PublicKey::to_b58check(public_key);
     let bytes = String::as_bytes(&pk_b58);
-    evm_world_state.set(&SEQUENCER_KEY_KEY, bytes)
+    common_world_state.set(&SEQUENCER_KEY_KEY, bytes)
 }
 
 pub fn clear_events(base: &mut impl KeySpace) -> anyhow::Result<()> {
@@ -1151,12 +1152,26 @@ pub fn read_delayed_transaction_bridge(
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::load_base;
+    use crate::upgrade::{
+        read_sequencer_upgrade, EVMBasedSequencerKeyChange, SequencerUpgrade,
+    };
+    use primitive_types::{H160, U256};
+    use revm_etherlink::helpers::legacy::u256_to_alloy;
+    use revm_etherlink::storage::sequencer_key_change::{
+        read_sequencer_change_counter, read_sequencer_key_change,
+        store_sequencer_key_change, write_sequencer_change_counter,
+    };
+    use revm_etherlink::storage::world_state_handler::{
+        read_sequencer, GOVERNANCE_SEQUENCER_UPGRADE_KEY,
+    };
+    use rlp::Encodable;
     use tezos_data_encoding::enc::BinWriter;
     use tezos_ethereum::keyspace::KeySpaceExtU256;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_smart_rollup_encoding::public_key::PublicKey;
     use tezos_smart_rollup_encoding::public_key_hash::PublicKeyHash;
+    use tezos_smart_rollup_encoding::timestamp::Timestamp;
     use tezos_smart_rollup_host::path::RefPath;
     use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_smart_rollup_keyspace::extensions::KeySpaceExtNum;
@@ -1987,36 +2002,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// The sequencer key resolves to `/evm/world_state/sequencer`.
-    #[test]
-    fn sequencer_key_keeps_its_durable_path() {
-        use revm_etherlink::storage::world_state_handler::read_sequencer;
-
-        let mut host = MockKernelHost::default();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let public_key = PublicKey::from_b58check(
-            "edpkv4NmL2YPe8eiVGXUDXmPQybD725ofKirTzGRxs1X9UmaG3voKw",
-        )
-        .unwrap();
-
-        assert_eq!(read_sequencer(rk.evm_world_state()).unwrap(), None);
-        super::store_sequencer(rk.evm_world_state_mut(), &public_key).unwrap();
-
-        assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(b"/evm/world_state/sequencer"))
-                .unwrap(),
-            public_key.to_b58check().as_bytes()
-        );
-        assert_eq!(
-            read_sequencer(rk.evm_world_state()).unwrap(),
-            Some(public_key)
-        );
-
-        super::remove_sequencer(rk.evm_world_state_mut());
-        assert_eq!(read_sequencer(rk.evm_world_state()).unwrap(), None);
-    }
-
     /// The maximum gas per transaction resolves to
     /// `/evm/world_state/maximum_gas_per_transaction`.
     #[test]
@@ -2110,44 +2095,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// The governance sequencer upgrade resolves to
-    /// `/evm/world_state/sequencer_upgrade`.
-    #[test]
-    fn governance_sequencer_upgrade_key_keeps_its_durable_path() {
-        let mut host = MockKernelHost::default();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let upgrade = crate::upgrade::SequencerUpgrade {
-            sequencer: tezos_smart_rollup_encoding::public_key::PublicKey::from_b58check(
-                "edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2",
-            )
-            .unwrap(),
-            pool_address: primitive_types::H160::from_low_u64_be(42),
-            activation_timestamp: tezos_smart_rollup_encoding::timestamp::Timestamp::from(
-                100i64,
-            ),
-        };
-
-        rk.evm_world_state_mut()
-            .set(
-                &revm_etherlink::storage::world_state_handler::GOVERNANCE_SEQUENCER_UPGRADE_KEY,
-                rlp::encode(&upgrade),
-            )
-            .unwrap();
-
-        assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/evm/world_state/sequencer_upgrade"
-                ))
-                .unwrap(),
-            rlp::encode(&upgrade).to_vec()
-        );
-        assert_eq!(
-            crate::upgrade::read_sequencer_upgrade(rk.evm_world_state()).unwrap(),
-            Some(upgrade)
-        );
-    }
-
     /// The ticketer resolves to `/evm/world_state/ticketer`.
     #[test]
     fn native_token_ticketer_key_keeps_its_durable_path() {
@@ -2182,35 +2129,130 @@ pub(crate) mod tests {
         );
     }
 
-    /// The sequencer governance resolves to
-    /// `/evm/world_state/sequencer_governance`.
-    #[test]
-    fn sequencer_governance_key_keeps_its_durable_path() {
-        let mut host = MockKernelHost::default();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let sequencer_governance = b"KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT";
-
-        rk.evm_world_state_mut()
-            .set(&super::SEQUENCER_GOVERNANCE_KEY, sequencer_governance)
+    /// Writes the five keys of the sequencer state through their helpers.
+    fn write_sequencer_state(common_world_state: &mut impl KeySpace) {
+        super::store_sequencer(common_world_state, &sequencer_state_key()).unwrap();
+        common_world_state
+            .set(
+                &GOVERNANCE_SEQUENCER_UPGRADE_KEY,
+                rlp::encode(&sequencer_state_upgrade()),
+            )
             .unwrap();
+        store_sequencer_key_change(
+            common_world_state,
+            EVMBasedSequencerKeyChange::new(
+                sequencer_state_key(),
+                Timestamp::from(100i64),
+            ),
+        )
+        .unwrap();
+        write_sequencer_change_counter(
+            common_world_state,
+            &u256_to_alloy(&U256::from(7)),
+        )
+        .unwrap();
+        common_world_state
+            .set(&super::SEQUENCER_GOVERNANCE_KEY, SEQUENCER_STATE_GOVERNANCE)
+            .unwrap();
+    }
 
+    const SEQUENCER_STATE_GOVERNANCE: &[u8] = b"KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT";
+
+    fn sequencer_state_key() -> PublicKey {
+        PublicKey::from_b58check("edpkv4NmL2YPe8eiVGXUDXmPQybD725ofKirTzGRxs1X9UmaG3voKw")
+            .unwrap()
+    }
+
+    fn sequencer_state_upgrade() -> SequencerUpgrade {
+        SequencerUpgrade {
+            sequencer: sequencer_state_key(),
+            pool_address: H160::from_low_u64_be(42),
+            activation_timestamp: Timestamp::from(100i64),
+        }
+    }
+
+    /// Checks the raw bytes of the five keys under `root`, and none under `/evm`.
+    fn assert_sequencer_state_bytes(host: &impl StorageV1, root: &str) {
+        let key_change = EVMBasedSequencerKeyChange::new(
+            sequencer_state_key(),
+            Timestamp::from(100i64),
+        );
+        let mut counter = [0u8; 32];
+        counter[0] = 7;
+        for (key, bytes) in [
+            (
+                "sequencer",
+                sequencer_state_key().to_b58check().into_bytes(),
+            ),
+            (
+                "sequencer_upgrade",
+                rlp::encode(&sequencer_state_upgrade()).to_vec(),
+            ),
+            ("sequencer_key_change", key_change.rlp_bytes().to_vec()),
+            ("sequencer_change_counter", counter.to_vec()),
+            ("sequencer_governance", SEQUENCER_STATE_GOVERNANCE.to_vec()),
+        ] {
+            let path = format!("{root}/{key}");
+            assert_eq!(
+                host.store_read_all(&RefPath::assert_from(path.as_bytes()))
+                    .unwrap(),
+                bytes,
+                "{path}"
+            );
+            let old = format!("/evm/world_state/{key}");
+            assert!(host
+                .store_has(&RefPath::assert_from(old.as_bytes()))
+                .unwrap()
+                .is_none());
+        }
+    }
+
+    /// Reads the five keys back through their helpers.
+    fn assert_sequencer_state_reads(common_world_state: &impl KeySpace) {
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/evm/world_state/sequencer_governance"
-                ))
-                .unwrap(),
-            sequencer_governance
+            read_sequencer(common_world_state).unwrap(),
+            Some(sequencer_state_key())
         );
         assert_eq!(
-            super::read_sequencer_governance(rk.evm_world_state()).unwrap(),
+            read_sequencer_upgrade(common_world_state).unwrap(),
+            Some(sequencer_state_upgrade())
+        );
+        assert_eq!(
+            read_sequencer_key_change(common_world_state)
+                .unwrap()
+                .map(|change| change.sequencer_key().clone()),
+            Some(sequencer_state_key())
+        );
+        assert_eq!(
+            read_sequencer_change_counter(common_world_state),
+            u256_to_alloy(&U256::from(7))
+        );
+        assert_eq!(
+            super::read_sequencer_governance(common_world_state).unwrap(),
             Some(
                 super::ContractKt1Hash::from_base58_check(
-                    "KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT"
+                    std::str::from_utf8(SEQUENCER_STATE_GOVERNANCE).unwrap()
                 )
                 .unwrap()
             )
         );
+    }
+
+    /// The sequencer state resolves to `/common_world_state/<key>`.
+    #[test]
+    fn sequencer_state_resolves_to_the_common_world_state() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        write_sequencer_state(rk.common_world_state_mut());
+        assert_sequencer_state_bytes(rk.host(), "/common_world_state");
+        assert_sequencer_state_reads(rk.common_world_state());
+
+        super::remove_sequencer(rk.common_world_state_mut());
+        assert!(rk
+            .host()
+            .store_has(&RefPath::assert_from(b"/common_world_state/sequencer"))
+            .unwrap()
+            .is_none());
     }
 
     // The keys resolve to `/base/chunked_transactions/<hash>/..`, where the

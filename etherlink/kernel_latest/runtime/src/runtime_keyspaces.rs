@@ -11,8 +11,8 @@
 //! The keyspaces are `/evm/eth_accounts` and `/tez/tez_accounts`, the account
 //! state of the two runtimes, and `/evm/world_state` and `/tez/world_state`,
 //! their chain-level state. `/common_world_state` holds the chain-level state
-//! that the runtimes share, such as the gas backlog and the current block
-//! header.
+//! that the runtimes share, such as the gas backlog, the current block
+//! header and the sequencer state.
 //!
 //! `trace` and `__http_trace` are reserved children of `/common_world_state`:
 //! they hold the node-local output of `debug_trace*` and `http_trace*`, and
@@ -578,6 +578,11 @@ impl<KS: KeySpace> BlueprintKeyspaces<KS> {
         &self.common_world_state
     }
 
+    /// The `/common_world_state` keyspace, for the writers.
+    pub fn common_world_state_mut(&mut self) -> &mut KS {
+        &mut self.common_world_state
+    }
+
     /// The `/base` and `/kernel` keyspaces, for a writer that needs both at
     /// once.
     pub fn base_and_kernel_mut(&mut self) -> (&mut KS, &mut KS) {
@@ -623,6 +628,12 @@ mod tests {
                 .unwrap(),
             b"live"
         );
+        bk.common_world_state_mut().set(&PROBE, b"live").unwrap();
+        assert_eq!(
+            host.store_read_all(&RefPath::assert_from(b"/common_world_state/probe"))
+                .unwrap(),
+            b"live"
+        );
         // The world states and `/kernel` are still held: they cannot be
         // loaded again.
         for name in [
@@ -644,6 +655,10 @@ mod tests {
         );
         assert_eq!(
             rk.evm_world_state().get(&PROBE).as_deref(),
+            Some(&b"live"[..])
+        );
+        assert_eq!(
+            rk.common_world_state().get(&PROBE).as_deref(),
             Some(&b"live"[..])
         );
         assert_eq!(base.name().to_string(), "/base");

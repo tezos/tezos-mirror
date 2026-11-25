@@ -43,24 +43,24 @@ pub fn read_ticketer(
 }
 
 /// Key of the pending sequencer key change that the `change_sequencer_key`
-/// precompile stores, inside the `/evm/world_state` keyspace.
+/// precompile stores, inside the `/common_world_state` keyspace.
 pub const SEQUENCER_KEY_CHANGE_KEY: Key = Key::from_static(b"/sequencer_key_change");
 
-/// Reads the sequencer public key from the `/evm/world_state` keyspace.
+/// Reads the sequencer public key from the `/common_world_state` keyspace.
 ///
 /// Returns `None` when the key is absent. Invalid UTF-8 and invalid base58check
 /// values are reported as keyspace read errors.
 pub fn read_sequencer(
-    evm_world_state: &impl KeySpace,
+    common_world_state: &impl KeySpace,
 ) -> Result<Option<PublicKey>, KeySpaceError<StorageReadErrorKind>> {
-    evm_world_state.get_b58_public_key(&SEQUENCER_KEY_KEY)
+    common_world_state.get_b58_public_key(&SEQUENCER_KEY_KEY)
 }
 
 /// Key of the waiting governance sequencer upgrade, inside the
-/// `/evm/world_state` keyspace.
+/// `/common_world_state` keyspace.
 pub const GOVERNANCE_SEQUENCER_UPGRADE_KEY: Key = Key::from_static(b"/sequencer_upgrade");
 
-/// Key of the sequencer public key in the `/evm/world_state` keyspace.
+/// Key of the sequencer public key in the `/common_world_state` keyspace.
 pub const SEQUENCER_KEY_KEY: Key = Key::from_static(b"/sequencer");
 
 /// Monotonic counter incremented on every sequencer key change (whether it
@@ -69,7 +69,7 @@ pub const SEQUENCER_KEY_KEY: Key = Key::from_static(b"/sequencer");
 /// rotating, so a captured `(publicKey, signature)` calldata is bound to one
 /// specific counter value and cannot be replayed once the key has rotated again
 /// (e.g. after cycling back to a previously-used key). The key is inside the
-/// `/evm/world_state` keyspace.
+/// `/common_world_state` keyspace.
 pub const SEQUENCER_KEY_CHANGE_COUNTER_KEY: Key =
     Key::from_static(b"/sequencer_change_counter");
 

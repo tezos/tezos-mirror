@@ -646,7 +646,7 @@ where
             // below. Its error is returned after the promotion: a rejected
             // block fails again on each retry.
             let key_change = upgrade::possible_sequencer_key_change(
-                safe_rk.evm_world_state_mut(),
+                safe_rk.common_world_state_mut(),
                 &mut base,
                 timestamp,
             );
@@ -724,7 +724,7 @@ mod tests {
         ExperimentalFeatures, TezlinkBlockConstants, TezosXBlockConstants,
         TezosXChainConfig, TezosXTransaction,
     };
-    use crate::configuration::{CommonConfig, EVM_CHAIN_ID};
+    use crate::configuration::{fetch_configuration, CommonConfig, EVM_CHAIN_ID};
     use crate::fees::MINIMUM_BASE_FEE_PER_GAS;
     use crate::fees::{DA_FEE_PER_BYTE, DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER};
     use crate::migration::{storage_migration, MigrationStatus};
@@ -732,7 +732,9 @@ mod tests {
     use crate::outbox_queue::tests::{message, output};
     use crate::registry_impl::RegistryImpl;
     use crate::retrieve_block_fees;
-    use crate::storage::read_last_info_per_level_timestamp;
+    use crate::storage::{
+        read_last_info_per_level_timestamp, store_last_info_per_level_timestamp,
+    };
     use crate::storage::{
         store_block_in_progress, store_storage_version, StorageVersion,
     };
@@ -744,10 +746,14 @@ mod tests {
     use crate::transaction::TransactionContent;
     use crate::transaction::TransactionContent::Ethereum;
     use crate::transaction::TransactionContent::EthereumDelayed;
+    use crate::upgrade::{EVMBasedSequencerKeyChange, SequencerUpgrade};
     use crate::{load_base, load_keyspaces};
     use primitive_types::{H160, U256};
     use revm::primitives::{eip3860::MAX_INITCODE_SIZE, hardfork::SpecId};
     use revm_etherlink::helpers::legacy::{alloy_to_u256, h160_to_alloy, u256_to_alloy};
+    use revm_etherlink::storage::sequencer_key_change::{
+        read_sequencer_change_counter, store_sequencer_key_change,
+    };
     use revm_etherlink::storage::world_state_handler::{
         StorageAccount, SEQUENCER_KEY_CHANGE_KEY,
     };
@@ -778,7 +784,7 @@ mod tests {
     use tezos_smart_rollup::types::PublicKey;
     use tezos_smart_rollup::types::PublicKeyHash;
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
-    use tezos_smart_rollup_host::path::RefPath;
+    use tezos_smart_rollup_host::path::{OwnedPath, RefPath};
     use tezos_tezlink::operation::sign_operation;
     use tezos_tezlink::operation::Parameters;
     use tezos_tezlink::protocol::{Protocol, INITIAL_PROTOCOL, TARGET_TEZOS_PROTOCOL};
@@ -1361,6 +1367,106 @@ mod tests {
             .is_none());
     }
 
+    const OLD_SEQUENCER: &str = "edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2";
+    const NEW_SEQUENCER: &str = "edpkv4NmL2YPe8eiVGXUDXmPQybD725ofKirTzGRxs1X9UmaG3voKw";
+    const COMMON_SEQUENCER_PATH: RefPath =
+        RefPath::assert_from(b"/common_world_state/sequencer");
+    const COMMON_SEQUENCER_KEY_CHANGE_PATH: RefPath =
+        RefPath::assert_from(b"/common_world_state/sequencer_key_change");
+
+    /// Seeds the live sequencer key and a key change active from timestamp 0.
+    fn seed_active_sequencer_key_change(host: &mut MockKernelHost) {
+        host.store_write_all(&COMMON_SEQUENCER_PATH, OLD_SEQUENCER.as_bytes())
+            .unwrap();
+        let mut bk = load_keyspaces(host).unwrap();
+        store_sequencer_key_change(
+            bk.common_world_state_mut(),
+            EVMBasedSequencerKeyChange::new(
+                PublicKey::from_b58check(NEW_SEQUENCER).unwrap(),
+                Timestamp::from(0),
+            ),
+        )
+        .unwrap();
+    }
+
+    /// The key change was applied in `/common_world_state` and nothing is in
+    /// `/evm/world_state`.
+    fn assert_sequencer_key_change_applied(host: &MockKernelHost) {
+        assert_eq!(
+            host.store_read_all(&COMMON_SEQUENCER_PATH).unwrap(),
+            NEW_SEQUENCER.as_bytes()
+        );
+        assert!(host
+            .store_has(&COMMON_SEQUENCER_KEY_CHANGE_PATH)
+            .unwrap()
+            .is_none());
+        for old in [
+            &b"/evm/world_state/sequencer"[..],
+            b"/evm/world_state/sequencer_key_change",
+        ] {
+            assert!(host
+                .store_has(&RefPath::assert_from(old))
+                .unwrap()
+                .is_none());
+        }
+    }
+
+    /// A produced block applies the pending key change it reaches.
+    #[test]
+    fn produced_block_applies_the_pending_sequencer_key_change() {
+        let mut host = MockKernelHost::default();
+        seed_active_sequencer_key_change(&mut host);
+        let mut base = load_base(&mut host).unwrap();
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        store_inbox_blueprint(
+            rk.common_world_state(),
+            &mut base,
+            almost_empty_blueprint(),
+        )
+        .unwrap();
+        drop(rk);
+        drop(base);
+        let mut bk = load_keyspaces(&mut host).unwrap();
+        store_block_fees(bk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
+
+        produce(
+            &mut host,
+            bk,
+            &dummy_tezosx_config(SpecId::default()),
+            &mut dummy_configuration(),
+            None,
+            None,
+        )
+        .expect("the block is produced");
+
+        assert_eq!(current_number(&mut host).unwrap(), U256::zero());
+        assert_sequencer_key_change_applied(&host);
+    }
+
+    /// An assembled block applies the pending key change it reaches.
+    #[test]
+    fn assembled_block_applies_the_pending_sequencer_key_change() {
+        let mut host = sub_block_host();
+        seed_active_sequencer_key_change(&mut host);
+        let bk = load_keyspaces(&mut host).unwrap();
+        handle_run_transaction(
+            &mut host,
+            bk,
+            sub_block_input(dummy_eth_transaction_zero(), 0, 1),
+        )
+        .expect("the transaction runs");
+        let bk = load_keyspaces(&mut host).unwrap();
+        let input = AssembleBlockInput {
+            timestamp: Timestamp::from(0),
+            block_number: U256::one(),
+        };
+
+        assemble_block(&mut host, bk, input).expect("the block assembles");
+
+        assert_eq!(current_number(&mut host).unwrap(), U256::one());
+        assert_sequencer_key_change_applied(&host);
+    }
+
     const EVM_BACKLOG_PATH: RefPath =
         RefPath::assert_from(b"/evm/world_state/fees/backlog");
     const EVM_BACKLOG_TIMESTAMP_PATH: RefPath =
@@ -1860,6 +1966,93 @@ mod tests {
             .is_none());
         let promoted_probe = RefPath::assert_from(b"/evm/world_state/probe");
         assert_eq!(host.store_read_all(&promoted_probe).unwrap(), b"probe");
+    }
+
+    /// The five keys of the sequencer state, with the bytes a V74 kernel keeps.
+    fn sequencer_state_values() -> [(&'static str, Vec<u8>); 5] {
+        let far = Timestamp::from(1_000_000_000i64);
+        let upgrade = SequencerUpgrade {
+            sequencer: PublicKey::from_b58check(NEW_SEQUENCER).unwrap(),
+            pool_address: H160::from_low_u64_be(42),
+            activation_timestamp: far,
+        };
+        let key_change = EVMBasedSequencerKeyChange::new(
+            PublicKey::from_b58check(NEW_SEQUENCER).unwrap(),
+            far,
+        );
+        let mut counter = [0u8; 32];
+        counter[0] = 5;
+        [
+            ("sequencer", OLD_SEQUENCER.as_bytes().to_vec()),
+            ("sequencer_upgrade", rlp::encode(&upgrade).to_vec()),
+            ("sequencer_key_change", rlp::encode(&key_change).to_vec()),
+            ("sequencer_change_counter", counter.to_vec()),
+            (
+                "sequencer_governance",
+                b"KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT".to_vec(),
+            ),
+        ]
+    }
+
+    fn path_of(root: &str, key: &str) -> OwnedPath {
+        OwnedPath::try_from(format!("{root}/{key}")).unwrap()
+    }
+
+    /// The V75 migration under a pending block moves the sequencer state, and
+    /// the rebuilt block keeps it.
+    #[test]
+    fn v75_migration_under_a_pending_block_keeps_the_sequencer_state() {
+        let (mut host, chain_config, mut configuration) = host_with_pending_block();
+        for (key, bytes) in sequencer_state_values() {
+            for root in ["/evm/world_state", "/tmp/evm/world_state"] {
+                host.store_write_all(&path_of(root, key), &bytes).unwrap();
+            }
+        }
+        // A waiting upgrade compares its activation with the L1 timestamp.
+        let mut base = load_base(&mut host).unwrap();
+        store_last_info_per_level_timestamp(&mut base, Timestamp::from(0)).unwrap();
+        drop(base);
+
+        migrate_from(&mut host, StorageVersion::V74);
+
+        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
+        for (key, bytes) in sequencer_state_values() {
+            assert_eq!(
+                host.store_read_all(&path_of("/common_world_state", key))
+                    .unwrap(),
+                bytes
+            );
+            assert!(host
+                .store_has(&path_of("/evm/world_state", key))
+                .unwrap()
+                .is_none());
+        }
+
+        produce_until_finished(&mut host, &chain_config, &mut configuration);
+
+        assert_eq!(current_number(&mut host).unwrap(), U256::one());
+        for (key, bytes) in sequencer_state_values() {
+            assert_eq!(
+                host.store_read_all(&path_of("/common_world_state", key))
+                    .unwrap(),
+                bytes
+            );
+            for root in ["/evm/world_state", "/tmp/evm/world_state"] {
+                assert!(host.store_has(&path_of(root, key)).unwrap().is_none());
+            }
+        }
+        let bk = load_keyspaces(&mut host).unwrap();
+        let conf = fetch_configuration(&bk);
+        match conf.mode {
+            ConfigurationMode::Sequencer(config) => {
+                assert_eq!(config.sequencer.to_b58check(), OLD_SEQUENCER)
+            }
+            ConfigurationMode::Proxy => panic!("expected the sequencer mode"),
+        }
+        assert_eq!(
+            read_sequencer_change_counter(bk.common_world_state()),
+            u256_to_alloy(&U256::from(5))
+        );
     }
 
     fn dummy_configuration() -> Configuration {
@@ -4845,7 +5038,7 @@ mod tests {
         )
         .expect("Should store a blueprint");
         store_block_fees(rk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
-        rk.evm_world_state_mut()
+        rk.common_world_state_mut()
             .set(&SEQUENCER_KEY_CHANGE_KEY, b"not a key change")
             .unwrap();
         drop(rk);
@@ -4864,7 +5057,7 @@ mod tests {
 
         assert_eq!(
             err.to_string(),
-            "at key /sequencer_key_change of key space /tmp/evm/world_state: \
+            "at key /sequencer_key_change of key space /tmp/common_world_state: \
              value does not decode as rlp: RlpExpectedToBeList"
         );
         assert_eq!(current_number(&mut host).unwrap(), U256::zero());

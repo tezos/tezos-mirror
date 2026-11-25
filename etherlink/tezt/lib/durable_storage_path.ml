@@ -86,9 +86,9 @@ let kernel_security_governance = function
   | Kernel.Latest | Kernel.Previewnet | Kernel.Mainnet ->
       base "/kernel_security_governance"
 
-let sequencer = function
-  | Kernel.Latest | Kernel.Previewnet | Kernel.Mainnet ->
-      world_state "/sequencer"
+let sequencer kernel =
+  if Kernel.storage_version kernel >= 75 then "/common_world_state/sequencer"
+  else world_state "/sequencer"
 
 let sequencer_pool_address = evm "/sequencer_pool_address"
 

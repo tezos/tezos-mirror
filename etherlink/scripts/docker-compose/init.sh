@@ -74,7 +74,7 @@ create_kernel_config() {
   add_kernel_config_contract "$file" /base/admin "${EVM_ADMIN_ALIAS}_contract" "ADMIN"
 
   # sequencer admin config
-  add_kernel_config_contract "$file" /evm/world_state/sequencer_governance "${SEQUENCER_GOVERNANCE_ALIAS}_contract" "SEQUENCER_GOVERNANCE"
+  add_kernel_config_contract "$file" /common_world_state/sequencer_governance "${SEQUENCER_GOVERNANCE_ALIAS}_contract" "SEQUENCER_GOVERNANCE"
 
   # delayed bridge config
   add_kernel_config_contract "$file" /base/delayed_bridge "${DELAYED_BRIDGE_ALIAS}" "DELAYED_BRIDGE"
@@ -88,7 +88,7 @@ create_kernel_config() {
   if [[ -n $SEQUENCER_ALIAS ]]; then
     pubkey=$(run_in_docker octez-client --endpoint "${ENDPOINT}" show address "${SEQUENCER_ALIAS}" | grep Public | grep -oE "edpk.*")
     pubkey_hex=$(printf '%s' "${pubkey}" | xxd -p -c 54)
-    add_kernel_config_set "$file" "/evm/world_state/sequencer" "${pubkey_hex}" "SEQUENCER_PUBKEY: ${pubkey}"
+    add_kernel_config_set "$file" "/common_world_state/sequencer" "${pubkey_hex}" "SEQUENCER_PUBKEY: ${pubkey}"
   fi
 }
 

@@ -414,7 +414,7 @@ where
     // error is returned after the promotion: a rejected block fails again on
     // each retry.
     let key_change = upgrade::possible_sequencer_key_change(
-        safe_rk.evm_world_state_mut(),
+        safe_rk.common_world_state_mut(),
         &mut base,
         timestamp,
     );

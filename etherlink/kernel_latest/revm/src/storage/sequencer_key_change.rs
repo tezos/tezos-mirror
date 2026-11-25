@@ -15,7 +15,7 @@ use crate::storage::world_state_handler::{
 pub use evm_types::SequencerKeyChange;
 
 pub fn store_sequencer_key_change<Host>(
-    evm_world_state: &mut Host,
+    common_world_state: &mut Host,
     sequencer_key_change: SequencerKeyChange,
 ) -> Result<(), KeySpaceError>
 where
@@ -26,32 +26,32 @@ where
         "An L2 based sequencer key change is planned: {}",
         sequencer_key_change
     );
-    evm_world_state.store_rlp(&SEQUENCER_KEY_CHANGE_KEY, &sequencer_key_change)
+    common_world_state.store_rlp(&SEQUENCER_KEY_CHANGE_KEY, &sequencer_key_change)
 }
 
 /// Reads the pending sequencer key change. Returns `None` when no change is
 /// pending. Errors when the stored value does not decode.
 pub fn read_sequencer_key_change(
-    evm_world_state: &impl KeySpace,
+    common_world_state: &impl KeySpace,
 ) -> Result<Option<SequencerKeyChange>, KeySpaceError> {
-    evm_world_state.read_rlp(&SEQUENCER_KEY_CHANGE_KEY)
+    common_world_state.read_rlp(&SEQUENCER_KEY_CHANGE_KEY)
 }
 
-/// Reads the sequencer key change counter from the `/evm/world_state`
+/// Reads the sequencer key change counter from the `/common_world_state`
 /// keyspace. Returns zero when the key is absent or holds fewer than 32 bytes,
 /// which every caller treats as "no change yet". This is the counter value the
 /// *next* change must be signed against.
-pub fn read_sequencer_change_counter(evm_world_state: &impl KeySpace) -> U256 {
-    evm_world_state.get_evm_u256_le_or(&SEQUENCER_KEY_CHANGE_COUNTER_KEY, U256::ZERO)
+pub fn read_sequencer_change_counter(common_world_state: &impl KeySpace) -> U256 {
+    common_world_state.get_evm_u256_le_or(&SEQUENCER_KEY_CHANGE_COUNTER_KEY, U256::ZERO)
 }
 
-/// Writes the sequencer key change counter to the `/evm/world_state` keyspace.
+/// Writes the sequencer key change counter to the `/common_world_state` keyspace.
 /// Errors when the write fails.
 pub fn write_sequencer_change_counter(
-    evm_world_state: &mut impl KeySpace,
+    common_world_state: &mut impl KeySpace,
     value: &U256,
 ) -> Result<(), KeySpaceError> {
-    evm_world_state.store_evm_u256_le(&SEQUENCER_KEY_CHANGE_COUNTER_KEY, value)
+    common_world_state.store_evm_u256_le(&SEQUENCER_KEY_CHANGE_COUNTER_KEY, value)
 }
 
 /// Increments the sequencer key change counter, so that the calldata of past
@@ -62,8 +62,9 @@ pub fn write_sequencer_change_counter(
 /// replayable signature and bump at apply-time. Either way a single change
 /// advances the counter by exactly one. Errors when the write fails.
 pub fn increment_sequencer_change_counter(
-    evm_world_state: &mut impl KeySpace,
+    common_world_state: &mut impl KeySpace,
 ) -> Result<(), KeySpaceError> {
-    let next = read_sequencer_change_counter(evm_world_state).saturating_add(U256::ONE);
-    write_sequencer_change_counter(evm_world_state, &next)
+    let next =
+        read_sequencer_change_counter(common_world_state).saturating_add(U256::ONE);
+    write_sequencer_change_counter(common_world_state, &next)
 }

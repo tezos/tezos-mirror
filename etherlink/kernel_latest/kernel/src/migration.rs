@@ -84,6 +84,36 @@ mod legacy {
     pub const COMMON_CURRENT_BLOCK_HEADER_PATH: RefPath =
         RefPath::assert_from(b"/common_world_state/current_block_header");
 
+    pub const EVM_SEQUENCER_PATH: RefPath =
+        RefPath::assert_from(b"/evm/world_state/sequencer");
+
+    pub const COMMON_SEQUENCER_PATH: RefPath =
+        RefPath::assert_from(b"/common_world_state/sequencer");
+
+    pub const EVM_SEQUENCER_UPGRADE_PATH: RefPath =
+        RefPath::assert_from(b"/evm/world_state/sequencer_upgrade");
+
+    pub const COMMON_SEQUENCER_UPGRADE_PATH: RefPath =
+        RefPath::assert_from(b"/common_world_state/sequencer_upgrade");
+
+    pub const EVM_SEQUENCER_KEY_CHANGE_PATH: RefPath =
+        RefPath::assert_from(b"/evm/world_state/sequencer_key_change");
+
+    pub const COMMON_SEQUENCER_KEY_CHANGE_PATH: RefPath =
+        RefPath::assert_from(b"/common_world_state/sequencer_key_change");
+
+    pub const EVM_SEQUENCER_CHANGE_COUNTER_PATH: RefPath =
+        RefPath::assert_from(b"/evm/world_state/sequencer_change_counter");
+
+    pub const COMMON_SEQUENCER_CHANGE_COUNTER_PATH: RefPath =
+        RefPath::assert_from(b"/common_world_state/sequencer_change_counter");
+
+    pub const EVM_SEQUENCER_GOVERNANCE_PATH: RefPath =
+        RefPath::assert_from(b"/evm/world_state/sequencer_governance");
+
+    pub const COMMON_SEQUENCER_GOVERNANCE_PATH: RefPath =
+        RefPath::assert_from(b"/common_world_state/sequencer_governance");
+
     pub fn migration_read_storage_version(
         host: &impl StorageV1,
     ) -> Result<StorageVersion, Error> {
@@ -638,6 +668,31 @@ where
                 &legacy::BASE_CURRENT_BLOCK_HEADER_PATH,
                 &legacy::COMMON_CURRENT_BLOCK_HEADER_PATH,
             ))?;
+            Ok(MigrationStatus::Done)
+        }
+        StorageVersion::V75 => {
+            // The sequencer state is chain state of both runtimes; each key may be absent.
+            for (from, to) in [
+                (&legacy::EVM_SEQUENCER_PATH, &legacy::COMMON_SEQUENCER_PATH),
+                (
+                    &legacy::EVM_SEQUENCER_UPGRADE_PATH,
+                    &legacy::COMMON_SEQUENCER_UPGRADE_PATH,
+                ),
+                (
+                    &legacy::EVM_SEQUENCER_KEY_CHANGE_PATH,
+                    &legacy::COMMON_SEQUENCER_KEY_CHANGE_PATH,
+                ),
+                (
+                    &legacy::EVM_SEQUENCER_CHANGE_COUNTER_PATH,
+                    &legacy::COMMON_SEQUENCER_CHANGE_COUNTER_PATH,
+                ),
+                (
+                    &legacy::EVM_SEQUENCER_GOVERNANCE_PATH,
+                    &legacy::COMMON_SEQUENCER_GOVERNANCE_PATH,
+                ),
+            ] {
+                allow_path_not_found(host.store_move(from, to))?;
+            }
             Ok(MigrationStatus::Done)
         }
     }
@@ -1332,6 +1387,75 @@ mod tests {
         assert!(matches!(status, MigrationStatus::Done));
         for path in [&BASE_HEADER, &COMMON_HEADER] {
             assert!(host.store_has(path).unwrap().is_none());
+        }
+    }
+
+    const SEQUENCER_STATE_PATHS: [(&[u8], &[u8]); 5] = [
+        (
+            b"/evm/world_state/sequencer",
+            b"/common_world_state/sequencer",
+        ),
+        (
+            b"/evm/world_state/sequencer_upgrade",
+            b"/common_world_state/sequencer_upgrade",
+        ),
+        (
+            b"/evm/world_state/sequencer_key_change",
+            b"/common_world_state/sequencer_key_change",
+        ),
+        (
+            b"/evm/world_state/sequencer_change_counter",
+            b"/common_world_state/sequencer_change_counter",
+        ),
+        (
+            b"/evm/world_state/sequencer_governance",
+            b"/common_world_state/sequencer_governance",
+        ),
+    ];
+
+    /// V75 moves the bytes of the five keys over any value at the destination, and is idempotent.
+    #[test]
+    fn v75_migration_moves_the_sequencer_state() {
+        let mut host = MockKernelHost::default();
+        for (i, (old, new)) in SEQUENCER_STATE_PATHS.iter().enumerate() {
+            host.store_write_all(&RefPath::assert_from(old), &[i as u8; 3])
+                .unwrap();
+            host.store_write_all(&RefPath::assert_from(new), b"stale destination")
+                .unwrap();
+        }
+
+        for _ in 0..2 {
+            let status = migrate_to(&mut host, StorageVersion::V75).unwrap();
+            assert!(matches!(status, MigrationStatus::Done));
+            for (i, (old, new)) in SEQUENCER_STATE_PATHS.iter().enumerate() {
+                assert!(host
+                    .store_has(&RefPath::assert_from(old))
+                    .unwrap()
+                    .is_none());
+                assert_eq!(
+                    host.store_read_all(&RefPath::assert_from(new)).unwrap(),
+                    vec![i as u8; 3]
+                );
+            }
+        }
+    }
+
+    /// V75 is a no-op on a state without the sequencer keys.
+    #[test]
+    fn v75_migration_without_sequencer_state_is_a_no_op() {
+        let mut host = MockKernelHost::default();
+
+        let status = migrate_to(&mut host, StorageVersion::V75).unwrap();
+        assert!(matches!(status, MigrationStatus::Done));
+        for (old, new) in SEQUENCER_STATE_PATHS {
+            assert!(host
+                .store_has(&RefPath::assert_from(old))
+                .unwrap()
+                .is_none());
+            assert!(host
+                .store_has(&RefPath::assert_from(new))
+                .unwrap()
+                .is_none());
         }
     }
 
