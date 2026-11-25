@@ -13,7 +13,10 @@ set -eu
 ###       ($CI_REGISTRY_IMAGE);
 ###     - docker-hub: the Docker Hub repositories of this project
 ###       (docker.io/$CI_PROJECT_PATH). Requires CI_DOCKER_AUTH.
-###       All images must be signed: this is checked before copying anything.
+###
+### All images must be signed, whatever the destination: this is checked
+### before copying anything. The check only looks for the cosign signature
+### tag of each image; it does not verify the signature against a key.
 ###
 ### With --dry-run, only print what would be copied, without logging into
 ### the destination nor copying anything. Signatures are still checked.
@@ -163,7 +166,7 @@ done
 # The digest survives the copy, so the same tag name applies on both sides.
 # Args: $1=image with its tag
 signature_tag() {
-  digest=$(regctl image digest "${1}")
+  digest=$(regctl image digest "${1}") || return 1
   echo "$(echo "${digest}" | tr ':' '-').sig"
 }
 
@@ -175,25 +178,27 @@ tag_exists() {
   regctl manifest digest "${1}" > /dev/null 2>&1
 }
 
-# Images published on Docker Hub must be signed. Check that they all are
-# before copying any of them, otherwise the copy could publish some images
-# before failing. This is also done in dry-run mode, so that dry runs fail
-# if the actual copy would fail.
-if [ "${destination}" = docker-hub ]; then
-  echo "### Checking that all images to copy are signed"
-  unsigned=""
-  for src_image in ${docker_images}; do
-    for docker_tag in ${docker_tags}; do
-      if ! tag_exists "${src_image}:$(signature_tag "${src_image}:${docker_tag}")"; then
-        unsigned="${unsigned} ${src_image}:${docker_tag}"
-      fi
-    done
+# Copied images must be signed. Check that they all are before copying any
+# of them, otherwise the copy could publish some images before failing. This
+# is also done in dry-run mode, so that dry runs fail if the actual copy would
+# fail.
+echo "### Checking that all images to copy are signed"
+unsigned=""
+for src_image in ${docker_images}; do
+  for docker_tag in ${docker_tags}; do
+    if ! sig_tag=$(signature_tag "${src_image}:${docker_tag}"); then
+      echo "### Cannot read the digest of ${src_image}:${docker_tag}" >&2
+      exit 1
+    fi
+    if ! tag_exists "${src_image}:${sig_tag}"; then
+      unsigned="${unsigned} ${src_image}:${docker_tag}"
+    fi
   done
-  if [ -n "${unsigned}" ]; then
-    echo "### No cosign signature for:${unsigned}" >&2
-    echo "### Images published on Docker Hub must be signed, aborting" >&2
-    exit 1
-  fi
+done
+if [ -n "${unsigned}" ]; then
+  echo "### No cosign signature for:${unsigned}" >&2
+  echo "### Copied images must be signed, aborting" >&2
+  exit 1
 fi
 
 # Copy one image's tags, plus the cosign signature of each.
@@ -211,39 +216,25 @@ copy_image() {
     *" ${sig_tag} "*) copy_sig=false ;;
     *) copy_sig=true ;;
     esac
-    if tag_exists "${src_image}:${sig_tag}"; then
-      signed=true
+    # Copy the signature before the image, so that the destination never
+    # holds an image without its signature, even if a copy fails.
+    if [ "${copy_sig}" = true ]; then
+      if [ "${dry_run}" = true ]; then
+        echo "### Would copy ${src_image}:${sig_tag} -> ${dst_image}:${sig_tag}"
+      else
+        echo "### Copying ${src_image}:${sig_tag} -> ${dst_image}:${sig_tag}"
+        regctl image copy "${src_image}:${sig_tag}" "${dst_image}:${sig_tag}"
+      fi
+      copied_sig_tags="${copied_sig_tags} ${sig_tag}"
     else
-      # A missing signature is not an error here: it was checked above
-      # for Docker Hub, and this may run against tags that were not signed
-      # for the GitLab registry.
-      signed=false
+      echo "### Signature ${sig_tag} already copied"
     fi
 
     if [ "${dry_run}" = true ]; then
       echo "### Would copy ${src_image}:${docker_tag} -> ${dst_image}:${docker_tag}"
-      if [ "${signed}" = true ] && [ "${copy_sig}" = true ]; then
-        echo "### Would copy ${src_image}:${sig_tag} -> ${dst_image}:${sig_tag}"
-        copied_sig_tags="${copied_sig_tags} ${sig_tag}"
-      elif [ "${signed}" = true ]; then
-        echo "### Signature ${sig_tag} already copied"
-      else
-        echo "### No cosign signature for ${src_image}:${docker_tag}, would skip it"
-      fi
-      continue
-    fi
-
-    echo "### Copying ${src_image}:${docker_tag} -> ${dst_image}:${docker_tag}"
-    regctl image copy "${src_image}:${docker_tag}" "${dst_image}:${docker_tag}"
-
-    if [ "${signed}" = true ] && [ "${copy_sig}" = true ]; then
-      echo "### Copying ${src_image}:${sig_tag} -> ${dst_image}:${sig_tag}"
-      regctl image copy "${src_image}:${sig_tag}" "${dst_image}:${sig_tag}"
-      copied_sig_tags="${copied_sig_tags} ${sig_tag}"
-    elif [ "${signed}" = true ]; then
-      echo "### Signature ${sig_tag} already copied"
     else
-      echo "### No cosign signature for ${src_image}:${docker_tag}, skipping"
+      echo "### Copying ${src_image}:${docker_tag} -> ${dst_image}:${docker_tag}"
+      regctl image copy "${src_image}:${docker_tag}" "${dst_image}:${docker_tag}"
     fi
   done
 }
