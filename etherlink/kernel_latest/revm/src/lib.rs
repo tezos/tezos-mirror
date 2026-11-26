@@ -22,6 +22,7 @@ use precompiles::constants::{
 };
 use precompiles::provider::EtherlinkPrecompiles;
 use revm::{
+    bytecode::opcode::{EXTCODECOPY, EXTCODESIZE, SLOTNUM},
     context::{
         result::{EVMError, ExecutionResult},
         transaction::{AccessList, SignedAuthorization},
@@ -40,7 +41,8 @@ use revm::{
     },
     inspector::InspectorHandler,
     interpreter::{
-        interpreter::EthInterpreter, InstructionExecResult, InstructionResult,
+        instructions::gas_table_spec, interpreter::EthInterpreter, InstructionExecResult,
+        InstructionResult,
     },
     primitives::{hardfork::SpecId, Address, Bytes, FixedBytes, TxKind, B256, U256},
     Context, ExecuteCommitEvm, MainBuilder,
@@ -412,6 +414,8 @@ fn cfg_env(
 /// feature that can be switched off from the configuration is. Each one is
 /// switched back on by the issue named next to it.
 ///
+/// The opcode-level counterpart is [`install_osaka_instruction_set`].
+///
 /// Known residual: a contract that selfdestructs to itself keeps its
 /// balance, as the journal gates this on the spec and offers no switch.
 /// It goes away with EIP-8246 (L2-2401).
@@ -433,6 +437,61 @@ const OSAKA_MAX_CODE_SIZE: usize = 24576;
 
 /// Maximum size of contract initcode, as in Osaka.
 const OSAKA_MAX_INITCODE_SIZE: usize = 2 * OSAKA_MAX_CODE_SIZE;
+
+/// Opcodes introduced by Amsterdam that stay invalid: `SLOTNUM` reads the
+/// block environment, which does not provide it yet.
+///
+/// TODO: L2-2403
+/// Provide the slot number to the block environment and drop the mask.
+const AMSTERDAM_OPCODES: [u8; 1] = [SLOTNUM];
+
+/// Opcodes whose static gas differs between Osaka and Amsterdam.
+///
+/// TODO: L2-2411
+/// Drop the override when the Amsterdam gas table is adopted.
+const AMSTERDAM_REPRICED_OPCODES: [u8; 2] = [EXTCODESIZE, EXTCODECOPY];
+
+/// Halts like an opcode of a later hardfork executed before its activation.
+fn opcode_not_activated<'a, 'host, Host, R>(
+    _context: revm::interpreter::InstructionContext<
+        '_,
+        EVMInnerContext<'a, 'host, Host, R>,
+        EthInterpreter,
+    >,
+) -> InstructionExecResult
+where
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+{
+    Err(InstructionResult::NotActivated)
+}
+
+/// On Amsterdam, make the instruction set behave like Osaka for what is not
+/// ready: `SLOTNUM` is invalid and repriced opcodes cost what they
+/// do in Osaka. No-op for any other spec.
+fn install_osaka_instruction_set<'a, 'host, Host, R, INSP>(
+    evm: &mut EvmInspection<'a, 'host, Host, INSP, R>,
+    spec_id: SpecId,
+) where
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+{
+    if spec_id != SpecId::AMSTERDAM {
+        return;
+    }
+    for opcode in AMSTERDAM_OPCODES {
+        evm.instruction.insert_instruction(
+            opcode,
+            revm::interpreter::Instruction::new(opcode_not_activated::<Host, R>),
+            0,
+        );
+    }
+    let osaka_gas = gas_table_spec(SpecId::OSAKA);
+    for opcode in AMSTERDAM_REPRICED_OPCODES {
+        evm.instruction
+            .insert_gas(opcode, osaka_gas[opcode as usize]);
+    }
+}
 
 /// EVM opcode for `ORIGIN` (0x32). Stable across all hardforks since
 /// Frontier; named here so the override site reads as code, not magic.
@@ -606,6 +665,7 @@ where
         .build_mainnet_with_inspector(TracerInspector)
         .with_precompiles(precompiles);
     install_etherlink_origin(&mut evm);
+    install_osaka_instruction_set(&mut evm, spec_id);
     if is_cross_runtime {
         install_etherlink_gasprice(&mut evm);
     }
@@ -666,6 +726,7 @@ where
     };
     let mut evm = ctx.build_mainnet().with_precompiles(precompiles);
     install_etherlink_origin(&mut evm);
+    install_osaka_instruction_set(&mut evm, spec_id);
     if is_cross_runtime {
         install_etherlink_gasprice(&mut evm);
     }
@@ -1258,6 +1319,7 @@ mod test {
         test::utilities::CallAndRevert::{self, callAndRevertCall},
     };
     use crate::{run_transaction, ExecutionOutcome};
+    use revm::bytecode::opcode::{DUPN, EXCHANGE, SLOTNUM, SWAPN};
     use revm::primitives::hardfork::SpecId;
 
     mod utilities {
@@ -8444,6 +8506,19 @@ mod test {
     }
 
     #[test]
+    fn amsterdam_cold_account_access_matches_osaka() {
+        let target = [0x44; 20];
+        // EXTCODESIZE(target); POP; EXTCODECOPY(target, 0, 0, 0); STOP
+        let mut code = vec![0x73];
+        code.extend_from_slice(&target);
+        code.extend_from_slice(&[0x3b, 0x50, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73]);
+        code.extend_from_slice(&target);
+        code.extend_from_slice(&[0x3c, 0x00]);
+        let outcome = call_contract_on_osaka_and_amsterdam(code);
+        assert!(outcome.result.is_success());
+    }
+
+    #[test]
     fn amsterdam_calldata_floor_matches_osaka() {
         let call_data = (0..2000u32)
             .map(|i| if i % 3 == 0 { 0 } else { 0xab })
@@ -8466,5 +8541,58 @@ mod test {
         let outcome = call_contract_on_osaka_and_amsterdam(code);
         assert!(outcome.result.is_success());
         assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_static_gas_differs_from_osaka_only_for_repriced_opcodes() {
+        let osaka = revm::interpreter::instructions::gas_table_spec(SpecId::OSAKA);
+        let amsterdam =
+            revm::interpreter::instructions::gas_table_spec(SpecId::AMSTERDAM);
+        for opcode in 0..=u8::MAX {
+            if crate::AMSTERDAM_REPRICED_OPCODES.contains(&opcode)
+                || crate::AMSTERDAM_OPCODES.contains(&opcode)
+            {
+                continue;
+            }
+            assert_eq!(
+                osaka[opcode as usize], amsterdam[opcode as usize],
+                "opcode {opcode:#x} static gas differs between Osaka and Amsterdam"
+            );
+        }
+    }
+
+    #[test]
+    fn amsterdam_slotnum_is_invalid_like_osaka() {
+        let outcome = call_contract_on_osaka_and_amsterdam(vec![SLOTNUM, 0x00, 0x00]);
+        assert!(
+            matches!(outcome.result, ExecutionResult::Halt { .. }),
+            "SLOTNUM must halt, got {:?}",
+            outcome.result
+        );
+    }
+
+    #[test]
+    fn amsterdam_stack_opcodes_execute() {
+        // Enough stack items for the deepest access of each opcode.
+        let mut prefix = Vec::new();
+        for _ in 0..20 {
+            prefix.extend_from_slice(&[0x60, 0x01]);
+        }
+        for (opcode, immediate) in [(DUPN, 0x80), (SWAPN, 0x80), (EXCHANGE, 0x8e)] {
+            let mut code = prefix.clone();
+            code.extend_from_slice(&[opcode, immediate, 0x00]);
+            let outcome = run_under_spec(
+                SpecId::AMSTERDAM,
+                &[(contract_address(), code, U256::from(1000))],
+                Some(contract_address()),
+                vec![],
+                U256::ZERO,
+            );
+            assert!(
+                outcome.result.is_success(),
+                "opcode {opcode:#x} must execute, got {:?}",
+                outcome.result
+            );
+        }
     }
 }
