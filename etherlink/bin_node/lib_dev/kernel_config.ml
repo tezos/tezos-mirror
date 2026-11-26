@@ -35,6 +35,11 @@ let parse_z_to_padded_32_le_int_bytes s =
   let z = Z.of_string s in
   padded_32_le_int_bytes z
 
+let le_int32_bytes i =
+  let b = Bytes.make 4 '\000' in
+  Bytes.set_int32_le b 0 (Int32.of_int i) ;
+  String.of_bytes b
+
 let le_int64_bytes i =
   let b = Bytes.make 8 '\000' in
   Bytes.set_int64_le b 0 (Int64.of_string i) ;
@@ -413,13 +418,13 @@ let make ~storage_version ~eth_bootstrap_balance ?l2_chain_ids
     Option.map
       (fun evm_version ->
         ( "evm_version",
-          padded_32_le_int_bytes
+          le_int32_bytes
           @@
           match evm_version with
-          | Shanghai -> Z.zero
-          | Cancun -> Z.one
-          | Prague -> Z.of_int 2
-          | Osaka -> Z.of_int 3 ))
+          | Shanghai -> 0
+          | Cancun -> 1
+          | Prague -> 2
+          | Osaka -> 3 ))
       evm_version
   in
   let make_governance_instr ?convert arg =
