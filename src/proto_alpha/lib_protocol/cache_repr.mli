@@ -217,7 +217,7 @@ module type INTERFACE = sig
        identifiers of the cached values along with their respective
        size. The returned list is sorted in terms of their age in the
        cache, the oldest coming first. *)
-  val list_identifiers : Raw_context.t -> (string * int) list
+  val list_identifiers : Raw_context.t -> (string * int) list tzresult
 
   (** [identifier_rank ctxt identifier] returns the number of cached values
        older than the one of [identifier]; or, [None] if the [identifier] has
