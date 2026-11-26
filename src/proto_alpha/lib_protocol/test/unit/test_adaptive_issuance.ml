@@ -50,6 +50,34 @@ let test_reward_coefficient () =
   in
   Assert.equal_tez ~loc:__LOC__ Tez_helpers.(default *! 4L) default_times_4
 
+(** With all issuance weights at zero, computing a reward fails with an
+    error instead of raising. *)
+let test_reward_with_zero_weights () =
+  let csts = Default_parameters.constants_test in
+  let csts =
+    {
+      csts with
+      issuance_weights =
+        {
+          csts.issuance_weights with
+          baking_reward_fixed_portion_weight = 0;
+          baking_reward_bonus_weight = 0;
+          attesting_reward_weight = 0;
+          seed_nonce_revelation_tip_weight = 0;
+          vdf_revelation_tip_weight = 0;
+          dal_rewards_weight = 0;
+        };
+    }
+  in
+  let res =
+    Delegate.Rewards.For_RPC.(
+      reward_from_constants csts ~reward_kind:Seed_nonce_revelation_tip)
+    |> Environment.wrap_tzresult
+  in
+  Assert.proto_error ~loc:__LOC__ res (function
+    | Tez_repr.Invalid_divisor _ -> true
+    | _ -> false)
+
 let test_reward_coeff_ratio () =
   let open Delegate.Rewards.Internal_for_tests in
   let open Lwt_result_wrap_syntax in
@@ -715,6 +743,10 @@ let tests =
         `Quick
         test_compute_min_max;
       tztest "adaptive issuance - dyn max computation" `Quick test_dyn_max;
+      tztest
+        "reward computation with zero issuance weights"
+        `Quick
+        test_reward_with_zero_weights;
     ]
 
 let () =
