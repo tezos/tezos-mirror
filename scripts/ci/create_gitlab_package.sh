@@ -26,6 +26,9 @@ ROOT_DIR="$(pwd)"
 # shellcheck source=./scripts/releases/octez-release.sh
 . ./scripts/releases/octez-release.sh
 
+# The tag is part of the package names of tags that are not versions.
+check_tag_name
+
 # Checks if running in dry-mode
 for arg in "$@"; do
   case $arg in

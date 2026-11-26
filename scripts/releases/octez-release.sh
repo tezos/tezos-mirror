@@ -66,13 +66,37 @@ if [ -n "${gitlab_release_no_v}" ]; then
   gitlab_octez_binaries_package_name="octez-binaries-${suffix}"
   gitlab_octez_source_package_name="octez-source-${suffix}"
 else
-  suffix=$(date +'%Y%m%d%H%M')+$CI_COMMIT_SHORT_SHA
+  # Tags that are not versions (and branches): the tag, if any, then the
+  # date and hash of the commit, e.g. experimental-bakers-202612071650+1a2b3c4d.
+  # The tag tells apart the packages of several tags on the same commit.
+  # Use the date of the commit rather than the current date, so that all
+  # jobs of a pipeline compute the same names, even if they do not run in
+  # the same minute. This is the committer date, in UTC, as YYYYMMDDHHMM:
+  # for instance, a commit made at 2026-12-07T17:50:03+01:00 gives
+  # 202612071650. [CI_COMMIT_TIMESTAMP] is not used: GitLab keeps the
+  # committer's time-zone offset in it.
+  commit_date=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M "${CI_COMMIT_SHA:-HEAD}")
+  suffix="${CI_COMMIT_TAG:+${CI_COMMIT_TAG}-}${commit_date}+${CI_COMMIT_SHORT_SHA}"
   gitlab_octez_binaries_package_name="octez-binaries-${suffix}"
   gitlab_octez_source_package_name="octez-source-${suffix}"
 fi
 
 # X.Y or X.Y-rcZ
 gitlab_package_version="${suffix}"
+
+# Exit with an error if the tag contains characters other than letters,
+# digits, '-', '.' and '_'. Such tags cannot be used as is in package names,
+# Docker tags and API paths. Version tags always pass.
+# This is a function, called by the scripts that need it, rather than a check
+# at the top level: this file is also sourced in pipelines of other tags.
+check_tag_name() {
+  case "${CI_COMMIT_TAG:-}" in
+  *[![:alnum:]._-]*)
+    echo "Error: tag '${CI_COMMIT_TAG}' contains characters other than letters, digits, '-', '.' and '_'." >&2
+    exit 1
+    ;;
+  esac
+}
 
 # https://docs.gitlab.com/ee/api/packages.html#within-a-project
 # :gitlab_api_url/projects/:id/packages
