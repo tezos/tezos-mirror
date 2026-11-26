@@ -149,7 +149,7 @@ type error += Stake_amount_too_small of Tez_repr.t
 
 let () =
   register_error_kind
-    `Permanent
+    `Temporary
     ~id:"operations.stake_amount_too_small"
     ~title:"Stake amount too small"
     ~description:"The staked amount is too small"
