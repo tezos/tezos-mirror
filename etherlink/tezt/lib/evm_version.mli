@@ -7,7 +7,7 @@
 (*****************************************************************************)
 
 (** Type representing supported EVM versions *)
-type t = Shanghai | Cancun | Prague | Osaka
+type t = Shanghai | Cancun | Prague | Osaka | Amsterdam
 
 (** [string_of_evm_version v] converts an EVM version to its string representation *)
 val to_string : t -> string

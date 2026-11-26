@@ -6,7 +6,7 @@
 (*                                                                           *)
 (*****************************************************************************)
 
-type evm_version = Shanghai | Cancun | Prague | Osaka
+type evm_version = Shanghai | Cancun | Prague | Osaka | Amsterdam
 
 let make_path = function [] -> "" | l -> "/" ^ String.concat "/" l ^ "/"
 
@@ -424,7 +424,8 @@ let make ~storage_version ~eth_bootstrap_balance ?l2_chain_ids
           | Shanghai -> 0
           | Cancun -> 1
           | Prague -> 2
-          | Osaka -> 3 ))
+          | Osaka -> 3
+          | Amsterdam -> 4 ))
       evm_version
   in
   let make_governance_instr ?convert arg =

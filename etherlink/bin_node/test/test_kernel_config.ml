@@ -55,6 +55,7 @@ let test_evm_version_encoding () =
            (Cancun, "\001\000\000\000");
            (Prague, "\002\000\000\000");
            (Osaka, "\003\000\000\000");
+           (Amsterdam, "\004\000\000\000");
          ]
   |> function
   | Ok () -> ()
