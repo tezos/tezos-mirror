@@ -22,7 +22,7 @@ is available at https://gitlab.com/tezos/tezos.
 
 This website contains technical documentation about both Octez and the Tezos protocol.
 
-The current latest release of Octez is :doc:`../releases/version-25`.
+The current latest release of Octez is :doc:`../releases/version-26`.
 See that page for minimal hardware requirements for running Octez in a typical setup.
 
 The current Tezos protocol is :doc:`Ushuaia <../protocols/025_ushuaia>`.
