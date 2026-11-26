@@ -116,6 +116,7 @@ type ('a, 'cap) path =
   | Minimum_base_fee_per_gas : (Z.t, ro) path
   | Da_fee_per_byte : (Ethereum_types.quantity, ro) path
   | Maximum_gas_per_transaction : (Ethereum_types.quantity, ro) path
+  | Evm_version : (Kernel_config.evm_version, ro) path
   | Michelson_to_evm_gas_multiplier : (int64, ro) path
   | Sequencer_pool_address : (Ethereum_types.address, ro) path
   | Evm_legacy_account_balance :
@@ -206,6 +207,11 @@ type ('a, 'cap) path =
   | Kernel_verbosity : (string, rw) path
 
 (** {2 Typed operations} *)
+
+(** [decode_evm_version bytes] decodes the kernel's EVM version, stored as a
+    little-endian [u32]. Missing-length, over-long or unknown values decode to
+    the default version, [Osaka]. *)
+val decode_evm_version : bytes -> Kernel_config.evm_version
 
 (** [storage_version state] reads the kernel storage-version integer from
     [state], or [0] if no version marker is present. *)

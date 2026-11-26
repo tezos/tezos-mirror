@@ -61,10 +61,47 @@ let test_evm_version_encoding () =
   | Ok () -> ()
   | Error err -> Test.fail "%a" pp_print_trace err
 
+let test_evm_version_decoding () =
+  let le n = Bytes.init 4 (fun i -> Char.chr ((n lsr (8 * i)) land 0xff)) in
+  let pp ppf v =
+    Format.pp_print_string
+      ppf
+      Kernel_config.(
+        match v with
+        | Shanghai -> "Shanghai"
+        | Cancun -> "Cancun"
+        | Prague -> "Prague"
+        | Osaka -> "Osaka"
+        | Amsterdam -> "Amsterdam")
+  in
+  let check ~name bytes expected =
+    Check.(
+      (Durable_storage.decode_evm_version bytes = expected)
+        (equalable pp Stdlib.( = ))
+        ~error_msg:(name ^ ": expected %R, got %L"))
+  in
+  Kernel_config.
+    [
+      ("shanghai", le 0, Shanghai);
+      ("cancun", le 1, Cancun);
+      ("prague", le 2, Prague);
+      ("osaka", le 3, Osaka);
+      ("amsterdam", le 4, Amsterdam);
+      ("unknown value", le 5, Osaka);
+      ("large value", Bytes.of_string "\000\000\000\128", Osaka);
+      ("empty", Bytes.empty, Osaka);
+      ("short", Bytes.of_string "\004", Osaka);
+      ("long", Bytes.of_string "\004\000\000\000\000", Osaka);
+    ]
+  |> List.iter (fun (name, bytes, expected) -> check ~name bytes expected)
+
 let tests =
   [
     ( "kernel_config",
-      [("evm_version encoding", `Quick, test_evm_version_encoding)] );
+      [
+        ("evm_version encoding", `Quick, test_evm_version_encoding);
+        ("evm_version decoding", `Quick, test_evm_version_decoding);
+      ] );
   ]
 
 let () = Alcotest.run ~__FILE__ "kernel_config" tests

@@ -196,6 +196,19 @@ let test_sequencer_key_locations () =
       (list string)
       ~error_msg:"expected %R, got %L")
 
+let test_evm_version_path () =
+  List.iter
+    (fun (storage_version, expected) ->
+      check_path
+        ~storage_version
+        (Durable_storage_path.evm_version ~storage_version)
+        expected)
+    [
+      (57, "/evm/evm_version");
+      (58, "/evm/world_state/evm_version");
+      (72, "/evm/world_state/evm_version");
+    ]
+
 let tests =
   [
     ( "durable_storage_path",
@@ -213,6 +226,7 @@ let tests =
         ("sequencer key locations", `Quick, test_sequencer_key_locations);
         ("sequencer pool address", `Quick, test_sequencer_pool_address);
         ("installer path of the ticketer", `Quick, test_installer_ticketer);
+        ("evm version", `Quick, test_evm_version_path);
       ] );
   ]
 
