@@ -628,7 +628,7 @@ impl StorageAccount {
         value: &U256,
     ) -> Result<(), EvmDbError> {
         let key = self.storage_key(index)?;
-        Ok(eth_accounts.set(&key, value.to_be_bytes::<{ U256::BYTES }>())?)
+        Ok(eth_accounts.write_evm_u256_be(&key, value)?)
     }
 
     pub(crate) fn read_global_counter(
