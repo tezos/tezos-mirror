@@ -38,12 +38,13 @@ let root c = Raw_context.cycle_eras c |> Level_repr.root_level
 let succ c (l : Level_repr.t) = from_raw c (Raw_level_repr.succ l.level)
 
 let pred c (l : Level_repr.t) =
-  (* This returns [None] rather than level zero when [l] is level one
-     because {!from_raw} raises an exception when called on zero
-     (because [Level_repr.era_of_level] cannot find level zero's era). *)
-  match Raw_level_repr.pred_dontreturnzero l.Level_repr.level with
-  | None -> None
-  | Some l -> Some (from_raw c l)
+  (* {!from_raw} raises on a level before the first level of the protocol
+     family ([Level_repr.era_of_level] finds no era for it), so stop at that
+     first level. *)
+  let root_level = (root c).Level_repr.level in
+  match Raw_level_repr.pred l.Level_repr.level with
+  | Some p when Raw_level_repr.(p >= root_level) -> Some (from_raw c p)
+  | _ -> None
 
 let add c (l : Level_repr.t) n = from_raw c (Raw_level_repr.add l.level n)
 
