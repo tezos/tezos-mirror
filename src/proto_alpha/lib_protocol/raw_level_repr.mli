@@ -74,7 +74,11 @@ val add : raw_level -> int -> raw_level
     overflow [int32]. *)
 val add_opt : raw_level -> int -> raw_level option
 
-(** [sub l i] i must be positive *)
+(** [sub l i] is [Some (l - i)] if [l - i] is a valid (non-negative) level,
+    and [None] otherwise.
+
+    The offset [i] must be non-negative.
+    @raise Assert_failure if [i] is negative. *)
 val sub : raw_level -> int -> raw_level option
 
 module Index : Storage_description.INDEX with type t = raw_level
