@@ -150,9 +150,14 @@ module Legacy_big_map_diff : sig
 
   val encoding : t Data_encoding.t
 
-  val to_lazy_storage_diff : t -> Lazy_storage_diff.diffs
-
   val of_lazy_storage_diff : Lazy_storage_diff.diffs -> t
+
+  module Internal_for_tests : sig
+    (** [to_lazy_storage_diff legacy_diffs] is the inverse of
+        [of_lazy_storage_diff]. An update of a big map just after a clear of
+        the same big map starts a new diff item. *)
+    val to_lazy_storage_diff : t -> Lazy_storage_diff.diffs
+  end
 end
 
 val update_script_storage :

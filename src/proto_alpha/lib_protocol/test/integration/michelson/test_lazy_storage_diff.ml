@@ -119,7 +119,7 @@ let conversion_roundtrip lazy_storage_diff =
     Contract_storage.Legacy_big_map_diff.of_lazy_storage_diff lazy_storage_diff
   in
   let reconverted =
-    Contract_storage.Legacy_big_map_diff.to_lazy_storage_diff
+    Contract_storage.Legacy_big_map_diff.Internal_for_tests.to_lazy_storage_diff
       legacy_big_map_diff
   in
   assert (Stdlib.( = ) reconverted lazy_storage_diff)
