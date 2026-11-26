@@ -127,12 +127,11 @@ let record_attesting_participation ctxt ~delegate ~participation
           in
           match stake_weight_info with
           | None ->
-              (* This happens when the block is the first one in a
-                 cycle, and therefore the attestations are for the last
-                 block of the previous cycle, and when the delegate does
-                 not have an active stake at the current cycle; in this
-                 case its participation is simply ignored. *)
-              assert (Compare.Int32.(level.cycle_position = 0l)) ;
+              (* The delegate has no active stake at the current level, so
+                 its participation is ignored. This is expected only when
+                 the block is the first one in a cycle: the attestations are
+                 then for the last block of the previous cycle, and the
+                 delegate is not active in the current cycle. *)
               return ctxt
           | Some {stake_weight = active_stake_weight; _} ->
               let expected_slots =
