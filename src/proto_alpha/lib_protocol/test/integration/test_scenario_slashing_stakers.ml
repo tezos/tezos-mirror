@@ -159,6 +159,14 @@ let test_simple_slash =
          --> check_snapshot_balances "before slash")
 
 let test_stake_with_slashed_unstake_requests =
+  (* The baker unstakes a third of its stake: it keeps way more than the
+     minimal frozen stake required to bake. Its staker unstakes
+     everything. *)
+  let unstake_both =
+    unstake "baker" (Amount (Tez.of_mutez 100_000_000_000L))
+    --> unstake "staker" All
+  in
+  let denounce = set_baker "denouncer" --> make_denunciations () in
   init_constants ~blocks_per_cycle:8l ()
   --> begin_test ["baker"; "denouncer"; "faucet"]
   --> set_delegate_params
@@ -184,13 +192,15 @@ let test_stake_with_slashed_unstake_requests =
   --> wait_n_cycles_f (fun (_, state) ->
           state.State.constants.consensus_rights_delay + 1)
   --> double_bake "baker"
-  --> (Tag "denounce in the misbehaviour cycle" --> Empty
-      |+ Tag "denounce in the next cycle" --> next_cycle)
-  (* The baker unstakes a third of its stake: it keeps way more than the
-     minimal frozen stake required to bake. Its staker unstakes
-     everything. *)
-  --> unstake "baker" (Amount (Tez.of_mutez 100_000_000_000L))
-  --> unstake "staker" All --> set_baker "denouncer" --> make_denunciations ()
+  --> (Tag "denounce in the misbehaviour cycle" --> unstake_both --> denounce
+      |+ Tag "denounce in the next cycle" --> next_cycle --> unstake_both
+         --> denounce
+      (* The unstake requests are created in the cycle after the
+         misbehaviour, which is also denounced in its own cycle: the restake
+         below then happens in the last cycle in which the protocol refuses
+         stake from unstake for that misbehaviour. *)
+      |+ Tag "denounce in the misbehaviour cycle, unstake in the next cycle"
+         --> denounce --> next_cycle --> unstake_both)
   (* Wait until the cycle right before the unstake requests become
      finalizable. Meanwhile, the double baking has been slashed: 5% of the
      500_000ꜩ that were staked when the rights of the misbehaviour were

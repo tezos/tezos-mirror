@@ -66,7 +66,14 @@ let stake_from_unstake amount current_cycle consensus_rights_delay delegate_name
   | None -> fail_account_not_found "stake_from_unstake" delegate_name
   | Some ({unstaked_frozen; frozen_deposits; slashed_cycles; _} as account) ->
       let oldest_slashable_cycle =
-        Cycle.(sub current_cycle (consensus_rights_delay + 1))
+        (* Mirrors [Unstake_requests_storage.can_stake_from_unstake]:
+           [unstake_finalization_delay + slashing_delay], with
+           [unstake_finalization_delay = consensus_rights_delay + slashing_delay]. *)
+        Cycle.(
+          sub
+            current_cycle
+            (consensus_rights_delay
+            + (2 * Protocol.Constants_repr.slashing_delay)))
         |> Option.value ~default:Cycle.root
       in
       if
