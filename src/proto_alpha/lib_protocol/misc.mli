@@ -49,3 +49,20 @@ val remove_prefix : prefix:string -> string -> string option
 
 (** [remove nb list] remove the first [nb] elements from the list [list]. *)
 val remove_elem_from_list : int -> 'a list -> 'a list
+
+(** [Unreachable_error {loc; message}] signals that the code at [loc] (a
+    [__LOC__]) reached a path that it considers unreachable. Use it instead of
+    [assert false] or [failwith] where a [tzresult] can be returned, so that a
+    broken invariant makes the operation or block fail with an error rather
+    than raise an exception. *)
+type error += Unreachable_error of {loc : string; message : string}
+
+(** [unreachable_e ~loc fmt args] fails with [Unreachable_error {loc; message}],
+    where [message] is formatted from [fmt] and [args] as by
+    [Format.asprintf]. *)
+val unreachable_e :
+  loc:string -> ('a, Format.formatter, unit, 'b tzresult) format4 -> 'a
+
+(** Same as {!unreachable_e}, in [Lwt]. *)
+val unreachable_es :
+  loc:string -> ('a, Format.formatter, unit, 'b tzresult Lwt.t) format4 -> 'a
