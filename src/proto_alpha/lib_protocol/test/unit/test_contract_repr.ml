@@ -91,7 +91,11 @@ module Test_contract_repr = struct
       | n -> incr_n_times (Origination_nonce.incr nonce) (n - 1)
     in
     let until = incr_n_times since n in
-    let contracts = originated_contracts ~since ~until in
+    let contracts =
+      originated_contracts
+        ~since:since.Origination_nonce.origination_index
+        ~until
+    in
     contracts
 
   let test_originated_contracts_basic () =
