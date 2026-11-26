@@ -422,6 +422,17 @@ let update_script_lazy_storage c = function
   | None -> return (c, Z.zero)
   | Some diffs -> Lazy_storage_diff.apply c diffs
 
+(* The size change from [Lazy_storage_diff.apply] can be negative in general,
+   but not for the diff of an origination. *)
+let check_total_size_non_negative total_size =
+  if Compare.Z.(total_size >= Z.zero) then Result_syntax.return_unit
+  else
+    Misc.unreachable_e
+      ~loc:__LOC__
+      "negative total size %a for a new contract"
+      Z.pp_print
+      total_size
+
 let raw_originate c ~prepaid_bootstrap_storage
     (* Free space for bootstrap contracts *) contract ~script =
   let open Lwt_result_syntax in
@@ -434,7 +445,7 @@ let raw_originate c ~prepaid_bootstrap_storage
   let total_size =
     Z.add (Z.add (Z.of_int code_size) (Z.of_int storage_size)) lazy_storage_size
   in
-  assert (Compare.Z.(total_size >= Z.zero)) ;
+  let*? () = check_total_size_non_negative total_size in
   let prepaid_bootstrap_storage =
     if prepaid_bootstrap_storage then total_size else Z.zero
   in
@@ -463,7 +474,7 @@ let native_originate ctxt contract ~script =
   let total_size =
     Z.add (Z.add (Z.of_int kind_size) (Z.of_int storage_size)) lazy_storage_size
   in
-  assert (Compare.Z.(total_size >= Z.zero)) ;
+  let*? () = check_total_size_non_negative total_size in
   let* ctxt =
     Storage.Contract.Paid_storage_space.init ctxt contract total_size
   in
