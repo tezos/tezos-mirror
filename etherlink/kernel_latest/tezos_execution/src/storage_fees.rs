@@ -60,13 +60,40 @@ fn mutez_cost_for_bytes(bytes: &BigUint) -> Result<Mutez, TransferError> {
     Mutez::try_from(cost).map_err(|e| TransferError::StorageFeesConversion(e.to_string()))
 }
 
+/// Remaining storage limit of an operation.
+#[derive(Debug)]
+pub struct StorageBudget {
+    remaining: BigUint,
+}
+
+impl StorageBudget {
+    pub fn new(storage_limit: BigUint) -> Self {
+        Self {
+            remaining: storage_limit,
+        }
+    }
+
+    /// Consumes `bytes`; `OperationQuotaExceeded` past the limit.
+    fn consume(&mut self, bytes: &BigUint) -> Result<(), ApplyOperationError> {
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes)
+            .ok_or(ApplyOperationError::OperationQuotaExceeded)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remaining(&self) -> &BigUint {
+        &self.remaining
+    }
+}
+
 /// Burns the cost of `nb_consumed_bytes` bytes from the payer and
-/// returns the cost. Subtracts `consumed_bytes` from
-/// `storage_limit_remaining`, refusing to go negative.
+/// returns the cost. Consumes `nb_consumed_bytes` from `budget`.
 fn burn_storage_fee(
     tez_accounts: &mut impl KeySpace,
     payer: &impl TezosAccount,
-    storage_limit_remaining: &mut BigUint,
+    budget: &mut StorageBudget,
     nb_consumed_bytes: &Zarith,
 ) -> Result<StorageFee, ApplyOperationError> {
     let nb_consumed_bytes = BigUint::try_from(&nb_consumed_bytes.0).map_err(
@@ -77,9 +104,7 @@ fn burn_storage_fee(
         },
     )?;
 
-    *storage_limit_remaining = storage_limit_remaining
-        .checked_sub(&nb_consumed_bytes)
-        .ok_or(ApplyOperationError::OperationQuotaExceeded)?;
+    budget.consume(&nb_consumed_bytes)?;
 
     let to_burn = mutez_cost_for_bytes(&nb_consumed_bytes)
         .map_err(ApplyOperationError::Transfer)?;
@@ -155,7 +180,7 @@ fn storage_fee_for_bytes(nb_consumed_bytes: &Zarith) -> Result<Mutez, TransferEr
 
 /// Charge `mutez_cost` against the payer.
 ///
-/// - Deducts `mutez_cost / COST_PER_BYTES` from `storage_limit_remaining`;
+/// - Consumes `mutez_cost / COST_PER_BYTES` bytes from `budget`;
 ///   overshoot raises `OperationQuotaExceeded`.
 /// - Burns the mutez against the payer's balance; insufficient balance raises
 ///   `CannotPayStorageFee`.
@@ -164,7 +189,7 @@ fn storage_fee_for_bytes(nb_consumed_bytes: &Zarith) -> Result<Mutez, TransferEr
 pub fn burn_storage_cost(
     tez_accounts: &mut impl KeySpace,
     payer: &impl TezosAccount,
-    storage_limit_remaining: &mut BigUint,
+    budget: &mut StorageBudget,
     mutez_cost: Mutez,
 ) -> Result<(), ApplyOperationError> {
     if mutez_cost == Mutez::ZERO {
@@ -173,9 +198,7 @@ pub fn burn_storage_cost(
 
     let nb_consumed_bytes = BigUint::from(mutez_cost.as_u64() / COST_PER_BYTES);
 
-    *storage_limit_remaining = storage_limit_remaining
-        .checked_sub(&nb_consumed_bytes)
-        .ok_or(ApplyOperationError::OperationQuotaExceeded)?;
+    budget.consume(&nb_consumed_bytes)?;
 
     burn_tez(tez_accounts, payer, mutez_cost).map_err(|err| match err {
         TransferError::BalanceTooLow(btl) => {
@@ -187,14 +210,14 @@ pub fn burn_storage_cost(
 }
 
 /// Charge the payer for the storage allocated by `success`: walk the
-/// per-kind byte-burn sequence (debiting the payer and decrementing
-/// `storage_limit_remaining` at each step), then render the
+/// per-kind byte-burn sequence (debiting the payer and consuming
+/// `budget` at each step), then render the
 /// resulting balance-update pairs on `success.balance_updates` in
 /// the per-kind display order.
 pub fn burn_storage_fees<M, A>(
     tez_accounts: &mut impl KeySpace,
     payer: &A,
-    storage_limit_remaining: &mut BigUint,
+    budget: &mut StorageBudget,
     success: &mut M::Success,
 ) -> Result<(), ApplyOperationError>
 where
@@ -202,7 +225,7 @@ where
     A: TezosAccount,
 {
     let storage_fees = M::build_storage_fees(success, |bytes| {
-        burn_storage_fee(tez_accounts, payer, storage_limit_remaining, bytes)
+        burn_storage_fee(tez_accounts, payer, budget, bytes)
     })?;
     M::write_balance_updates(success, storage_fees, |fee| {
         Ok::<_, ApplyOperationError>(compute_storage_balance_updates(payer, fee.into()))
@@ -217,16 +240,13 @@ where
 pub fn burn_content_storage_fees<KS: KeySpace, M: OperationStorageFees>(
     tez_accounts: &mut KS,
     payer: &impl TezosAccount,
-    storage_limit_remaining: &mut BigUint,
+    budget: &mut StorageBudget,
     content: &mut ContentResult<M>,
 ) -> Result<(), ApplyOperationError> {
     match content {
-        ContentResult::Applied(success) => burn_storage_fees::<M, _>(
-            tez_accounts,
-            payer,
-            storage_limit_remaining,
-            success,
-        ),
+        ContentResult::Applied(success) => {
+            burn_storage_fees::<M, _>(tez_accounts, payer, budget, success)
+        }
         _ => Ok(()),
     }
 }
@@ -234,21 +254,21 @@ pub fn burn_content_storage_fees<KS: KeySpace, M: OperationStorageFees>(
 /// Charge the payer for the storage that `content` allocated, and
 /// return the `balance_updates` that it carries once charged: the fee
 /// pairs spliced in the order of the kind. Walks the per-kind
-/// byte-burn sequence, debiting the payer and decrementing
-/// `storage_limit_remaining` at each step; the first error stops the
+/// byte-burn sequence, debiting the payer and consuming `budget` at
+/// each step; the first error stops the
 /// walk. `content` is not written. `None` when `content` is not
 /// `Applied`: it allocated nothing.
 fn charge_content_storage_fees<M: OperationStorageFees>(
     tez_accounts: &mut impl KeySpace,
     payer: &impl TezosAccount,
-    storage_limit_remaining: &mut BigUint,
+    budget: &mut StorageBudget,
     content: &ContentResult<M>,
 ) -> Result<Option<Vec<BalanceUpdate>>, ApplyOperationError> {
     let ContentResult::Applied(success) = content else {
         return Ok(None);
     };
     let storage_fees = M::build_storage_fees(success, |bytes| {
-        burn_storage_fee(tez_accounts, payer, storage_limit_remaining, bytes)
+        burn_storage_fee(tez_accounts, payer, budget, bytes)
     })?;
     let updates = M::render_balance_updates(success, storage_fees, |fee| {
         Ok::<_, ApplyOperationError>(compute_storage_balance_updates(payer, fee.into()))
@@ -266,23 +286,17 @@ fn charge_content_storage_fees<M: OperationStorageFees>(
 pub fn charge_internal_op_storage_fees(
     tez_accounts: &mut impl KeySpace,
     payer: &impl TezosAccount,
-    storage_limit_remaining: &mut BigUint,
+    budget: &mut StorageBudget,
     op: &InternalOperationSum,
     delegated_storage_cost: Mutez,
 ) -> Result<Option<Vec<BalanceUpdate>>, ApplyOperationError> {
     let charged = match op {
-        InternalOperationSum::Transfer(meta) => charge_content_storage_fees(
-            tez_accounts,
-            payer,
-            storage_limit_remaining,
-            &meta.result,
-        ),
-        InternalOperationSum::Origination(meta) => charge_content_storage_fees(
-            tez_accounts,
-            payer,
-            storage_limit_remaining,
-            &meta.result,
-        ),
+        InternalOperationSum::Transfer(meta) => {
+            charge_content_storage_fees(tez_accounts, payer, budget, &meta.result)
+        }
+        InternalOperationSum::Origination(meta) => {
+            charge_content_storage_fees(tez_accounts, payer, budget, &meta.result)
+        }
         InternalOperationSum::Event(_) => return Ok(None),
     }?;
     let Some(mut updates) = charged else {
@@ -608,20 +622,15 @@ mod tests {
     }
 
     /// Test wrapper around [`burn_content_storage_fees`] that builds
-    /// the `storage_limit_remaining` accumulator from a `u64`.
+    /// the storage budget from a `u64`.
     fn burn_content<M: OperationStorageFees>(
         tez_accounts: &mut impl KeySpace,
         payer: &impl TezosAccount,
         storage_limit: u64,
         content: &mut ContentResult<M>,
     ) -> Result<(), ApplyOperationError> {
-        let mut storage_limit_remaining = BigUint::from(storage_limit);
-        burn_content_storage_fees(
-            tez_accounts,
-            payer,
-            &mut storage_limit_remaining,
-            content,
-        )
+        let mut budget = StorageBudget::new(BigUint::from(storage_limit));
+        burn_content_storage_fees(tez_accounts, payer, &mut budget, content)
     }
 
     /// Test wrapper that exercises the byte-level primitive
@@ -630,20 +639,16 @@ mod tests {
     fn burn_storage_fee<KS: KeySpace>(
         tez_accounts: &mut KS,
         payer: &impl TezosAccount,
-        storage_limit_remaining: &mut BigUint,
+        budget: &mut StorageBudget,
         nb_consumed_bytes: &Zarith,
     ) -> Result<Vec<BalanceUpdate>, ApplyOperationError> {
-        let fee = super::burn_storage_fee(
-            tez_accounts,
-            payer,
-            storage_limit_remaining,
-            nb_consumed_bytes,
-        )?;
+        let fee =
+            super::burn_storage_fee(tez_accounts, payer, budget, nb_consumed_bytes)?;
         Ok(compute_storage_balance_updates(payer, fee.into()))
     }
 
     /// Test wrapper around [`charge_internal_op_storage_fees`] that
-    /// builds the `storage_limit_remaining` accumulator from a `u64`,
+    /// builds the storage budget from a `u64`,
     /// delegates no storage cost, and writes the charged updates on
     /// `op`.
     fn burn_internal_op(
@@ -652,11 +657,11 @@ mod tests {
         storage_limit: u64,
         op: &mut InternalOperationSum,
     ) -> Result<(), ApplyOperationError> {
-        let mut storage_limit_remaining = BigUint::from(storage_limit);
+        let mut budget = StorageBudget::new(BigUint::from(storage_limit));
         let charged = charge_internal_op_storage_fees(
             tez_accounts,
             payer,
-            &mut storage_limit_remaining,
+            &mut budget,
             op,
             Mutez::ZERO,
         )?;
@@ -678,7 +683,7 @@ mod tests {
         let updates = burn_storage_fee(
             rk.tez_accounts_mut(),
             &payer,
-            &mut BigUint::from(u64::MAX),
+            &mut StorageBudget::new(BigUint::from(u64::MAX)),
             &0.into(),
         )
         .expect("zero-byte burn cannot fail");
@@ -708,7 +713,7 @@ mod tests {
         let updates = burn_storage_fee(
             rk.tez_accounts_mut(),
             &payer,
-            &mut BigUint::from(u64::MAX),
+            &mut StorageBudget::new(BigUint::from(u64::MAX)),
             &nb_consumed_bytes.into(),
         )
         .expect("non-zero burn against funded payer must succeed");
@@ -745,7 +750,7 @@ mod tests {
         let err = burn_storage_fee(
             rk.tez_accounts_mut(),
             &payer,
-            &mut BigUint::from(u64::MAX),
+            &mut StorageBudget::new(BigUint::from(u64::MAX)),
             &nb_consumed_bytes.into(),
         )
         .expect_err("burn must fail when payer is insolvent");
@@ -1375,7 +1380,7 @@ mod tests {
         assert_eq!(trace, ApplyOperationError::OperationQuotaExceeded);
     }
 
-    /// `consumed_bytes == storage_limit_remaining` succeeds; a
+    /// Consuming exactly the remaining budget succeeds; a
     /// subsequent non-zero burn against the now-zero remainder fails.
     /// Boundary test: full-budget consumption is allowed, one byte
     /// beyond is not.
@@ -1384,34 +1389,22 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let payer = init_payer(rk.tez_accounts_mut(), 1_000_000);
-        let mut storage_limit_remaining = BigUint::from(10_u64);
+        let mut budget = StorageBudget::new(BigUint::from(10_u64));
 
-        let updates = burn_storage_fee(
-            rk.tez_accounts_mut(),
-            &payer,
-            &mut storage_limit_remaining,
-            &10_u64.into(),
-        )
-        .expect("exact-equality burn must succeed");
+        let updates =
+            burn_storage_fee(rk.tez_accounts_mut(), &payer, &mut budget, &10_u64.into())
+                .expect("exact-equality burn must succeed");
         assert_eq!(updates.len(), 2);
-        assert!(storage_limit_remaining.is_zero());
+        assert!(budget.remaining().is_zero());
 
-        let zero_updates = burn_storage_fee(
-            rk.tez_accounts_mut(),
-            &payer,
-            &mut storage_limit_remaining,
-            &0_u64.into(),
-        )
-        .expect("zero-byte burn against an exhausted budget is still a no-op");
+        let zero_updates =
+            burn_storage_fee(rk.tez_accounts_mut(), &payer, &mut budget, &0_u64.into())
+                .expect("zero-byte burn against an exhausted budget is still a no-op");
         assert!(zero_updates.is_empty());
 
-        let trace = burn_storage_fee(
-            rk.tez_accounts_mut(),
-            &payer,
-            &mut storage_limit_remaining,
-            &1_u64.into(),
-        )
-        .expect_err("any positive burn against a zero remainder must fail");
+        let trace =
+            burn_storage_fee(rk.tez_accounts_mut(), &payer, &mut budget, &1_u64.into())
+                .expect_err("any positive burn against a zero remainder must fail");
         assert_eq!(trace, ApplyOperationError::OperationQuotaExceeded);
     }
 
@@ -1494,15 +1487,10 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let payer = init_payer(rk.tez_accounts_mut(), 1_000_000);
-        let mut storage_limit_remaining = BigUint::from(100u64);
-        burn_storage_cost(
-            rk.tez_accounts_mut(),
-            &payer,
-            &mut storage_limit_remaining,
-            Mutez::ZERO,
-        )
-        .unwrap();
-        assert_eq!(storage_limit_remaining, BigUint::from(100u64));
+        let mut budget = StorageBudget::new(BigUint::from(100u64));
+        burn_storage_cost(rk.tez_accounts_mut(), &payer, &mut budget, Mutez::ZERO)
+            .unwrap();
+        assert_eq!(*budget.remaining(), BigUint::from(100u64));
         assert_eq!(
             payer.balance(rk.tez_accounts()).unwrap().to_narith(),
             1_000_000_u64.into()
@@ -1516,15 +1504,10 @@ mod tests {
         let payer = init_payer(rk.tez_accounts_mut(), 1_000_000);
         // Pick V = 10 × COST_PER_BYTES to land exactly on 10 bytes.
         let mutez_cost = Mutez::try_from(10 * COST_PER_BYTES).unwrap();
-        let mut storage_limit_remaining = BigUint::from(100u64);
-        burn_storage_cost(
-            rk.tez_accounts_mut(),
-            &payer,
-            &mut storage_limit_remaining,
-            mutez_cost,
-        )
-        .expect("absorption must succeed when limit and balance suffice");
-        assert_eq!(storage_limit_remaining, BigUint::from(90u64));
+        let mut budget = StorageBudget::new(BigUint::from(100u64));
+        burn_storage_cost(rk.tez_accounts_mut(), &payer, &mut budget, mutez_cost)
+            .expect("absorption must succeed when limit and balance suffice");
+        assert_eq!(*budget.remaining(), BigUint::from(90u64));
         assert_eq!(
             payer.balance(rk.tez_accounts()).unwrap().to_narith(),
             (1_000_000_u64 - mutez_cost.as_u64()).into()
@@ -1538,14 +1521,10 @@ mod tests {
         let payer = init_payer(rk.tez_accounts_mut(), 1_000_000);
         // 10 bytes worth of cost, but the budget only allows 9.
         let mutez_cost = Mutez::try_from(10 * COST_PER_BYTES).unwrap();
-        let mut storage_limit_remaining = BigUint::from(9u64);
-        let err = burn_storage_cost(
-            rk.tez_accounts_mut(),
-            &payer,
-            &mut storage_limit_remaining,
-            mutez_cost,
-        )
-        .expect_err("overshoot must surface OperationQuotaExceeded");
+        let mut budget = StorageBudget::new(BigUint::from(9u64));
+        let err =
+            burn_storage_cost(rk.tez_accounts_mut(), &payer, &mut budget, mutez_cost)
+                .expect_err("overshoot must surface OperationQuotaExceeded");
         assert!(matches!(err, ApplyOperationError::OperationQuotaExceeded));
         assert_eq!(
             payer.balance(rk.tez_accounts()).unwrap().to_narith(),
@@ -1560,14 +1539,10 @@ mod tests {
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let payer = init_payer(rk.tez_accounts_mut(), 5);
         let mutez_cost = Mutez::try_from(10 * COST_PER_BYTES).unwrap();
-        let mut storage_limit_remaining = BigUint::from(100u64);
-        let err = burn_storage_cost(
-            rk.tez_accounts_mut(),
-            &payer,
-            &mut storage_limit_remaining,
-            mutez_cost,
-        )
-        .expect_err("insufficient balance must surface CannotPayStorageFee");
+        let mut budget = StorageBudget::new(BigUint::from(100u64));
+        let err =
+            burn_storage_cost(rk.tez_accounts_mut(), &payer, &mut budget, mutez_cost)
+                .expect_err("insufficient balance must surface CannotPayStorageFee");
         assert!(matches!(err, ApplyOperationError::CannotPayStorageFee(_)));
     }
 
@@ -1625,7 +1600,7 @@ mod tests {
     fn burn_own_internal(
         tez_accounts: &mut impl KeySpace,
         payer: &impl TezosAccount,
-        storage_limit_remaining: &mut BigUint,
+        budget: &mut StorageBudget,
         op: InternalOperationSum,
         delegated_storage_cost: u64,
     ) -> (InternalOperationSum, Result<(), ApplyOperationError>) {
@@ -1633,7 +1608,7 @@ mod tests {
         let (mut internals, outcome) = crate::burn_pass::<TransferContent, _>(
             tez_accounts,
             payer,
-            storage_limit_remaining,
+            budget,
             &mut parent,
             vec![crate::TaggedInternalOp::own(
                 op,
@@ -1667,14 +1642,14 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let payer = init_payer(rk.tez_accounts_mut(), 1_000);
-        let mut storage_limit_remaining = BigUint::from(100_u64);
+        let mut budget = StorageBudget::new(BigUint::from(100_u64));
 
         for status in statuses {
             let mut content = status();
             burn_content_storage_fees(
                 rk.tez_accounts_mut(),
                 &payer,
-                &mut storage_limit_remaining,
+                &mut budget,
                 &mut content,
             )
             .unwrap();
@@ -1683,7 +1658,7 @@ mod tests {
             let (op, outcome) = burn_own_internal(
                 rk.tez_accounts_mut(),
                 &payer,
-                &mut storage_limit_remaining,
+                &mut budget,
                 internal_transfer(&payer.contract(), 0, status()),
                 5,
             );
@@ -1695,7 +1670,7 @@ mod tests {
             payer.balance(rk.tez_accounts()).unwrap(),
             Mutez::try_from(1_000_u64).unwrap()
         );
-        assert_eq!(storage_limit_remaining, BigUint::from(100_u64));
+        assert_eq!(*budget.remaining(), BigUint::from(100_u64));
     }
 
     /// An own internal with a delegated cost of 7 gets the pair of that cost
@@ -1709,11 +1684,11 @@ mod tests {
         let payer = init_payer(rk.tez_accounts_mut(), 10_000);
         let c = payer.contract();
 
-        let mut storage_limit_remaining = BigUint::from(4 + ORIGINATION_SIZE);
+        let mut budget = StorageBudget::new(BigUint::from(4 + ORIGINATION_SIZE));
         let (op, outcome) = burn_own_internal(
             rk.tez_accounts_mut(),
             &payer,
-            &mut storage_limit_remaining,
+            &mut budget,
             internal_transfer(
                 &c,
                 0,
@@ -1746,17 +1721,17 @@ mod tests {
                 }),
             )
         );
-        assert!(storage_limit_remaining.is_zero());
+        assert!(budget.remaining().is_zero());
         assert_eq!(
             payer.balance(rk.tez_accounts()).unwrap(),
             Mutez::try_from(10_000 - 4 * COST_PER_BYTES - SLOT_BURN).unwrap()
         );
 
-        let mut storage_limit_remaining = BigUint::ZERO;
+        let mut budget = StorageBudget::new(BigUint::ZERO);
         let (op, outcome) = burn_own_internal(
             rk.tez_accounts_mut(),
             &payer,
-            &mut storage_limit_remaining,
+            &mut budget,
             internal_transfer(&c, 0, applied_transfer(TransferSuccess::default())),
             7,
         );
@@ -1772,7 +1747,7 @@ mod tests {
                 }),
             )
         );
-        assert!(storage_limit_remaining.is_zero());
+        assert!(budget.remaining().is_zero());
 
         let initial_balance_pair = || {
             vec![
@@ -1798,11 +1773,11 @@ mod tests {
                 }),
             })
         };
-        let mut storage_limit_remaining = BigUint::from(10 + ORIGINATION_SIZE);
+        let mut budget = StorageBudget::new(BigUint::from(10 + ORIGINATION_SIZE));
         let (op, outcome) = burn_own_internal(
             rk.tez_accounts_mut(),
             &payer,
-            &mut storage_limit_remaining,
+            &mut budget,
             internal_origination(initial_balance_pair()),
             7,
         );
@@ -1819,7 +1794,7 @@ mod tests {
                 .concat()
             )
         );
-        assert!(storage_limit_remaining.is_zero());
+        assert!(budget.remaining().is_zero());
 
         let internal_event = || {
             InternalOperationSum::Event(InternalContentWithMetadata {
@@ -1835,11 +1810,11 @@ mod tests {
                 }),
             })
         };
-        let mut storage_limit_remaining = BigUint::ZERO;
+        let mut budget = StorageBudget::new(BigUint::ZERO);
         let (op, outcome) = burn_own_internal(
             rk.tez_accounts_mut(),
             &payer,
-            &mut storage_limit_remaining,
+            &mut budget,
             internal_event(),
             7,
         );

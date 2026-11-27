@@ -318,7 +318,7 @@ fn finalize_statuses<M: OperationKind>(
 fn burn_pass<M, A>(
     tez_accounts: &mut impl KeySpace,
     payer: &A,
-    storage_limit_remaining: &mut BigUint,
+    storage_budget: &mut storage_fees::StorageBudget,
     content: &mut ContentResult<M>,
     internal_operation_results: Vec<TaggedInternalOp>,
 ) -> (Vec<InternalOperationSum>, Result<(), ApplyOperationError>)
@@ -329,7 +329,7 @@ where
     let parent_outcome = storage_fees::burn_content_storage_fees::<_, M>(
         tez_accounts,
         payer,
-        storage_limit_remaining,
+        storage_budget,
         content,
     );
     if parent_outcome.is_err() {
@@ -346,7 +346,7 @@ where
             } => storage_fees::charge_internal_op_storage_fees(
                 tez_accounts,
                 payer,
-                storage_limit_remaining,
+                storage_budget,
                 &tagged_op.op,
                 delegated_storage_cost,
             ),
@@ -389,11 +389,11 @@ where
 {
     let mut content =
         finalize_statuses::<M>(result, &mut internal_operation_results, internals);
-    let mut storage_limit_remaining: BigUint = storage_limit.0.clone();
+    let mut storage_budget = storage_fees::StorageBudget::new(storage_limit.0.clone());
     let (mut internals, burn_outcome) = burn_pass(
         tez_accounts,
         payer,
-        &mut storage_limit_remaining,
+        &mut storage_budget,
         &mut content,
         internal_operation_results,
     );
@@ -401,7 +401,7 @@ where
         storage_fees::burn_storage_cost(
             tez_accounts,
             payer,
-            &mut storage_limit_remaining,
+            &mut storage_budget,
             delegated_storage_cost,
         )?;
         storage_fees::add_delegated_storage_fee_balance_updates_to_content(
@@ -3405,7 +3405,7 @@ mod tests {
     use crate::enshrined_contracts::{CracError, PERSISTED_ERROR_PER_BYTE_MILLIGAS};
     use crate::gas::TezlinkOperationGas;
     use crate::make_default_ctx;
-    use crate::storage_fees::{COST_PER_BYTES, ORIGINATION_SIZE};
+    use crate::storage_fees::{StorageBudget, COST_PER_BYTES, ORIGINATION_SIZE};
     use crate::storage_read_cost_milligas;
     use crate::{
         account_storage::{Manager, TezosAccount},
@@ -16170,11 +16170,11 @@ mod tests {
                 paid_storage_size_diff: 4_u64.into(),
                 ..Default::default()
             }));
-        let mut storage_limit_remaining = num_bigint::BigUint::from(8_u64);
+        let mut storage_budget = StorageBudget::new(num_bigint::BigUint::from(8_u64));
         let (internals, outcome) = burn_pass::<TransferContent, _>(
             rk.tez_accounts_mut(),
             &payer,
-            &mut storage_limit_remaining,
+            &mut storage_budget,
             &mut content,
             vec![TaggedInternalOp::own(internal, Mutez::ZERO)],
         );
@@ -16231,12 +16231,12 @@ mod tests {
         // Budget fits one slot (257) but not two (514): remainder
         // after internal 0 is `2 * ORIGINATION_SIZE - 1 - 257 == 256`,
         // and internal 1 needs 257.
-        let mut storage_limit_remaining =
-            num_bigint::BigUint::from(2 * ORIGINATION_SIZE - 1);
+        let mut storage_budget =
+            StorageBudget::new(num_bigint::BigUint::from(2 * ORIGINATION_SIZE - 1));
         let (internals, outcome) = burn_pass::<TransferContent, _>(
             rk.tez_accounts_mut(),
             &payer,
-            &mut storage_limit_remaining,
+            &mut storage_budget,
             &mut content,
             vec![make_internal(), make_internal()],
         );
@@ -16314,11 +16314,11 @@ mod tests {
         // Storage limit deliberately tight: 4 bytes is just enough for
         // the Own internal alone. A buggy burn that also charged the
         // Crac internal (7 bytes) would overshoot and return an error.
-        let mut storage_limit_remaining = num_bigint::BigUint::from(4_u64);
+        let mut storage_budget = StorageBudget::new(num_bigint::BigUint::from(4_u64));
         let (internals, outcome) = burn_pass::<TransferContent, _>(
             rk.tez_accounts_mut(),
             &payer,
-            &mut storage_limit_remaining,
+            &mut storage_budget,
             &mut content,
             tagged,
         );
@@ -16424,12 +16424,12 @@ mod tests {
         };
         let mut content: ContentResult<TransferContent> =
             ContentResult::Applied(transfer_target(10, vec![]));
-        let mut storage_limit_remaining = num_bigint::BigUint::from(100_u64);
+        let mut storage_budget = StorageBudget::new(num_bigint::BigUint::from(100_u64));
 
         let (internals, outcome) = burn_pass::<TransferContent, _>(
             rk.tez_accounts_mut(),
             &payer,
-            &mut storage_limit_remaining,
+            &mut storage_budget,
             &mut content,
             vec![TaggedInternalOp::own(internal(), Mutez::ZERO)],
         );
@@ -16448,7 +16448,10 @@ mod tests {
             payer.balance(rk.tez_accounts()).unwrap(),
             Mutez::try_from(5_u64).unwrap()
         );
-        assert_eq!(storage_limit_remaining, num_bigint::BigUint::from(90_u64));
+        assert_eq!(
+            *storage_budget.remaining(),
+            num_bigint::BigUint::from(90_u64)
+        );
     }
 
     /// [`burn_pass`]: with a storage limit of 8, the parent of 4 bytes is
@@ -16478,12 +16481,12 @@ mod tests {
         };
         let mut content: ContentResult<TransferContent> =
             ContentResult::Applied(transfer_target(4, vec![]));
-        let mut storage_limit_remaining = num_bigint::BigUint::from(8_u64);
+        let mut storage_budget = StorageBudget::new(num_bigint::BigUint::from(8_u64));
 
         let (internals, outcome) = burn_pass::<TransferContent, _>(
             rk.tez_accounts_mut(),
             &payer,
-            &mut storage_limit_remaining,
+            &mut storage_budget,
             &mut content,
             internals_in()
                 .into_iter()
@@ -16501,7 +16504,10 @@ mod tests {
             payer.balance(rk.tez_accounts()).unwrap(),
             Mutez::try_from(1_000 - 4 * COST_PER_BYTES).unwrap()
         );
-        assert_eq!(storage_limit_remaining, num_bigint::BigUint::from(4_u64));
+        assert_eq!(
+            *storage_budget.remaining(),
+            num_bigint::BigUint::from(4_u64)
+        );
     }
 
     /// [`burn_pass`]: a BackTracked parent, a CRAC internal, a Failed own
@@ -16553,12 +16559,12 @@ mod tests {
             })
         };
         let mut content = parent();
-        let mut storage_limit_remaining = num_bigint::BigUint::from(4_u64);
+        let mut storage_budget = StorageBudget::new(num_bigint::BigUint::from(4_u64));
 
         let (internals, outcome) = burn_pass::<TransferContent, _>(
             rk.tez_accounts_mut(),
             &payer,
-            &mut storage_limit_remaining,
+            &mut storage_budget,
             &mut content,
             vec![
                 TaggedInternalOp::from_crac(crac()),
@@ -16583,7 +16589,7 @@ mod tests {
             payer.balance(rk.tez_accounts()).unwrap(),
             Mutez::try_from(1_000 - 4 * COST_PER_BYTES).unwrap()
         );
-        assert_eq!(storage_limit_remaining, num_bigint::BigUint::ZERO);
+        assert_eq!(*storage_budget.remaining(), num_bigint::BigUint::ZERO);
     }
 
     /// Pins the unparser contract the receipt sites in
