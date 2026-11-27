@@ -467,10 +467,7 @@ module Block = struct
 end
 
 module BlockHeader = struct
-  let current ~storage_version =
-    if Storage_version.governance_config_moved_to_base ~storage_version then
-      "/base/current_block_header"
-    else "/evm/current_block_header"
+  let current = BASE.make "/current_block_header"
 end
 
 module Indexes = struct

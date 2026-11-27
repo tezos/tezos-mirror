@@ -320,7 +320,7 @@ end
 (** Paths related to block headers. *)
 module BlockHeader : sig
   (** Path to the current block header. *)
-  val current : storage_version:int -> path
+  val current : path
 end
 
 (** Can't be used if storage version >= 41 *)
