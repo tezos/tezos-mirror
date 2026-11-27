@@ -29,7 +29,8 @@ use tezos_smart_rollup::host::RuntimeError;
 use tezos_smart_rollup_encoding::public_key::PublicKey;
 use tezos_smart_rollup_encoding::public_key_hash::PublicKeyHash;
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
-use tezos_smart_rollup_host::path::*;
+#[cfg(test)]
+use tezos_smart_rollup_host::path::RefPath;
 use tezos_smart_rollup_keyspace::extensions::{
     KeySpaceExtBin, KeySpaceExtNum, KeySpaceExtRlp,
 };
@@ -101,12 +102,6 @@ impl StorageVersion {
 }
 
 pub const STORAGE_VERSION: StorageVersion = StorageVersion::V73;
-
-// Legacy storage version path, outside the `/base` keyspace. Only read once,
-// by `init_storage_versioning` at stage zero, which promotes the recorded
-// value into `/base` and clears this path.
-pub const LEGACY_STORAGE_VERSION_PATH: RefPath =
-    RefPath::assert_from(b"/evm/storage_version");
 
 // Key to the storage version, inside the `/base` keyspace. Resolves to the
 // durable path `/base/storage_version`.
@@ -872,8 +867,6 @@ pub fn store_storage_version(
 
 #[cfg(test)]
 pub fn read_storage_version(base: &impl KeySpace) -> Result<StorageVersion, Error> {
-    // The version is reconciled into `/base` by `init_storage_versioning` at
-    // stage zero, so every read here goes through the keyspace alone.
     let version_u64: u64 = base
         .get_le(&STORAGE_VERSION_KEY)
         .ok_or_else(path_not_found)?;
@@ -1544,19 +1537,13 @@ pub(crate) mod tests {
         );
     }
 
-    // `init_storage_versioning` is the single place that reconciles the
-    // storage version into the `/base` keyspace: it bootstraps a fresh store
-    // to the current version, leaves an existing `/base` value untouched, and
-    // promotes a legacy /evm/ value verbatim (so the migration framework still
-    // resumes from it) while clearing the legacy path.
     #[test]
-    fn init_storage_versioning_reconciles_version_into_base() {
+    fn init_storage_versioning_bootstraps_or_keeps_version() {
         // Fresh storage bootstraps to the current version.
         {
             let mut host = MockKernelHost::default();
             let mut base = load_base(&mut host).unwrap();
-            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-            crate::init_storage_versioning(rk.host_mut(), &mut base).unwrap();
+            crate::init_storage_versioning(&mut base).unwrap();
             assert_eq!(
                 super::read_storage_version(&base).unwrap(),
                 super::STORAGE_VERSION
@@ -1567,42 +1554,13 @@ pub(crate) mod tests {
         {
             let mut host = MockKernelHost::default();
             let mut base = load_base(&mut host).unwrap();
-            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
             base.set(&super::STORAGE_VERSION_KEY, 46u64.to_le_bytes())
                 .unwrap();
-            crate::init_storage_versioning(rk.host_mut(), &mut base).unwrap();
+            crate::init_storage_versioning(&mut base).unwrap();
             assert_eq!(
                 base.get(&super::STORAGE_VERSION_KEY).unwrap(),
                 46u64.to_le_bytes()
             );
-        }
-
-        // A version living only at the legacy /evm/ path is promoted verbatim
-        // into `/base` (not bumped to the current version) and the legacy path
-        // is cleared.
-        {
-            let mut host = MockKernelHost::default();
-            let mut base = load_base(&mut host).unwrap();
-            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-            rk.host_mut()
-                .store_write_all(
-                    &super::LEGACY_STORAGE_VERSION_PATH,
-                    &46u64.to_le_bytes(),
-                )
-                .unwrap();
-            crate::init_storage_versioning(rk.host_mut(), &mut base).unwrap();
-            assert_eq!(
-                base.get(&super::STORAGE_VERSION_KEY).unwrap(),
-                46u64.to_le_bytes()
-            );
-            assert_eq!(
-                rk.host().store_read_all(&STORAGE_VERSION_PATH).unwrap(),
-                46u64.to_le_bytes()
-            );
-            assert!(rk
-                .host()
-                .store_read_all(&super::LEGACY_STORAGE_VERSION_PATH)
-                .is_err());
         }
     }
 
