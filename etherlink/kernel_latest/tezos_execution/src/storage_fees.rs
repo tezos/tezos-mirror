@@ -228,46 +228,20 @@ pub fn burn_storage_cost(
     Ok(())
 }
 
-/// Charge the payer for the storage allocated by `success`: walk the
-/// per-kind byte-burn sequence (debiting the payer and consuming
-/// `budget` at each step), then render the
-/// resulting balance-update pairs on `success.balance_updates` in
-/// the per-kind display order.
-pub fn burn_storage_fees<M, A>(
-    tez_accounts: &mut impl KeySpace,
-    payer: &A,
-    budget: &mut StorageBudget,
-    success: &mut M::Success,
-) -> Result<(), ApplyOperationError>
-where
-    M: OperationStorageFees,
-    A: TezosAccount,
-{
-    let storage_fees = M::build_storage_fees(success, |bytes| {
-        burn_storage_fee(tez_accounts, payer, budget, bytes)
-    })?;
-    M::write_balance_updates(success, storage_fees, |fee| {
-        Ok::<_, ApplyOperationError>(compute_storage_balance_updates(payer, fee.into()))
-    })?;
-    Ok(())
-}
-
-/// Charge the payer for the storage allocated by `content`, when its
-/// status is `Applied`. No-op on every other status: a non-Applied
-/// content result records work that did not allocate anything (Failed,
-/// Skipped) or that has been rolled back (BackTracked).
+/// Charge the payer for the storage that `content` allocated, then
+/// write the charged `balance_updates` on it. No-op unless `content`
+/// is `Applied`; on error, `content` is left as it is.
 pub fn burn_content_storage_fees<KS: KeySpace, M: OperationStorageFees>(
     tez_accounts: &mut KS,
     payer: &impl TezosAccount,
     budget: &mut StorageBudget,
     content: &mut ContentResult<M>,
 ) -> Result<(), ApplyOperationError> {
-    match content {
-        ContentResult::Applied(success) => {
-            burn_storage_fees::<M, _>(tez_accounts, payer, budget, success)
-        }
-        _ => Ok(()),
+    let charged = charge_content_storage_fees(tez_accounts, payer, budget, content)?;
+    if let (ContentResult::Applied(success), Some(updates)) = (content, charged) {
+        M::set_balance_updates(success, updates);
     }
+    Ok(())
 }
 
 /// Charge the payer for the storage that `content` allocated, and
@@ -415,23 +389,6 @@ pub trait OperationStorageFees: OperationKind {
     /// [`Self::render_balance_updates`]. No-op for kinds whose success
     /// has no such field.
     fn set_balance_updates(success: &mut Self::Success, updates: Vec<BalanceUpdate>);
-
-    /// Render `storage_fees` and write the result on `success`, see
-    /// [`Self::render_balance_updates`] and
-    /// [`Self::set_balance_updates`].
-    fn write_balance_updates<F, E>(
-        success: &mut Self::Success,
-        storage_fees: Self::StorageFees,
-        fee_to_updates: F,
-    ) -> Result<(), E>
-    where
-        F: Fn(StorageFee) -> Result<Vec<BalanceUpdate>, E>,
-    {
-        let updates =
-            Self::render_balance_updates(success, storage_fees, fee_to_updates)?;
-        Self::set_balance_updates(success, updates);
-        Ok(())
-    }
 
     /// Append `pair` to `success.balance_updates` when the kind's
     /// success carries one. No-op for kinds whose success has no
