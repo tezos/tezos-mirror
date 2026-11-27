@@ -494,6 +494,7 @@ where
     }
 
     /// Deletes the entire list
+    #[cfg(test)]
     pub fn delete(&mut self, ks: &mut impl KeySpace) -> Result<()> {
         ks.delete(&Self::metadata_key(&self.prefix)?);
         while self.pop_first(ks)?.is_some() {}
