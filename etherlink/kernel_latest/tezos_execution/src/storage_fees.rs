@@ -166,27 +166,6 @@ fn compute_storage_balance_updates(
     vec![source_update, block_fees]
 }
 
-/// Append the `Debited(payer) / Credited(StorageFees)` pair for a
-/// delegated storage cost to a top-level content's
-/// `balance_updates`, going through
-/// [`OperationStorageFees::extend_success_balance_updates`]. No-op
-/// on `mutez_cost == 0`, on non-Applied content, and on kinds whose
-/// success carries no `balance_updates` field ([`RevealSuccess`],
-/// [`EventSuccess`]).
-pub fn add_delegated_storage_fee_balance_updates_to_content<M: OperationStorageFees>(
-    payer: &impl TezosAccount,
-    content: &mut ContentResult<M>,
-    mutez_cost: Mutez,
-) {
-    if mutez_cost == Mutez::ZERO {
-        return;
-    }
-    if let ContentResult::Applied(success) = content {
-        let pair = compute_storage_balance_updates(payer, mutez_cost);
-        M::extend_success_balance_updates(success, pair);
-    }
-}
-
 /// Returns the mutez cost of allocating `nb_consumed_bytes`:
 /// `nb_consumed_bytes × COST_PER_BYTES`. Pure: no payer debit, no
 /// `storage_limit` consumption, no host access. Errors on a
@@ -228,34 +207,42 @@ pub fn burn_storage_cost(
     Ok(())
 }
 
-/// Charge the payer for the storage that `content` allocated, then
-/// write the charged `balance_updates` on it. No-op unless `content`
-/// is `Applied`; on error, `content` is left as it is.
+/// Charge the payer for the storage that `content` allocated, then for
+/// `delegated_storage_cost`, and write the charged `balance_updates`
+/// on it. No-op unless `content` is `Applied`; on error, `content` is
+/// left as it is.
 pub fn burn_content_storage_fees<KS: KeySpace, M: OperationStorageFees>(
     tez_accounts: &mut KS,
     payer: &impl TezosAccount,
     budget: &mut StorageBudget,
     content: &mut ContentResult<M>,
+    delegated_storage_cost: Mutez,
 ) -> Result<(), ApplyOperationError> {
-    let charged = charge_content_storage_fees(tez_accounts, payer, budget, content)?;
+    let charged = charge_content_storage_fees(
+        tez_accounts,
+        payer,
+        budget,
+        content,
+        delegated_storage_cost,
+    )?;
     if let (ContentResult::Applied(success), Some(updates)) = (content, charged) {
         M::set_balance_updates(success, updates);
     }
     Ok(())
 }
 
-/// Charge the payer for the storage that `content` allocated, and
-/// return the `balance_updates` that it carries once charged: the fee
-/// pairs spliced in the order of the kind. Walks the per-kind
-/// byte-burn sequence, debiting the payer and consuming `budget` at
-/// each step; the first error stops the
-/// walk. `content` is not written. `None` when `content` is not
-/// `Applied`: it allocated nothing.
+/// Charge the payer for the storage that `content` allocated, then for
+/// `delegated_storage_cost`, and return the `balance_updates` that
+/// `content` carries once charged: the fee pairs in the order of its
+/// kind, then the pair of `delegated_storage_cost`. `content` is not
+/// written. Charges nothing and returns `None` when `content` is not
+/// `Applied`.
 fn charge_content_storage_fees<M: OperationStorageFees>(
     tez_accounts: &mut impl KeySpace,
     payer: &impl TezosAccount,
     budget: &mut StorageBudget,
     content: &ContentResult<M>,
+    delegated_storage_cost: Mutez,
 ) -> Result<Option<Vec<BalanceUpdate>>, ApplyOperationError> {
     let ContentResult::Applied(success) = content else {
         return Ok(None);
@@ -263,9 +250,14 @@ fn charge_content_storage_fees<M: OperationStorageFees>(
     let storage_fees = M::build_storage_fees(success, |bytes| {
         burn_storage_fee(tez_accounts, payer, budget, bytes)
     })?;
-    let updates = M::render_balance_updates(success, storage_fees, |fee| {
+    let mut updates = M::render_balance_updates(success, storage_fees, |fee| {
         Ok::<_, ApplyOperationError>(compute_storage_balance_updates(payer, fee.into()))
     })?;
+    burn_storage_cost(tez_accounts, payer, budget, delegated_storage_cost)?;
+    updates.extend(compute_storage_balance_updates(
+        payer,
+        delegated_storage_cost,
+    ));
     Ok(Some(updates))
 }
 
@@ -281,24 +273,23 @@ pub fn charge_internal_op_storage_fees(
     op: &InternalOperationSum,
     delegated_storage_cost: Mutez,
 ) -> Result<Option<Vec<BalanceUpdate>>, ApplyOperationError> {
-    let charged = match op {
-        InternalOperationSum::Transfer(meta) => {
-            charge_content_storage_fees(tez_accounts, payer, budget, &meta.result)
-        }
-        InternalOperationSum::Origination(meta) => {
-            charge_content_storage_fees(tez_accounts, payer, budget, &meta.result)
-        }
-        InternalOperationSum::Event(_) => return Ok(None),
-    }?;
-    let Some(mut updates) = charged else {
-        return Ok(None);
-    };
-    burn_storage_cost(tez_accounts, payer, budget, delegated_storage_cost)?;
-    updates.extend(compute_storage_balance_updates(
-        payer,
-        delegated_storage_cost,
-    ));
-    Ok(Some(updates))
+    match op {
+        InternalOperationSum::Transfer(meta) => charge_content_storage_fees(
+            tez_accounts,
+            payer,
+            budget,
+            &meta.result,
+            delegated_storage_cost,
+        ),
+        InternalOperationSum::Origination(meta) => charge_content_storage_fees(
+            tez_accounts,
+            payer,
+            budget,
+            &meta.result,
+            delegated_storage_cost,
+        ),
+        InternalOperationSum::Event(_) => Ok(None),
+    }
 }
 
 pub fn compute_storage_fees<M: OperationStorageFees>(
@@ -389,14 +380,6 @@ pub trait OperationStorageFees: OperationKind {
     /// [`Self::render_balance_updates`]. No-op for kinds whose success
     /// has no such field.
     fn set_balance_updates(success: &mut Self::Success, updates: Vec<BalanceUpdate>);
-
-    /// Append `pair` to `success.balance_updates` when the kind's
-    /// success carries one. No-op for kinds whose success has no
-    /// such field ([`RevealSuccess`], [`EventSuccess`]).
-    fn extend_success_balance_updates(
-        success: &mut Self::Success,
-        pair: Vec<BalanceUpdate>,
-    );
 }
 
 pub struct TransferStorageFees {
@@ -446,14 +429,6 @@ impl OperationStorageFees for TransferContent {
     fn set_balance_updates(success: &mut TransferTarget, updates: Vec<BalanceUpdate>) {
         success.set_balance_updates(updates);
     }
-
-    fn extend_success_balance_updates(
-        success: &mut TransferTarget,
-        pair: Vec<BalanceUpdate>,
-    ) {
-        let TransferTarget::ToContract(success) = success;
-        success.balance_updates.extend(pair);
-    }
 }
 
 pub struct OriginationStorageFees {
@@ -496,13 +471,6 @@ impl OperationStorageFees for OriginationContent {
     ) {
         success.set_balance_updates(updates);
     }
-
-    fn extend_success_balance_updates(
-        success: &mut OriginationSuccess,
-        pair: Vec<BalanceUpdate>,
-    ) {
-        success.balance_updates.extend(pair);
-    }
 }
 
 /// A kind whose operations allocate no storage: [`RevealContent`] and
@@ -536,8 +504,6 @@ impl<M: NoStorageFees> OperationStorageFees for M {
     }
 
     fn set_balance_updates(_: &mut M::Success, _: Vec<BalanceUpdate>) {}
-
-    fn extend_success_balance_updates(_: &mut M::Success, _: Vec<BalanceUpdate>) {}
 }
 
 #[cfg(test)]
@@ -597,7 +563,8 @@ mod tests {
     }
 
     /// Test wrapper around [`burn_content_storage_fees`] that builds
-    /// the storage budget from a `u64`.
+    /// the storage budget from a `u64` and
+    /// delegates no storage cost.
     fn burn_content<M: OperationStorageFees>(
         tez_accounts: &mut impl KeySpace,
         payer: &impl TezosAccount,
@@ -605,7 +572,7 @@ mod tests {
         content: &mut ContentResult<M>,
     ) -> Result<(), ApplyOperationError> {
         let mut budget = StorageBudget::new(BigUint::from(storage_limit));
-        burn_content_storage_fees(tez_accounts, payer, &mut budget, content)
+        burn_content_storage_fees(tez_accounts, payer, &mut budget, content, Mutez::ZERO)
     }
 
     /// Test wrapper that exercises the byte-level primitive
@@ -1613,6 +1580,7 @@ mod tests {
             payer,
             budget,
             &mut parent,
+            Mutez::ZERO,
             vec![crate::TaggedInternalOp::own(
                 op,
                 Mutez::try_from(delegated_storage_cost).unwrap(),
@@ -1623,8 +1591,8 @@ mod tests {
     }
 
     /// A top-level content that is BackTracked, Skipped or Failed is not
-    /// charged, and neither is an own internal with that status and a
-    /// delegated cost of 5. The receipts, the payer balance and the storage
+    /// charged, and neither is an own internal with that status, each with
+    /// a delegated share of 5. The receipts, the payer balance and the storage
     /// limit stay as they were.
     #[test]
     fn non_applied_content_is_not_charged() {
@@ -1654,6 +1622,7 @@ mod tests {
                 &payer,
                 &mut budget,
                 &mut content,
+                Mutez::try_from(5_u64).unwrap(),
             )
             .unwrap();
             assert_eq!(content, status());

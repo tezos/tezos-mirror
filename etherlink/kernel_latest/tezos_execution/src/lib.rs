@@ -305,8 +305,9 @@ fn finalize_statuses<M: OperationKind>(
 }
 
 /// Charge the payer for the storage that `content` and each Own
-/// internal allocated, each internal followed by the share of the
-/// delegated storage cost of its [`InternalOpOrigin::Own`] tag.
+/// internal allocated, each followed by its share of the delegated
+/// storage cost: `top_level_share` for `content`, the share of its
+/// [`InternalOpOrigin::Own`] tag for an internal.
 ///
 /// Entries tagged [`InternalOpOrigin::Crac`] pass through unchanged
 /// — their storage cost belongs to a foreign-runtime caller.
@@ -321,6 +322,7 @@ fn burn_pass<M, A>(
     payer: &A,
     storage_budget: &mut storage_fees::StorageBudget,
     content: &mut ContentResult<M>,
+    top_level_share: Mutez,
     internal_operation_results: Vec<TaggedInternalOp>,
 ) -> (Vec<InternalOperationSum>, Result<(), ApplyOperationError>)
 where
@@ -332,6 +334,7 @@ where
         payer,
         storage_budget,
         content,
+        top_level_share,
     );
     if parent_outcome.is_err() {
         return (untag_internals(internal_operation_results), parent_outcome);
@@ -395,22 +398,9 @@ where
         payer,
         &mut storage_budget,
         &mut content,
+        top_level_delegated_delta,
         internal_operation_results,
     );
-    let burn_outcome = burn_outcome.and_then(|()| {
-        storage_fees::burn_storage_cost(
-            tez_accounts,
-            payer,
-            &mut storage_budget,
-            top_level_delegated_delta,
-        )?;
-        storage_fees::add_delegated_storage_fee_balance_updates_to_content(
-            payer,
-            &mut content,
-            top_level_delegated_delta,
-        );
-        Ok(())
-    });
     if let Err(errors) = burn_outcome {
         log!(Debug, "Storage burn failed: {errors:?}");
         content.backtrack_if_applied_with_errors(errors.into());
@@ -16173,6 +16163,7 @@ mod tests {
             &payer,
             &mut storage_budget,
             &mut content,
+            Mutez::ZERO,
             vec![TaggedInternalOp::own(internal, Mutez::ZERO)],
         );
         assert_eq!(outcome, Err(ApplyOperationError::OperationQuotaExceeded));
@@ -16235,6 +16226,7 @@ mod tests {
             &payer,
             &mut storage_budget,
             &mut content,
+            Mutez::ZERO,
             vec![make_internal(), make_internal()],
         );
         assert_eq!(outcome, Err(ApplyOperationError::OperationQuotaExceeded));
@@ -16317,6 +16309,7 @@ mod tests {
             &payer,
             &mut storage_budget,
             &mut content,
+            Mutez::ZERO,
             tagged,
         );
         outcome.expect("Own internal must be burned, Crac internal must be skipped");
@@ -16428,6 +16421,7 @@ mod tests {
             &payer,
             &mut storage_budget,
             &mut content,
+            Mutez::ZERO,
             vec![TaggedInternalOp::own(internal(), Mutez::ZERO)],
         );
 
@@ -16485,6 +16479,7 @@ mod tests {
             &payer,
             &mut storage_budget,
             &mut content,
+            Mutez::ZERO,
             internals_in()
                 .into_iter()
                 .map(|op| TaggedInternalOp::own(op, Mutez::ZERO))
@@ -16558,11 +16553,13 @@ mod tests {
         let mut content = parent();
         let mut storage_budget =
             StorageBudget::new(num_bigint::BigUint::from(4 + 3 / COST_PER_BYTES));
+
         let (internals, outcome) = burn_pass::<TransferContent, _>(
             rk.tez_accounts_mut(),
             &payer,
             &mut storage_budget,
             &mut content,
+            Mutez::ZERO,
             vec![
                 TaggedInternalOp::from_crac(crac()),
                 TaggedInternalOp::own(failed(), Mutez::try_from(5_u64).unwrap()),
@@ -16686,6 +16683,65 @@ mod tests {
                         contract: c.clone(),
                         balance: Mutez::try_from(50_u64).unwrap(),
                         amount: Mutez::try_from(100_u64).unwrap(),
+                    })
+                    .into()
+                ),
+                result: transfer_target(0, vec![]),
+            })
+        );
+        assert_eq!(
+            receipt.internal_operation_results,
+            (0..3)
+                .map(|nonce| backtracked_internal(&c, nonce))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// [`finalize_and_burn`]: with 300 mutez, the payer pays the operation's
+    /// share of 50 and the first internal's share of 200, but not the second
+    /// internal's share of 100. The error reports that burn; the operation
+    /// keeps its own pair and no internal keeps any.
+    #[test]
+    fn finalize_and_burn_failed_internal_share_keeps_the_operation_pair() {
+        let (c, receipt, _) = finalize_with_delegated_shares(300, 50, &[200, 100, 100]);
+
+        assert_eq!(
+            receipt.result,
+            ContentResult::BackTracked(BacktrackedResult {
+                errors: Some(
+                    ApplyOperationError::CannotPayStorageFee(BalanceTooLow {
+                        contract: c.clone(),
+                        balance: Mutez::try_from(50_u64).unwrap(),
+                        amount: Mutez::try_from(100_u64).unwrap(),
+                    })
+                    .into()
+                ),
+                result: transfer_target(0, fee_pair(&c, 50)),
+            })
+        );
+        assert_eq!(
+            receipt.internal_operation_results,
+            (0..3)
+                .map(|nonce| backtracked_internal(&c, nonce))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// [`finalize_and_burn`]: with 40 mutez, the payer cannot pay the
+    /// operation's share of 50. The error reports that burn; neither the
+    /// operation nor its internals keep a pair.
+    #[test]
+    fn finalize_and_burn_failed_top_level_share_leaves_no_pair() {
+        let (c, receipt, _) = finalize_with_delegated_shares(40, 50, &[200, 100, 100]);
+
+        assert_eq!(
+            receipt.result,
+            ContentResult::BackTracked(BacktrackedResult {
+                errors: Some(
+                    ApplyOperationError::CannotPayStorageFee(BalanceTooLow {
+                        contract: c.clone(),
+                        balance: Mutez::try_from(40_u64).unwrap(),
+                        amount: Mutez::try_from(50_u64).unwrap(),
                     })
                     .into()
                 ),
