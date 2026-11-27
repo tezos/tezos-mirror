@@ -305,7 +305,8 @@ fn finalize_statuses<M: OperationKind>(
 }
 
 /// Charge the payer for the storage that `content` and each Own
-/// internal allocated.
+/// internal allocated, each internal followed by the share of the
+/// delegated storage cost of its [`InternalOpOrigin::Own`] tag.
 ///
 /// Entries tagged [`InternalOpOrigin::Crac`] pass through unchanged
 /// — their storage cost belongs to a foreign-runtime caller.
@@ -377,7 +378,6 @@ fn finalize_and_burn<M, A>(
     payer: &A,
     storage_limit: &Narith,
     balance_updates: Vec<BalanceUpdate>,
-    delegated_storage_cost: Mutez,
     top_level_delegated_delta: Mutez,
     result: Result<M::Success, ApplyOperationError>,
     mut internal_operation_results: Vec<TaggedInternalOp>,
@@ -402,7 +402,7 @@ where
             tez_accounts,
             payer,
             &mut storage_budget,
-            delegated_storage_cost,
+            top_level_delegated_delta,
         )?;
         storage_fees::add_delegated_storage_fee_balance_updates_to_content(
             payer,
@@ -3199,7 +3199,6 @@ where
                 storage_limit,
                 balance_updates,
                 Mutez::ZERO,
-                Mutez::ZERO,
                 reveal_result.map_err(Into::into),
                 internal_operations_receipts,
                 // A reveal emits no internal operation.
@@ -3269,7 +3268,6 @@ where
                 source_account,
                 storage_limit,
                 balance_updates,
-                operation_ctx.delegated_storage_cost,
                 top_level_delegated_delta,
                 transfer_result.map_err(Into::into),
                 internal_operations_receipts,
@@ -3310,7 +3308,6 @@ where
                 source_account,
                 storage_limit,
                 balance_updates,
-                Mutez::ZERO,
                 Mutez::ZERO,
                 origination_result.map_err(|e| e.into()),
                 internal_operations_receipts,
@@ -16512,8 +16509,8 @@ mod tests {
 
     /// [`burn_pass`]: a BackTracked parent, a CRAC internal, a Failed own
     /// internal and an own Event are not charged. Only the Applied own
-    /// Transfer of 4 bytes gets its fee pair, then its delegated pair of 3,
-    /// and the internals keep their order.
+    /// Transfer of 4 bytes burns its fee, then its delegated share of 3, and
+    /// gets their pairs; the internals keep their order.
     #[test]
     fn burn_pass_aligns_updates_with_mixed_entries() {
         let mut host = MockKernelHost::default();
@@ -16559,8 +16556,8 @@ mod tests {
             })
         };
         let mut content = parent();
-        let mut storage_budget = StorageBudget::new(num_bigint::BigUint::from(4_u64));
-
+        let mut storage_budget =
+            StorageBudget::new(num_bigint::BigUint::from(4 + 3 / COST_PER_BYTES));
         let (internals, outcome) = burn_pass::<TransferContent, _>(
             rk.tez_accounts_mut(),
             &payer,
@@ -16587,9 +16584,120 @@ mod tests {
         );
         assert_eq!(
             payer.balance(rk.tez_accounts()).unwrap(),
-            Mutez::try_from(1_000 - 4 * COST_PER_BYTES).unwrap()
+            Mutez::try_from(1_000 - 4 * COST_PER_BYTES - 3).unwrap()
         );
         assert_eq!(*storage_budget.remaining(), num_bigint::BigUint::ZERO);
+    }
+
+    /// Runs [`finalize_and_burn`] on an applied transfer that allocated
+    /// nothing, with a delegated share of `top_level_share`, and on one own
+    /// internal transfer per entry of `shares`, paid by an account holding
+    /// `balance`. Returns the payer, the receipt and the payer's balance.
+    fn finalize_with_delegated_shares(
+        balance: u64,
+        top_level_share: u64,
+        shares: &[u64],
+    ) -> (Contract, OperationResult<TransferContent>, Mutez) {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let pkh = PublicKeyHash::from_b58check(PAYER_PKH).unwrap();
+        let payer = init_account(rk.tez_accounts_mut(), &pkh, balance);
+        let c = payer.contract();
+        let internals = shares
+            .iter()
+            .zip(0_u16..)
+            .map(|(share, nonce)| {
+                TaggedInternalOp::own(
+                    internal_transfer(
+                        &c,
+                        nonce,
+                        ContentResult::Applied(transfer_target(0, vec![])),
+                    ),
+                    Mutez::try_from(*share).unwrap(),
+                )
+            })
+            .collect();
+        let receipt = crate::finalize_and_burn::<TransferContent, _>(
+            rk.tez_accounts_mut(),
+            &payer,
+            &Narith::from(1_000_u64),
+            vec![],
+            Mutez::try_from(top_level_share).unwrap(),
+            Ok(transfer_target(0, vec![])),
+            internals,
+            crate::SubtreeStatus::AllApplied,
+        );
+        let balance_after = payer.balance(rk.tez_accounts()).unwrap();
+        (c, receipt, balance_after)
+    }
+
+    /// The internal transfer of `sender` with `nonce`, backtracked without
+    /// any balance update.
+    fn backtracked_internal(sender: &Contract, nonce: u16) -> InternalOperationSum {
+        internal_transfer(
+            sender,
+            nonce,
+            ContentResult::BackTracked(BacktrackedResult {
+                errors: None,
+                result: transfer_target(0, vec![]),
+            }),
+        )
+    }
+
+    /// [`finalize_and_burn`]: the operation's delegated share of 50 and its
+    /// internals' shares of 200, 100 and 100 are each burned and recorded
+    /// on their own receipt.
+    #[test]
+    fn finalize_and_burn_burns_each_delegated_share() {
+        let (c, receipt, balance) =
+            finalize_with_delegated_shares(1_000, 50, &[200, 100, 100]);
+
+        assert_eq!(
+            receipt.result,
+            ContentResult::Applied(transfer_target(0, fee_pair(&c, 50)))
+        );
+        assert_eq!(
+            receipt.internal_operation_results,
+            [200, 100, 100]
+                .into_iter()
+                .zip(0_u16..)
+                .map(|(share, nonce)| internal_transfer(
+                    &c,
+                    nonce,
+                    ContentResult::Applied(transfer_target(0, fee_pair(&c, share)))
+                ))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(balance, Mutez::try_from(1_000_u64 - 450).unwrap());
+    }
+
+    /// [`finalize_and_burn`]: with 250 mutez, the payer pays the first
+    /// internal's share of 200 but not the second internal's share of 100.
+    /// The error reports that burn and no internal keeps a pair.
+    #[test]
+    fn finalize_and_burn_failed_internal_share_leaves_no_internal_pair() {
+        let (c, receipt, _) = finalize_with_delegated_shares(250, 0, &[200, 100, 100]);
+
+        assert_eq!(
+            receipt.result,
+            ContentResult::BackTracked(BacktrackedResult {
+                errors: Some(
+                    ApplyOperationError::CannotPayStorageFee(BalanceTooLow {
+                        contract: c.clone(),
+                        balance: Mutez::try_from(50_u64).unwrap(),
+                        amount: Mutez::try_from(100_u64).unwrap(),
+                    })
+                    .into()
+                ),
+                result: transfer_target(0, vec![]),
+            })
+        );
+        assert_eq!(
+            receipt.internal_operation_results,
+            (0..3)
+                .map(|nonce| backtracked_internal(&c, nonce))
+                .collect::<Vec<_>>()
+        );
     }
 
     /// Pins the unparser contract the receipt sites in

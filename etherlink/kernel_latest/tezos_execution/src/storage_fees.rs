@@ -296,12 +296,10 @@ fn charge_content_storage_fees<M: OperationStorageFees>(
 }
 
 /// Charge the payer for the storage that the internal operation `op`
-/// allocated, see [`charge_content_storage_fees`], and return the
-/// `balance_updates` that its receipt carries once charged: the fee
-/// pairs, then the pair of `delegated_storage_cost`, which is not
-/// burned here. `op` is not written. `None` when the receipt is left
-/// as it is: `op` is not `Applied`, or it is an event, which has no
-/// `balance_updates`.
+/// allocated, then for `delegated_storage_cost`, and return the
+/// `balance_updates` of its receipt once charged: the fee pairs, then
+/// the pair of `delegated_storage_cost`. `op` is not written. Charges
+/// nothing and returns `None` when `op` is not `Applied` or is an event.
 pub fn charge_internal_op_storage_fees(
     tez_accounts: &mut impl KeySpace,
     payer: &impl TezosAccount,
@@ -321,6 +319,7 @@ pub fn charge_internal_op_storage_fees(
     let Some(mut updates) = charged else {
         return Ok(None);
     };
+    burn_storage_cost(tez_accounts, payer, budget, delegated_storage_cost)?;
     updates.extend(compute_storage_balance_updates(
         payer,
         delegated_storage_cost,
@@ -1720,18 +1719,19 @@ mod tests {
         assert_eq!(*budget.remaining(), BigUint::from(100_u64));
     }
 
-    /// An own internal with a delegated cost of 7 gets the pair of that cost
-    /// after its storage fees: after the slot pair of a Transfer, after the
-    /// updates it already carried for an Origination. The delegated cost is
-    /// not debited here, and an Event is left as it was.
+    /// An own internal with a delegated share of 7 burns it after its storage
+    /// fees and gets its pair after theirs: after the slot pair of a Transfer,
+    /// after the updates it already carried for an Origination. An Event is
+    /// left as it was and burns nothing.
     #[test]
-    fn internal_charge_appends_delegated_pair_per_kind() {
+    fn internal_charge_burns_delegated_share_per_kind() {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let payer = init_payer(rk.tez_accounts_mut(), 10_000);
         let c = payer.contract();
 
-        let mut budget = StorageBudget::new(BigUint::from(4 + ORIGINATION_SIZE));
+        let mut budget =
+            StorageBudget::new(BigUint::from(4 + ORIGINATION_SIZE + 7 / COST_PER_BYTES));
         let (op, outcome) = burn_own_internal(
             rk.tez_accounts_mut(),
             &payer,
@@ -1771,10 +1771,10 @@ mod tests {
         assert!(budget.remaining().is_zero());
         assert_eq!(
             payer.balance(rk.tez_accounts()).unwrap(),
-            Mutez::try_from(10_000 - 4 * COST_PER_BYTES - SLOT_BURN).unwrap()
+            Mutez::try_from(10_000 - 4 * COST_PER_BYTES - SLOT_BURN - 7).unwrap()
         );
 
-        let mut budget = StorageBudget::new(BigUint::ZERO);
+        let mut budget = StorageBudget::new(BigUint::from(7 / COST_PER_BYTES));
         let (op, outcome) = burn_own_internal(
             rk.tez_accounts_mut(),
             &payer,
@@ -1820,7 +1820,8 @@ mod tests {
                 }),
             })
         };
-        let mut budget = StorageBudget::new(BigUint::from(10 + ORIGINATION_SIZE));
+        let mut budget =
+            StorageBudget::new(BigUint::from(10 + ORIGINATION_SIZE + 7 / COST_PER_BYTES));
         let (op, outcome) = burn_own_internal(
             rk.tez_accounts_mut(),
             &payer,
@@ -1870,7 +1871,8 @@ mod tests {
 
         assert_eq!(
             payer.balance(rk.tez_accounts()).unwrap(),
-            Mutez::try_from(10_000 - (4 + 10) * COST_PER_BYTES - 2 * SLOT_BURN).unwrap()
+            Mutez::try_from(10_000 - (4 + 10) * COST_PER_BYTES - 2 * SLOT_BURN - 3 * 7)
+                .unwrap()
         );
     }
 }
