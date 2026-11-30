@@ -98,7 +98,7 @@ where
     }
 
     /// The runtime keyspaces the scope writes to, for the writes that are
-    /// not balance moves.
+    /// not moves on the EVM ledger.
     pub fn rk_mut(&mut self) -> &mut RuntimeKeyspaces<'host, Host> {
         self.0
     }

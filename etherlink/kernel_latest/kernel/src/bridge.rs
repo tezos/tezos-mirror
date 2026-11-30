@@ -28,6 +28,7 @@ use tezos_evm_logging::{log, Level::Error, Level::Info};
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_execution::account_storage::add_balance;
 use tezos_execution::depositor;
+use tezos_execution::ledger::{tezos_receipt, AccountsLedger};
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::michelson::{ticket::FA2_1Ticket, MichelsonBytes};
 use tezos_smart_rollup_host::storage::StorageV1;
@@ -44,7 +45,7 @@ use tezos_tezlink::operation_result::{
 };
 use tezos_tracing::trace_kernel;
 use tezosx_interfaces::{Registry, RuntimeId};
-use tezosx_tezos_runtime::TezosRuntime;
+use tezosx_token::{Giver, Receiver, Source, TezosHolder, Token};
 use tezosx_types::{Mutez, Wei};
 
 use crate::apply::{
@@ -556,35 +557,41 @@ where
 
             let depositor = Contract::Implicit(source.clone());
 
-            let (result, internal_operation_results) =
-                match TezosRuntime::add_balance(rk.tez_accounts_mut(), pkh, amount) {
-                    Ok(()) => {
-                        let event = build_deposit_event(
-                            depositor.clone(),
-                            deposit.inbox_level,
-                            deposit.inbox_msg_id,
-                        )?;
-                        let success = TransferSuccess {
-                            balance_updates: BalanceUpdate::transfer(
-                                depositor, receiver, amount,
-                            ),
-                            ..TransferSuccess::default()
-                        };
-                        (
-                            ContentResult::Applied(TransferTarget::ToContract(success)),
-                            vec![event],
-                        )
-                    }
-                    Err(err) => {
-                        log!(Info, "Deposit failed because of {err}");
-                        (
-                            ContentResult::Failed(ApplyOperationErrors {
-                                errors: vec![],
-                            }),
-                            vec![],
-                        )
-                    }
-                };
+            let minted = Token::transfer_mutez(
+                &mut AccountsLedger::new(rk.tez_accounts_mut()),
+                Giver::Mint(Source::L1Deposit),
+                Receiver::Holder(TezosHolder::Account(receiver)),
+                amount,
+            );
+            let (result, internal_operation_results) = match minted {
+                Ok(updates) => {
+                    let event = build_deposit_event(
+                        depositor,
+                        deposit.inbox_level,
+                        deposit.inbox_msg_id,
+                    )?;
+                    let balance_updates = tezos_receipt(updates).map_err(|account| {
+                        crate::Error::BridgeError(format!(
+                            "Deposit receipt has no Tezos balance for {account:?}"
+                        ))
+                    })?;
+                    let success = TransferSuccess {
+                        balance_updates,
+                        ..TransferSuccess::default()
+                    };
+                    (
+                        ContentResult::Applied(TransferTarget::ToContract(success)),
+                        vec![event],
+                    )
+                }
+                Err(err) => {
+                    log!(Info, "Deposit failed because of {err:?}");
+                    (
+                        ContentResult::Failed(ApplyOperationErrors { errors: vec![] }),
+                        vec![],
+                    )
+                }
+            };
 
             let applied_operation = AppliedOperation {
                 hash: transaction_hash.into(),
@@ -726,12 +733,13 @@ mod tests {
         apply_tezosx_xtz_deposit, execute_tezlink_deposit, BalanceUpdate, BridgeError,
         ContentResult, Deposit, InternalOperationSum, ManagerOperationContent, Mutez,
         NomReader, OperationDataAndMetadata, OperationResult, OperationResultSum,
-        TezosRuntime, TransferError, TransferTarget, Wei,
+        TransferError, TransferTarget, Wei,
     };
     use tezos_crypto_rs::public_key_hash::PublicKeyHash;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_execution::account_storage::TezosAccount;
     use tezos_tezlink::operation_result::ApplyOperationError;
+    use tezosx_tezos_runtime::TezosRuntime;
     use tezosx_types::ONE_MUTEZ_WEI;
 
     mod xtz_events {
