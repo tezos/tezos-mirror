@@ -873,11 +873,6 @@ impl<'a, Host: KeySpaceLoader + StorageV1, R: Registry> Ctx<'_, 'a, '_, Host, R>
     }
 }
 
-pub trait HasHost {
-    /// The host of the runtime keyspaces.
-    fn host(&mut self) -> &mut impl StorageV1;
-}
-
 pub trait HasContractAccount {
     fn contract_account(&self) -> &TezosOriginatedAccount;
 }
@@ -964,14 +959,6 @@ impl<'a, 'operation, 'host, Host: KeySpaceLoader + StorageV1, R: Registry>
 {
     fn contract_account(&self) -> &TezosOriginatedAccount {
         &self.exec_ctx.contract_account
-    }
-}
-
-impl<'a, 'operation, 'host, Host: KeySpaceLoader + StorageV1, R: Registry> HasHost
-    for Ctx<'a, 'operation, 'host, Host, R>
-{
-    fn host(&mut self) -> &mut impl StorageV1 {
-        self.tc_ctx.rk.host_mut()
     }
 }
 
@@ -3455,7 +3442,7 @@ pub(crate) mod mock {
     use tezos_crypto_rs::hash::HashTrait;
 
     /// Mock execution context for testing enshrined contracts.
-    /// Implements CtxTrait and HasHost with configurable values.
+    /// Implements CtxTrait with configurable values.
     ///
     /// Lifetimes are decoupled (handle, journal, registry and host
     /// independently) so tests can construct `MockCtx` from a long-lived
@@ -3589,14 +3576,6 @@ pub(crate) mod mock {
         ) -> Result<Option<tezosx_interfaces::Origin>, tezos_storage::error::Error>
         {
             crate::context::read_origin_for_address(self.rk.tez_accounts(), address)
-        }
-    }
-
-    impl<'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry> HasHost
-        for MockCtx<'rk, 'j, 'r, 'host, Host, R>
-    {
-        fn host(&mut self) -> &mut impl StorageV1 {
-            self.rk.host_mut()
         }
     }
 
