@@ -26,9 +26,9 @@ use tezos_ethereum::rlp_helpers::{
 use tezos_ethereum::transaction::TRANSACTION_HASH_SIZE;
 use tezos_evm_logging::{log, Level::Error, Level::Info};
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-use tezos_execution::account_storage::add_balance;
+use tezos_execution::account_storage::CreditError;
 use tezos_execution::depositor;
-use tezos_execution::ledger::{tezos_receipt, AccountsLedger};
+use tezos_execution::ledger::{tezos_receipt, AccountsLedger, AccountsLedgerError};
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::michelson::{ticket::FA2_1Ticket, MichelsonBytes};
 use tezos_smart_rollup_host::storage::StorageV1;
@@ -38,15 +38,17 @@ use tezos_tezlink::operation::{
     ManagerOperation, ManagerOperationContent, Parameters, TransferContent,
 };
 use tezos_tezlink::operation_result::{
-    ApplyOperationErrors, BalanceUpdate, ContentResult, EventContent, EventSuccess,
+    ApplyOperationErrors, ContentResult, EventContent, EventSuccess,
     InternalContentWithMetadata, InternalOperationSum, OperationBatchWithMetadata,
     OperationDataAndMetadata, OperationResult, OperationResultSum, OperationWithMetadata,
     TransferError, TransferSuccess, TransferTarget,
 };
 use tezos_tracing::trace_kernel;
 use tezosx_interfaces::{Registry, RuntimeId};
-use tezosx_token::{Giver, Receiver, Source, TezosHolder, Token};
-use tezosx_types::{Mutez, Wei};
+use tezosx_token::{
+    AccountRef, Giver, Receiver, Source, TezosHolder, Token, TokenError, TransferUpdates,
+};
+use tezosx_types::{Mutez, MutezError, Wei};
 
 use crate::apply::{
     pure_xtz_deposit, EthereumTransactionResult, ExecutionResult,
@@ -72,6 +74,8 @@ pub enum BridgeError {
     InvalidTicketAmount(U256),
     #[error("Invalid amount for a deposit: {0}")]
     InvalidAmount(Wei),
+    #[error("Deposit receipt has no Tezos balance for {0:?}")]
+    NoTezosBalance(AccountRef),
 }
 
 alloy_sol_types::sol! {
@@ -638,27 +642,38 @@ fn tezlink_deposit(
     tez_accounts: &mut impl KeySpace,
     amount: Mutez,
     receiver: Contract,
-) -> Result<TransferSuccess, TransferError> {
+) -> Result<Option<TransferUpdates<Mutez>>, TransferError> {
     let to_account = tezos_execution::context::implicit_from_contract(&receiver)?;
 
     let _was_allocated = to_account.allocate(tez_accounts)?;
 
-    // TODO: https://linear.app/tezos/issue/ENG-19
-    //   Mint the deposit through the token module.
-    #[allow(clippy::disallowed_methods)]
-    let credited = add_balance(&to_account, tez_accounts, amount);
-    match credited {
-        Ok(()) => {
-            let mut success = TransferSuccess::default();
-            let depositor = Contract::Implicit(depositor());
-            let balance_updates = BalanceUpdate::transfer(depositor, receiver, amount);
-            success.balance_updates = balance_updates;
-            Ok(success)
+    let minted = Token::transfer_mutez(
+        &mut AccountsLedger::new(tez_accounts),
+        Giver::Mint(Source::L1Deposit),
+        Receiver::Holder(TezosHolder::Account(receiver)),
+        amount,
+    );
+    minted.map_err(|e| {
+        let e = credit_failure(e);
+        log!(Error, "Deposit failed because of {e}");
+        TransferError::DepositError(e)
+    })
+}
+
+/// The text of a failed deposit credit, as the accounts storage words the
+/// failure of a credit.
+fn credit_failure(error: TokenError<Mutez, AccountsLedgerError>) -> String {
+    match error {
+        TokenError::Backend(AccountsLedgerError::KeySpace(error)) => {
+            CreditError::KeySpace(error).to_string()
         }
-        Err(e) => {
-            log!(Error, "Deposit failed because of {e}");
-            Err(TransferError::DepositError(e.to_string()))
+        TokenError::BalanceOverflow { .. } => {
+            CreditError::BalanceOverflow(MutezError::Overflow).to_string()
         }
+        TokenError::Backend(AccountsLedgerError::Key(error)) => error.to_string(),
+        TokenError::Backend(AccountsLedgerError::UnsupportedSink(_))
+        | TokenError::BalanceTooLow { .. }
+        | TokenError::NotDrained { .. } => format!("{error:?}"),
     }
 }
 
@@ -684,7 +699,14 @@ pub fn execute_tezlink_deposit(
     };
 
     let result = match tezlink_deposit(tez_accounts, amount, receiver) {
-        Ok(success) => ContentResult::Applied(TransferTarget::ToContract(success)),
+        Ok(updates) => {
+            let balance_updates =
+                tezos_receipt(updates).map_err(BridgeError::NoTezosBalance)?;
+            ContentResult::Applied(TransferTarget::ToContract(TransferSuccess {
+                balance_updates,
+                ..TransferSuccess::default()
+            }))
+        }
         Err(err) => ContentResult::Failed(ApplyOperationErrors {
             errors: vec![err.into()],
         }),
@@ -732,15 +754,15 @@ mod tests {
     use revm_etherlink::storage::world_state_handler::StorageAccount;
 
     use super::{
-        apply_tezosx_xtz_deposit, execute_tezlink_deposit, BalanceUpdate, BridgeError,
-        ContentResult, Deposit, InternalOperationSum, ManagerOperationContent, Mutez,
-        NomReader, OperationDataAndMetadata, OperationResult, OperationResultSum,
-        TransferError, TransferTarget, Wei,
+        apply_tezosx_xtz_deposit, execute_tezlink_deposit, BridgeError, ContentResult,
+        Deposit, InternalOperationSum, ManagerOperationContent, Mutez, NomReader,
+        OperationDataAndMetadata, OperationResult, OperationResultSum, TransferError,
+        TransferTarget, Wei,
     };
     use tezos_crypto_rs::public_key_hash::PublicKeyHash;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_execution::account_storage::TezosAccount;
-    use tezos_tezlink::operation_result::ApplyOperationError;
+    use tezos_tezlink::operation_result::{ApplyOperationError, BalanceUpdate};
     use tezosx_types::ONE_MUTEZ_WEI;
 
     mod xtz_events {
@@ -1301,9 +1323,9 @@ mod tests {
         };
         assert!(matches!(
             errors.errors.as_slice(),
-            [ApplyOperationError::Transfer(TransferError::DepositError(
-                _
-            ))]
+            [ApplyOperationError::Transfer(TransferError::DepositError(text))]
+                if text == "the credit would push the balance past the mutez domain: \
+                            mutez arithmetic overflow"
         ));
         assert_eq!(tezos_balance(rk.tez_accounts(), &pkh), Mutez::MAX);
     }
