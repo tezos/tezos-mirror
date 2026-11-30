@@ -880,7 +880,7 @@ let test_deposit =
 
   (* Inspect the deposit operation's receipt:
      - [TransferSuccess.balance_updates] should debit the synthetic
-       [TEZLINK_DEPOSITOR] and credit the receiver.
+       [depositor] and credit the receiver.
      - [internal_operation_results] should carry a single Michelson
        [deposit] event of type [pair (nat %inbox_level) (nat %inbox_msg_id)]
        whose payload exposes the originating shared-inbox coordinates,

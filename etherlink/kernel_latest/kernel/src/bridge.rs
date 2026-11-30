@@ -27,6 +27,7 @@ use tezos_ethereum::transaction::TRANSACTION_HASH_SIZE;
 use tezos_evm_logging::{log, Level::Error, Level::Info};
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_execution::account_storage::add_balance;
+use tezos_execution::depositor;
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::michelson::{ticket::FA2_1Ticket, MichelsonBytes};
 use tezos_smart_rollup_host::storage::StorageV1;
@@ -548,10 +549,7 @@ where
                 parameters: Parameters::default(),
             };
 
-            let source = tezos_crypto_rs::public_key_hash::PublicKeyHash::nom_read_exact(
-                &TEZLINK_DEPOSITOR[1..],
-            )
-            .map_err(|_| crate::Error::InvalidConversion)?;
+            let source = depositor();
             let dummy_signature =
                 tezos_crypto_rs::hash::UnknownSignature::nom_read_exact(&[0u8; 64])
                     .map_err(|_| crate::Error::InvalidConversion)?;
@@ -629,8 +627,6 @@ where
     }
 }
 
-pub const TEZLINK_DEPOSITOR: [u8; 22] = [0u8; 22];
-
 fn tezlink_deposit(
     tez_accounts: &mut impl KeySpace,
     amount: Mutez,
@@ -647,7 +643,7 @@ fn tezlink_deposit(
     match credited {
         Ok(()) => {
             let mut success = TransferSuccess::default();
-            let depositor = Contract::nom_read_exact(&TEZLINK_DEPOSITOR).unwrap();
+            let depositor = Contract::Implicit(depositor());
             let balance_updates = BalanceUpdate::transfer(depositor, receiver, amount);
             success.balance_updates = balance_updates;
             Ok(success)
