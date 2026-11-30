@@ -68,14 +68,7 @@ let evm_node_flag ~storage_version =
   else evm_node_flag_legacy
 
 module Single_tx = struct
-  let input_tx_base = BASE.make "/instant_confirmation/input_tx"
-
-  let input_tx_legacy = EVM.World_state.make "/single_tx/input_tx"
-
-  let input_tx ~storage_version =
-    if Storage_version.ipc_paths_moved_to_base ~storage_version then
-      input_tx_base
-    else input_tx_legacy
+  let input_tx = BASE.make "/instant_confirmation/input_tx"
 end
 
 module Tezosx_simulation = struct
@@ -116,13 +109,7 @@ let delayed_input ~storage_version =
   else "/__delayed_input"
 
 module Assemble_block = struct
-  let input_base = BASE.make "/instant_confirmation/assemble_block/input"
-
-  let input_legacy = EVM.World_state.make "/assemble_block/input"
-
-  let input ~storage_version =
-    if Storage_version.ipc_paths_moved_to_base ~storage_version then input_base
-    else input_legacy
+  let input = BASE.make "/instant_confirmation/assemble_block/input"
 end
 
 let etherlink_root = EVM.World_state.make ""
@@ -480,10 +467,7 @@ module Block = struct
 end
 
 module BlockHeader = struct
-  let current ~storage_version =
-    if Storage_version.governance_config_moved_to_base ~storage_version then
-      "/base/current_block_header"
-    else "/evm/current_block_header"
+  let current = BASE.make "/current_block_header"
 end
 
 module Indexes = struct

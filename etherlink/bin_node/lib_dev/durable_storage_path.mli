@@ -183,7 +183,7 @@ val maximum_allowed_ticks : storage_version:int -> path
 
 (** Kernel communication canal for individual transaction execution (instant confirmations) *)
 module Single_tx : sig
-  val input_tx : storage_version:int -> path
+  val input_tx : path
 end
 
 (** Kernel communication canal for Tezos X operation simulation *)
@@ -218,7 +218,7 @@ val delayed_input : storage_version:int -> path
 
 (** Kernel communication canal for block assembling (instant confirmations) *)
 module Assemble_block : sig
-  val input : storage_version:int -> path
+  val input : path
 end
 
 (** Paths related to accounts. *)
@@ -320,7 +320,7 @@ end
 (** Paths related to block headers. *)
 module BlockHeader : sig
   (** Path to the current block header. *)
-  val current : storage_version:int -> path
+  val current : path
 end
 
 (** Can't be used if storage version >= 41 *)

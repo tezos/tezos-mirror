@@ -634,13 +634,9 @@ let resolve : type a cap. (a, cap) path -> (a, cap) resolution = function
               (fun qty -> Bytes.to_string (Ethereum_types.encode_u256_le qty));
           })
   | Single_tx_input ->
-      versioned_rw (fun ~storage_version ->
-          rlp_codec
-            ~path:(Durable_storage_path.Single_tx.input_tx ~storage_version))
+      static_rw (rlp_codec ~path:Durable_storage_path.Single_tx.input_tx)
   | Assemble_block_input ->
-      versioned_rw (fun ~storage_version ->
-          rlp_codec
-            ~path:(Durable_storage_path.Assemble_block.input ~storage_version))
+      static_rw (rlp_codec ~path:Durable_storage_path.Assemble_block.input)
   | Current_block chain_family ->
       versioned_ro (fun ~storage_version ->
           let root =

@@ -240,21 +240,8 @@ module Worker = struct
         {key = path}
         ()
     in
-    (* TODO: L2-1218
-       Once all kernels have migrated past V53, remove this
-       fallback and read only the /base/ path to avoid the extra RPC. *)
-    (* Try the legacy /evm/ path first (covers pre-V53 kernels with a single
-       RPC). Fall back to the new /base/ path only if nothing is there. *)
     let* finalized_current_block_header =
-      let* h =
-        read_from_rollup_node
-          (Durable_storage_path.BlockHeader.current ~storage_version:0)
-      in
-      match h with
-      | Some _ -> return h
-      | None ->
-          read_from_rollup_node
-            (Durable_storage_path.BlockHeader.current ~storage_version:max_int)
+      read_from_rollup_node Durable_storage_path.BlockHeader.current
     in
     match finalized_current_block_header with
     | Some bytes -> (
@@ -265,10 +252,10 @@ module Worker = struct
             return_unit
         | _ -> return_unit)
     | None -> (
-        (* If the rollup node has no block header in its durable
-           storage, it may be because it is using a very old (< 27)
-           storage version. In that case we fallback to reading the
-           current number from the Etherlink block storage. *)
+        (* The rollup node has no block header under /base before the
+           first block, and when its kernel is older than storage version
+           54. Then we read the current number from the Etherlink block
+           storage. *)
         let* finalized_current_number =
           read_from_rollup_node
           @@ Durable_storage_path.Block.current_number

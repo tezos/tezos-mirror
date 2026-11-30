@@ -158,7 +158,7 @@ where
     Host: StorageV1 + WasmHost,
 {
     log!(Debug, "Entering stage zero.");
-    init_storage_versioning(host, base)?;
+    init_storage_versioning(base)?;
     storage_migration(host)
 }
 
@@ -174,20 +174,11 @@ fn set_kernel_version(base: &mut impl KeySpace) -> Result<(), Error> {
     }
 }
 
-fn init_storage_versioning(
-    host: &mut impl StorageV1,
-    base: &mut impl KeySpace,
-) -> Result<(), Error> {
-    // Reconcile the storage version into the `/base` keyspace once, at stage
-    // zero: this is the only place that reads the legacy /evm/ path.
-    use crate::storage::{LEGACY_STORAGE_VERSION_PATH, STORAGE_VERSION_KEY};
+/// Writes [`STORAGE_VERSION`] in `base` when `base` holds no storage version,
+/// and leaves a version already there untouched. Fails when the write fails.
+fn init_storage_versioning(base: &mut impl KeySpace) -> Result<(), Error> {
+    use crate::storage::STORAGE_VERSION_KEY;
     if base.contains(&STORAGE_VERSION_KEY) {
-        Ok(())
-    } else if let Ok(version) = host.store_read_all(&LEGACY_STORAGE_VERSION_PATH) {
-        // Upgrading from the pre-`/base` layout: carry the recorded version
-        // over verbatim so the migration framework still resumes from it.
-        base.set(&STORAGE_VERSION_KEY, version)?;
-        let _ = host.store_delete(&LEGACY_STORAGE_VERSION_PATH);
         Ok(())
     } else {
         store_storage_version(base, STORAGE_VERSION)
