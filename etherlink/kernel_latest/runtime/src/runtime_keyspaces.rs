@@ -93,6 +93,24 @@ fn is_open_copy(common_world_state: &impl KeySpace) -> bool {
     common_world_state.contains(&SAFE_COPY_KEY)
 }
 
+/// Closes the safe copy that a dropped handle without prefix left open, such
+/// as the copy of an aborted kernel run.
+///
+/// Drops the mark from the `/common_world_state` of the copy, which it loads
+/// from `host`, and loads no other keyspace. The copy keeps its writes:
+/// [`RuntimeKeyspaces::resume_safe`] then finds no copy, and the next
+/// [`RuntimeKeyspaces::start_safe`] copies over them. A copy of that copy
+/// keeps its own mark.
+///
+/// Errors with the loader's error, e.g. if that keyspace is already loaded.
+pub fn close_left_copy<Host: KeySpaceLoader>(
+    host: &mut Host,
+) -> Result<(), KeySpaceLoaderError> {
+    let name = prefixed_name(&TMP_PATH, &COMMON_WORLD_STATE_KEYSPACE_NAME)?;
+    unmark_open_copy(&mut host.load_or_create(name)?);
+    Ok(())
+}
+
 /// Name of the `/base` keyspace, holding kernel configuration and
 /// node-interaction values that do not belong to any world state.
 pub const BASE_KEYSPACE_NAME: Name = Name::from_static("/base");
@@ -1544,6 +1562,21 @@ mod tests {
         rk.promote_from(keyspaces).unwrap();
         assert_eq!(get_probes(&rk), all(b"after"));
         assert_eq!(rk.host().store_has(&TMP_PATH).unwrap(), None);
+    }
+
+    #[test]
+    fn close_left_copy_closes_the_copy_of_a_dropped_handle() {
+        let mut host = seeded_host();
+        {
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let mut copy = rk.start_safe().unwrap();
+            set_probes(&mut copy, b"after");
+        }
+        close_left_copy(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(rk.resume_safe().err(), Some(SafeCopyError::NoCopy));
+        let copy = rk.start_safe().unwrap();
+        assert_eq!(get_probes(&copy), all(b"before"));
     }
 
     #[test]

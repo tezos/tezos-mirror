@@ -22,6 +22,7 @@ use crate::delayed_inbox::{DelayedInbox, Hash};
 use crate::error::Error;
 use crate::event::Event;
 use crate::l2block::L2Block;
+#[cfg(feature = "irmin-compat")]
 use crate::migration::allow_path_not_found;
 use crate::outbox_queue::flush_outbox_queue;
 use crate::storage;
@@ -38,9 +39,11 @@ use revm_etherlink::storage::block_scope::{BlockScope, Close, Opening};
 use tezos_ethereum::transaction::TransactionHash;
 use tezos_evm_logging::{__trace_kernel, log, Level::*};
 use tezos_evm_runtime::extensions::WithGas;
-use tezos_evm_runtime::runtime_keyspaces::{
-    BlueprintKeyspaces, RuntimeKeyspaces, TMP_PATH,
-};
+#[cfg(not(feature = "irmin-compat"))]
+use tezos_evm_runtime::runtime_keyspaces::close_left_copy;
+#[cfg(feature = "irmin-compat")]
+use tezos_evm_runtime::runtime_keyspaces::TMP_PATH;
+use tezos_evm_runtime::runtime_keyspaces::{BlueprintKeyspaces, RuntimeKeyspaces};
 use tezos_smart_rollup_host::reveal::HostReveal;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
@@ -372,13 +375,23 @@ fn drop_failed_block(
     Ok(())
 }
 
+/// Recovers from a run that aborted outside stage one: drops the blueprint
+/// that the run applied and closes the safe copy that the run left, so that
+/// the next run starts a new copy. With `irmin-compat`, it deletes `/tmp`,
+/// where that copy is. Without it, the keyspaces of the copy are not under
+/// `/tmp`, so it drops the mark of the copy, see
+/// [`tezos_evm_runtime::runtime_keyspaces::close_left_copy`]. Only logs an
+/// abort inside stage one, and does nothing after a run that did not abort.
+///
+/// Errors with the error of the host, of the deletion, of the loader or of
+/// the drop.
 pub fn health_check<Host>(
     host: &mut Host,
     bk: &mut BlueprintKeyspaces<impl KeySpace>,
     config: &mut Configuration,
 ) -> Result<(), anyhow::Error>
 where
-    Host: StorageV1 + WasmHost,
+    Host: StorageV1 + WasmHost + KeySpaceLoader,
 {
     if host.last_run_aborted()? {
         log!(Error, "Something went wrong during previous kernel_run");
@@ -387,7 +400,10 @@ where
             // Something went wrong outside stage one, leading us to assume this is most certainly
             // related to stage 2. We clean-up potential leftovers of the interrupted execution.
 
+            #[cfg(feature = "irmin-compat")]
             allow_path_not_found(host.store_delete(&TMP_PATH))?;
+            #[cfg(not(feature = "irmin-compat"))]
+            close_left_copy(host)?;
 
             drop_next_blueprint(bk, config)?;
         }

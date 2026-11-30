@@ -96,8 +96,11 @@ alloy-sol-types.workspace = true
 alloy-primitives.workspace = true
 
 [features]
-default = ["panic-hook"]
+default = ["panic-hook", "irmin-compat"]
 panic-hook = []
+# The durable storage is Irmin's: a safe copy is stored under `/tmp`, which
+# the health check deletes to recover from an aborted run.
+irmin-compat = ["tezos-evm-runtime/irmin-compat"]
 testing = ["proptest", "debug"]
 debug = ["tezos-evm-logging/debug"]
 benchmark = ["tezos-evm-logging/benchmark"]
