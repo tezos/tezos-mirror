@@ -31,7 +31,9 @@ use tezos_execution::{
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::PublicKeyHash;
 use tezos_smart_rollup_host::storage::StorageV1;
-use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
+#[cfg(feature = "testing")]
+use tezos_smart_rollup_keyspace::KeySpace;
+use tezos_smart_rollup_keyspace::KeySpaceLoader;
 // `Parameters` could come from `tezos_protocol::operation`, but we also need
 // `tezos_tezlink` for types that live only there (OperationHash, BlockNumber,
 // TransferError). To avoid the dependency altogether, those types would need
@@ -63,10 +65,7 @@ use tezosx_journal::{DispatchSlotError, TezosXJournal};
 /// `tezos_execution::enshrined_contracts` match against the same constant.
 pub(crate) use tezos_execution::NULL_PKH;
 
-use tezos_execution::account_storage::{
-    get_tezos_account_info_or_init_at, key_to_tezos_account, set_tezos_account_info_at,
-    TezosOriginatedAccount,
-};
+use tezos_execution::account_storage::TezosOriginatedAccount;
 use tezosx_types::Mutez;
 
 pub struct TezosRuntime(pub ChainId);
@@ -1548,23 +1547,6 @@ impl TezosRuntime {
     pub fn new(chain_id: ChainId) -> Self {
         Self(chain_id)
     }
-
-    pub fn add_balance(
-        tez_accounts: &mut impl KeySpace,
-        pub_key_hash: &PublicKeyHash,
-        amount: Mutez,
-    ) -> Result<(), TezosXRuntimeError> {
-        let key = key_to_tezos_account(pub_key_hash)?;
-        let mut info = get_tezos_account_info_or_init_at(tez_accounts, &key)?;
-        info.balance = info
-            .balance
-            .checked_add(amount)
-            .map_err(|e| TezosXRuntimeError::Custom(e.to_string()))?;
-        // TODO: https://linear.app/tezos/issue/ENG-19
-        //   Mint the deposit through the token module.
-        #[allow(clippy::disallowed_methods)]
-        Ok(set_tezos_account_info_at(tez_accounts, &key, info)?)
-    }
 }
 
 #[cfg(all(test, feature = "testing"))]
@@ -1591,32 +1573,6 @@ mod tests {
         fn is_failed(&self) -> bool {
             matches!(self, ContentResult::Failed(_))
         }
-    }
-
-    /// A credit that would push a Tezos-runtime account's balance past the
-    /// mutez domain (`Mutez::MAX`) is an error, not an unbounded add.
-    #[test]
-    fn tezos_runtime_add_balance_past_domain_errors() {
-        use tezos_evm_runtime::runtime::MockKernelHost;
-
-        let mut host = MockKernelHost::default();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let pkh = PublicKeyHash::from_b58check("tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx")
-            .expect("PublicKeyHash base58 conversion should succeed");
-
-        TezosRuntime::add_balance(rk.tez_accounts_mut(), &pkh, Mutez::MAX)
-            .expect("crediting up to Mutez::MAX should succeed");
-
-        let result = TezosRuntime::add_balance(
-            rk.tez_accounts_mut(),
-            &pkh,
-            Mutez::try_from(1u64).unwrap(),
-        );
-
-        assert!(
-            result.is_err(),
-            "crediting past Mutez::MAX must error instead of wrapping"
-        );
     }
 
     #[test]

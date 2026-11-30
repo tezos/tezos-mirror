@@ -700,6 +700,8 @@ pub fn execute_tezlink_deposit(
 
 #[cfg(test)]
 mod tests {
+    // Tests set balances directly to build their initial state.
+    #![allow(clippy::disallowed_methods)]
     use crate::registry_impl::RegistryImpl;
     use alloy_sol_types::SolEvent;
     use num_bigint::BigInt;
@@ -739,7 +741,6 @@ mod tests {
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_execution::account_storage::TezosAccount;
     use tezos_tezlink::operation_result::ApplyOperationError;
-    use tezosx_tezos_runtime::TezosRuntime;
     use tezosx_types::ONE_MUTEZ_WEI;
 
     mod xtz_events {
@@ -1216,7 +1217,10 @@ mod tests {
     fn full_tezos_receiver(tez_accounts: &mut impl KeySpace) -> PublicKeyHash {
         let pkh =
             PublicKeyHash::from_b58check("tz1NiaviJwtMbpEcNqSP6neeoBYj8Brb3QPv").unwrap();
-        TezosRuntime::add_balance(tez_accounts, &pkh, Mutez::MAX).unwrap();
+        tezos_execution::context::implicit_from_public_key_hash(&pkh)
+            .unwrap()
+            .set_balance(tez_accounts, &Mutez::MAX)
+            .unwrap();
         pkh
     }
 
