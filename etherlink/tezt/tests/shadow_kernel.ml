@@ -11,8 +11,9 @@
     Invocation:   dune exec etherlink/tezt/tests/main.exe -- \
                     --file shadow_kernel.ml
     Subject:      An observer started with [--shadow-kernel] also applies each
-                  blueprint with the shadow kernel, on the same pre-state,
-                  and never fails because of it.
+                  blueprint with the shadow kernel, on the same pre-state, and
+                  reports in its metrics the blocks on which the shadow kernel
+                  diverges from the kernel of the node.
 *)
 
 open Test_helpers
@@ -31,22 +32,23 @@ let metric evm_node name =
     (String.split_on_char '\n' body)
   |> return
 
-(* Waits until the observer has applied [level] with the shadow kernel (or
+(* Waits until the observer has compared [level] with the shadow kernel (or
    skipped it, which the tests prevent by producing few blocks). *)
-let wait_for_shadow_execution observer ~level =
-  let name = "octez_evm_node_shadow_executed_level" in
+let wait_for_shadow_comparison observer ~level =
+  let name = "octez_evm_node_shadow_compared_level" in
   let rec loop attempts =
-    let* executed = metric observer name in
-    match executed with
-    | Some executed when executed >= float_of_int level -> unit
+    let* compared = metric observer name in
+    match compared with
+    | Some compared when compared >= float_of_int level -> unit
     | _ when attempts = 0 ->
-        Test.fail "the shadow kernel did not apply the level %d in time" level
+        Test.fail "the shadow kernel did not compare the level %d in time" level
     | _ ->
         let* () = Lwt_unix.sleep 0.5 in
         loop (attempts - 1)
   in
   loop 240
 
+(* The blocks are empty: what is compared is the block itself. *)
 let produce_blocks {sandbox; observer} ~nb_blocks =
   let open Rpc.Syntax in
   let* () =
@@ -56,9 +58,9 @@ let produce_blocks {sandbox; observer} ~nb_blocks =
         Evm_node.wait_for_blueprint_applied observer level)
       (List.init nb_blocks (fun i -> i + 1))
   in
-  wait_for_shadow_execution observer ~level:nb_blocks
+  wait_for_shadow_comparison observer ~level:nb_blocks
 
-let shadow_arguments ~shadow_kernel =
+let shadow_arguments ~shadow_kernel () =
   ["--shadow-kernel"; Uses.path shadow_kernel]
 
 let register_shadow_test ~title ~tags ~sequencer_kernel ~shadow_kernel body =
@@ -68,63 +70,65 @@ let register_shadow_test ~title ~tags ~sequencer_kernel ~shadow_kernel body =
     ~title
     ~tags:("shadow" :: "observer" :: tags)
     ~extra_uses:[shadow_kernel]
-    ~observer_extra_arguments:(fun () -> shadow_arguments ~shadow_kernel)
+    ~observer_extra_arguments:(shadow_arguments ~shadow_kernel)
     body
 
-(* Levels on which the shadow kernel of [observer] failed, in the order the
-   failures are logged. *)
-let record_shadow_failures observer =
-  let failures = ref [] in
-  Evm_node.on_event observer (fun {name; value; _} ->
-      let level =
-        match name with
-        | "shadow_kernel_no_block.v0" -> Some JSON.(value |> as_string)
-        | "shadow_kernel_failed.v0" ->
-            Some JSON.(value |-> "level" |> as_string)
-        | _ -> None
-      in
-      Option.iter
-        (fun level -> failures := int_of_string level :: !failures)
-        level) ;
-  fun () -> List.rev !failures
+(* The genesis block, applied when the observer starts, is compared as the
+   blocks produced afterwards are. *)
+let compared_blocks ~nb_blocks = nb_blocks + 1
+
+let check_diverged_blocks observer ~expected =
+  let* diverged_blocks =
+    let* value = metric observer "octez_evm_node_shadow_diverged_blocks" in
+    return (Option.value ~default:nan value)
+  in
+  Check.(
+    (diverged_blocks = float_of_int expected)
+      float
+      ~error_msg:"Expected %R diverged blocks in the metrics, got %L") ;
+  unit
 
 let nb_blocks = 3
 
-let test_same_kernel_does_not_fail () =
+let test_same_kernel_does_not_diverge () =
   register_shadow_test
-    ~title:"Shadow kernel: the same kernel applies every blueprint"
+    ~title:"Shadow kernel: the same kernel never diverges"
     ~tags:["same_kernel"]
     ~sequencer_kernel:Kernel.Latest
     ~shadow_kernel:(Kernel.to_uses Kernel.Latest)
   @@ fun setup ->
-  let failures = record_shadow_failures setup.observer in
   let* () = produce_blocks setup ~nb_blocks in
-  Check.(
-    (failures () = [])
-      (list int)
-      ~error_msg:"The shadow kernel should not fail, it failed at levels %L") ;
-  unit
+  check_diverged_blocks setup.observer ~expected:0
 
 (* The sink kernel does nothing, hence produces no block: the shadow
-   execution fails on each blueprint, which is logged, whereas the node
+   execution fails on each blueprint, which is reported, whereas the node
    applies the blueprints as usual. *)
 let test_shadow_kernel_without_block () =
   register_shadow_test
-    ~title:"Shadow kernel: a kernel producing no block does not fail the node"
+    ~title:"Shadow kernel: a kernel producing no block is reported"
     ~tags:["failure"]
     ~sequencer_kernel:Kernel.Latest
     ~shadow_kernel:Constant.WASM.sink
   @@ fun setup ->
-  let last_failure =
-    Evm_node.wait_for setup.observer "shadow_kernel_no_block.v0" (fun json ->
-        if JSON.as_string json = string_of_int nb_blocks then Some () else None)
-  in
   let* () = produce_blocks setup ~nb_blocks in
-  last_failure
+  check_diverged_blocks setup.observer ~expected:(compared_blocks ~nb_blocks)
+
+(* The previewnet kernel is older than the latest one: executing the same
+   blueprints, the latest one also produces a block of the Michelson runtime,
+   and another EVM block, hence diverges on every block. *)
+let test_different_kernels_diverge () =
+  register_shadow_test
+    ~title:"Shadow kernel: different kernel versions are reported"
+    ~tags:["different_kernels"]
+    ~sequencer_kernel:Kernel.Previewnet
+    ~shadow_kernel:(Kernel.to_uses Kernel.Latest)
+  @@ fun setup ->
+  let* () = produce_blocks setup ~nb_blocks in
+  check_diverged_blocks setup.observer ~expected:(compared_blocks ~nb_blocks)
 
 (* With the preconfirmation stream, the observer assembles its blocks from the
    transactions it already executed instead of applying their blueprint: there
-   is nothing the shadow kernel could apply. *)
+   is nothing to compare the shadow kernel with. *)
 let test_shadow_kernel_refused_with_preconfirmations () =
   let shadow_kernel = Kernel.to_uses Kernel.Latest in
   register_shadow_test
@@ -144,10 +148,11 @@ let test_shadow_kernel_refused_with_preconfirmations () =
   Process.check_error
     ~msg:(rex "cannot be used with the preconfirmation stream")
     (Evm_node.spawn_run
-       ~extra_arguments:(shadow_arguments ~shadow_kernel)
+       ~extra_arguments:(shadow_arguments ~shadow_kernel ())
        observer)
 
 let () =
-  test_same_kernel_does_not_fail () ;
+  test_same_kernel_does_not_diverge () ;
   test_shadow_kernel_without_block () ;
+  test_different_kernels_diverge () ;
   test_shadow_kernel_refused_with_preconfirmations ()

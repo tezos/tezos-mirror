@@ -56,10 +56,16 @@
 # TYPE octez_evm_node_pruning_history gauge
 # HELP octez_evm_node_queue_size Size of the execution queue of simulations
 # TYPE octez_evm_node_queue_size gauge
+# HELP octez_evm_node_shadow_compared_level Last level compared with the shadow kernel
+# TYPE octez_evm_node_shadow_compared_level gauge
+# HELP octez_evm_node_shadow_diverged_blocks Number of blocks on which the shadow kernel diverged from the kernel of the node
+# TYPE octez_evm_node_shadow_diverged_blocks counter
 # HELP octez_evm_node_shadow_executed_level Last level applied with the shadow kernel
 # TYPE octez_evm_node_shadow_executed_level gauge
 # HELP octez_evm_node_shadow_execution_seconds Duration of the last execution of the shadow kernel
 # TYPE octez_evm_node_shadow_execution_seconds gauge
+# HELP octez_evm_node_shadow_last_diverged_level Last level on which the shadow kernel diverged from the kernel of the node
+# TYPE octez_evm_node_shadow_last_diverged_level gauge
 # HELP octez_evm_node_shadow_patch_seconds Duration of the last patching of a state with the shadow kernel, which is done in the main thread of the node
 # TYPE octez_evm_node_shadow_patch_seconds gauge
 # HELP octez_evm_node_shadow_skipped_blocks Number of blocks not applied with the shadow kernel, which was too slow

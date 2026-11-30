@@ -372,6 +372,34 @@ module Dal = struct
 end
 
 module Shadow = struct
+  let diverged_blocks =
+    Counter.v
+      ~registry
+      ~help:
+        "Number of blocks on which the shadow kernel diverged from the kernel \
+         of the node"
+      ~namespace
+      ~subsystem
+      "shadow_diverged_blocks"
+
+  let compared_level =
+    Gauge.v
+      ~registry
+      ~help:"Last level compared with the shadow kernel"
+      ~namespace
+      ~subsystem
+      "shadow_compared_level"
+
+  let last_diverged_level =
+    Gauge.v
+      ~registry
+      ~help:
+        "Last level on which the shadow kernel diverged from the kernel of the \
+         node"
+      ~namespace
+      ~subsystem
+      "shadow_last_diverged_level"
+
   let executed_level =
     Gauge.v
       ~registry
@@ -549,3 +577,9 @@ let set_shadow_execution_time ~seconds =
   Gauge.set Shadow.execution_seconds seconds
 
 let set_shadow_patch_time ~seconds = Gauge.set Shadow.patch_seconds seconds
+
+let record_shadow_comparison ~level ~diverged_block =
+  Gauge.set Shadow.compared_level (Z.to_float level) ;
+  if diverged_block then (
+    Counter.inc_one Shadow.diverged_blocks ;
+    Gauge.set Shadow.last_diverged_level (Z.to_float level))

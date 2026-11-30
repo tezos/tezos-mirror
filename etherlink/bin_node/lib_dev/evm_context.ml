@@ -109,7 +109,7 @@ type t = {
   execution_pool : Lwt_domain.pool;
   shadow : Shadow_kernel.t option;
       (** Shadow kernel (observer only): each blueprint is also applied with
-          it, its result being discarded. *)
+          it, its result being only compared, never committed. *)
 }
 
 let is_sequencer t = Option.is_some t.signer
@@ -1664,7 +1664,10 @@ module State = struct
         ~l2_chains:ctxt.configuration.experimental_features.l2_chains
     in
 
-    let* try_apply, applied_sequencer_upgrade =
+    (* [shadow_kernel] pairs the shadow kernel (if any) with the state on
+       which [chunks] are applied, if they are: an assembled block was built
+       from the transactions executed incrementally on the state. *)
+    let* try_apply, applied_sequencer_upgrade, shadow_kernel =
       Misc.with_timing
         (fun time -> Lwt.return (time_processed := time))
         (fun () ->
@@ -1683,22 +1686,12 @@ module State = struct
                   ~number:ctxt.session.next_blueprint_number
                   ctxt.session.evm_state
               in
-              (result, applied_sequencer_upgrade)
+              (result, applied_sequencer_upgrade, None)
           | Disabled | Awaiting_next_block_info ->
               let* applied_sequencer_upgrade =
                 handle_sequencer_upgrade ctxt conn ~timestamp ~data_dir ~config
               in
-              (* The shadow kernel (if any) applies the blueprint concurrently
-                 with the kernel of the node, on the same state. *)
-              Option.iter
-                (fun shadow ->
-                  let (Qty level) = ctxt.session.next_blueprint_number in
-                  Shadow_kernel.push_blueprint
-                    shadow
-                    ~level
-                    ~pre_state:ctxt.session.evm_state
-                    ~chunks)
-                ctxt.shadow ;
+              let pre_state = ctxt.session.evm_state in
               let+ result =
                 Evm_state.apply_unsigned_chunks
                   ~pool:ctxt.execution_pool
@@ -1707,10 +1700,12 @@ module State = struct
                   ~data_dir
                   ~chain_family
                   ~config
-                  ctxt.session.evm_state
+                  pre_state
                   chunks
               in
-              (result, applied_sequencer_upgrade))
+              ( result,
+                applied_sequencer_upgrade,
+                Option.map (fun shadow -> (pre_state, shadow)) ctxt.shadow ))
     in
 
     match try_apply with
@@ -1738,6 +1733,17 @@ module State = struct
             Lwt.fail Unsync
         (* Any other case is standard procedure *)
         | _ ->
+            (* The shadow kernel (if any) applies the blueprint on the same
+               state, while the node goes on, and compares the blocks. *)
+            (match (shadow_kernel, block) with
+            | Some (pre_state, shadow), Eth eth_block ->
+                Shadow_kernel.push_blueprint
+                  shadow
+                  ~pre_state
+                  ~chunks
+                  ~block:eth_block
+                  ~tezos_block
+            | None, _ | Some _, Tez _ -> ()) ;
             reset_future_block_info_if_enabled ctxt ;
             let* ( evm_state,
                    context,
