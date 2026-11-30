@@ -10,4 +10,9 @@ ignore = [
   # needs p256 0.14 in sdk/rust/crypto, which conflicts with the subtle
   # bound of the Zcash stack in src/rustzcash_deps.
   "RUSTSEC-2026-0387",
+  # RUSTSEC-2026-0620: curve25519-dalek 4.1.3, wrong scalar multiplications
+  # in the AVX-512 backend. Version 4.1.3 compiles that backend only with a
+  # nightly compiler, and this workspace builds with the stable toolchain of
+  # rust-toolchain.toml. The fix needs ed25519-dalek 3 in sdk/rust/crypto.
+  "RUSTSEC-2026-0620",
 ]
