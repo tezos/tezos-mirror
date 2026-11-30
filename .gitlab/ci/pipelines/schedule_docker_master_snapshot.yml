@@ -99,7 +99,7 @@ oc.docker:snapshot:amd64:
   needs: []
   dependencies: []
   allow_failure: false
-  timeout: 60 minutes
+  timeout: 90 minutes
   interruptible: false
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
@@ -137,7 +137,7 @@ oc.docker:snapshot:arm64:
   needs: []
   dependencies: []
   allow_failure: false
-  timeout: 60 minutes
+  timeout: 90 minutes
   interruptible: false
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)

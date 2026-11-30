@@ -3852,7 +3852,7 @@ oc.docker:amd64:
   - trigger
   dependencies: []
   allow_failure: false
-  timeout: 60 minutes
+  timeout: 90 minutes
   interruptible: true
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
@@ -3908,7 +3908,7 @@ oc.docker:arm64:
   - trigger
   dependencies: []
   allow_failure: false
-  timeout: 60 minutes
+  timeout: 90 minutes
   interruptible: true
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)

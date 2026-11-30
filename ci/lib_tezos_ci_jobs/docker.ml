@@ -35,6 +35,13 @@ let make_job_docker ~__POS__ ~name ~description ~scripts contents mode arch =
       ]
     ~allow_failure:No
     ~retry:Tezos_ci.dind_retry
+      (* A run takes about 45 minutes on [master], which leaves too little
+         margin under the default 60 minutes. The amd64 job has long shared
+         its node with other jobs, so its duration depends on their load:
+         https://gitlab.com/tezos/tezos/-/issues/8276
+         A recent, temporary failure of sccache makes runs slower still
+         until it is fixed: https://gitlab.com/tezos/tezos/-/issues/8424 *)
+    ~timeout:(Gitlab_ci.Types.Minutes 90)
     ~arch
     ~image:Tezos_ci.Images.Base_images.alpine_docker_ci
     ~services:[{name = Tezos_ci.Images.Base_images.dind_service}]
