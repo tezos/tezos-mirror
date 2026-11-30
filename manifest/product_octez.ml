@@ -4096,7 +4096,7 @@ let tezos_protocol_environment_sigs =
                  ];
                ])
        in
-       let latest_environment_number = 17 in
+       let latest_environment_number = 18 in
        List.init (latest_environment_number + 1) gen |> Dune.of_list)
 
 let octez_protocol_environment_structs =
@@ -6773,6 +6773,12 @@ end = struct
 
   let only_if condition make = if condition then Some (make ()) else None
 
+  (* The protocols whose plugin and rollup node handle inbox index proofs
+     ([Inbox_index_proof]). *)
+  let has_inbox_index_proof name =
+    let number = Name.number name in
+    N.(number == 025) || N.(number == 026)
+
   let conditional_list =
     List.filter_map (fun (x, b) -> if b then Some x else None)
 
@@ -6998,13 +7004,15 @@ end = struct
             ("test_scenario_slashing", N.(number >= 019));
             ("test_scenario_slashing_stakers", N.(number >= 019));
             ("test_scenario_deactivation", N.(number >= 019));
+            ( "test_scenario_staking_generated",
+              String.equal name_dash "026-PtUSHuai" );
             ("test_liquidity_baking", true);
             ("test_storage_functions", true);
             ("test_storage", true);
             ("test_token", true);
             ("test_native_contracts", N.(number >= 025));
             ("test_clst", N.(number >= 025));
-            ("test_swrr", N.(number >= 026));
+            ("test_swrr", String.equal name_dash "alpha");
           ]
           |> conditional_list
         in
@@ -7091,6 +7099,7 @@ end = struct
       let _unit =
         let modules =
           [
+            ("test_alpha_context", N.(number >= 026));
             ("test_bond_id_repr", true);
             ("test_consensus_key", true);
             ("test_contract_repr", true);
@@ -7104,6 +7113,7 @@ end = struct
             ("test_merkle_list", N.(number <= 023));
             ("test_operation_repr", true);
             ("test_qty", true);
+            ("test_raw_level_repr", N.(number >= 026));
             ("test_receipt", true);
             ("test_round_repr", true);
             ("test_saturation", true);
@@ -7162,8 +7172,10 @@ end = struct
                  protocol number. *)
               plugin |> if_some |> if_ N.(number >= 025) |> open_;
               (* The inbox unit tests check the index proofs of
-                 [Inbox_index_proof], which only 025 defines. *)
-              octez_sc_rollup |> if_some |> if_ N.(number == 025) |> open_;
+                 [Inbox_index_proof], which only 025 and 026 define. *)
+              octez_sc_rollup |> if_some
+              |> if_ (has_inbox_index_proof name)
+              |> open_;
               octez_test_helpers |> open_;
               test_helpers |> if_some |> open_;
               alcotezt;
@@ -7912,7 +7924,9 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
            "test_fee_needed_to_overtake";
            "test_fee_needed_to_replace_by_fee";
          ]
-        @ if N.(number == 025) then ["test_relabelled_inbox_proof"] else [])
+        @
+        if has_inbox_index_proof name then ["test_relabelled_inbox_proof"]
+        else [])
         ~path:(path // "lib_plugin/test")
         ~with_macos_security_framework:true
         ~opam:(sf "octez-protocol-%s-libs" name_dash)
@@ -7932,8 +7946,8 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
             parameters |> if_some |> open_;
             test_helpers |> open_;
             (* [test_relabelled_inbox_proof] builds the index proofs of
-               [Inbox_index_proof], which only 025 defines. *)
-            octez_sc_rollup |> if_some |> if_ N.(number == 025);
+               [Inbox_index_proof], which only 025 and 026 define. *)
+            octez_sc_rollup |> if_some |> if_ (has_inbox_index_proof name);
           ]
     in
     let _client_tests =
@@ -8179,13 +8193,13 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
       only_if active @@ fun () ->
       tezt
         (["test_scenario"]
-        @
-        if N.(number >= 025) then
-          [
-            "test_dal_included_attestations_cache";
-            "test_preattestation_quorum_amplification";
-          ]
-        else [])
+        @ (if N.(number >= 025) then
+             [
+               "test_dal_included_attestations_cache";
+               "test_preattestation_quorum_amplification";
+             ]
+           else [])
+        @ if N.(number >= 026) then ["test_late_attestation_lock"] else [])
         ~path:(path // "lib_delegate/test")
         ~with_macos_security_framework:true
         ~opam:(sf "octez-protocol-%s-libs" name_dash)
@@ -8506,7 +8520,8 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
       only_if (active && N.(number >= 016)) @@ fun () ->
       tezt
         (["serialized_proofs"; "test_octez_conversions"]
-        @ if N.(number == 025) then ["test_sc_rollup_injector"] else [])
+        @ if has_inbox_index_proof name then ["test_sc_rollup_injector"] else []
+        )
         ~path:(path // "lib_sc_rollup_node/test")
         ~opam:"tezos-sc-rollup-node-test"
         ~synopsis:"Tests for the smart rollup node library"
@@ -8520,8 +8535,8 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
             octez_sc_rollup_layer2 |> if_some |> open_;
             octez_sc_rollup_node |> if_some |> open_;
             (* [test_sc_rollup_injector] reads the statuses the injector
-               reports, which only 025 collapses. *)
-            octez_injector_lib |> if_ N.(number == 025) |> open_;
+               reports, which only 025 and 026 collapse. *)
+            octez_injector_lib |> if_ (has_inbox_index_proof name) |> open_;
             alcotezt;
           ]
     in
@@ -8808,6 +8823,8 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
   let _024_PtTALLiN = frozen (Name.v "PtTALLiN" 024)
 
   let _025_PsUshuai = active (Name.v "PsUshuai" 025)
+
+  let _026_PtUSHuai = active (Name.v "PtUSHuai" 026)
 
   let alpha = active (Name.dev "alpha")
 

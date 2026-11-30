@@ -794,6 +794,11 @@ module Anonymous = struct
         level2 : Raw_level.t;
         round2 : Round.t;
       }
+    | Inconsistent_denounced_block_header of {
+        hash : Block_hash.t;
+        shell_level : Raw_level.t;
+        fitness_level : Raw_level.t;
+      }
     | Invalid_denunciation of denunciation_kind
     | Inconsistent_denunciation of {
         kind : denunciation_kind;
@@ -827,12 +832,22 @@ module Anonymous = struct
       ~id:"validate.block.invalid_double_baking_evidence"
       ~title:"Invalid double baking evidence"
       ~description:
-        "A double-baking evidence is inconsistent (two distinct levels)"
+        "The two headers of a double baking evidence must have the same level \
+         and round, increasing hashes, and different unsigned contents."
       ~pp:(fun ppf (hash1, level1, round1, hash2, level2, round2) ->
+        (* [Validate] raises this error only when one of these conditions
+           fails, so the last case is the one left. *)
+        let reason =
+          if Raw_level.(level1 <> level2) then "different levels"
+          else if Round.(round1 <> round2) then "different rounds"
+          else if Block_hash.(hash1 >= hash2) then
+            "hashes not in increasing order"
+          else "the headers differ only in their signatures"
+        in
         Format.fprintf
           ppf
           "Invalid double-baking evidence (hash: %a and %a, levels/rounds: \
-           (%ld,%ld) and (%ld,%ld))"
+           (%ld,%ld) and (%ld,%ld)): %s"
           Block_hash.pp
           hash1
           Block_hash.pp
@@ -840,7 +855,8 @@ module Anonymous = struct
           (Raw_level.to_int32 level1)
           (Round.to_int32 round1)
           (Raw_level.to_int32 level2)
-          (Round.to_int32 round2))
+          (Round.to_int32 round2)
+          reason)
       Data_encoding.(
         obj6
           (req "hash1" Block_hash.encoding)
@@ -857,6 +873,34 @@ module Anonymous = struct
       (fun (hash1, level1, round1, hash2, level2, round2) ->
         Invalid_double_baking_evidence
           {hash1; level1; round1; hash2; level2; round2}) ;
+    register_error_kind
+      `Permanent
+      ~id:"validate.block.inconsistent_denounced_block_header"
+      ~title:"Inconsistent denounced block header"
+      ~description:
+        "A denounced block header announces one level in its shell and another \
+         in its fitness"
+      ~pp:(fun ppf (hash, shell_level, fitness_level) ->
+        Format.fprintf
+          ppf
+          "Inconsistent denounced block header (hash: %a, level %ld in the \
+           shell but %ld in the fitness)"
+          Block_hash.pp
+          hash
+          (Raw_level.to_int32 shell_level)
+          (Raw_level.to_int32 fitness_level))
+      Data_encoding.(
+        obj3
+          (req "hash" Block_hash.encoding)
+          (req "shell_level" Raw_level.encoding)
+          (req "fitness_level" Raw_level.encoding))
+      (function
+        | Inconsistent_denounced_block_header {hash; shell_level; fitness_level}
+          ->
+            Some (hash, shell_level, fitness_level)
+        | _ -> None)
+      (fun (hash, shell_level, fitness_level) ->
+        Inconsistent_denounced_block_header {hash; shell_level; fitness_level}) ;
     register_error_kind
       `Permanent
       ~id:"validate.operation.block.invalid_denunciation"

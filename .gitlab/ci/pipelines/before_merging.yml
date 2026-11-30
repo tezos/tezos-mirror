@@ -3390,6 +3390,8 @@ oc.build_arm64-released:
     - octez-accuser
     - octez-baker
     - octez-node
+    - octez-accuser-PtUSHuai
+    - octez-baker-PtUSHuai
     - octez-accuser-PsUshuai
     - octez-baker-PsUshuai
     - src/proto_*/parameters/*.json
@@ -3749,6 +3751,8 @@ oc.build_x86_64-released:
     - octez-accuser
     - octez-baker
     - octez-node
+    - octez-accuser-PtUSHuai
+    - octez-baker-PtUSHuai
     - octez-accuser-PsUshuai
     - octez-baker-PsUshuai
     - src/proto_*/parameters/*.json

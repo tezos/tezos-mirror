@@ -10399,6 +10399,13 @@ module UTXO : sig
 
   val transaction_encoding : transaction Data_encoding.t
 
+  (** Maximal absolute value of an amount and of a transaction balance. *)
+  val max_amount : int64
+
+  (** [valid_balance b] is [true] iff [-max_amount <= b <= max_amount]. A
+      transaction whose balance is not valid cannot be verified. *)
+  val valid_balance : int64 -> bool
+
   val binding_sig_encoding : binding_sig Data_encoding.t
 
   module Legacy : sig
@@ -10471,6 +10478,9 @@ type chest_key
 
 val chest_key_encoding : chest_key Data_encoding.t
 
+(** [chest_key_nonce chest_key] is the nonce of [chest_key]. *)
+val chest_key_nonce : chest_key -> Z.t
+
 (** Result of the opening of a chest.
     The opening can fail if one provides a false unlocked_value or
     unlocked_proof, in which case we return [Bogus_opening] and the provider of
@@ -10480,7 +10490,8 @@ val chest_key_encoding : chest_key Data_encoding.t
 type opening_result = Correct of Bytes.t | Bogus_opening
 
 (** Takes a chest, chest key and time and tries to recover the underlying
-    plaintext. See the documentation of opening_result. *)
+    plaintext. See the documentation of opening_result. A non-positive [time]
+    yields [Bogus_opening]. *)
 val open_chest : chest -> chest_key -> time:int -> opening_result
 
 (** Gives the size of the underlying plaintext in a chest in bytes.
@@ -12884,7 +12895,7 @@ end
 
 type version
 
-val v6 : version
+val v7 : version
 
 type input = {inbox_level : Bounded.Non_negative_int32.t; message_counter : Z.t}
 
@@ -13020,7 +13031,7 @@ val output_info_of_output_proof : output_proof -> output_info
 
 val state_of_output_proof : output_proof -> hash
 
-val verify_output_proof : output_proof -> (output, string) result
+val verify_output_proof : output_proof -> output option
 
 val output_proof_to_bytes : output_proof -> bytes
 

@@ -105,6 +105,9 @@ let _octez_baker_seoul =
 let _octez_baker_tallinn =
   Uses.make ~tag:"baker_psd5wvtj" ~path:"./octez-baker-PtTALLiN" ()
 
+let _octez_baker_ushuaia2 =
+  Uses.make ~tag:"baker_pstudtan" ~path:"./octez-baker-PtUSHuai" ()
+
 let _octez_baker_ushuaia =
   Uses.make ~tag:"baker_psgxqmsv" ~path:"./octez-baker-PsUshuai" ()
 
@@ -122,6 +125,9 @@ let _octez_accuser_seoul =
 
 let _octez_accuser_tallinn =
   Uses.make ~tag:"accuser_tallinn" ~path:"./octez-accuser-PtTALLiN" ()
+
+let _octez_accuser_ushuaia2 =
+  Uses.make ~tag:"accuser_ushuaia2" ~path:"./octez-accuser-PtUSHuai" ()
 
 let _octez_accuser_ushuaia =
   Uses.make ~tag:"accuser_ushuaia" ~path:"./octez-accuser-PsUshuai" ()

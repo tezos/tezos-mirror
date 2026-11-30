@@ -28,6 +28,8 @@
    (-> void_for_linking-octez-protocol-024-PtTALLiN-libs-dal.empty))
   octez-protocol-025-PsUshuai-libs.agnostic-baker
   octez-protocol-025-PsUshuai-libs.dal
+  octez-protocol-026-PtUSHuai-libs.agnostic-baker
+  octez-protocol-026-PtUSHuai-libs.dal
   (select void_for_linking-octez-protocol-alpha-libs-agnostic-baker from
    (octez-protocol-alpha-libs.agnostic-baker -> void_for_linking-octez-protocol-alpha-libs-agnostic-baker.empty)
    (-> void_for_linking-octez-protocol-alpha-libs-agnostic-baker.empty))

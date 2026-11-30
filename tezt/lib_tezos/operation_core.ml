@@ -619,6 +619,7 @@ module Anonymous = struct
         op1 : t * Tezos_crypto.Signature.t;
         op2 : t * Tezos_crypto.Signature.t;
       }
+    | Double_baking_evidence of {bh1 : JSON.u; bh2 : JSON.u}
     | Dal_entrapment_evidence of {
         attestation : t * Tezos_crypto.Signature.t;
         consensus_slot : int;
@@ -645,6 +646,8 @@ module Anonymous = struct
         Double_consensus_evidence {kind; op1; op2}
     | _, _, _ ->
         Test.fail "Invalid arguments to create a double_consensus_evidence"
+
+  let double_baking_evidence bh1 bh2 = Double_baking_evidence {bh1; bh2}
 
   let double_attestation_evidence =
     double_consensus_evidence ~kind:Double_attestation_evidence
@@ -709,6 +712,13 @@ module Anonymous = struct
             ("kind", Ezjsonm.string (kind_to_string kind));
             ("op1", op1);
             ("op2", op2);
+          ]
+    | Double_baking_evidence {bh1; bh2} ->
+        `O
+          [
+            ("kind", Ezjsonm.string "double_baking_evidence");
+            ("bh1", bh1);
+            ("bh2", bh2);
           ]
     | Dal_entrapment_evidence
         {
@@ -976,6 +986,7 @@ module Manager = struct
         cemented_commitment : string;
         output_proof : string;
       }
+    | Sc_rollup_timeout of {sc_rollup : string; alice : string; bob : string}
 
   let reveal (account : Account.key) ?proof () =
     Reveal {public_key = account.public_key; proof}
@@ -1019,6 +1030,9 @@ module Manager = struct
       ~output_proof () =
     Sc_rollup_execute_outbox_message
       {sc_rollup; cemented_commitment; output_proof}
+
+  let sc_rollup_timeout ~sc_rollup ~alice ~bob () =
+    Sc_rollup_timeout {sc_rollup; alice; bob}
 
   type t = {
     source : Account.key;
@@ -1098,6 +1112,14 @@ module Manager = struct
              JSON carries the proof's hexadecimal representation. *)
           ("output_proof", `String output_proof);
         ]
+    | Sc_rollup_timeout {sc_rollup; alice; bob} ->
+        [
+          ("kind", `String "smart_rollup_timeout");
+          ("rollup", `String sc_rollup);
+          (* The protocol reorders [alice] and [bob] on decode, so the order
+             given here does not matter. *)
+          ("stakers", `O [("alice", `String alice); ("bob", `String bob)]);
+        ]
 
   let json client {source; counter; fee; gas_limit; storage_limit; payload} =
     let* counter =
@@ -1159,7 +1181,8 @@ module Manager = struct
         let gas_limit = Option.value gas_limit ~default:1_490 in
         let storage_limit = Option.value storage_limit ~default:0 in
         {source; counter; fee; gas_limit; storage_limit; payload}
-    | Sc_rollup_refute _ | Sc_rollup_execute_outbox_message _ ->
+    | Sc_rollup_refute _ | Sc_rollup_execute_outbox_message _
+    | Sc_rollup_timeout _ ->
         let fee = Option.value fee ~default:12_000 in
         let gas_limit = Option.value gas_limit ~default:12_000 in
         let storage_limit = Option.value storage_limit ~default:1028 in

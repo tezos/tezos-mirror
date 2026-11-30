@@ -2292,10 +2292,10 @@ module Amplification = struct
     | Some account -> account
     | None -> Test.fail "No generated account matches baking right %s" pkh
 
-  let baking_rights_by_round client ~level ~max_round =
+  let baking_rights_by_round ?all client ~level ~max_round =
     let* json =
       Client.RPC.call client
-      @@ RPC.get_chain_block_helper_baking_rights ~level ~max_round ()
+      @@ RPC.get_chain_block_helper_baking_rights ?all ~level ~max_round ()
     in
     return
     @@ List.map
@@ -2647,6 +2647,395 @@ let attestation_quorum_ignores_wrong_payload =
     client
   |> Process.check_error ~msg:(rex "enough voting power")
 
+(* [with_holding_signer_proxy ~signer ~level ~round ~release f] runs [f] with
+   the URI of an HTTP proxy in front of the remote signer [signer]. The proxy
+   forwards every request, but holds the signature request of the attestation
+   at [level] and [round] until [release] is resolved. [f] also receives a
+   promise resolved when the proxy starts holding that request. *)
+let with_holding_signer_proxy ~signer ~level ~round ~release f =
+  let held, held_resolver = Lwt.wait () in
+  (* The signed bytes of an attestation are its watermark, that is the magic
+     byte 0x13 and the 4-byte chain id, followed by the operation: the 32-byte
+     branch, the 1-byte tag, the 2-byte slot, the 4-byte level and the 4-byte
+     round. *)
+  let is_held_attestation body =
+    (* The body is the JSON string of the hexadecimal bytes to sign. *)
+    let hex = String.trim body in
+    let hex =
+      if String.length hex >= 2 && hex.[0] = '"' then
+        String.sub hex 1 (String.length hex - 2)
+      else hex
+    in
+    let int_at ~offset ~length =
+      int_of_string ("0x" ^ String.sub hex (2 * offset) (2 * length))
+    in
+    String.length hex >= 2 * 48
+    && String.sub hex 0 2 = "13"
+    && int_at ~offset:40 ~length:4 = level
+    && int_at ~offset:44 ~length:4 = round
+  in
+  let signer_uri = Signer.uri signer in
+  let callback _conn request body =
+    let open Cohttp in
+    let open Cohttp_lwt_unix in
+    let* body = Cohttp_lwt.Body.to_string body in
+    let* () =
+      if Request.meth request = `POST && is_held_attestation body then (
+        Log.info
+          "Signer proxy: hold the (%d, %d) attestation signature"
+          level
+          round ;
+        Lwt.wakeup_later held_resolver () ;
+        let* () = release in
+        Log.info
+          "Signer proxy: release the (%d, %d) attestation signature"
+          level
+          round ;
+        unit)
+      else unit
+    in
+    let target =
+      Uri.with_query
+        (Uri.with_path signer_uri (Uri.path (Request.uri request)))
+        (Uri.query (Request.uri request))
+    in
+    let content_type = Header.init_with "Content-Type" "application/json" in
+    let* response, response_body =
+      Client.call
+        ~headers:content_type
+        ~body:(Cohttp_lwt.Body.of_string body)
+        (Request.meth request)
+        target
+    in
+    let* response_body = Cohttp_lwt.Body.to_string response_body in
+    Server.respond_string
+      ~headers:content_type
+      ~status:(Response.status response)
+      ~body:response_body
+      ()
+  in
+  let port = Port.fresh () in
+  let stop, stopper = Lwt.wait () in
+  let server =
+    Cohttp_lwt_unix.Server.create
+      ~stop
+      ~mode:(`TCP (`Port port))
+      (Cohttp_lwt_unix.Server.make ~callback ())
+  in
+  Lwt.finalize
+    (fun () ->
+      f (Uri.make ~scheme:"http" ~host:Constant.default_host ~port ()) ~held)
+    (fun () ->
+      Lwt.wakeup_later stopper () ;
+      server)
+
+(* An attestation must be backed by a prequorum at its own round: a baker
+   attests (L, r) only once it has locked on the payload at round r.
+
+   A single baker runs one delegate [victim], whose key is held by a remote
+   signer behind a proxy controlled by the test; the test plays the four other
+   delegates by injecting their preattestations. At the victim's first proposal
+   round [r0] they preattest, so the victim sees a prequorum and locks at [r0],
+   but nobody else attests, so there is no quorum.
+   At the victim's next proposal round [r1] it reproposes the locked payload and
+   signs a preattestation and an attestation for it. The proxy holds the
+   signature of that attestation until the victim's baker ends round [r1], so
+   the attestation is ready only after End_of_round [r1], while the [r1]
+   reproposal is still the latest proposal.
+
+   - Without a prequorum at [r1], the victim is still locked at [r0] only and
+     must not inject its (L, r1) attestation.
+   - With a prequorum at [r1] (the control), the victim locks at [r1] and
+     injects it. *)
+let attestation_backed_by_prequorum_at_its_round ~prequorum_at_reproposal =
+  let title =
+    if prequorum_at_reproposal then
+      "baker injects a late reproposal attestation backed by a prequorum"
+    else "baker does not inject an attestation without a prequorum at its round"
+  in
+  Protocol.register_test
+    ~__FILE__
+    ~title
+    ~tags:[team; "baker"; "attestation"; "prequorum"; "lock"; "reproposal"]
+    ~supports:(Protocol.From_protocol 026)
+    ~uses:(fun _protocol ->
+      [Constant.octez_agnostic_baker; Constant.octez_signer])
+  @@ fun protocol ->
+  let open Amplification in
+  let level = 2 in
+  (* Rounds are long enough for the test's preattestations to reach the victim
+     within the round. *)
+  let round_duration = 8 in
+  let* parameter_file =
+    Protocol.write_parameter_file
+      ~base:(Right (protocol, Some Protocol.Constants_mainnet))
+      [
+        (["minimal_block_delay"], `String (string_of_int round_duration));
+        (["delay_increment_per_round"], `String "0");
+        (* Keep the nonce revelation period, and hence the VDF difficulty it
+           requires, within the mainnet [vdf_difficulty] despite the longer
+           block delay. *)
+        (["nonce_revelation_threshold"], `Int 200);
+      ]
+  in
+  let* node, client =
+    Client.init_with_protocol
+      `Client
+      ~protocol
+      ~parameter_file
+      ~timestamp:Now
+      ()
+  in
+  let delegates = Array.to_list Account.Bootstrap.keys in
+  (* Only the victim bakes, so a round of [level] has a proposal only if the
+     victim holds its baking right. Take the delegate whose second right comes
+     earliest. *)
+  let* rights = baking_rights_by_round ~all:true client ~level ~max_round:20 in
+  let victim, r0, r1 =
+    List.filter_map
+      (fun (delegate : Account.key) ->
+        let rounds =
+          List.filter_map
+            (fun (round, pkh) ->
+              if String.equal pkh delegate.public_key_hash then Some round
+              else None)
+            rights
+          |> List.sort Int.compare
+        in
+        match rounds with r0 :: r1 :: _ -> Some (delegate, r0, r1) | _ -> None)
+      delegates
+    |> List.sort (fun (_, _, r1) (_, _, r1') -> Int.compare r1 r1')
+    |> function
+    | first :: _ -> first
+    | [] -> Test.fail "No delegate has two baking rights at level %d" level
+  in
+  let others =
+    List.filter
+      (fun (account : Account.key) ->
+        not (String.equal account.public_key_hash victim.public_key_hash))
+      delegates
+  in
+  Log.info
+    "Victim %s proposes at level %d, rounds %d and %d"
+    victim.alias
+    level
+    r0
+    r1 ;
+  let* constants =
+    Node.RPC.call node @@ RPC.get_chain_block_context_constants ()
+  in
+  let consensus_threshold =
+    JSON.(constants |-> "consensus_threshold_size" |> as_int)
+  in
+  let* victim_power = attesting_power client ~level victim in
+  let* others_powers = Lwt_list.map_s (attesting_power client ~level) others in
+  let others_power = List.fold_left ( + ) 0 others_powers in
+  if victim_power >= consensus_threshold then
+    Test.fail "The victim alone reaches the consensus threshold" ;
+  if others_power < consensus_threshold then
+    Test.fail "The other delegates do not reach the consensus threshold" ;
+  let* branch = Operation.Consensus.get_branch ~attested_level:level client in
+  let* others_slots =
+    Lwt_list.map_s
+      (fun delegate ->
+        let* slot =
+          Operation.Consensus.get_attestation_slot
+            ~level
+            ~protocol
+            ~delegate
+            client
+        in
+        return (delegate, slot))
+      others
+  in
+  let preattest_with_others ~round ~block_payload_hash =
+    Log.info
+      "Preattest (%d, %d) with the other delegates (power %d, threshold %d)"
+      level
+      round
+      others_power
+      consensus_threshold ;
+    Lwt_list.iter_p
+      (fun (delegate, slot) ->
+        let* (`OpHash _) =
+          Operation.Consensus.preattest_for
+            ~protocol
+            ~branch
+            ~slot
+            ~level
+            ~round
+            ~block_payload_hash
+            delegate
+            client
+        in
+        unit)
+      others_slots
+  in
+  let baker =
+    Agnostic_baker.create
+      ~name:"victim-baker"
+      ~delegates:[victim.alias]
+      node
+      client
+  in
+  Agnostic_baker.log_events baker ;
+  let vote_at ~kind ~round json =
+    let vote = JSON.(json |-> "unsigned_consensus_vote") in
+    let content = JSON.(vote |-> "consensus_content") in
+    String.equal JSON.(vote |-> "operation_kind" |> as_string) kind
+    && JSON.(content |-> "level" |> as_int) = level
+    && JSON.(content |-> "round" |> as_int) = round
+  in
+  let wait_for_injected_attestation ~round =
+    Agnostic_baker.wait_for baker "consensus_operation_injected.v0" (fun json ->
+        if
+          vote_at
+            ~kind:"attestation"
+            ~round
+            JSON.(json |-> "operation_information")
+        then Some ()
+        else None)
+  in
+  let wait_for_forged_attestation ~round =
+    Agnostic_baker.wait_for baker "new_forge_event.v0" (fun json ->
+        match JSON.(json |-> "signed_attestation" |> as_opt) with
+        | Some vote when vote_at ~kind:"attestation" ~round vote -> Some ()
+        | _ -> None)
+  in
+  let wait_for_discarded_attestation ~round =
+    Agnostic_baker.wait_for
+      baker
+      "discarding_attestation_not_locked_at_its_round.v0"
+      (fun json ->
+        if
+          vote_at
+            ~kind:"attestation"
+            ~round
+            JSON.(json |-> "operation_information")
+        then
+          Some
+            JSON.(
+              json |-> "locked_round_if_any" |> as_opt
+              |> Option.map (fun lock -> lock |-> "round" |> as_int))
+        else None)
+  in
+  let wait_for_end_of_round ~round =
+    let end_of_round json =
+      if
+        JSON.(json |-> "level" |> as_int) = level
+        && JSON.(json |-> "current_round" |> as_int) = round
+      then Some ()
+      else None
+    in
+    Lwt.pick
+      [
+        Agnostic_baker.wait_for baker "proposal_slot.v0" end_of_round;
+        Agnostic_baker.wait_for baker "no_proposal_slot.v0" end_of_round;
+      ]
+  in
+  let r0_attestation_injected = wait_for_injected_attestation ~round:r0 in
+  let r1_end_of_round = wait_for_end_of_round ~round:r1 in
+  let r1_attestation_forged = wait_for_forged_attestation ~round:r1 in
+  let r1_attestation_injected = wait_for_injected_attestation ~round:r1 in
+  let r1_attestation_discarded = wait_for_discarded_attestation ~round:r1 in
+  let* signer = Signer.init ~keys:[victim] () in
+  with_holding_signer_proxy ~signer ~level ~round:r1 ~release:r1_end_of_round
+  @@ fun proxy_uri ~held ->
+  Log.info "Sign with the victim's key through the signer proxy" ;
+  let* () =
+    Client.import_signer_key
+      ~force:true
+      ~signer:proxy_uri
+      ~public_key_hash:victim.public_key_hash
+      ~alias:victim.alias
+      client
+  in
+  Log.info "Start the victim's baker" ;
+  let ready = Agnostic_baker.wait_for_ready baker in
+  let* () = Agnostic_baker.run ~event_level:`Info baker and* () = ready in
+  let* _ = Node.wait_for_level node level in
+  let* round = fetch_round client in
+  if round <> r0 then
+    Test.fail
+      "Expected the victim's proposal at round %d, got round %d"
+      r0
+      round ;
+  let* block_payload_hash = Operation.Consensus.get_block_payload_hash client in
+  let* () = preattest_with_others ~round:r0 ~block_payload_hash in
+  (* The victim injects its round-[r0] attestation only once it has seen the
+     prequorum, so this also tells that it is locked at [r0]. *)
+  let* () = r0_attestation_injected in
+  Log.info "The victim locked at (%d, %d), with no quorum" level r0 ;
+  let* _ = Node.wait_for_branch_switch ~level node in
+  let* round = fetch_round client in
+  if round <> r1 then
+    Test.fail "Expected the victim's reproposal at round %d, got %d" r1 round ;
+  let* reproposal_payload_hash =
+    Operation.Consensus.get_block_payload_hash client
+  in
+  if not (String.equal reproposal_payload_hash block_payload_hash) then
+    Test.fail "The round-%d proposal is not a reproposal" r1 ;
+  let* () =
+    if prequorum_at_reproposal then
+      preattest_with_others ~round:r1 ~block_payload_hash
+    else unit
+  in
+  let* () =
+    Lwt.pick
+      [
+        r1_attestation_forged;
+        (let* () = Lwt_unix.sleep (float_of_int (2 * round_duration)) in
+         Test.fail "The victim did not sign its (%d, %d) attestation" level r1);
+      ]
+  in
+  if Lwt.is_sleeping held || Lwt.is_sleeping r1_end_of_round then
+    Test.fail
+      "The signer proxy did not hold the victim's (%d, %d) attestation until \
+       the end of round %d"
+      level
+      r1
+      r1 ;
+  (* The forged attestation is either injected or discarded in the step that
+     handles it, so one of the two events below follows it. *)
+  let* outcome =
+    Lwt.pick
+      [
+        (let* () = r1_attestation_injected in
+         return `Injected);
+        (let* locked_round = r1_attestation_discarded in
+         return (`Discarded locked_round));
+        (let* () = Lwt_unix.sleep (float_of_int round_duration) in
+         Test.fail
+           "The victim neither injected nor discarded its (%d, %d) attestation"
+           level
+           r1);
+      ]
+  in
+  match (prequorum_at_reproposal, outcome) with
+  | false, `Injected ->
+      Test.fail
+        "The victim injected its (%d, %d) attestation without a prequorum at \
+         round %d: it is only locked at round %d"
+        level
+        r1
+        r1
+        r0
+  | false, `Discarded locked_round ->
+      Check.((locked_round = Some r0) (option int))
+        ~error_msg:"The victim should be locked at round %R, but is at %L" ;
+      Log.info "The victim discarded its unbacked (%d, %d) attestation" level r1 ;
+      unit
+  | true, `Discarded _ ->
+      Test.fail
+        "The victim discarded its (%d, %d) attestation although it is locked \
+         at round %d"
+        level
+        r1
+        r1
+  | true, `Injected ->
+      Log.info "The victim injected its backed (%d, %d) attestation" level r1 ;
+      unit
+
 let register ~protocols =
   attestation_quorum_ignores_wrong_payload protocols ;
   check_node_version_check_bypass_test protocols ;
@@ -2668,4 +3057,10 @@ let register ~protocols =
   multi_node_inconsistent_chain_id protocols ;
   multi_node_staggered_crash protocols ;
   multi_node_crash_resilience protocols ;
-  preattestation_quorum_no_amplification protocols
+  preattestation_quorum_no_amplification protocols ;
+  attestation_backed_by_prequorum_at_its_round
+    ~prequorum_at_reproposal:false
+    protocols ;
+  attestation_backed_by_prequorum_at_its_round
+    ~prequorum_at_reproposal:true
+    protocols

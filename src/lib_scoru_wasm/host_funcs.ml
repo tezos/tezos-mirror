@@ -258,6 +258,7 @@ module Aux = struct
       int32 Lwt.t
 
     val store_write :
+      reject_oversized:bool ->
       durable:Durable.t ->
       memory:memory ->
       key_offset:int32 ->
@@ -628,8 +629,8 @@ module Aux = struct
       in
       extract_error_code res
 
-    let store_write ~durable ~memory ~key_offset ~key_length ~value_offset ~src
-        ~num_bytes =
+    let store_write ~reject_oversized ~durable ~memory ~key_offset ~key_length
+        ~value_offset ~src ~num_bytes =
       let open Lwt_result_syntax in
       let*! res =
         let* key = load_key_from_memory key_offset key_length memory in
@@ -648,6 +649,14 @@ module Aux = struct
         in
         let value_offset = Int64.of_int32 value_offset in
         let num_bytes = Int32.to_int num_bytes in
+        let* () =
+          if
+            reject_oversized
+            && Int64.compare (Int64.of_int num_bytes) Durable.max_store_io_size
+               > 0
+          then fail Error.Input_output_too_large
+          else return_unit
+        in
         let* payload = M.load_bytes memory src num_bytes in
         let+ durable =
           guard (fun () ->
@@ -1436,7 +1445,7 @@ let store_write_ticks key_size value_size result =
         + value_read_from_memory value_size)
     |> to_z)
 
-let store_write =
+let store_write ~reject_oversized =
   Host_funcs.Host_func
     (fun _input_buffer _output_buffer durable memories inputs ->
       match inputs with
@@ -1452,6 +1461,7 @@ let store_write =
           let durable = Durable.of_storage_exn durable in
           let+ durable, code =
             Aux.store_write
+              ~reject_oversized
               ~durable
               ~memory
               ~key_offset
@@ -2226,7 +2236,7 @@ let base =
       (reveal_preimage_name, reveal_preimage);
       (reveal_metadata_name, reveal_metadata);
       (store_read_name, store_read);
-      (store_write_name, store_write);
+      (store_write_name, store_write ~reject_oversized:false);
     ]
 
 let with_write_debug ~write_debug:implem builder =
@@ -2339,9 +2349,28 @@ let registry_V6_noop_enabled =
 let registry_V6_noop_disabled =
   registry_V6 ~nds_host_functions_enabled:false ~write_debug:Noop
 
-let registry_VExperimental ~nds_host_functions_enabled ~write_debug =
+let base_V7 ~nds_host_functions_enabled =
   Host_funcs.(
     base_V6 ~nds_host_functions_enabled
+    |> with_host_function
+         ~global_name:store_write_name
+         ~implem:(store_write ~reject_oversized:true))
+
+let registry_V7 ~nds_host_functions_enabled ~write_debug =
+  Host_funcs.(
+    base_V7 ~nds_host_functions_enabled
+    |> with_write_debug ~write_debug
+    |> construct)
+
+let registry_V7_noop_enabled =
+  registry_V7 ~nds_host_functions_enabled:true ~write_debug:Noop
+
+let registry_V7_noop_disabled =
+  registry_V7 ~nds_host_functions_enabled:false ~write_debug:Noop
+
+let registry_VExperimental ~nds_host_functions_enabled ~write_debug =
+  Host_funcs.(
+    base_V7 ~nds_host_functions_enabled
     |> with_write_debug ~write_debug
     |> construct)
 
@@ -2375,6 +2404,10 @@ let registry ~version ~nds_host_functions_enabled ~write_debug =
       if nds_host_functions_enabled then registry_V6_noop_enabled
       else registry_V6_noop_disabled
   | Wasm_pvm_state.V6, _ -> registry_V6 ~nds_host_functions_enabled ~write_debug
+  | Wasm_pvm_state.V7, Noop ->
+      if nds_host_functions_enabled then registry_V7_noop_enabled
+      else registry_V7_noop_disabled
+  | Wasm_pvm_state.V7, _ -> registry_V7 ~nds_host_functions_enabled ~write_debug
   | Wasm_pvm_state.VExperimental, Noop ->
       if nds_host_functions_enabled then registry_VExperimental_noop_enabled
       else registry_VExperimental_noop_disabled

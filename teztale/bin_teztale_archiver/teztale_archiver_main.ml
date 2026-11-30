@@ -284,6 +284,7 @@ module M022 = PsRiotum_machine.M
 module M023 = PtSeouLo_machine.M
 module M024 = PtTALLiN_machine.M
 module M025 = PsUshuai_machine.M
+module M026 = PtUSHuai_machine.M
 module Malpha = Alpha_machine.M
 module M021 = PsQuebec_machine.M
 

@@ -17,6 +17,7 @@ accuser_psriotum: octez-accuser-PsRiotum
 accuser_ushuaia: octez-accuser-PsUshuai
 accuser_ptseoulo: octez-accuser-PtSeouLo
 accuser_tallinn: octez-accuser-PtTALLiN
+accuser_ushuaia2: octez-accuser-PtUSHuai
 accuser_alpha: octez-accuser-alpha
 admin_client: octez-admin-client
 agnostic_baker: octez-baker
@@ -24,6 +25,7 @@ baker_psriotum: octez-baker-PsRiotum
 baker_psgxqmsv: octez-baker-PsUshuai
 baker_ptseoulo: octez-baker-PtSeouLo
 baker_psd5wvtj: octez-baker-PtTALLiN
+baker_pstudtan: octez-baker-PtUSHuai
 baker_alpha: octez-baker-alpha
 client: octez-client
 codec: octez-codec

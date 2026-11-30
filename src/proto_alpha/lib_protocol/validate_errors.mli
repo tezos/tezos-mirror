@@ -145,6 +145,11 @@ module Anonymous : sig
         level2 : Raw_level.t;
         round2 : Round.t;
       }
+    | Inconsistent_denounced_block_header of {
+        hash : Block_hash.t;
+        shell_level : Raw_level.t;
+        fitness_level : Raw_level.t;
+      }
     | Inconsistent_denunciation of {
         kind : denunciation_kind;
         delegate1 : Implicit_account_repr.t;

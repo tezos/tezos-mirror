@@ -1,0 +1,52 @@
+; This file was automatically generated, do not edit.
+; Edit file manifest/main.ml instead.
+
+(library
+ (name tezos_benchmarks_proto_026_PtUSHuai)
+ (public_name tezos-benchmarks-proto-026-PtUSHuai)
+ (instrumentation (backend bisect_ppx))
+ (libraries
+  str
+  octez-libs.stdlib
+  octez-libs.base
+  octez-libs.error-monad
+  tezos-protocol-026-PtUSHuai.parameters
+  octez-libs.lazy-containers
+  tezos-benchmark
+  tezos-benchmark-026-PtUSHuai
+  tezos-benchmark-type-inference-026-PtUSHuai
+  tezos-protocol-026-PtUSHuai.protocol
+  octez-libs.crypto
+  octez-shell-libs.shell-benchmarks
+  octez-libs.micheline
+  octez-protocol-026-PtUSHuai-libs.test-helpers
+  octez-libs.tezos-sapling
+  octez-protocol-026-PtUSHuai-libs.client
+  octez-protocol-026-PtUSHuai-libs.plugin
+  octez-proto-libs.protocol-environment
+  octez-libs.smart-rollup-wasm-in-memory)
+ (library_flags (:standard -linkall))
+ (flags
+  (:standard)
+  -open Tezos_stdlib
+  -open Tezos_base
+  -open Tezos_base.TzPervasives
+  -open Tezos_error_monad
+  -open Tezos_protocol_026_PtUSHuai_parameters
+  -open Tezos_lazy_containers
+  -open Tezos_benchmark
+  -open Tezos_benchmark_026_PtUSHuai
+  -open Tezos_benchmark_type_inference_026_PtUSHuai
+  -open Tezos_protocol_026_PtUSHuai
+  -open Tezos_protocol_026_PtUSHuai.Protocol
+  -open Tezos_micheline
+  -open Tezos_026_PtUSHuai_test_helpers
+  -open Tezos_client_026_PtUSHuai
+  -open Tezos_protocol_plugin_026_PtUSHuai))
+
+(rule
+ (targets signature.ml)
+ (action
+  (write-file
+   %{targets}
+   "  module Bls = Tezos_crypto.Signature.Bls\n  module Ed25519 = Tezos_crypto.Signature.Ed25519\n  module P256 = Tezos_crypto.Signature.P256\n  module Secp256k1 = Tezos_crypto.Signature.Secp256k1\nmodule Mldsa44 = Tezos_crypto.Signature.Mldsa44\n  include Tezos_crypto.Signature.V3")))

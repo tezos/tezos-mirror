@@ -294,6 +294,7 @@ module Aux : sig
       int32 Lwt.t
 
     val store_write :
+      reject_oversized:bool ->
       durable:Durable.t ->
       memory:memory ->
       key_offset:int32 ->

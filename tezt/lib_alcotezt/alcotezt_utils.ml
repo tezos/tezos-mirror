@@ -34,4 +34,5 @@ let is_proto_test file =
   | Some "023_PtSeouLo" -> ["s023"] (* frozen protocol, kept for test_helpers *)
   | Some "024_PtTALLiN" -> ["t024"] (* frozen protocol, kept for test_helpers *)
   | Some "025_PsUshuai" -> ["u025"]
+  | Some "026_PtUSHuai" -> ["u026"]
   | Some _ -> assert false

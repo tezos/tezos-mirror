@@ -21,7 +21,11 @@ module Identities : sig
           - [X] could be implemented as [Custom ("x", Scalar.one)]
           - [GX] could be implemented as
             [Custom ("gx", generator)]. *)
-  type eval_point = X | GX | Custom of string * Scalar.t [@@deriving repr]
+  type eval_point =
+    | X
+    | GX
+    | Custom of (string[@repr Kzg.Bounded_repr.string]) * Scalar.t
+  [@@deriving repr]
 
   val string_of_eval_point : eval_point -> string
 
@@ -49,7 +53,11 @@ end = struct
   type verifier_identities =
     Scalar.t -> Scalar.t SMap.t SMap.t -> Scalar.t SMap.t
 
-  type eval_point = X | GX | Custom of string * Scalar.t [@@deriving repr]
+  type eval_point =
+    | X
+    | GX
+    | Custom of (string[@repr Kzg.Bounded_repr.string]) * Scalar.t
+  [@@deriving repr]
 
   let string_of_eval_point = function
     | X -> "x"

@@ -413,6 +413,14 @@ module Anonymous : sig
     operation * Tezos_crypto.Signature.t ->
     t
 
+  (** [double_baking_evidence bh1 bh2] crafts a double baking evidence
+      operation denouncing the block headers [bh1] and [bh2]. Each header is
+      given as the JSON of the protocol's block header, that is, the output
+      of the block header RPC without the [protocol], [chain_id] and [hash]
+      fields. The protocol requires the hash of [bh1] to be smaller than the
+      hash of [bh2]. *)
+  val double_baking_evidence : JSON.u -> JSON.u -> t
+
   (** [dal_entrapment_evidence] crafts a DAL entrapment evidence operation. *)
   val dal_entrapment_evidence_standalone_attestation :
     protocol:Protocol.t ->
@@ -625,6 +633,13 @@ module Manager : sig
     output_proof:string ->
     unit ->
     payload
+
+  (** [sc_rollup_timeout ~sc_rollup ~alice ~bob ()] builds a smart-rollup
+      timeout manager operation payload against the game between stakers
+      [alice] and [bob] (public key hashes). The protocol reorders the two
+      stakers on decode, so the order given here does not matter. *)
+  val sc_rollup_timeout :
+    sc_rollup:string -> alice:string -> bob:string -> unit -> payload
 
   (** A representation of a manager operation. This includes generic
      parameters common to all manager operations. See {!val:make}. *)

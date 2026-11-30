@@ -822,6 +822,63 @@ module MakeCompressedRepresentation (G : Bls12_381.CURVE) = struct
     Bytes.set compressed_g_bytes 0 (char_of_int compressed_g_bytes_first_byte) ;
     assert (Bytes.equal x_bytes_be compressed_g_bytes)
 
+  (* Draws a point whose encoding by [encode] ends with a null byte, so that
+     dropping that byte leaves a prefix that blst would accept if it read the
+     OCaml padding byte (null for these sizes). *)
+  let rec random_with_null_last_byte encode =
+    let g = G.random () in
+    let bs = encode g in
+    if Bytes.get bs (Bytes.length bs - 1) = '\000' then (g, bs)
+    else random_with_null_last_byte encode
+
+  (* Variants of [bs] that blst would read past or ignore the end of: dropped
+     trailing bytes, appended junk bytes, and the empty input. *)
+  let wrong_length_variants bs =
+    let n = Bytes.length bs in
+    [
+      Bytes.sub bs 0 (n - 1);
+      Bytes.sub bs 0 (n - 8);
+      Bytes.sub bs 0 (n / 2);
+      Bytes.empty;
+      Bytes.cat bs (Bytes.make 1 '\000');
+      Bytes.cat bs (Bytes.of_string "junk");
+    ]
+
+  let test_compressed_bytes_of_wrong_length_are_rejected () =
+    let check bs =
+      assert (Bytes.length bs = G.compressed_size_in_bytes) ;
+      List.iter
+        (fun bs ->
+          assert (Option.is_none (G.of_compressed_bytes_opt bs)) ;
+          List.iter
+            (fun subgroup_check ->
+              assert (
+                Option.is_none
+                  (G.affine_array_of_compressed_bytes_opt
+                     ~subgroup_check
+                     [|G.to_compressed_bytes (G.random ()); bs|])))
+            [true; false])
+        (wrong_length_variants bs)
+    in
+    check (G.to_compressed_bytes G.zero) ;
+    check (snd (random_with_null_last_byte G.to_compressed_bytes))
+
+  let test_uncompressed_bytes_of_wrong_length_are_rejected () =
+    let check bs =
+      assert (Bytes.length bs = G.size_in_bytes) ;
+      assert (G.check_bytes bs) ;
+      List.iter
+        (fun bs ->
+          assert (not (G.check_bytes bs)) ;
+          assert (Option.is_none (G.of_bytes_opt bs)))
+        (wrong_length_variants bs)
+    in
+    check (G.to_bytes G.zero) ;
+    check (snd (random_with_null_last_byte G.to_bytes)) ;
+    (* A compressed encoding is not accepted where an uncompressed one is
+       expected, even though blst would decode it. *)
+    assert (not (G.check_bytes (G.to_compressed_bytes (G.random ()))))
+
   let get_tests () =
     let open Alcotest in
     ( "Compressed representation",
@@ -846,5 +903,13 @@ module MakeCompressedRepresentation (G : Bls12_381.CURVE) = struct
           "Compressed version is half the size"
           `Quick
           test_compressed_version_is_half_the_size;
+        test_case
+          "Compressed bytes of wrong length are rejected"
+          `Quick
+          (repeat 10 test_compressed_bytes_of_wrong_length_are_rejected);
+        test_case
+          "Uncompressed bytes of wrong length are rejected"
+          `Quick
+          (repeat 10 test_uncompressed_bytes_of_wrong_length_are_rejected);
       ] )
 end

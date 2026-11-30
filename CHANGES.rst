@@ -54,6 +54,14 @@ General
   error instead of recursing on the native OCaml stack. The bound is above the
   maximum nesting any protocol accepts, so no valid value is affected.
 
+- BLS12-381: the blst binding stubs now reject point encodings whose length is
+  not the expected size, returning ``BLST_BAD_ENCODING``. Previously
+  ``blst_p{1,2}_uncompress``/``deserialize`` read a fixed number of bytes
+  regardless of the OCaml buffer's length, so a shorter input read past the end
+  of the value and a longer one had its trailing bytes silently ignored. As a
+  consequence ``G1``/``G2.check_bytes`` no longer accepts a compressed encoding,
+  in line with its documentation. (MR :gl:`!NNNNN`)
+
 - Building the smart rollup node from source now requires ``libclang`` and
   clang's builtin headers, used by RocksDB's ``bindgen``. Install them from
   your system package manager: ``libclang-dev`` on Debian and Ubuntu.
@@ -104,6 +112,27 @@ Node
   now, it now controls the value returned by the ``SENDER``
   instruction in the called view. (MR :gl:`!22791`)
 
+- Fixed a node crash on a VDF revelation whose result or proof has a zero
+  ``a`` coefficient. The VDF library divided by zero while decoding such a
+  form, which killed the node process. The protocol environment now rejects
+  these forms before decoding them, as it does for any form it cannot
+  decode, for all protocols. Valid VDF revelations are not affected.
+
+- Fixed a crash when parsing malformed ``zk_rollup_origination`` and
+  ``zk_rollup_update`` operations: an oversized length prefix in their Plonk
+  proofs or public parameters could raise ``Out_of_memory`` while the operation
+  was decoded. Such operations are now rejected as unparsable. (MR :gl:`!NNNNN`)
+
+- **Breaking change** The ``POST
+  chains/<chain>/blocks/<block>/helpers/scripts/run_script_view`` and ``POST
+  chains/<chain>/blocks/<block>/helpers/scripts/run_view`` RPCs of protocol
+  U026 now cap the gas of a view simulation at the per-operation hard gas
+  limit. The ``unlimited_gas`` flag and an explicit ``gas`` value can no longer
+  raise the gas above that limit. This bounds the resources that a single
+  simulation can use. A view that needs more gas than one operation can use
+  now fails with a gas-exhaustion error, also with ``--unlimited-gas`` or a
+  large ``--gas``.
+
 Client
 ------
 
@@ -146,6 +175,14 @@ Baker
 - Made the baker's (pre)quorum accounting more robust: the voting power of
   each delegate is now counted exactly once when tracking the progress of a
   (pre)quorum.
+
+- Made the baker stricter about late attestations for reproposals: an
+  attestation for a reproposed payload whose signature completes after its
+  round ended is now injected only if the baker is locked on that payload at
+  that round.
+
+- The baker now injects a preattestation only if it matches its latest
+  proposal, as it already did for attestations.
 
 Accuser
 -------

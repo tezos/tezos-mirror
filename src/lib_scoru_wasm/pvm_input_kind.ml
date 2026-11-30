@@ -25,6 +25,7 @@
 
 (* You can only add variants to this type. You cannot remove them. *)
 type protocol =
+  | U026
   | U025
   | T024
   | S023
@@ -84,6 +85,8 @@ let protocol_from_raw payload =
         Some (Protocol_migration S023)
     | payload when String.equal payload Constants.proto_t024_name ->
         Some (Protocol_migration T024)
+    | payload when String.equal payload Constants.proto_u026_name ->
+        Some (Protocol_migration U026)
     | payload when String.equal payload Constants.proto_u025_name ->
         Some (Protocol_migration U025)
     | payload when String.equal payload Constants.proto_alpha_name ->
@@ -128,6 +131,8 @@ module Internal_for_tests = struct
         Data_encoding.(Binary.to_string_exn string Constants.proto_alpha_name)
     | U025 ->
         Data_encoding.(Binary.to_string_exn string Constants.proto_u025_name)
+    | U026 ->
+        Data_encoding.(Binary.to_string_exn string Constants.proto_u026_name)
     | T024 ->
         Data_encoding.(Binary.to_string_exn string Constants.proto_t024_name)
     | S023 ->

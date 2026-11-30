@@ -1,0 +1,15 @@
+parameter (or (pair %view_loop int (contract unit)) (unit %default));
+storage unit;
+code { CAR;
+       IF_LEFT
+         { UNPAIR;
+           SELF_ADDRESS; SWAP;
+           VIEW "loop" unit; ASSERT_SOME;
+           AMOUNT; SWAP; TRANSFER_TOKENS;
+           NIL operation; SWAP; CONS; UNIT; SWAP; PAIR }
+         { DROP; UNIT; NIL operation; PAIR } };
+view
+  "loop" int unit
+  {CAR; DUP; EQ;
+   IF{DROP; UNIT}
+     {SELF_ADDRESS; SWAP; PUSH int -1; ADD; VIEW "loop" unit; ASSERT_SOME}};

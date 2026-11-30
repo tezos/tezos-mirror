@@ -2236,6 +2236,26 @@ module Anonymous = struct
     in
     {vs with anonymous_state}
 
+  (** Checks that [bh] announces [shell_level] in [fitness] as well as in
+      its shell. *)
+  let check_denounced_block_header_level (bh : Block_header.t) ~fitness
+      ~shell_level =
+    let fitness_level = Fitness.level fitness in
+    error_unless
+      Raw_level.(fitness_level = shell_level)
+      (Inconsistent_denounced_block_header
+         {hash = Block_header.hash bh; shell_level; fitness_level})
+
+  (** The bytes that the signature of [bh] covers. This raises only on a
+      header on which [Block_header.hash] raises, because the hash serializes
+      the same fields and the signature. *)
+  let unsigned_header_bytes (bh : Block_header.t) =
+    (* TODO: switch to [to_bytes_opt] with [unreachable_e], as in U026, once
+       Alpha has [Misc.Unreachable_error]. *)
+    Data_encoding.Binary.to_bytes_exn
+      Block_header.unsigned_encoding
+      (bh.shell, bh.protocol_data.contents)
+
   let check_double_baking_evidence vi
       (operation : Kind.double_baking_evidence operation) =
     let open Lwt_result_syntax in
@@ -2260,6 +2280,33 @@ module Anonymous = struct
         Block_hash.(hash1 < hash2))
         (Invalid_double_baking_evidence
            {hash1; level1; round1; hash2; level2; round2})
+    in
+    (* A block hash covers the signature, but the signature covers only the
+       unsigned header. Some schemes, such as P256, accept more than one
+       signature of the same bytes. So two headers with distinct hashes can
+       still be one block, and the evidence must show two unsigned headers. *)
+    let*? () =
+      error_when
+        (Bytes.equal (unsigned_header_bytes bh1) (unsigned_header_bytes bh2))
+        (Invalid_double_baking_evidence
+           {hash1; level1; round1; hash2; level2; round2})
+    in
+    (* Each denounced header states its level twice, and both are used below:
+       the shell one identifies the misbehaviour, the fitness one keys the
+       conflict state. They should agree. This refuses no header that was ever a
+       block, since a block's fitness is built from the level it is validated
+       at. *)
+    let*? () =
+      check_denounced_block_header_level
+        bh1
+        ~fitness:bh1_fitness
+        ~shell_level:level1
+    in
+    let*? () =
+      check_denounced_block_header_level
+        bh2
+        ~fitness:bh2_fitness
+        ~shell_level:level2
     in
     let misbehaviour =
       {Misbehaviour.level = level1; round = round1; kind = Double_baking}
@@ -2298,23 +2345,33 @@ module Anonymous = struct
     let*? () = Block_header.check_signature bh2 vi.chain_id delegate_pk in
     return_unit
 
-  let check_double_baking_evidence_conflict vs oph
+  (** The key under which a double baking is recorded in the conflict state:
+      the level of the denounced block and the round it was baked at. This is
+      how {!Misbehaviour} identifies a double baking, so two denunciations
+      share a key exactly when they accuse the same delegate of the same
+      misbehaviour, and only one of them can ever be applied.
+
+      Deriving the key here rather than in each of the three functions below
+      keeps them from drifting apart: a key added under one derivation and
+      removed under another would outlive its operation. *)
+  let conflict_key_of_double_baking_evidence
       (operation : Kind.double_baking_evidence operation) =
     let (Single (Double_baking_evidence {bh1; _})) =
       operation.protocol_data.contents
     in
-    let bh1_fitness =
-      Fitness.from_raw bh1.shell.fitness |> function
-      | Ok f -> f
-      | Error _ ->
-          (* We assume the operation valid, it cannot fail anymore *)
-          assert false
-    in
-    let round = Fitness.round bh1_fitness in
-    let level = Fitness.level bh1_fitness in
+    match
+      (Raw_level.of_int32 bh1.shell.level, Fitness.from_raw bh1.shell.fitness)
+    with
+    | Ok level, Ok fitness -> (level, Fitness.round fitness)
+    | _ ->
+        (* The operation is valid therefore decoding cannot fail *)
+        assert false
+
+  let check_double_baking_evidence_conflict vs oph
+      (operation : Kind.double_baking_evidence operation) =
     match
       Double_baking_evidence_map.find
-        (level, round)
+        (conflict_key_of_double_baking_evidence operation)
         vs.anonymous_state.double_baking_evidences_seen
     with
     | None -> ok_unit
@@ -2323,19 +2380,9 @@ module Anonymous = struct
 
   let add_double_baking_evidence vs oph
       (operation : Kind.double_baking_evidence operation) =
-    let (Single (Double_baking_evidence {bh1; _})) =
-      operation.protocol_data.contents
-    in
-    let bh1_fitness =
-      Fitness.from_raw bh1.shell.fitness |> function
-      | Ok f -> f
-      | Error _ -> assert false
-    in
-    let round = Fitness.round bh1_fitness in
-    let level = Fitness.level bh1_fitness in
     let double_baking_evidences_seen =
       Double_baking_evidence_map.add
-        (level, round)
+        (conflict_key_of_double_baking_evidence operation)
         oph
         vs.anonymous_state.double_baking_evidences_seen
     in
@@ -2346,22 +2393,9 @@ module Anonymous = struct
 
   let remove_double_baking_evidence vs
       (operation : Kind.double_baking_evidence operation) =
-    let (Single (Double_baking_evidence {bh1; _})) =
-      operation.protocol_data.contents
-    in
-    let bh1_fitness, level =
-      match
-        (Fitness.from_raw bh1.shell.fitness, Raw_level.of_int32 bh1.shell.level)
-      with
-      | Ok v, Ok v' -> (v, v')
-      | _ ->
-          (* The operation is valid therefore decoding cannot fail *)
-          assert false
-    in
-    let round = Fitness.round bh1_fitness in
     let double_baking_evidences_seen =
       Double_baking_evidence_map.remove
-        (level, round)
+        (conflict_key_of_double_baking_evidence operation)
         vs.anonymous_state.double_baking_evidences_seen
     in
     let anonymous_state =
@@ -3086,15 +3120,20 @@ module Manager = struct
       | Some pk -> return pk
       | None -> Contract.get_manager_key vi.ctxt source
     in
+    (* [check_allocated_and_get_balance] ensured the source is allocated in the
+       predecessor context. But a source already at a zero balance may be kept
+       allocated only by a reason that another operation in the same block can
+       remove under it (a rollup bond, an unstake request). Decide the initial
+       allocation with the pessimistic rule used throughout fee validation, so
+       that a one-content batch from such a source cannot pass validation and
+       then fail to apply once that reason is gone. Spending zero leaves the
+       balance unchanged and, when it is positive, returns [true] without any
+       extra storage access (see {!Contract.simulate_spending}). *)
+    let* _balance, is_allocated =
+      Contract.simulate_spending vi.ctxt ~balance ~amount:Tez.zero source
+    in
     let initial_batch_state =
-      {
-        balance;
-        (* Initial contract allocation is ensured by the success of
-           the call to {!Contract.check_allocated_and_get_balance}
-           above. *)
-        is_allocated = true;
-        total_gas_used = Gas.Arith.zero;
-      }
+      {balance; is_allocated; total_gas_used = Gas.Arith.zero}
     in
     return (initial_batch_state, pk)
 

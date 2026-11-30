@@ -58,8 +58,12 @@ let check_kinds ~__LOC__ expected operation =
 let () =
   Test.register
     ~__FILE__
-    ~title:"Sc_rollup_injector: an index proof is batched with its move"
-    ~tags:["sc_rollup"; "injector"; "refutation"; "index_proof"]
+    ~title:
+      (Protocol.name
+     ^ ": Sc_rollup_injector: an index proof is batched with its move")
+    ~tags:
+      (Alcotezt_utils.is_proto_test __FILE__
+      @ ["sc_rollup"; "injector"; "refutation"; "index_proof"])
   @@ fun () ->
   (* The operation proper comes last, which is the index the injector reports
      the whole thing at. *)
@@ -128,8 +132,12 @@ let failed = Injector_sigs.Unsuccessful (Failed [])
 let () =
   Test.register
     ~__FILE__
-    ~title:"Sc_rollup_injector: an expanded move reports one status"
-    ~tags:["sc_rollup"; "injector"; "refutation"; "index_proof"]
+    ~title:
+      (Protocol.name
+     ^ ": Sc_rollup_injector: an expanded move reports one status")
+    ~tags:
+      (Alcotezt_utils.is_proto_test __FILE__
+      @ ["sc_rollup"; "injector"; "refutation"; "index_proof"])
   @@ fun () ->
   let check ~__LOC__ ~arities statuses expected =
     let found = Sc_rollup_injector.collapse_statuses ~arities statuses in

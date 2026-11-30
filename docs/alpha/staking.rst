@@ -210,6 +210,8 @@ Anyone can trigger ``finalize_unstake`` operations on behalf of the staker (and 
 
 In particular, this allows for deploying off-chain finalization bots such as `Finn <https://spotlight.tezos.com/finn-unstaking/>`__, which regularly checks finalizable unstakes on block explorers and triggers `their finalization operations <https://tzkt.io/tz1i92Eptw7UZ8JSb8j8jBFJ9Poa4TTnSQwZ/operations/>`__ automatically.
 
+A staker whose spendable balance is zero cannot submit a ``finalize_unstake`` on its own account: an operation whose fees would leave its payer empty is refused during validation. The funds are not stuck. As noted above, any other account, including a finalization bot, can finalize the request on the staker's behalf, which credits the staker.
+
 In some circumstances, unstake and finalize can be done implicitly: any call
 to ``stake`` or ``unstake`` will implicitly finalize all currently finalizable pending
 unstake requests. Also, as we will see next, change of delegate triggers an

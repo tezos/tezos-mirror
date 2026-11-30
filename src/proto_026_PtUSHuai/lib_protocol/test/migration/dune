@@ -1,0 +1,26 @@
+; This file was automatically generated, do not edit.
+; Edit file manifest/main.ml instead.
+
+(library
+ (name tezos_026_PtUSHuai_test_migration)
+ (public_name octez-protocol-026-PtUSHuai-libs.test-migration)
+ (instrumentation (backend bisect_ppx))
+ (libraries
+  tezt-migration-registry
+  octez-alcotezt
+  octez-libs.base
+  tezos-protocol-026-PtUSHuai.protocol
+  octez-protocol-026-PtUSHuai-libs.test-helpers
+  octez-libs.base-test-helpers
+  tezos-protocol-026-PtUSHuai.parameters
+  octez-protocol-026-PtUSHuai-libs.plugin)
+ (library_flags (:standard -linkall))
+ (flags
+  (:standard)
+  -open Octez_alcotezt
+  -open Tezos_base.TzPervasives
+  -open Tezos_protocol_026_PtUSHuai
+  -open Tezos_026_PtUSHuai_test_helpers
+  -open Tezos_base_test_helpers
+  -open Tezos_protocol_026_PtUSHuai_parameters
+  -open Tezos_protocol_plugin_026_PtUSHuai))

@@ -178,7 +178,7 @@ module Z = struct
   let t : t Repr.t =
     Repr.(
       map
-        bytes
+        Kzg.Bounded_repr.bytes
         (fun bs -> Z.of_bits (Bytes.unsafe_to_string bs))
         (fun s -> Z.to_bits s |> Bytes.of_string))
 end

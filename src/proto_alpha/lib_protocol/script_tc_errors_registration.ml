@@ -283,6 +283,17 @@ let () =
     (obj1 (req "location" Script.location_encoding))
     (function Sc_rollup_disabled loc -> Some loc | _ -> None)
     (fun loc -> Sc_rollup_disabled loc) ;
+  (* Tz5 account disabled *)
+  register_error_kind
+    `Permanent
+    ~id:"michelson_v1.tz5_account_disabled"
+    ~title:"Tz5 accounts are disabled"
+    ~description:
+      "Cannot use tz5 addresses, ML-DSA-44 public keys, tz5 public key hashes \
+       or ML-DSA-44 signatures as they are disabled."
+    (obj1 (req "location" Script.location_encoding))
+    (function Tz5_account_disabled loc -> Some loc | _ -> None)
+    (fun loc -> Tz5_account_disabled loc) ;
   (* Duplicate entrypoint *)
   register_error_kind
     `Permanent
@@ -626,6 +637,25 @@ let () =
     (function
       | Inconsistent_memo_sizes (msa, msb) -> Some (msa, msb) | _ -> None)
     (fun (msa, msb) -> Inconsistent_memo_sizes (msa, msb)) ;
+  (* Sapling transaction balance out of bounds *)
+  register_error_kind
+    `Permanent
+    ~id:"sapling.transaction_balance_out_of_bounds"
+    ~title:"Sapling transaction balance out of bounds"
+    ~description:
+      "The balance of a Sapling transaction is outside the allowed range."
+    ~pp:(fun ppf balance ->
+      Format.fprintf
+        ppf
+        "Sapling transaction balance %Ld is out of bounds [%Ld; %Ld]."
+        balance
+        (Int64.neg Sapling.max_amount)
+        Sapling.max_amount)
+    (obj1 (req "balance" int64))
+    (function
+      | Sapling_transaction_balance_out_of_bounds {balance} -> Some balance
+      | _ -> None)
+    (fun balance -> Sapling_transaction_balance_out_of_bounds {balance}) ;
   (* -- Instruction typing errors ------------------- *)
   (* Bad view name *)
   register_error_kind

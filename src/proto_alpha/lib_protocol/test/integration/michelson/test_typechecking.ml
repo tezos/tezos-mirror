@@ -1037,6 +1037,355 @@ let test_tz5_in_contract_parameter ~tz5_account_enable () =
         Alcotest.failf "tz5 address should not be allowed as contract parameter"
       else return_unit
 
+(* Michelson representations of a key, its hash and a signature of
+   [tz5_signed_message] by this key. *)
+type michelson_values = {key : string; key_hash : string; signature : string}
+
+let tz5_signed_message = Bytes.of_string "\000"
+
+let hex_of_bytes b = "0x" ^ Hex.show (Hex.of_bytes b)
+
+(* The [Readable] and [Optimized] forms of the values of a fresh key of
+   [algo]: the key, its hash and a signature of [tz5_signed_message]. *)
+let michelson_values_of_algo algo =
+  let pkh, pk, sk = Signature.generate_key ~algo () in
+  let signature = Signature.sign sk tz5_signed_message in
+  let readable =
+    {
+      key = Format.sprintf "%S" (Signature.Public_key.to_b58check pk);
+      key_hash = Format.sprintf "%S" (Signature.Public_key_hash.to_b58check pkh);
+      signature = Format.sprintf "%S" (Signature.to_b58check signature);
+    }
+  in
+  let optimized =
+    {
+      key =
+        hex_of_bytes
+          (Data_encoding.Binary.to_bytes_exn Signature.Public_key.encoding pk);
+      key_hash =
+        hex_of_bytes
+          (Data_encoding.Binary.to_bytes_exn
+             Signature.Public_key_hash.encoding
+             pkh);
+      signature =
+        hex_of_bytes
+          (Data_encoding.Binary.to_bytes_exn Signature.encoding signature);
+    }
+  in
+  [("readable", readable); ("optimized", optimized)]
+
+let tz5_context ~tz5_account_enable =
+  let open Lwt_result_syntax in
+  let* block, _contract =
+    Context.init1
+      ~consensus_threshold_size:0
+      ~tz5_account_enable
+      ~zk_rollup_enable:true
+      ()
+  in
+  let* incr = Incremental.begin_construction block in
+  return (Incremental.alpha_ctxt incr)
+
+let is_tz5_account_disabled = function
+  | Environment.Ecoproto_error (Script_tc_errors.Tz5_account_disabled _) -> true
+  | _ -> false
+
+let is_invalid_syntactic_constant ~expected = function
+  | Environment.Ecoproto_error
+      (Script_tc_errors.Invalid_syntactic_constant (_, _, msg)) ->
+      String.equal msg expected
+  | _ -> false
+
+let is_invalid_destination = function
+  | Environment.Ecoproto_error (Destination_repr.Invalid_destination_b58check _)
+    ->
+      true
+  | _ -> false
+
+(* [Rejected_invalid msg]: rejected with [Invalid_syntactic_constant] with the
+   message [msg], which tells whether the string was rejected for its length,
+   without being decoded, or after being decoded. *)
+type parse_result =
+  | Accepted
+  | Rejected_tz5_disabled
+  | Rejected_invalid of string
+  | Rejected_invalid_destination
+
+(** Check how keys, key hashes, signatures and addresses are parsed as
+    Michelson values, with [tz5_account_enable] set or unset, in legacy mode
+    or not:
+    - the values of every scheme, in both forms, are accepted, but the
+      ML-DSA-44 (tz5) ones are rejected with [Tz5_account_disabled] when the
+      flag is unset, in legacy mode too, so that values already on chain are
+      rejected;
+    - when the flag is unset, strings with the base58 prefix of ML-DSA-44 keys
+      or signatures are rejected with [Tz5_account_disabled]: these strings
+      have no valid checksum, so decoding them would fail with another error;
+    - strings longer than the longest valid key, key hash or address are
+      rejected with [Invalid_syntactic_constant], with a message telling
+      that they are rejected for their length, without being decoded;
+    - strings of the longest valid length are still decoded, and valid values
+      of that length are accepted, also for addresses with the longest
+      entrypoint, which is not counted in the length of the address. *)
+let test_parse_key_values ~tz5_account_enable () =
+  let open Lwt_result_syntax in
+  let* ctxt = tz5_context ~tz5_account_enable in
+  let value_cases =
+    List.concat_map
+      (fun (algo_name, algo) ->
+        let expected =
+          match algo with
+          | Signature.Mldsa44 when not tz5_account_enable ->
+              Rejected_tz5_disabled
+          | _ -> Accepted
+        in
+        List.concat_map
+          (fun (form, v) ->
+            let name ty = Format.sprintf "%s %s (%s)" algo_name ty form in
+            Script_typed_ir.
+              [
+                (Ex_ty key_t, name "key", v.key, expected);
+                (Ex_ty key_hash_t, name "key hash", v.key_hash, expected);
+                (Ex_ty signature_t, name "signature", v.signature, expected);
+              ])
+          (michelson_values_of_algo algo))
+      Signature.
+        [
+          ("Ed25519", Ed25519);
+          ("Secp256k1", Secp256k1);
+          ("P256", P256);
+          ("BLS", Bls);
+          ("ML-DSA-44", Mldsa44);
+        ]
+  in
+  let string_of_length prefix length =
+    Format.sprintf
+      "%S"
+      (prefix ^ String.make (length - String.length prefix) '1')
+  in
+  let tz5_prefixed expected =
+    if tz5_account_enable then Rejected_invalid expected
+    else Rejected_tz5_disabled
+  in
+  let max_key_length = if tz5_account_enable then 1802 else 76 in
+  let too_long expected max_length =
+    Rejected_invalid
+      (Format.sprintf "%s of at most %d characters" expected max_length)
+  in
+  let key_too_long = too_long "a valid public key" max_key_length in
+  let key_hash_too_long = too_long "a valid key hash" 36 in
+  let address_too_long = too_long "a valid address" 37 in
+  let epx1_address = "epx18RJJqrYuJQqhB636BWvukU3XBNQGbtm8C" in
+  let kt1_address = "KT1FAKEFAKEFAKEFAKEFAKEFAKEFAKGGSE2x" in
+  let sr1_address = "sr1JPVatbbPoGp4vb6VfQ1jzEPMrYFcKq6VG" in
+  let longest_entrypoint = String.make 31 'a' in
+  let string_cases =
+    Script_typed_ir.
+      [
+        ( Ex_ty key_t,
+          "mdpk-prefixed key",
+          string_of_length "mdpk" 1802,
+          tz5_prefixed "a valid public key" );
+        ( Ex_ty signature_t,
+          "mdsig-prefixed signature",
+          string_of_length "mdsig" 3316,
+          tz5_prefixed "a valid signature" );
+        ( Ex_ty key_t,
+          "key of the longest length",
+          string_of_length "BLpk" max_key_length,
+          Rejected_invalid "a valid public key" );
+        ( Ex_ty key_t,
+          "key one character too long",
+          string_of_length "BLpk" (max_key_length + 1),
+          key_too_long );
+        ( Ex_ty key_t,
+          "key of the length of an ML-DSA-44 secret key",
+          string_of_length "edpk" 5298,
+          key_too_long );
+        ( Ex_ty key_hash_t,
+          "key hash of the longest length",
+          string_of_length "tz1" 36,
+          Rejected_invalid "a valid key hash" );
+        ( Ex_ty key_hash_t,
+          "key hash one character too long",
+          string_of_length "tz1" 37,
+          key_hash_too_long );
+        ( Ex_ty key_hash_t,
+          "key hash of the length of an ML-DSA-44 secret key",
+          string_of_length "tz1" 5298,
+          key_hash_too_long );
+        ( Ex_ty address_t,
+          "address one character too long",
+          string_of_length "KT1" 38,
+          address_too_long );
+        ( Ex_ty address_t,
+          "address one character too long, with an entrypoint",
+          Format.sprintf "\"%s%%foo\"" ("KT1" ^ String.make 35 '1'),
+          address_too_long );
+        ( Ex_ty address_t,
+          "address of the length of an ML-DSA-44 secret key",
+          string_of_length "tz1" 5298,
+          address_too_long );
+        ( Ex_ty address_t,
+          "address of the longest length",
+          string_of_length "epx1" 37,
+          Rejected_invalid_destination );
+        ( Ex_ty address_t,
+          "epx1 address of the longest length",
+          Format.sprintf "%S" epx1_address,
+          Accepted );
+        ( Ex_ty address_t,
+          "epx1 address with the longest entrypoint",
+          Format.sprintf "%S" (epx1_address ^ "%" ^ longest_entrypoint),
+          Accepted );
+        ( Ex_ty address_t,
+          "KT1 address with the longest entrypoint",
+          Format.sprintf "%S" (kt1_address ^ "%" ^ longest_entrypoint),
+          Accepted );
+        ( Ex_ty address_t,
+          "sr1 address with the longest entrypoint",
+          Format.sprintf "%S" (sr1_address ^ "%" ^ longest_entrypoint),
+          Accepted );
+      ]
+  in
+  List.iter_es
+    (fun legacy ->
+      List.iter_es
+        (fun (Script_typed_ir.Ex_ty ty, name, value, expected) ->
+          let*! result =
+            Script_ir_translator.parse_data
+              ~elab_conf:(Script_ir_translator_config.make ~legacy ())
+              ctxt
+              ~allow_forged_tickets:false
+              ~allow_forged_lazy_storage_id:false
+              ty
+              (Micheline.root (Expr.from_string value))
+          in
+          let fail_trace msg trace =
+            Alcotest.failf
+              "%s (legacy: %b): %s: %a"
+              name
+              legacy
+              msg
+              Error_monad.pp_print_trace
+              trace
+          in
+          match (expected, Environment.wrap_tzresult result) with
+          | Accepted, Ok _ -> return_unit
+          | Accepted, Error trace -> fail_trace "unexpected error" trace
+          | ( ( Rejected_tz5_disabled | Rejected_invalid _
+              | Rejected_invalid_destination ),
+              Ok _ ) ->
+              Alcotest.failf "%s (legacy: %b) should be rejected" name legacy
+          | Rejected_tz5_disabled, Error trace ->
+              if List.exists is_tz5_account_disabled trace then return_unit
+              else fail_trace "expected Tz5_account_disabled" trace
+          | Rejected_invalid_destination, Error trace ->
+              if List.exists is_invalid_destination trace then return_unit
+              else fail_trace "expected Invalid_destination_b58check" trace
+          | Rejected_invalid expected, Error trace ->
+              if List.exists (is_invalid_syntactic_constant ~expected) trace
+              then return_unit
+              else
+                fail_trace
+                  (Format.sprintf
+                     "expected Invalid_syntactic_constant (%S)"
+                     expected)
+                  trace)
+        (value_cases @ string_cases))
+    [false; true]
+
+(** Check that, when [tz5_account_enable] is unset, ML-DSA-44 (tz5) keys and
+    signatures cannot reach [CHECK_SIGNATURE] from the parameter of a
+    contract. *)
+let test_tz5_values_check_signature ~tz5_account_enable () =
+  let open Lwt_result_syntax in
+  let* ctxt = tz5_context ~tz5_account_enable in
+  let contract =
+    "{parameter (pair key signature bytes); storage unit; code {CAR; UNPAIR 3; \
+     CHECK_SIGNATURE; ASSERT; UNIT; NIL operation; PAIR}}"
+  in
+  List.iter_es
+    (fun (form, v) ->
+      let parameter =
+        Format.sprintf
+          "Pair %s %s %s"
+          v.key
+          v.signature
+          (hex_of_bytes tz5_signed_message)
+      in
+      let*! result =
+        Contract_helpers.run_script ctxt contract ~storage:"Unit" ~parameter ()
+      in
+      match result with
+      | Ok _ when tz5_account_enable -> return_unit
+      | Ok _ -> Alcotest.failf "%s: ML-DSA-44 values should be rejected" form
+      | Error trace when tz5_account_enable ->
+          Alcotest.failf
+            "%s: unexpected error: %a"
+            form
+            Error_monad.pp_print_trace
+            trace
+      | Error trace ->
+          if List.exists is_tz5_account_disabled trace then return_unit
+          else
+            Alcotest.failf
+              "%s: expected Tz5_account_disabled, got: %a"
+              form
+              Error_monad.pp_print_trace
+              trace)
+    (michelson_values_of_algo Signature.Mldsa44)
+
+(** Check that, when [tz5_account_enable] is unset, [UNPACK] returns [None]
+    on the packed forms of ML-DSA-44 (tz5) keys, key hashes and signatures. *)
+let test_tz5_values_unpack ~tz5_account_enable () =
+  let open Lwt_result_syntax in
+  let* ctxt = tz5_context ~tz5_account_enable in
+  let pack value =
+    let expr = Expr.from_string value in
+    hex_of_bytes
+      (Bytes.cat
+         (Bytes.of_string "\005")
+         (Data_encoding.Binary.to_bytes_exn Script.expr_encoding expr))
+  in
+  let assert_ =
+    if tz5_account_enable then "ASSERT_SOME; DROP" else "ASSERT_NONE"
+  in
+  List.iter_es
+    (fun (form, values) ->
+      List.iter_es
+        (fun (ty, value) ->
+          let contract =
+            Format.sprintf
+              "{parameter bytes; storage unit; code {CAR; UNPACK %s; %s; UNIT; \
+               NIL operation; PAIR}}"
+              ty
+              assert_
+          in
+          let*! result =
+            Contract_helpers.run_script
+              ctxt
+              contract
+              ~storage:"Unit"
+              ~parameter:(pack value)
+              ()
+          in
+          match result with
+          | Ok _ -> return_unit
+          | Error trace ->
+              Alcotest.failf
+                "UNPACK %s (%s): unexpected error: %a"
+                ty
+                form
+                Error_monad.pp_print_trace
+                trace)
+        [
+          ("key", values.key);
+          ("key_hash", values.key_hash);
+          ("signature", values.signature);
+        ])
+    (michelson_values_of_algo Signature.Mldsa44)
+
 let test_contract_failure path =
   let open Lwt_result_syntax in
   test_contract
@@ -1132,6 +1481,32 @@ let tests =
       "tz5 in contract parameter (tz5_account_enable: false)"
       `Quick
       (test_tz5_in_contract_parameter ~tz5_account_enable:false);
+    Tztest.tztest
+      "parse keys, key hashes, signatures and addresses (tz5_account_enable: \
+       true)"
+      `Quick
+      (test_parse_key_values ~tz5_account_enable:true);
+    Tztest.tztest
+      "parse keys, key hashes, signatures and addresses (tz5_account_enable: \
+       false)"
+      `Quick
+      (test_parse_key_values ~tz5_account_enable:false);
+    Tztest.tztest
+      "CHECK_SIGNATURE on tz5 values (tz5_account_enable: true)"
+      `Quick
+      (test_tz5_values_check_signature ~tz5_account_enable:true);
+    Tztest.tztest
+      "CHECK_SIGNATURE on tz5 values (tz5_account_enable: false)"
+      `Quick
+      (test_tz5_values_check_signature ~tz5_account_enable:false);
+    Tztest.tztest
+      "UNPACK tz5 values (tz5_account_enable: true)"
+      `Quick
+      (test_tz5_values_unpack ~tz5_account_enable:true);
+    Tztest.tztest
+      "UNPACK tz5 values (tz5_account_enable: false)"
+      `Quick
+      (test_tz5_values_unpack ~tz5_account_enable:false);
   ]
 
 let () =
