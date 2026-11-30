@@ -205,7 +205,7 @@ fn fetch_tezos_contracts(bk: &BlueprintKeyspaces<impl KeySpace>) -> TezosContrac
     let admin = read_and_log_b58(read_admin(bk.base()), &ADMIN_KEY);
     // 3. Fetch the sequencer governance.
     let sequencer_governance = read_and_log_b58(
-        read_sequencer_governance(bk.evm_world_state()),
+        read_sequencer_governance(bk.common_world_state()),
         &SEQUENCER_GOVERNANCE_KEY,
     );
     // 4. Fetch the kernel_governance contract, returns `None` if it is badly
@@ -345,7 +345,7 @@ pub fn fetch_configuration(bk: &BlueprintKeyspaces<impl KeySpace>) -> Configurat
     // A sequencer key that is missing or does not decode leaves the kernel in
     // proxy mode.
     let sequencer =
-        read_and_log_b58(read_sequencer(bk.evm_world_state()), &SEQUENCER_KEY_KEY);
+        read_and_log_b58(read_sequencer(bk.common_world_state()), &SEQUENCER_KEY_KEY);
     let common = fetch_common_config(bk);
     let dal: Option<DalConfiguration> =
         fetch_dal_configuration(bk.base(), common.evm_node_flag);
@@ -386,5 +386,63 @@ pub fn fetch_configuration(bk: &BlueprintKeyspaces<impl KeySpace>) -> Configurat
             common,
             mode: ConfigurationMode::Proxy,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::load_keyspaces;
+    use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_smart_rollup_host::path::RefPath;
+    use tezos_smart_rollup_host::storage::StorageV1;
+
+    const SEQUENCER: &str = "edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2";
+    const GOVERNANCE: &str = "KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT";
+
+    fn configuration_with(paths: &[(&[u8], &str)]) -> Configuration {
+        let mut host = MockKernelHost::default();
+        for (path, value) in paths {
+            host.store_write_all(&RefPath::assert_from(path), value.as_bytes())
+                .unwrap();
+        }
+        let bk = load_keyspaces(&mut host).unwrap();
+        fetch_configuration(&bk)
+    }
+
+    #[test]
+    fn sequencer_key_in_common_world_state_gives_sequencer_mode() {
+        let conf = configuration_with(&[(b"/common_world_state/sequencer", SEQUENCER)]);
+        match conf.mode {
+            ConfigurationMode::Sequencer(config) => {
+                assert_eq!(config.sequencer.to_b58check(), SEQUENCER)
+            }
+            ConfigurationMode::Proxy => panic!("expected the sequencer mode"),
+        }
+    }
+
+    #[test]
+    fn sequencer_key_only_in_evm_world_state_gives_proxy_mode() {
+        let conf = configuration_with(&[(b"/evm/world_state/sequencer", SEQUENCER)]);
+        assert!(matches!(conf.mode, ConfigurationMode::Proxy));
+    }
+
+    #[test]
+    fn sequencer_governance_is_read_in_common_world_state() {
+        let conf = configuration_with(&[(
+            b"/common_world_state/sequencer_governance",
+            GOVERNANCE,
+        )]);
+        assert_eq!(
+            conf.common.tezos_contracts.sequencer_governance,
+            Some(ContractKt1Hash::from_base58_check(GOVERNANCE).unwrap())
+        );
+    }
+
+    #[test]
+    fn sequencer_governance_only_in_evm_world_state_is_not_read() {
+        let conf =
+            configuration_with(&[(b"/evm/world_state/sequencer_governance", GOVERNANCE)]);
+        assert_eq!(conf.common.tezos_contracts.sequencer_governance, None);
     }
 }

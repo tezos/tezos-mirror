@@ -266,6 +266,9 @@ let kernel_upgrade ~storage_version =
 
 let sequencer_upgrade ~storage_version =
   if
+    Storage_version.sequencer_state_moved_to_common_world_state ~storage_version
+  then Common_world_state.make "/sequencer_upgrade"
+  else if
     Storage_version.sequencer_key_storage_migrated_to_world_state
       ~storage_version
   then EVM.World_state.make "/sequencer_upgrade"
@@ -281,21 +284,35 @@ let sequencer_pool_address ~storage_version =
     EVM.World_state.make "/sequencer_pool_address"
   else EVM.make "/sequencer_pool_address"
 
-let sequencer_key_legacy = EVM.make "/sequencer"
+let sequencer_key_common_world_state = Common_world_state.make "/sequencer"
 
 let sequencer_key_world_state = EVM.World_state.make "/sequencer"
 
+let sequencer_key_legacy = EVM.make "/sequencer"
+
 let sequencer_key ~storage_version =
   if
+    Storage_version.sequencer_state_moved_to_common_world_state ~storage_version
+  then sequencer_key_common_world_state
+  else if
     Storage_version.sequencer_key_storage_migrated_to_world_state
       ~storage_version
   then sequencer_key_world_state
   else sequencer_key_legacy
 
-(* Counter incremented by the kernel on every sequencer key change. It only
-   ever lives in the world state (introduced after the world-state migration),
-   so there is no legacy path. *)
-let sequencer_change_counter = EVM.World_state.make "/sequencer_change_counter"
+let sequencer_key_locations =
+  [
+    sequencer_key_common_world_state;
+    sequencer_key_world_state;
+    sequencer_key_legacy;
+  ]
+
+(* The counter has no path before the world state. *)
+let sequencer_change_counter ~storage_version =
+  if
+    Storage_version.sequencer_state_moved_to_common_world_state ~storage_version
+  then Common_world_state.make "/sequencer_change_counter"
+  else EVM.World_state.make "/sequencer_change_counter"
 
 let maximum_gas_per_transaction ~storage_version =
   if Storage_version.evm_config_moved_to_world_state ~storage_version then

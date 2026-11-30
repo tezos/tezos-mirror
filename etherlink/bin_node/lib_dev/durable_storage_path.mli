@@ -165,13 +165,15 @@ val delayed_inbox : storage_version:int -> path
 
 val sequencer_pool_address : storage_version:int -> path
 
-val sequencer_key_legacy : path
-
-val sequencer_key_world_state : path
-
 val sequencer_key : storage_version:int -> path
 
-val sequencer_change_counter : path
+(** The paths of the sequencer key, newest first:
+    [/common_world_state/sequencer] on V75+ kernels,
+    [/evm/world_state/sequencer] on V51 to V74 kernels, [/evm/sequencer]
+    before. *)
+val sequencer_key_locations : path list
+
+val sequencer_change_counter : storage_version:int -> path
 
 val maximum_gas_per_transaction : storage_version:int -> path
 

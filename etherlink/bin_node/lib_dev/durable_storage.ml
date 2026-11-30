@@ -543,8 +543,10 @@ let resolve : type a cap. (a, cap) path -> (a, cap) resolution = function
                 Signature.Public_key.of_b58check (Bytes.to_string bytes));
           })
   | Sequencer_change_counter ->
-      static_ro
-        (qty_le_ro_codec ~path:Durable_storage_path.sequencer_change_counter)
+      versioned_ro (fun ~storage_version ->
+          qty_le_ro_codec
+            ~path:
+              (Durable_storage_path.sequencer_change_counter ~storage_version))
   | Chain_config_family cid ->
       versioned_ro (fun ~storage_version ->
           {

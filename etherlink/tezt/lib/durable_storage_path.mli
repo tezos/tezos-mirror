@@ -78,9 +78,9 @@ val kernel_governance : Kernel.t -> path
 (** [kernel_security_governance] is the path to the security governance contract. *)
 val kernel_security_governance : Kernel.t -> path
 
-(** [sequencer kernel] is the path to the sequencer key. It lives in the
-    world state for every kernel in the table: the move happened in V51
-    ([Storage_version.sequencer_key_storage_migrated_to_world_state]). *)
+(** [sequencer kernel] is the path to the sequencer key:
+    [/common_world_state/sequencer] from storage version 75,
+    [/evm/world_state/sequencer] before. *)
 val sequencer : Kernel.t -> path
 
 (** [sequencer_pool_address] is the path to the L2 address credited with DA fees. *)

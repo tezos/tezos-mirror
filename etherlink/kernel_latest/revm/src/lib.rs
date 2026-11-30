@@ -994,6 +994,8 @@ mod test {
     use tezos_data_encoding::enc::BinWriter;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, RuntimeKeyspaces};
+    use tezos_smart_rollup_host::path::RefPath;
+    use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_smart_rollup_keyspace::KeySpace;
     use tezosx_interfaces::RuntimeId;
     use tezosx_interfaces::{AliasInfo, Registry as RegistryTrait};
@@ -1037,7 +1039,8 @@ mod test {
                 read_sequencer_change_counter, read_sequencer_key_change,
             },
             world_state_handler::{
-                AccountInfo, AccountOrigin, StorageAccount, NATIVE_TOKEN_TICKETER_KEY,
+                AccountInfo, AccountOrigin, StorageAccount,
+                GOVERNANCE_SEQUENCER_UPGRADE_KEY, NATIVE_TOKEN_TICKETER_KEY,
                 SEQUENCER_KEY_CHANGE_KEY, SEQUENCER_KEY_KEY,
             },
         },
@@ -2560,14 +2563,15 @@ mod test {
         assert_eq!(format!("{withdrawals:?}"), raw_expected_withdrawals);
     }
 
-    #[test]
-    fn test_call_update_sequencer_key() {
-        let mut host = MockKernelHost::default();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let block_constants = BlockConstants::test_block_with_no_fees();
+    const SEQUENCER_SECRET_KEY: &str =
+        "edsk31vznjHSSpGExDMHYASz45VZqXN4DPxvsa4hAyY8dHM28cZzp6";
+    const SEQUENCER_PUBLIC_KEY: &str =
+        "edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2";
 
+    /// Funds the caller of the sequencer key change tests, seeds the current
+    /// sequencer key in `/common_world_state`, and returns the caller.
+    fn setup_sequencer_key_change(rk: &mut MockRuntimeKeyspaces<'_>) -> Address {
         init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
-        // Insert account information
         let caller =
             Address::from_hex("1111111111111111111111111111111111111111").unwrap();
         let caller_info = AccountInfo {
@@ -2581,69 +2585,75 @@ mod test {
         storage_account
             .set_info(rk.eth_accounts_mut(), caller_info)
             .unwrap();
+        rk.common_world_state_mut()
+            .set(&SEQUENCER_KEY_KEY, SEQUENCER_PUBLIC_KEY.as_bytes())
+            .unwrap();
+        caller
+    }
 
-        let private_key = SecretKeyEd25519::from_b58check(
-            "edsk31vznjHSSpGExDMHYASz45VZqXN4DPxvsa4hAyY8dHM28cZzp6",
-        )
-        .unwrap();
-        let public_key = PublicKey::from_b58check(
-            "edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2",
-        )
-        .unwrap();
+    /// The calldata of a change to the current key, signed by the current
+    /// sequencer against `change_counter`.
+    fn change_sequencer_key_calldata(change_counter: U256) -> Vec<u8> {
+        let private_key = SecretKeyEd25519::from_b58check(SEQUENCER_SECRET_KEY).unwrap();
+        let public_key = PublicKey::from_b58check(SEQUENCER_PUBLIC_KEY).unwrap();
         let mut public_key_bytes = Vec::new();
         public_key.bin_write(&mut public_key_bytes).unwrap();
-
-        let pk_b58 = PublicKey::to_b58check(&public_key);
-        let storage_bytes = String::as_bytes(&pk_b58);
-        rk.evm_world_state_mut()
-            .set(&SEQUENCER_KEY_KEY, storage_bytes)
-            .unwrap();
-
         // The sequencer signs the new key bound to the chain id and the current
         // change counter; these are recomputed by the precompile and are not
         // part of the calldata. See `change_sequencer_key_precompile`.
-        let build_calldata = |change_counter: U256| {
-            let mut signed_payload = SEQUENCER_KEY_CHANGE_SIGN_TAG.to_vec();
-            signed_payload.extend_from_slice(&public_key_bytes);
-            signed_payload.extend_from_slice(
-                &U256::from(BlockConstants::TEST_CHAIN_ID).to_be_bytes::<32>(),
-            );
-            signed_payload.extend_from_slice(&change_counter.to_be_bytes::<32>());
-            let signature = private_key.sign(signed_payload).unwrap();
-            let signature_bytes = signature.to_bytes().unwrap();
-            ChangeSequencerKeyCalls::change_sequencer_key(change_sequencer_keyCall {
-                publicKey: Bytes::copy_from_slice(&public_key_bytes),
-                signature: Bytes::copy_from_slice(&signature_bytes),
-            })
-            .abi_encode()
-        };
+        let mut signed_payload = SEQUENCER_KEY_CHANGE_SIGN_TAG.to_vec();
+        signed_payload.extend_from_slice(&public_key_bytes);
+        signed_payload.extend_from_slice(
+            &U256::from(BlockConstants::TEST_CHAIN_ID).to_be_bytes::<32>(),
+        );
+        signed_payload.extend_from_slice(&change_counter.to_be_bytes::<32>());
+        let signature = private_key.sign(signed_payload).unwrap();
+        let signature_bytes = signature.to_bytes().unwrap();
+        ChangeSequencerKeyCalls::change_sequencer_key(change_sequencer_keyCall {
+            publicKey: Bytes::copy_from_slice(&public_key_bytes),
+            signature: Bytes::copy_from_slice(&signature_bytes),
+        })
+        .abi_encode()
+    }
 
+    fn submit_change_sequencer_key(
+        rk: &mut MockRuntimeKeyspaces<'_>,
+        caller: Address,
+        calldata: Vec<u8>,
+    ) -> ExecutionOutcome {
         let registry = Registry::new();
-        let submit = |rk: &mut MockRuntimeKeyspaces<'_>, calldata: Vec<u8>| {
-            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-            run_transaction(
-                rk,
-                &registry,
-                &mut journal,
-                &block_constants,
-                None,
-                caller,
-                Some(CHANGE_SEQUENCER_KEY_PRECOMPILE_ADDRESS),
-                Bytes::copy_from_slice(&calldata),
-                GasData::new(10_000_000, 0, GAS_LIMIT),
-                U256::ZERO,
-                None,
-                false,
-                TransactionOrigin::UserInput {
-                    access_list: AccessList::default(),
-                },
-            )
-            .unwrap()
-        };
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        run_transaction(
+            rk,
+            &registry,
+            &mut journal,
+            &BlockConstants::test_block_with_no_fees(),
+            None,
+            caller,
+            Some(CHANGE_SEQUENCER_KEY_PRECOMPILE_ADDRESS),
+            Bytes::copy_from_slice(&calldata),
+            GasData::new(10_000_000, 0, GAS_LIMIT),
+            U256::ZERO,
+            None,
+            false,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn test_call_update_sequencer_key() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let caller = setup_sequencer_key_change(&mut rk);
+        let public_key = PublicKey::from_b58check(SEQUENCER_PUBLIC_KEY).unwrap();
 
         // No change has happened yet on this fresh host, so the counter is 0.
-        let initial_calldata = build_calldata(U256::ZERO);
-        let ExecutionOutcome { result, .. } = submit(&mut rk, initial_calldata.clone());
+        let initial_calldata = change_sequencer_key_calldata(U256::ZERO);
+        let ExecutionOutcome { result, .. } =
+            submit_change_sequencer_key(&mut rk, caller, initial_calldata.clone());
 
         assert!(result.is_success());
         assert!(result.logs().len() == 1);
@@ -2658,7 +2668,7 @@ mod test {
                 .unwrap()
                 == &ChangeSequencerKeyEvent::SIGNATURE_HASH
         );
-        let stored_change = read_sequencer_key_change(rk.evm_world_state())
+        let stored_change = read_sequencer_key_change(rk.common_world_state())
             .unwrap()
             .unwrap();
         assert_eq!(stored_change.sequencer_key(), &public_key);
@@ -2666,34 +2676,90 @@ mod test {
         // Storing the pending change bumps the change counter immediately,
         // even though the change has not been applied yet.
         assert_eq!(
-            read_sequencer_change_counter(rk.evm_world_state()),
+            read_sequencer_change_counter(rk.common_world_state()),
             U256::ONE
         );
+
+        // The pending change and the counter are in `/common_world_state` only.
+        assert_eq!(
+            rk.host()
+                .store_read_all(&RefPath::assert_from(
+                    b"/common_world_state/sequencer_key_change"
+                ))
+                .unwrap(),
+            rlp::encode(&stored_change).to_vec()
+        );
+        assert_eq!(
+            rk.host()
+                .store_read_all(&RefPath::assert_from(
+                    b"/common_world_state/sequencer_change_counter"
+                ))
+                .unwrap(),
+            U256::ONE.to_le_bytes::<32>()
+        );
+        for old in [
+            &b"/evm/world_state/sequencer_key_change"[..],
+            b"/evm/world_state/sequencer_change_counter",
+        ] {
+            assert!(rk
+                .host()
+                .store_has(&RefPath::assert_from(old))
+                .unwrap()
+                .is_none());
+        }
 
         // Replaying the exact same calldata is now rejected: its signature was
         // made against counter 0, which is stale, so it can no longer be used to
         // grief the pending change (e.g. resetting its activation delay).
-        let ExecutionOutcome { result, .. } = submit(&mut rk, initial_calldata);
+        let ExecutionOutcome { result, .. } =
+            submit_change_sequencer_key(&mut rk, caller, initial_calldata);
         assert!(!result.is_success());
         assert_eq!(
-            read_sequencer_change_counter(rk.evm_world_state()),
+            read_sequencer_change_counter(rk.common_world_state()),
             U256::ONE
         );
 
         // The owner can still overwrite their own pending change by signing
         // against the new counter with the (still unchanged) current key. No
         // "a change is already pending" guard stands in the way.
-        let overwrite_calldata = build_calldata(U256::ONE);
-        let ExecutionOutcome { result, .. } = submit(&mut rk, overwrite_calldata);
+        let overwrite_calldata = change_sequencer_key_calldata(U256::ONE);
+        let ExecutionOutcome { result, .. } =
+            submit_change_sequencer_key(&mut rk, caller, overwrite_calldata);
         assert!(result.is_success());
         assert_eq!(
-            read_sequencer_change_counter(rk.evm_world_state()),
+            read_sequencer_change_counter(rk.common_world_state()),
             U256::from(2)
         );
-        let stored_change = read_sequencer_key_change(rk.evm_world_state())
+        let stored_change = read_sequencer_key_change(rk.common_world_state())
             .unwrap()
             .unwrap();
         assert_eq!(stored_change.sequencer_key(), &public_key);
+    }
+
+    #[test]
+    fn test_call_update_sequencer_key_reverts_under_a_governance_upgrade() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let caller = setup_sequencer_key_change(&mut rk);
+        rk.common_world_state_mut()
+            .set(&GOVERNANCE_SEQUENCER_UPGRADE_KEY, b"a governance upgrade")
+            .unwrap();
+
+        let ExecutionOutcome { result, .. } = submit_change_sequencer_key(
+            &mut rk,
+            caller,
+            change_sequencer_key_calldata(U256::ZERO),
+        );
+
+        assert!(!result.is_success());
+        assert!(result.logs().is_empty());
+        assert!(read_sequencer_key_change(rk.common_world_state())
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            read_sequencer_change_counter(rk.common_world_state()),
+            U256::ZERO
+        );
     }
 
     #[test]
@@ -2727,7 +2793,7 @@ mod test {
         )
         .unwrap();
         let pk_b58 = PublicKey::to_b58check(&public_key);
-        rk.evm_world_state_mut()
+        rk.common_world_state_mut()
             .set(&SEQUENCER_KEY_KEY, String::as_bytes(&pk_b58))
             .unwrap();
 
@@ -2772,7 +2838,7 @@ mod test {
         // is stored.
         assert!(result.logs().is_empty());
         assert!(rk
-            .evm_world_state()
+            .common_world_state()
             .get(&SEQUENCER_KEY_CHANGE_KEY)
             .is_none());
     }

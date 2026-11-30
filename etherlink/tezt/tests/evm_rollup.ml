@@ -6420,24 +6420,21 @@ let test_rpc_state_value_and_subkeys =
       ~error_msg:"Kernel version is %L, but should be %R") ;
   let*@! world_state_subkeys = Rpc.state_subkeys evm_node "/evm/world_state" in
 
+  (* Phase 6 (V58) moved EVM config slots [chain_id], [evm_version],
+     [maximum_gas_per_transaction] under [/evm/world_state/], and
+     reorganized the block index from [/evm/world_state/indexes/blocks/]
+     to [/evm/world_state/blocks/indexes/], so [indexes] is no longer a
+     direct child of [/evm/world_state/]. Phase 7 (V59) moved
+     [eth_accounts] and [eth_codes] out of [/evm/world_state/] entirely
+     into [/evm/eth_accounts/]. *)
+  let v59_subkeys =
+    ["blocks"; "chain_id"; "evm_version"; "fees"; "maximum_gas_per_transaction"]
+  in
   let expected_subkeys =
     match kernel with
-    | Latest | Mainnet ->
-        (* Phase 6 (V58) moved EVM config slots [chain_id], [evm_version],
-           [maximum_gas_per_transaction] under [/evm/world_state/], and
-           reorganized the block index from [/evm/world_state/indexes/blocks/]
-           to [/evm/world_state/blocks/indexes/], so [indexes] is no longer a
-           direct child of [/evm/world_state/]. Phase 7 (V59) moved
-           [eth_accounts] and [eth_codes] out of [/evm/world_state/] entirely
-           into [/evm/eth_accounts/]. *)
-        [
-          "blocks";
-          "chain_id";
-          "evm_version";
-          "fees";
-          "maximum_gas_per_transaction";
-          "sequencer";
-        ]
+    (* V75 moved [sequencer] to [/common_world_state/]. *)
+    | Latest -> v59_subkeys
+    | Mainnet -> v59_subkeys @ ["sequencer"]
     | Previewnet ->
         ["indexes"; "blocks"; "fees"; "eth_accounts"; "eth_codes"; "sequencer"]
   in
@@ -6446,7 +6443,18 @@ let test_rpc_state_value_and_subkeys =
     = List.sort String.compare expected_subkeys)
       (list string)
       ~error_msg:"World state subkeys are %L, but should be %R") ;
-  unit
+  match kernel with
+  | Latest ->
+      let*@! common_world_state_subkeys =
+        Rpc.state_subkeys evm_node "/common_world_state"
+      in
+      Check.list_mem
+        Check.string
+        "sequencer"
+        common_world_state_subkeys
+        ~error_msg:"%L should be a subkey of /common_world_state, got %R" ;
+      unit
+  | Mainnet | Previewnet -> unit
 
 let test_cast_work () =
   Test.register

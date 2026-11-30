@@ -511,7 +511,7 @@ where
         Input::SequencerUpgrade(sequencer_upgrade) => {
             store_sequencer_upgrade(bk, sequencer_upgrade, common)?
         }
-        Input::RemoveSequencer => remove_sequencer(bk.evm_world_state_mut()),
+        Input::RemoveSequencer => remove_sequencer(bk.common_world_state_mut()),
         Input::Info(info) => {
             // New inbox level detected, remove all previous events.
             clear_events(base)?;
@@ -774,7 +774,8 @@ mod tests {
     use crate::storage::*;
     use crate::tick_model::constants::MAX_ALLOWED_TICKS;
     use crate::transaction::TransactionContent::Ethereum;
-    use primitive_types::U256;
+    use crate::upgrade::SequencerUpgrade;
+    use primitive_types::{H160, U256};
     use rlp::Encodable;
     use std::fmt::Write;
     use tezos_crypto_rs::hash::SmartRollupHash;
@@ -792,6 +793,7 @@ mod tests {
     use tezos_smart_rollup_encoding::public_key_hash::PublicKeyHash;
     use tezos_smart_rollup_encoding::smart_rollup::SmartRollupAddress;
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
+    use tezos_smart_rollup_host::path::RefPath;
     use tezos_smart_rollup_mock::{MockHost, TransferMetadata};
 
     const SMART_ROLLUP_ADDRESS: [u8; 20] = [
@@ -1701,5 +1703,61 @@ mod tests {
             }
         });
         assert_eq!(stored, (false, true));
+    }
+
+    /// A sequencer upgrade then a sequencer removal write and delete the live
+    /// `/common_world_state` paths.
+    #[test]
+    fn sequencer_upgrade_and_removal_use_the_common_world_state() {
+        let mut host = MockKernelHost::default();
+        let mut bk = load_keyspaces(&mut host).unwrap();
+        let mut inbox_content = ProxyInboxContent {
+            transactions: vec![],
+        };
+        let common = CommonConfig::default();
+        let upgrade = SequencerUpgrade {
+            sequencer: PublicKey::from_b58check(
+                "edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2",
+            )
+            .unwrap(),
+            pool_address: H160::from_low_u64_be(42),
+            activation_timestamp: Timestamp::from(100i64),
+        };
+        let upgrade_path = RefPath::assert_from(b"/common_world_state/sequencer_upgrade");
+        let sequencer_path = RefPath::assert_from(b"/common_world_state/sequencer");
+        host.store_write_all(&sequencer_path, b"a sequencer key")
+            .unwrap();
+
+        handle_input::<_, ProxyInput>(
+            &mut host,
+            &mut bk,
+            Input::SequencerUpgrade(upgrade.clone()),
+            &mut inbox_content,
+            &common,
+        )
+        .unwrap();
+        assert_eq!(
+            host.store_read_all(&upgrade_path).unwrap(),
+            upgrade.rlp_bytes().to_vec()
+        );
+
+        handle_input::<_, ProxyInput>(
+            &mut host,
+            &mut bk,
+            Input::RemoveSequencer,
+            &mut inbox_content,
+            &common,
+        )
+        .unwrap();
+        assert!(host.store_has(&sequencer_path).unwrap().is_none());
+        for old in [
+            &b"/evm/world_state/sequencer_upgrade"[..],
+            b"/evm/world_state/sequencer",
+        ] {
+            assert!(host
+                .store_has(&RefPath::assert_from(old))
+                .unwrap()
+                .is_none());
+        }
     }
 }

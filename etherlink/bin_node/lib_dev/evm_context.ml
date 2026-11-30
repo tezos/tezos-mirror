@@ -2571,7 +2571,7 @@ module State = struct
       (Evm_state.irmin_store_path ~data_dir)
 
   let patch_sequencer_key_if_necessary ~sequencer_key_source
-      ~next_blueprint_number evm_state ~sequencer_key_path () =
+      ~next_blueprint_number evm_state ~sequencer_key_paths () =
     let open Lwt_result_syntax in
     let* patch_sequencer_key =
       match sequencer_key_source with
@@ -2595,11 +2595,13 @@ module State = struct
     match patch_sequencer_key with
     | Some pk ->
         let*! () = Events.patched_sequencer_key pk in
+        let bytes = Bytes.of_string (Signature.Public_key.to_b58check pk) in
         let* evm_state =
-          Durable_storage.write
-            (Raw_path sequencer_key_path)
-            (Bytes.of_string (Signature.Public_key.to_b58check pk))
+          List.fold_left_es
+            (fun evm_state path ->
+              Durable_storage.write (Raw_path path) bytes evm_state)
             evm_state
+            sequencer_key_paths
         in
         return (evm_state, true)
     | None -> return (evm_state, false)
@@ -2619,15 +2621,15 @@ module State = struct
         ~sequencer_key_source
         ~next_blueprint_number
         evm_state
-        ~sequencer_key_path
+        ~sequencer_key_paths:[sequencer_key_path]
         ()
     in
     return (evm_state, context, storage_version)
 
   (** First start: create a fresh evm_state from [kernel], pre-write the
-      sequencer key under both possible paths (since the storage_version
-      is not yet known), execute the kernel, then clean up the stale
-      sequencer key path. *)
+      sequencer key under every known path (since the storage_version
+      is not yet known), execute the kernel, then remove the key from the
+      paths the kernel does not read. *)
   let init_kernel_and_execute ~pool ~configuration ~smart_rollup_address
       ~sequencer_key_source ~next_blueprint_number conn context ~kernel =
     let open Lwt_result_syntax in
@@ -2642,23 +2644,13 @@ module State = struct
        installer. In production the installer has already written the
        key, so this write is a no-op.
     *)
-    (* The storage version is not yet known at this point (it
-       is determined by the first execution), so we write the
-       key under both possible paths to cover either layout. *)
-    let* evm_state, _legacy_sequencer_key_patched =
-      patch_sequencer_key_if_necessary
-        ~sequencer_key_source
-        ~next_blueprint_number
-        evm_state
-        ~sequencer_key_path:Durable_storage_path.sequencer_key_legacy
-        ()
-    in
+    (* The storage version is unknown before the first run: write every path. *)
     let* evm_state, sequencer_key_patched =
       patch_sequencer_key_if_necessary
         ~sequencer_key_source
         ~next_blueprint_number
         evm_state
-        ~sequencer_key_path:Durable_storage_path.sequencer_key_world_state
+        ~sequencer_key_paths:Durable_storage_path.sequencer_key_locations
         ()
     in
     let config =
@@ -2681,23 +2673,16 @@ module State = struct
     in
     let* storage_version = Durable_storage.storage_version evm_state in
     let* evm_state = Evm_state.flag_local_exec evm_state in
-    (* Now that the storage version is known, remove whichever
-       key path is not canonical for this version, so no stale
-       entry is left in the state. *)
+    (* Keep the key only at the path that this storage version reads. *)
     let* evm_state =
-      if
-        sequencer_key_patched
-        && String.equal
-             Durable_storage_path.sequencer_key_world_state
-             (Durable_storage_path.sequencer_key ~storage_version)
-      then
-        Durable_storage.delete
-          (Raw_path Durable_storage_path.sequencer_key_legacy)
+      if sequencer_key_patched then
+        let canonical = Durable_storage_path.sequencer_key ~storage_version in
+        List.fold_left_es
+          (fun evm_state path ->
+            if String.equal path canonical then return evm_state
+            else Durable_storage.delete (Raw_path path) evm_state)
           evm_state
-      else if sequencer_key_patched then
-        Durable_storage.delete
-          (Raw_path Durable_storage_path.sequencer_key_world_state)
-          evm_state
+          Durable_storage_path.sequencer_key_locations
       else return evm_state
     in
     let (Qty next) = next_blueprint_number in

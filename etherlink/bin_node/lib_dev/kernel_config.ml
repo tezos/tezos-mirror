@@ -438,6 +438,12 @@ let make ~storage_version ~eth_bootstrap_balance ?l2_chain_ids
     in
     make_instr ?convert ~path_prefix arg
   in
+  let make_common_world_state_instr ?convert arg =
+    make_instr ?convert ~path_prefix:["common_world_state"] arg
+  in
+  let sequencer_state_moved =
+    Storage_version.sequencer_state_moved_to_common_world_state ~storage_version
+  in
   (* Path prefix for feature flags according to the target kernel's version. *)
   let feature_flag_prefix_base = ["base"; "feature_flags"] in
   let feature_flag_prefix_evm = ["evm"; "feature_flags"] in
@@ -482,7 +488,8 @@ let make ~storage_version ~eth_bootstrap_balance ?l2_chain_ids
     (if Storage_version.ticketer_moved_to_world_state ~storage_version then
        make_instr ~path_prefix:["evm"; "world_state"] ticketer
      else make_instr ticketer)
-    @ (if
+    @ (if sequencer_state_moved then make_common_world_state_instr sequencer
+       else if
          Storage_version.sequencer_key_storage_migrated_to_world_state
            ~storage_version
        then make_instr ~path_prefix:["evm"; "world_state"] sequencer
@@ -502,7 +509,9 @@ let make ~storage_version ~eth_bootstrap_balance ?l2_chain_ids
            michelson_runtime_chain_id)
     @ make_governance_instr delayed_bridge
     @ make_governance_instr admin
-    @ make_evm_config_instr sequencer_governance
+    @ (if sequencer_state_moved then
+         make_common_world_state_instr sequencer_governance
+       else make_evm_config_instr sequencer_governance)
     @ make_governance_instr kernel_governance
     @ make_governance_instr kernel_security_governance
     @ make_evm_config_instr evm_version

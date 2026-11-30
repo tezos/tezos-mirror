@@ -375,10 +375,10 @@ where
     }
 
     fn sequencer(&self) -> Result<PublicKey, KeySpaceError<StorageReadErrorKind>> {
-        let evm_world_state = self.rk.evm_world_state();
-        read_sequencer(evm_world_state)?.ok_or_else(|| {
+        let common_world_state = self.rk.common_world_state();
+        read_sequencer(common_world_state)?.ok_or_else(|| {
             KeySpaceError::read(
-                evm_world_state.name(),
+                common_world_state.name(),
                 &SEQUENCER_KEY_KEY,
                 ReadKind::Ext(StorageReadErrorKind::NotFound),
             )
@@ -387,12 +387,12 @@ where
 
     fn governance_sequencer_upgrade_exists(&self) -> bool {
         self.rk
-            .evm_world_state()
+            .common_world_state()
             .contains(&GOVERNANCE_SEQUENCER_UPGRADE_KEY)
     }
 
     fn sequencer_change_counter(&self) -> U256 {
-        read_sequencer_change_counter(self.rk.evm_world_state())
+        read_sequencer_change_counter(self.rk.common_world_state())
     }
 }
 
@@ -465,7 +465,7 @@ where
             abort_on_error!(
                 self,
                 store_sequencer_key_change(
-                    self.rk.evm_world_state_mut(),
+                    self.rk.common_world_state_mut(),
                     new_sequencer_key_change,
                 ),
                 "DatabaseCommitPrecompileStateChanges `store_sequencer_key_change`"
@@ -482,7 +482,7 @@ where
             abort_on_error!(
                 self,
                 write_sequencer_change_counter(
-                    self.rk.evm_world_state_mut(),
+                    self.rk.common_world_state_mut(),
                     &sequencer_change_counter
                 ),
                 "DatabaseCommitPrecompileStateChanges `write_sequencer_change_counter`"
