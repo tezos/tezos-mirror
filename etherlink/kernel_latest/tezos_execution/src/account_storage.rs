@@ -1019,6 +1019,14 @@ pub fn set_tezos_account_info_at(
     tez_accounts.store_rlp(key, &info)
 }
 
+/// Returns `counter` as the nonce stored in the record of an implicit account.
+///
+/// Fails with [`WriteKind::Encode`] when `counter` does not fit in a `u64`.
+fn counter_to_nonce(counter: &Narith) -> Result<u64, WriteKind> {
+    u64::try_from(&counter.0)
+        .map_err(|e| WriteKind::Encode(BinError::custom(e.to_string())))
+}
+
 pub struct TezosImplicitAccount {
     pub(crate) pkh: PublicKeyHash,
     /// Key of the account's RLP info record in the accounts keyspace, as
@@ -1078,15 +1086,27 @@ impl TezosImplicitAccount {
         counter: &Narith,
     ) -> Result<(), KeySpaceError> {
         let mut info = get_tezos_account_info_or_init_at(tez_accounts, &self.key)?;
-        info.nonce = counter.0.clone().try_into().map_err(
-            |e: num_bigint::TryFromBigIntError<num_bigint::BigUint>| {
-                KeySpaceError::write(
-                    tez_accounts.name(),
-                    &self.key,
-                    WriteKind::Encode(BinError::custom(e.to_string())),
-                )
-            },
-        )?;
+        info.nonce = counter_to_nonce(counter)
+            .map_err(|kind| KeySpaceError::write(tez_accounts.name(), &self.key, kind))?;
+        set_tezos_account_info_at(tez_accounts, &self.key, info)
+    }
+
+    /// Sets the balance and the counter of the account in one write of its record, and
+    /// creates the record when it is absent.
+    ///
+    /// Fails with a read error when the record of the account does not decode, and with a
+    /// write error when `counter` does not fit in a `u64`. Both errors come before the
+    /// write and leave the record as it was.
+    pub fn set_balance_and_counter(
+        &self,
+        tez_accounts: &mut impl KeySpace,
+        balance: &Mutez,
+        counter: &Narith,
+    ) -> Result<(), KeySpaceError> {
+        let mut info = get_tezos_account_info_or_init_at(tez_accounts, &self.key)?;
+        info.balance = *balance;
+        info.nonce = counter_to_nonce(counter)
+            .map_err(|kind| KeySpaceError::write(tez_accounts.name(), &self.key, kind))?;
         set_tezos_account_info_at(tez_accounts, &self.key, info)
     }
 
@@ -1137,20 +1157,6 @@ impl TezosImplicitAccount {
     /// Fails with a read error when the record of the account does not decode.
     pub fn allocated(&self, tez_accounts: &impl KeySpace) -> Result<bool, KeySpaceError> {
         Ok(get_tezos_account_info_at(tez_accounts, &self.key)?.is_some())
-    }
-
-    /// Set the **counter** for the Tezos account to the successor of the current value.
-    ///
-    /// Fails as [`Self::counter`] and [`Self::set_counter`] do.
-    pub fn increment_counter(
-        &self,
-        tez_accounts: &mut impl KeySpace,
-        validated_operations_count: usize,
-    ) -> Result<(), KeySpaceError> {
-        self.set_counter(
-            tez_accounts,
-            &Narith(self.counter(tez_accounts)?.0 + validated_operations_count),
-        )
     }
 
     /// Does nothing, and never fails.

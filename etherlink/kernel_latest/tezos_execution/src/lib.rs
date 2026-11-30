@@ -4497,6 +4497,57 @@ mod tests {
         assert_eq!(result, Err(expected_error));
     }
 
+    // A counter past `u64::MAX` passes every check but cannot be stored: the
+    // validation fails before it writes the fee or the counter.
+    #[test]
+    fn validation_with_a_counter_past_u64_leaves_the_source_unchanged() {
+        use crate::validate::execute_validation;
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let source = bootstrap1();
+        let src_account = init_account(rk.tez_accounts_mut(), &source.pkh, 50);
+        src_account
+            .set_counter(rk.tez_accounts_mut(), &u64::MAX.into())
+            .unwrap();
+
+        let branch = TezBlock::genesis_block_hash();
+        let content = vec![ManagerOperation {
+            source: source.pkh.clone(),
+            fee: 15_u64.into(),
+            counter: Narith(num_bigint::BigUint::from(u64::MAX) + 1_u8),
+            operation: OperationContent::Reveal(RevealContent {
+                pk: source.pk.clone(),
+                proof: None,
+            }),
+            gas_limit: 1000_u64.into(),
+            storage_limit: 5_u64.into(),
+        }
+        .into_manager_operation_content()];
+        let signature = sign_operation(&source.sk, &branch, &content).unwrap();
+        let operation = Operation {
+            branch,
+            content,
+            signature,
+        };
+
+        let result = execute_validation(rk.tez_accounts_mut(), operation, false, None);
+
+        assert!(
+            matches!(result, Err(ValidityError::KeySpace(_))),
+            "expected a write error, got {:?}",
+            result.err()
+        );
+        assert_eq!(
+            src_account.balance(rk.tez_accounts()).unwrap(),
+            Mutez::try_from(50_u64).unwrap()
+        );
+        assert_eq!(
+            src_account.counter(rk.tez_accounts()).unwrap(),
+            u64::MAX.into()
+        );
+    }
+
     // A crafted transfer amount above the mutez domain (i64::MAX) is
     // rejected at validation, before it can reach the apply path and
     // fail there as a BalanceTooLow.
