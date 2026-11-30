@@ -6,7 +6,7 @@ use crate::{
     chains::TezosXTransaction,
     configuration::{CommonConfig, EVM_CHAIN_ID},
     event::Event,
-    linked_list::LinkedList,
+    linked_list::{LinkedList, LinkedListLoadError},
     storage::{self, read_last_info_per_level_timestamp},
     transaction::{Transaction, TransactionContent},
 };
@@ -219,8 +219,9 @@ impl Decodable for DelayedInboxItem {
 }
 
 impl DelayedInbox {
-    /// Construct from an already-live `/base` handle.
-    pub fn from_base(base: &impl KeySpace) -> Result<Self> {
+    /// Loads the delayed inbox from `base`, the `/base` keyspace, or an empty
+    /// one when `base` has none. Fails as [`LinkedList::new`] does.
+    pub fn from_base(base: &impl KeySpace) -> Result<Self, LinkedListLoadError> {
         let linked_list = LinkedList::new(&DELAYED_INBOX_KEY, base)?;
         Ok(Self(linked_list))
     }
