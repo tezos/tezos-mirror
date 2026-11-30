@@ -345,20 +345,12 @@ impl<
         StateLoad<SelfDestructResult>,
         JournalLoadError<<Self::Database as RevmDatabase>::Error>,
     > {
-        // Amsterdam is kept dormant: revm only reads the spec here to burn
-        // (Osaka) or keep (Amsterdam) the balance of a contract that
-        // self-destructs to itself, so run it as Osaka.
-        // TODO: L2-2401
-        // Run it under the real spec once EIP-8246 is activated.
-        let inner = &mut self.journal.evm.inner;
-        let spec = inner.cfg.spec;
-        if spec == SpecId::AMSTERDAM {
-            inner.cfg.spec = SpecId::OSAKA;
-        }
-        let result =
-            inner.selfdestruct(&mut self.database, address, target, skip_cold_load);
-        inner.cfg.spec = spec;
-        result
+        self.journal.evm.inner.selfdestruct(
+            &mut self.database,
+            address,
+            target,
+            skip_cold_load,
+        )
     }
 
     fn warm_coinbase_account(&mut self, address: Address) {
@@ -558,7 +550,6 @@ impl<
         // JournalInner with the outer EVM transaction. Draining would
         // invalidate checkpoint.log_i indices held by outer CALL frames.
         // The logs are properly drained by finalize() at the top level.
-        // Note: Glamsterdam: cloning skips the EIP-8246 clear of revm's take_logs.
         self.journal.evm.inner.logs.clone()
     }
 
@@ -586,6 +577,12 @@ impl<
     /// Clear current journal resetting it to initial state and return changes state.
     #[inline]
     fn finalize(&mut self) -> Self::State {
+        // Runs once per top-level transaction: nested executions share this
+        // journal and never finalize it.
+        self.journal
+            .evm
+            .inner
+            .eip8246_clear_selfdestructed_accounts();
         DatabaseCommitPrecompileStateChanges::commit(
             &mut self.database,
             self.journal.evm.layered_state.finalize(),

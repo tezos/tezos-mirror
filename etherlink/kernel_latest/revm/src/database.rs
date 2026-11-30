@@ -299,8 +299,10 @@ where
                 }
                 AccountState::SelfDestructed => {
                     // The classification survives a selfdestruct. The
-                    // balance is the one revm computed, emptied by the
-                    // selfdestruct.
+                    // account is removed and any balance left on it is
+                    // burned. Only below Amsterdam can a balance remain:
+                    // from Amsterdam on, accounts reaching this point hold
+                    // none.
                     #[allow(clippy::disallowed_methods)]
                     let written = storage_account.set_info_without_code(
                         self.rk.eth_accounts_mut(),
