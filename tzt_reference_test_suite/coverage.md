@@ -153,6 +153,10 @@ Used a few times as an utility in other tzts.
 
 - [push_int_00.tzt](push_int_00.tzt)
 - [push_string_00.tzt](push_string_00.tzt)
+- [push_timestamp_00.tzt](push_timestamp_00.tzt)
+- [push_timestamp_01.tzt](push_timestamp_01.tzt)
+- [push_timestamp_02.tzt](push_timestamp_02.tzt)
+- [push_timestamp_03.tzt](push_timestamp_03.tzt)
 
 `PUSH` is used quite a bit as a utility in other tzts, hence indirectly covered
 to some extent. Not all pushable types are tested with `PUSH`, however.
@@ -1056,8 +1060,34 @@ Among tests on values serialization:
 - [packunpack_nat_00.tzt](packunpack_nat_00.tzt)
 - [packunpack_string_00.tzt](packunpack_string_00.tzt)
 - [packunpack_timestamp_00.tzt](packunpack_timestamp_00.tzt)
+- [unpack_address_00.tzt](unpack_address_00.tzt)
+- [unpack_address_01.tzt](unpack_address_01.tzt)
+- [unpack_address_02.tzt](unpack_address_02.tzt)
+- [unpack_address_03.tzt](unpack_address_03.tzt)
+- [unpack_address_04.tzt](unpack_address_04.tzt)
+- [unpack_string_00.tzt](unpack_string_00.tzt)
+- [unpack_string_01.tzt](unpack_string_01.tzt)
+- [unpack_string_02.tzt](unpack_string_02.tzt)
+- [unpack_string_03.tzt](unpack_string_03.tzt)
+- [unpack_int_00.tzt](unpack_int_00.tzt)
+- [unpack_int_01.tzt](unpack_int_01.tzt)
+- [unpack_int_02.tzt](unpack_int_02.tzt)
+- [unpack_int_03.tzt](unpack_int_03.tzt)
+- [unpack_int_04.tzt](unpack_int_04.tzt)
+- [unpack_nat_00.tzt](unpack_nat_00.tzt)
+- [unpack_nat_01.tzt](unpack_nat_01.tzt)
+- [unpack_nat_02.tzt](unpack_nat_02.tzt)
+- [unpack_mutez_00.tzt](unpack_mutez_00.tzt)
+- [unpack_mutez_01.tzt](unpack_mutez_01.tzt)
+- [unpack_timestamp_00.tzt](unpack_timestamp_00.tzt)
+- [unpack_timestamp_01.tzt](unpack_timestamp_01.tzt)
 
-Tested only with conjunction with `PACK`
+The `unpack_address_*` tests cover standalone `UNPACK address` and the
+readable `address`-literal path on entrypoint suffixes that use bytes
+outside the Michelson script-source annotation charset; the other
+`unpack_*_*` tests cover standalone `UNPACK` on canonical and
+non-canonical zarith encodings for `int`, `nat`, `mutez`, and
+`timestamp`; the `packunpack_*` tests cover roundtrips through `PACK`.
 
 ### `UNPAIR`
 
@@ -1424,4 +1454,3 @@ Instructions with missing edge cases:
 - `PUSH` for more pushable types
 - `SENDER` when sender != source
 - `SET_DELEGATE` with `None`
-- `UNPACK` standalone tests (without `PACK`)

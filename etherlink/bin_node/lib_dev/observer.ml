@@ -122,13 +122,14 @@ let on_inclusion (txn : Broadcast.transaction) hash =
   Broadcast.notify_inclusion txn hash ;
   let*! () = Events.inclusion hash in
   let* opt_receipt = Evm_context.execute_single_transaction txn hash in
+  (* The EVM receipt is either the one of an EVM transaction or the one of
+     the synthetic EVM transaction of a Michelson operation calling into the
+     EVM, so that subscribers to the EVM stream see every transaction of the
+     block. *)
   Option.iter
-    (fun (receipt : L2_types.single_tx_receipt) ->
-      match receipt with
-      | Ethereum r ->
-          Broadcast.notify_transaction_result
-            {hash = r.transactionHash; result = Ok r}
-      | Tezos -> ())
+    (fun (r : Transaction_receipt.t) ->
+      Broadcast.notify_transaction_result
+        {hash = r.transactionHash; result = Ok r})
     opt_receipt ;
   return_unit
 
@@ -240,6 +241,7 @@ let main ?network ?kernel_path ~(config : Configuration.t) ~no_sync
       ~store_perm:Read_write
       ?sequencer_key_source
       ?snapshot_source
+      ~preemptive_kernel_download:true
       ()
   in
 
@@ -306,7 +308,7 @@ let main ?network ?kernel_path ~(config : Configuration.t) ~no_sync
             filter_event =
               (function
               | New_delayed_transaction _ | Upgrade_event _
-              | Flush_delayed_inbox _ ->
+              | Flush_delayed_inbox _ | Dropped_delayed_transaction _ ->
                   false
               | _ -> true);
           }

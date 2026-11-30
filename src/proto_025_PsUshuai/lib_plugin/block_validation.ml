@@ -1,7 +1,7 @@
 (*****************************************************************************)
 (*                                                                           *)
 (* SPDX-License-Identifier: MIT                                              *)
-(* SPDX-FileCopyrightText: 2026 Nomadic Labs <contact@nomadic-labs.com>      *)
+(* Copyright (c) 2026 Nomadic Labs, <contact@nomadic-labs.com>               *)
 (*                                                                           *)
 (*****************************************************************************)
 
@@ -965,9 +965,9 @@ let check_block_operation {context}
         | _ -> return_unit)
       contents_list
   in
-  let games_started = games_started_in_operation contents_list in
   (* Only a batch with a refutation Proof move needs its index proofs. *)
   let index_proofs = lazy (index_proofs_of_batch packed_op) in
+  let games_started = games_started_in_operation contents_list in
   let* () =
     List.iter_es
       (function

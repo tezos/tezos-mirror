@@ -12,6 +12,7 @@ type error +=
   | Unsupported_chain_parameter of string
   | Unsupported_block_parameter of string
   | Failed_operation_forging
+  | Run_script_view_unsupported_field of string
 
 let () =
   register_error_kind
@@ -42,9 +43,25 @@ let () =
     ~pp:(fun ppf () -> Format.fprintf ppf "Operation forging RPC failed")
     Data_encoding.empty
     (function Failed_operation_forging -> Some () | _ -> None)
-    (fun () -> Failed_operation_forging)
+    (fun () -> Failed_operation_forging) ;
+  register_error_kind
+    `Permanent
+    ~id:"evm_node.dev.tezosx.run_script_view_unsupported_field"
+    ~title:"Unsupported run_script_view field"
+    ~description:
+      "The run_script_view RPC was called with a field the Michelson runtime \
+       does not support."
+    ~pp:(fun ppf field ->
+      Format.fprintf
+        ppf
+        "The Michelson runtime does not support the `%s` field of \
+         run_script_view"
+        field)
+    Data_encoding.(obj1 (req "field" string))
+    (function Run_script_view_unsupported_field f -> Some f | _ -> None)
+    (fun f -> Run_script_view_unsupported_field f)
 
-module Mempool = Tezos_protocol_plugin_024_PtTALLiN.Mempool
+module Mempool = Tezos_protocol_plugin_025_PsUshuai.Mempool
 
 let check_chain =
   let open Result_syntax in
@@ -76,9 +93,7 @@ let check_block =
         (Unsupported_block_parameter
            (Tezos_shell_services.Block_services.to_string block))
 
-let version () =
-  (* TODO: #7857 need proper implementation *)
-  Lwt_result_syntax.return Tezlink_mock.version
+let version ~node_version () = Lwt_result_syntax.return node_version
 
 let make_contract_info contract_balance counter_opt contract_script =
   let open Lwt_result_syntax in
@@ -91,12 +106,20 @@ let make_contract_info contract_balance counter_opt contract_script =
         let* counter = Protocol_types.Counter.of_z counter_z in
         return_some counter
   in
+  (* The [script] RPC returns a bare [michelson_with_storage], but the
+     contract [info] record carries a full [Script.t]; wrap it as a
+     (non-native) Michelson script. *)
+  let script =
+    Option.map
+      (fun s -> Tezlink_imports.Imported_context.Script.Script s)
+      contract_script
+  in
   return
     {
       balance = contract_balance;
       delegate = None;
       counter;
-      script = contract_script;
+      script;
       revealed = None;
     }
 
@@ -223,9 +246,6 @@ struct
     (version, metadata)
 end
 
-module Current_block_header =
-  Make_block_header (Tezlink_imported_protocol) (Tezlink_imported_protocol)
-
 (** [wrap conversion service_implementation] changes the output type
     of [service_implementation] using [conversion]. *)
 let wrap conv impl p q i =
@@ -302,6 +322,24 @@ let build_block_static_directory ~l2_chain_id
          let*? chain = check_chain chain in
          let*? block = check_block block in
          Backend.balance chain block contract)
+  |> register
+       ~service:Tezos_services.used_storage_space
+       ~impl:(fun ((((), chain), block), contract) _ _ ->
+         let*? chain = check_chain chain in
+         let*? block = check_block block in
+         Backend.used_storage_space chain block contract)
+  |> register
+       ~service:Tezos_services.paid_storage_space
+       ~impl:(fun ((((), chain), block), contract) _ _ ->
+         let*? chain = check_chain chain in
+         let*? block = check_block block in
+         Backend.paid_storage_space chain block contract)
+  |> register
+       ~service:Tezos_services.destination_index
+       ~impl:(fun ((((), chain), block), destination) _ _ ->
+         let*? chain = check_chain chain in
+         let*? block = check_block block in
+         Backend.address_registry_index chain block destination)
   |> register
        ~service:Tezos_services.list
        ~impl:(fun (((), chain), block) _ _ ->
@@ -446,6 +484,63 @@ let build_block_static_directory ~l2_chain_id
        ~impl:(fun _ctxt () (data, ty, gas) ->
          Tezlink_mock.pack_data ~data ~ty ~gas)
   |> register
+       ~service:Tezos_services.run_script_view
+       ~impl:(fun
+           (((), chain), block)
+           ()
+           ( ( contract_hash,
+               view,
+               input,
+               unlimited_gas,
+               chain_id,
+               (* The "source" JSON field carries L1's *sender*: inert
+                  for an ordinary view, the calling contract for the
+                  enshrined synthetic views. See
+                  [Tezlink_backend_sig.S.run_script_view]. *)
+               sender,
+               payer,
+               gas,
+               unparsing_mode,
+               now ),
+             (level, other_contracts, extra_big_maps) )
+         ->
+         let*? chain = check_chain chain in
+         let*? block = check_block block in
+         (* Both ask for fictitious contracts / big-maps to be
+            materialised before execution, which has no equivalent here.
+            Reject rather than silently answer against a different state
+            than the caller asked for. *)
+         let reject_unsupported name = function
+           | Some (_ :: _) ->
+               Result_syntax.tzfail (Run_script_view_unsupported_field name)
+           | _ -> Result_syntax.return_unit
+         in
+         let*? () = reject_unsupported "other_contracts" other_contracts in
+         let*? () = reject_unsupported "extra_big_maps" extra_big_maps in
+         Backend.run_script_view
+           chain
+           block
+           ~contract:(Tezos_types.Contract.of_originated contract_hash)
+           ~view
+           ~input
+           ~chain_id
+           ~unlimited_gas
+           ~gas:
+             (Option.map
+                Tezlink_imports.Imported_context.Gas.Arith.integral_to_z
+                gas)
+           ~payer
+           ~sender
+           ~now:
+             (Option.map
+                Tezlink_imports.Imported_protocol.Script_timestamp.to_zint
+                now)
+           ~level:
+             (Option.map
+                Tezlink_imports.Imported_protocol.Script_int.to_zint
+                level)
+           ~unparsing_mode)
+  |> register
        ~service:Tezos_services.preapply_operations
        ~impl:(fun (((), chain), block) param ops ->
          let*? chain = check_chain chain in
@@ -490,29 +585,21 @@ let retrieve_block (module Backend : Tezlink_backend_sig.S) chain block =
   Backend.block chain block
 
 let tezlink_protocol_of_protocol = function
-  | L2_types.Tezos_block.Protocol.S023 ->
-      (module Tezlink_SeouLo_protocol : Tezlink_protocol)
   | L2_types.Tezos_block.Protocol.T024 ->
       (module Tezlink_TALLiN_protocol : Tezlink_protocol)
+  | L2_types.Tezos_block.Protocol.U025 ->
+      (module Tezlink_Ushuai_protocol : Tezlink_protocol)
 
-let protocol_for_block_or_level ~allowing_mock block_result :
+let protocol_for_block_or_level block_result :
     (module Tezlink_protocol) * (module Tezlink_protocol) =
   let imported =
     ( (module Tezlink_imported_protocol : Tezlink_protocol),
       (module Tezlink_imported_protocol : Tezlink_protocol) )
   in
   match block_result with
-  | Ok (block : L2_types.Tezos_block.t) -> (
-      match block.level with
-      | 0l when allowing_mock ->
-          ( (module Tezlink_zero_protocol : Tezlink_protocol),
-            (module Tezlink_genesis_protocol : Tezlink_protocol) )
-      | 1l when allowing_mock ->
-          ( (module Tezlink_genesis_protocol : Tezlink_protocol),
-            tezlink_protocol_of_protocol block.next_protocol )
-      | _ ->
-          ( tezlink_protocol_of_protocol block.protocol,
-            tezlink_protocol_of_protocol block.next_protocol ))
+  | Ok (block : L2_types.Tezos_block.t) ->
+      ( tezlink_protocol_of_protocol block.protocol,
+        tezlink_protocol_of_protocol block.next_protocol )
   | _ ->
       (* TezosX PoC also uses the same backend as Tezlink for now. So when
         requesting the block, it fails as blocks are not stored at the same path.
@@ -533,7 +620,7 @@ let register_dynamic_block_services ~l2_chain_id
   let*! tezlink_block = retrieve_block (module Backend) chain block in
   let (module Proto : Tezlink_protocol), (module Next_proto : Tezlink_protocol)
       =
-    protocol_for_block_or_level ~allowing_mock:(block <> `Head 0) tezlink_block
+    protocol_for_block_or_level tezlink_block
   in
   let module Block_header = Make_block_header (Proto) (Next_proto) in
   let module S = Block_header.Block_services.S in
@@ -819,42 +906,103 @@ let register_chain_services ~l2_chain_id ~get_da_fee_per_byte
     (Tezos_rpc.Directory.prefix chain_directory_path dir)
 
 (** Builds the directory registering the service at `/monitor/heads/<chain>`. *)
-let register_monitor_heads (module Backend : Tezlink_backend_sig.S) dir =
+let register_monitor_heads ~l2_chain_id (module Backend : Tezlink_backend_sig.S)
+    dir =
   Tezos_rpc.Directory.gen_register
     dir
     Tezos_services.monitor_heads
     (fun ((), chain) query () ->
+      let open Lwt_syntax in
       let stream, stopper = Backend.monitor_heads chain query in
       let shutdown () = Lwt_watcher.shutdown stopper in
-      let next () =
-        let open Lwt_syntax in
-        let* block_opt = Lwt_stream.get stream in
-        match block_opt with
-        | None -> return_none
-        | Some block -> (
-            match
-              ( Current_block_header.tezlink_block_to_shell_header block,
-                ethereum_to_tezos_block_hash block.hash )
-            with
-            | Ok shell, Ok hash ->
-                return_some
-                  ( hash,
-                    ({
-                       shell;
-                       protocol_data =
-                         Data_encoding.Binary.to_bytes_exn
-                           Tezlink_imported_protocol.Block_header_repr
-                           .protocol_data_encoding
-                           Tezlink_imported_protocol.mock_protocol_data;
-                     }
-                      : Block_header.t) )
-            | Error _, _ | _, Error _ -> return_none)
+      let requested_or_any requested actual =
+        match requested with
+        | [] -> true
+        | _ -> List.exists (Protocol_hash.equal actual) requested
       in
+      (* Convert a head into its level and the shell [(hash, header)] pair
+         returned by [monitor_heads], dropping it when it does not match the
+         requested [protocol]/[next_protocol] filters (like L1 [monitor_heads]).
 
+         The protocol hashes are resolved from the block itself with the same
+         logic as the block services, so this keeps applying the right filter
+         across future Michelson-interface protocol migrations. *)
+      let head_of_block (block : L2_types.Tezos_block.t) =
+        let open Result_syntax in
+        let ( (module Proto : Tezlink_protocol),
+              (module Next_proto : Tezlink_protocol) ) =
+          protocol_for_block_or_level (Ok block)
+        in
+        if
+          requested_or_any query#protocols Proto.hash
+          && requested_or_any query#next_protocols Next_proto.hash
+        then
+          let module Block_header_of = Make_block_header (Proto) (Next_proto) in
+          let* chain_id = tezlink_to_tezos_chain_id ~l2_chain_id chain in
+          let* ({shell; protocol_data} :
+                 Block_header_of.Block_services.raw_block_header) =
+            Block_header_of.tezlink_block_to_raw_block_header ~chain_id block
+          in
+          let* hash = ethereum_to_tezos_block_hash block.hash in
+          let protocol_data =
+            Data_encoding.Binary.to_bytes_exn
+              Proto.block_header_data_encoding
+              protocol_data
+          in
+          return_some
+            (block.level, (hash, ({shell; protocol_data} : Block_header.t)))
+        else return_none
+      in
+      let head_of_block_opt block =
+        match head_of_block block with
+        | Ok head_opt -> head_opt
+        | Error _ -> None
+      in
+      let head_stream = Lwt_stream.filter_map head_of_block_opt stream in
+      (* Capture the current head eagerly, at subscription time: reading it
+         lazily on the first [next] call would let blueprints produced before a
+         slow consumer's first read pile up in [stream], so the prelude could
+         then be fresher than the stream's next elements. *)
+      let* prelude =
+        let open Lwt_result_syntax in
+        let*? chain = check_chain chain in
+        Backend.block chain (`Head 0l)
+      in
+      let prelude =
+        ref
+          (match prelude with
+          | Ok block -> head_of_block_opt block
+          | Error _ -> None)
+      in
+      (* Emit strictly increasing levels: like L1 [monitor_heads], drop any
+         streamed head whose level is not greater than the last emitted one, so
+         the prelude never yields duplicate or out-of-order heads even if the
+         stream already buffered fresher blocks. *)
+      let last_level = ref None in
+      let fresh level =
+        match !last_level with
+        | Some l when Compare.Int32.(level <= l) -> false
+        | _ ->
+            last_level := Some level ;
+            true
+      in
+      let rec next () =
+        match !prelude with
+        | Some (level, head) ->
+            prelude := None ;
+            ignore (fresh level) ;
+            return_some head
+        | None -> (
+            let* head_opt = Lwt_stream.get head_stream in
+            match head_opt with
+            | None -> return_none
+            | Some (level, head) ->
+                if fresh level then return_some head else next ())
+      in
       Tezos_rpc.Answer.return_stream {next; shutdown})
 
 (** Builds the root directory. *)
-let build_dir ~l2_chain_id ~add_operation ~get_da_fee_per_byte
+let build_dir ~l2_chain_id ~node_version ~add_operation ~get_da_fee_per_byte
     ~get_michelson_base_fee_per_gas backend =
   let (module Backend : Tezlink_backend_sig.S) = backend in
   let base_dir =
@@ -877,8 +1025,9 @@ let build_dir ~l2_chain_id ~add_operation ~get_da_fee_per_byte
          let open Result_syntax in
          let* hash = ethereum_to_tezos_block_hash input_hash in
          return (hash, input_time))
-  |> register_monitor_heads backend
-  |> register ~service:Tezos_services.version ~impl:(fun () () () -> version ())
+  |> register_monitor_heads ~l2_chain_id backend
+  |> register ~service:Tezos_services.version ~impl:(fun () () () ->
+         version ~node_version ())
   |> register_with_conversion
        ~service:Tezos_services.injection_operation
        ~impl:(fun
@@ -896,11 +1045,12 @@ let build_dir ~l2_chain_id ~add_operation ~get_da_fee_per_byte
 let tezlink_root = Tezos_rpc.Path.(open_root / "tezlink")
 
 (* module entrypoint *)
-let register_tezlink_services ~l2_chain_id ~add_operation ~get_da_fee_per_byte
-    ~get_michelson_base_fee_per_gas backend =
+let register_tezlink_services ~l2_chain_id ~node_version ~add_operation
+    ~get_da_fee_per_byte ~get_michelson_base_fee_per_gas backend =
   let directory =
     build_dir
       ~l2_chain_id
+      ~node_version
       ~add_operation
       ~get_da_fee_per_byte
       ~get_michelson_base_fee_per_gas

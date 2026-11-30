@@ -21,22 +21,109 @@ val etherlink_safe_root : path
     originations both write here. *)
 val michelson_contracts_index : path
 
+(** [/tez/tez_accounts/big_map] — root of the Michelson big_map subtree
+    that the kernel writes under the Tezlink context root. *)
+val tezos_big_map_root : path
+
+(** [michelson_contract_dir contract] is the durable storage path of [contract]'s directory
+    under the Michelson contracts index. The directory contains all data
+    related to the contract, including balance, storage and code. *)
+val michelson_contract_dir : Tezos_types.Contract.t -> path
+
+(** [michelson_contract_storage contract] is the durable storage path of
+    [contract]'s Michelson storage script
+    ([/tez/tez_accounts/contracts/index/<hex>/data/storage]). *)
+val michelson_contract_storage : Tezos_types.Contract.t -> path
+
+(** [michelson_contract_code contract] is the durable storage path of
+    [contract]'s Michelson code script
+    ([/tez/tez_accounts/contracts/index/<hex>/data/code]). *)
+val michelson_contract_code : Tezos_types.Contract.t -> path
+
+(** [michelson_contract_origin contract] is the durable storage path of
+    [contract]'s classification record ([Native]/[Alias])
+    ([/tez/tez_accounts/contracts/index/<hex>/origin]). *)
+val michelson_contract_origin : Tezos_types.Contract.t -> path
+
+(** [michelson_contract_balance contract] is the durable storage path of
+    [contract]'s balance under the legacy Path data model
+    ([/tez/tez_accounts/contracts/index/<hex>/balance]). *)
+val michelson_contract_balance : Tezos_types.Contract.t -> path
+
+(** [michelson_contract_info contract] is the durable storage path of
+    [contract]'s aggregated storage-accounting record — the
+    [code_size]/[storage_size]/[used_bytes]/[paid_bytes] bundle
+    ([/tez/tez_accounts/contracts/index/<hex>/info]). *)
+val michelson_contract_info : Tezos_types.Contract.t -> path
+
+(** [tezos_big_map_value id key_hash] is the durable storage path of
+    big_map [id]'s value at [key_hash]
+    ([/tez/tez_accounts/big_map/<id>/<key_hex>]). *)
+val tezos_big_map_value :
+  Tezlink_imports.Imported_context.Big_map.Id.t ->
+  Tezlink_imports.Imported_protocol.Script_expr_hash.t ->
+  path
+
+(** [tezos_big_map_key_type id] is the durable storage path of big_map
+    [id]'s declared key type ([/tez/tez_accounts/big_map/<id>/key_type]). *)
+val tezos_big_map_key_type :
+  Tezlink_imports.Imported_context.Big_map.Id.t -> path
+
+(** [tezos_big_map_value_type id] is the durable storage path of big_map
+    [id]'s declared value type
+    ([/tez/tez_accounts/big_map/<id>/value_type]). *)
+val tezos_big_map_value_type :
+  Tezlink_imports.Imported_context.Big_map.Id.t -> path
+
+(** [tezos_big_map_total_bytes id] is the durable storage path of big_map
+    [id]'s aggregate size counter
+    ([/tez/tez_accounts/big_map/<id>/total_bytes]), maintained by the
+    Michelson runtime kernel and encoded as a [Data_encoding.z]. *)
+val tezos_big_map_total_bytes :
+  Tezlink_imports.Imported_context.Big_map.Id.t -> path
+
+(** [/tez/tez_accounts/address_registry] — root of the address-registry
+    subtree the kernel maintains for the [INDEX_ADDRESS] opcode. *)
+val michelson_address_registry_root : path
+
+(** [michelson_address_registry_index destination] is the durable storage
+    path of the index assigned to [destination] by the [INDEX_ADDRESS]
+    opcode ([/tez/tez_accounts/address_registry/<destination_hex>]),
+    maintained by the Michelson runtime kernel and encoded as a
+    [Data_encoding.n]. *)
+val michelson_address_registry_index :
+  Tezlink_imports.Imported_context.Destination.t -> path
+
+(** [/kernel/boot.wasm] — path of the kernel's WASM blob, the entry
+    point [Pvm.Kernel] runs. Writable by the EVM node only for
+    debugger / replay overrides. *)
+val kernel_boot_wasm : path
+
+(** [contract_hex contract] is the hex-encoded binary form of [contract]
+    used as a directory name under {!michelson_contracts_index}. *)
+val contract_hex : Tezos_types.Contract.t -> string
+
 (** [/tez/tez_accounts/tezosx] — root of the TezosX projected accounts
     and cross-runtime alias subtree. *)
 val michelson_ledger_root : path
 
-(** Root of the Michelson world-state keyspace ([/tez/world_state]). *)
-val tez_world_state_root : path
+(** [/tez/tez_accounts/tezosx/__system__/alias_implementation] — the single
+    shared Michelson implementation backing every Tezos X alias. *)
+val michelson_alias_implementation : path
 
-(** Shadow root of the Michelson world-state keyspace
-    ([/tmp/tez/world_state]). *)
-val tez_world_state_safe_root : path
+(** Root under which Michelson blocks are stored. From storage version 62 they
+    live directly under the Michelson world state ([/tez/world_state]),
+    mirroring the EVM layout under [etherlink_root]; a pre-V62 kernel
+    (Previewnet is V60) still writes the legacy [/tez/world_state/tez_blocks]
+    root, so the node reads blocks there while such a kernel is running. *)
+val michelson_block_root : storage_version:int -> path
 
-(** TezosX: root for Tezos blocks stored under the Michelson world state
-    ([/tez/world_state/tez_blocks]). *)
-val tezosx_tezos_blocks_root : path
+(** Presence marker for a recent Michelson block hash (the kernel's
+    [live_blocks] set); the argument is the lowercase hex of the 32-byte hash. *)
+val michelson_live_block : storage_version:int -> string -> path
 
-val root_of_chain_family : _ L2_types.chain_family -> path
+val block_root_of_chain_family :
+  storage_version:int -> _ L2_types.chain_family -> path
 
 val reboot_counter : string
 
@@ -46,7 +133,7 @@ end
 
 val evm_node_flag : storage_version:int -> path
 
-val chain_id : path
+val chain_id : storage_version:int -> path
 
 val michelson_runtime_chain_id : path
 
@@ -74,7 +161,7 @@ val sequencer_upgrade : storage_version:int -> path
 
 val delayed_inbox : storage_version:int -> path
 
-val sequencer_pool_address : path
+val sequencer_pool_address : storage_version:int -> path
 
 val sequencer_key_legacy : path
 
@@ -82,11 +169,13 @@ val sequencer_key_world_state : path
 
 val sequencer_key : storage_version:int -> path
 
-val maximum_gas_per_transaction : path
+val sequencer_change_counter : path
 
-val michelson_runtime_sunrise_level : path
+val maximum_gas_per_transaction : storage_version:int -> path
 
-val michelson_runtime_target_sunrise_level : path
+val michelson_runtime_sunrise_level : storage_version:int -> path
+
+val michelson_runtime_target_sunrise_level : storage_version:int -> path
 
 val maximum_allowed_ticks : storage_version:int -> path
 
@@ -109,6 +198,14 @@ module Tezosx_entrypoints : sig
   val result : path
 end
 
+(** Kernel communication channel for running an arbitrary Michelson
+    script against the current state, without originating it *)
+module Tezosx_run_code : sig
+  val input : path
+
+  val result : path
+end
+
 val delayed_input : storage_version:int -> path
 
 (** Kernel communication canal for block assembling (instant confirmations) *)
@@ -118,35 +215,63 @@ end
 
 (** Paths related to accounts. *)
 module Accounts : sig
+  (** Root of the accounts subtree, version-aware. *)
+  val accounts_root : storage_version:int -> path
+
   (** Path to the account's info. Should be used in place of `balance`, `nonce` and `code` *)
-  val info : address -> path
+  val info : storage_version:int -> address -> path
 
   (** Path to the account's balance. DEPRECATED use `info` *)
-  val balance : address -> path
+  val balance : storage_version:int -> address -> path
 
   (** Path to the account's nonce. DEPRECATED use `info` *)
-  val nonce : address -> path
+  val nonce : storage_version:int -> address -> path
 
   (** Path to the account's code. *)
-  val code : address -> path
+  val code : storage_version:int -> address -> path
 
   (** Path to the account's code hash. DEPRECATED use `info` *)
-  val code_hash : address -> path
-
-  (** Path to the account's storage at a given index. *)
-  val storage : address -> path -> path
+  val code_hash : storage_version:int -> address -> path
 
   type error += Invalid_address of string | Invalid_key of string
 
-  (** Path to the account's storage at a given index. Error if address or
-      storage key is invalid. *)
-  val storage_e : address -> path -> path tzresult
+  (** Validated EVM address (exactly 40 hex characters). The only way to
+      construct a value is through {!fixed_address}, which surfaces
+      [Invalid_address] for malformed inputs. Coerces to a {!path} so
+      callers can observe the underlying string without re-validating. *)
+  type fixed_address = private path
 
-  val storage_dir_e : address -> path tzresult
+  (** Validated EVM storage-slot index (exactly 64 hex characters). The only
+      way to construct a value is through {!fixed_index}, which surfaces
+      [Invalid_key] for malformed inputs. Coerces to a {!path} so callers
+      can observe the underlying string without re-validating. *)
+  type fixed_index = private path
+
+  (** [fixed_address ~storage_version a] returns [a] tagged as validated, or
+      fails with [Invalid_address] if the underlying hex string is not 40
+      characters. *)
+  val fixed_address : storage_version:int -> address -> fixed_address tzresult
+
+  (** [fixed_index s] returns [s] tagged as validated, or fails with
+      [Invalid_key] if [s] is not 64 hex characters. *)
+  val fixed_index : path -> fixed_index tzresult
+
+  (** Path to a storage slot for a validated address/index pair. *)
+  val storage : fixed_address -> fixed_index -> path
+
+  (** Directory holding all storage slots of a validated address. *)
+  val storage_dir : fixed_address -> path
 end
 
 module Code : sig
-  val code : hash -> path
+  (** Root of the codes subtree, version-aware. *)
+  val codes : storage_version:int -> path
+
+  (** Path to the code storage for a given hash. *)
+  val code_storage : storage_version:int -> hash -> path
+
+  (** Path to the bytecode bytes for a given hash. *)
+  val code : storage_version:int -> hash -> path
 end
 
 module Blueprint : sig
@@ -192,8 +317,13 @@ end
 
 (** Can't be used if storage version >= 41 *)
 module Indexes : sig
-  (** Make the path to the indexed block hash. *)
-  val block_by_number : root:path -> Block.number -> path
+  (** Make the path to the indexed block hash.
+
+      Phase 6 (V58) reorganized the block-index path from
+      [<root>/indexes/blocks/{N}] to [<root>/blocks/indexes/{N}].
+      This applies to every root (EVM and Michelson alike):
+      block_storage.rs uses the new layout unconditionally. *)
+  val block_by_number : storage_version:int -> root:path -> Block.number -> path
 end
 
 (** Can't be used if storage version >= 41 *)
@@ -244,37 +374,57 @@ module Http_trace : sig
       for the transaction [transaction_hash] (a hex string, without [0x]
       prefix). A missing key means the transaction performed no cross-runtime
       HTTP call. *)
-  val for_tx : transaction_hash:path -> path
+  val for_tx : storage_version:int -> transaction_hash:path -> path
 end
 
 module Trace : sig
   (** Path under which all traces are stored when the
       given [hash] parameter is provided, otherwise it
       will just provide the path to the root. *)
-  val root_indexed_by_hash : transaction_hash:path option -> path
+  val root_indexed_by_hash :
+    storage_version:int -> transaction_hash:path option -> path
 
   (** Path where is stored the input of the tracer. *)
-  val input : path
+  val input : storage_version:int -> path
 
   (** Path where is stored the gas consumed by the call. *)
-  val output_gas : transaction_hash:path option -> path
+  val output_gas : storage_version:int -> transaction_hash:path option -> path
 
   (** Path where the result of the traced transaction is stored. *)
-  val output_failed : transaction_hash:path option -> path
+  val output_failed :
+    storage_version:int -> transaction_hash:path option -> path
 
   (** Path where is stored the value returned by the transaction's execution. *)
-  val output_return_value : transaction_hash:path option -> path
+  val output_return_value :
+    storage_version:int -> transaction_hash:path option -> path
 
-  val logs_length : transaction_hash:path option -> path
+  val logs_length : storage_version:int -> transaction_hash:path option -> path
 
-  val opcode : transaction_hash:path option -> int -> path
+  val opcode :
+    storage_version:int -> transaction_hash:path option -> int -> path
 
   (** Path where is stored the number of call trace items *)
-  val call_trace_length : transaction_hash:path option -> path
+  val call_trace_length :
+    storage_version:int -> transaction_hash:path option -> path
 
   (** Path where is stored the [i]eth trace *)
-  val call_trace : transaction_hash:path option -> int -> path
+  val call_trace :
+    storage_version:int -> transaction_hash:path option -> int -> path
 end
+
+(** Path at which the EVM call simulation result is exposed. Used as an
+    insight key — caller splits it into path components via [to_components]. *)
+val evm_simulation_result : storage_version:int -> path
+
+(** Path at which the EVM call simulation HTTP traces are exposed. *)
+val evm_simulation_http_traces : storage_version:int -> path
+
+(** Path at which the Tezlink simulation result is exposed. *)
+val tez_simulation_result : storage_version:int -> path
+
+(** Split a path like [/foo/bar/baz] into [["foo"; "bar"; "baz"]] — the
+    component list expected by [Simulation.Encodings.Durable_storage_key]. *)
+val to_components : path -> string list
 
 module Chain_configuration : sig
   val minimum_base_fee_per_gas :

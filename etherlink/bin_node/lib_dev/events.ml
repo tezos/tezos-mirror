@@ -456,6 +456,34 @@ let patched_state =
     ("key", Data_encoding.string)
     ("level", Ethereum_types.quantity_encoding)
 
+let healed_shadownet_sequencer_key =
+  Internal_event.Simple.declare_1
+    ~level:Warning
+    ~section
+    ~name:"healed_shadownet_sequencer_key"
+    ~msg:
+      "Shadownet: sequencer public key healed in the local state, set to {key}"
+    ("key", Signature.Public_key.encoding)
+
+let cleared_shadownet_finalized_levels =
+  Internal_event.Simple.declare_2
+    ~level:Warning
+    ~section
+    ~name:"cleared_shadownet_finalized_levels"
+    ~msg:
+      "Shadownet: cleared the finalized L1/L2 levels past the healed head \
+       {healed_level} from the store, new finalized level is {level}"
+    ("healed_level", Ethereum_types.quantity_encoding)
+    ("level", Ethereum_types.quantity_encoding)
+
+let cleared_shadownet_pending_confirmations =
+  Internal_event.Simple.declare_0
+    ~level:Warning
+    ~section
+    ~name:"cleared_shadownet_pending_confirmations"
+    ~msg:"Shadownet: cleared the pending confirmations from the store"
+    ()
+
 let preload_kernel =
   Internal_event.Simple.declare_1
     ~level:Notice
@@ -481,6 +509,22 @@ let predownload_kernel_failed =
     ~pp2:Error_monad.pp_print_trace
     ("version", Data_encoding.string)
     ("error", trace_encoding)
+
+let kernel_activation_dry_run =
+  Internal_event.Simple.declare_1
+    ~level:Notice
+    ~section
+    ~name:"kernel_activation_dry_run"
+    ~msg:"dry run activation for kernel {version} successfully applied"
+    ("version", Data_encoding.string)
+
+let kernel_activation_dry_run_failed =
+  Internal_event.Simple.declare_1
+    ~level:Error
+    ~section
+    ~name:"kernel_activation_dry_run_failed"
+    ~msg:"failed dry run activation for kernel {version}"
+    ("version", Data_encoding.string)
 
 let sandbox_started =
   Internal_event.Simple.declare_1
@@ -594,6 +638,7 @@ let background_task_error =
     ~name:"background_task_error"
     ~msg:"background task {name} failed with error {error}"
     ~level:Fatal
+    ~pp2:Format.pp_print_string
     ("name", Data_encoding.string)
     ("error", Data_encoding.string)
 
@@ -689,8 +734,22 @@ let preload_kernel commit = emit preload_kernel commit
 
 let patched_state key level = emit patched_state (key, level)
 
+let healed_shadownet_sequencer_key key = emit healed_shadownet_sequencer_key key
+
+let cleared_shadownet_finalized_levels ~healthy_level ~finalized_level =
+  emit cleared_shadownet_finalized_levels (healthy_level, finalized_level)
+
+let cleared_shadownet_pending_confirmations () =
+  emit cleared_shadownet_pending_confirmations ()
+
 let predownload_kernel_failed root_hash error =
   emit predownload_kernel_failed (Hex.show root_hash, error)
+
+let kernel_activation_dry_run_failed Ethereum_types.(Hash (Hex root_hash)) =
+  emit kernel_activation_dry_run_failed (Hex.show (`Hex root_hash))
+
+let kernel_activation_dry_run Ethereum_types.(Hash (Hex root_hash)) =
+  emit kernel_activation_dry_run (Hex.show (`Hex root_hash))
 
 let predownload_kernel root_hash = emit predownload_kernel (Hex.show root_hash)
 

@@ -61,18 +61,46 @@ module type S = sig
     [`Main] ->
     block_param ->
     Tezos_types.Contract.t ->
-    Tezlink_imports.Imported_context.Script.t option tzresult Lwt.t
+    Tezlink_imports.Imported_context.Script.michelson_with_storage option
+    tzresult
+    Lwt.t
 
   val manager_key :
     [`Main] ->
     block_param ->
     Tezos_types.Contract.t ->
-    Signature.V2.Public_key.t option tzresult Lwt.t
+    Signature.V3.Public_key.t option tzresult Lwt.t
 
   val counter :
     [`Main] ->
     block_param ->
     Tezos_types.Contract.t ->
+    Z.t option tzresult Lwt.t
+
+  (** [used_storage_space _ block contract] / [paid_storage_space _ block
+      contract] read [contract]'s storage-space watermarks. Mirroring L1,
+      an implicit account returns [None]; an originated contract returns
+      [Some] of the stored value, defaulting to [Z.zero] when the counter
+      has not been written. *)
+  val used_storage_space :
+    [`Main] ->
+    block_param ->
+    Tezos_types.Contract.t ->
+    Z.t option tzresult Lwt.t
+
+  val paid_storage_space :
+    [`Main] ->
+    block_param ->
+    Tezos_types.Contract.t ->
+    Z.t option tzresult Lwt.t
+
+  (** [address_registry_index `Main block destination] is the index
+      assigned to [destination] by the [INDEX_ADDRESS] opcode, or
+      [None] when the address was never indexed. *)
+  val address_registry_index :
+    [`Main] ->
+    block_param ->
+    Tezlink_imports.Imported_context.Destination.t ->
     Z.t option tzresult Lwt.t
 
   val big_map_get :
@@ -119,4 +147,45 @@ module type S = sig
     Tezos_types.Contract.t ->
     normalize_types:bool ->
     entrypoints_info option tzresult Lwt.t
+
+  (** [run_script_view _ block ~contract ~view ~input ...] simulates a
+      call to the Michelson view [view] of [contract] and returns the
+      value it produces, normalized with [unparsing_mode].
+
+      Mirrors the L1 [helpers/scripts/run_script_view] RPC, including
+      its defaults and error kinds:
+      - [gas] defaults to, and is clamped at, this runtime's
+        per-operation hard gas limit; unlike on L1, [unlimited_gas] is
+        accepted but raises nothing;
+      - [payer] is what [SOURCE] reports inside the view, defaulting to
+        the null implicit account;
+      - [sender] is inert for an ordinary view — [VIEW] replaces the
+        callee's [SENDER] with the caller's [SELF_ADDRESS], which this
+        RPC pins to the viewed contract, as on L1 — but it is the calling
+        contract for the enshrined synthetic views, where it reaches the
+        EVM as [msg.sender]. An implicit [sender] is rejected there:
+        only an originated contract can execute [VIEW];
+      - [now] and [level] (the raw integers behind L1's
+        [Script_timestamp.t] and [Script_int.n num]) default to the
+        block's own values;
+      - for an ordinary view [SELF], [SENDER] and [BALANCE] describe
+        [contract] and [AMOUNT] is zero — the [VIEW] instruction sets
+        them, not the caller. For an enshrined target [SELF] is [sender]
+        instead. *)
+  val run_script_view :
+    [`Main] ->
+    block_param ->
+    contract:Tezos_types.Contract.t ->
+    view:string ->
+    input:Tezlink_imports.Imported_context.Script.expr ->
+    chain_id:Chain_id.t ->
+    unlimited_gas:bool ->
+    gas:Z.t option ->
+    payer:Tezos_types.Contract.implicit option ->
+    sender:Tezos_types.Contract.t option ->
+    now:Z.t option ->
+    level:Z.t option ->
+    unparsing_mode:
+      Tezlink_imports.Imported_protocol.Script_ir_unparser.unparsing_mode ->
+    Tezlink_imports.Imported_context.Script.expr tzresult Lwt.t
 end

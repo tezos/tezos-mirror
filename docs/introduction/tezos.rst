@@ -1,3 +1,5 @@
+.. TODO #2170: search shifted protocol name/number & adapt
+
 .. _octez:
 
 Octez & Protocol overview
@@ -20,12 +22,10 @@ is available at https://gitlab.com/tezos/tezos.
 
 This website contains technical documentation about both Octez and the Tezos protocol.
 
-The current latest release of Octez is :doc:`../releases/version-24`.
+The current latest release of Octez is :doc:`../releases/version-25`.
 See that page for minimal hardware requirements for running Octez in a typical setup.
 
-A beta version for :doc:`../releases/version-25` is also available.
-
-The current Tezos protocol is :doc:`Tallinn <../protocols/024_tallinn>`.
+The current Tezos protocol is :doc:`Ushuaia <../protocols/025_ushuaia>`.
 
 For installing instructions, see :doc:`./howtoget`.
 

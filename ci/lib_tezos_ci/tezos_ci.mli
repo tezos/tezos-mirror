@@ -11,23 +11,6 @@ type tezos_job
 module Rules = Rules
 module Runner = Runner
 
-(** The name of a {!tezos_job} as given to [~name] of {!job}.
-
-    This returns the stem of the job name. Parallel jobs produce
-    multiple job instances ([JOB N/M] for a {!Vector}-parallel job and
-    [JOB: [foo, bar, ...]] for {!Matrix}-parallel jobs) -- the stem of such
-    jobs is [JOB]. For non-parallel jobs, the argument given to
-    [~name] and the stem is equivalent. *)
-val name_of_tezos_job : tezos_job -> string
-
-(** A string that should be prepended to all generated files.
-
-    Warns not to modify the generated files, and refers to the generator. *)
-val header : string
-
-(** Write a CI configuration to a file *)
-val to_file : filename:string -> Gitlab_ci.Types.config -> unit
-
 (** Checks that should be performed after {!Pipeline.write}.
 
     Checks that the file [.gitlab-ci.yml] and all the [.yml] files in [.gitlab]
@@ -75,11 +58,6 @@ end
 module Stage : sig
   (* Represents a pipeline stage *)
   type t
-
-  (** Register a stage.
-
-      Fails if a stage of the same name has already been registered. *)
-  val register : string -> t
 end
 
 (** A facility for registering pipelines. *)
@@ -183,66 +161,16 @@ module Pipeline : sig
   val describe_pipeline : string -> unit
 end
 
-module Cache : sig
-  (** Adds a GitLab CI cache for the DUNE_CACHE_ROOT folder.
-
-    This function can be applied to jobs that run dune.
-
-    It adds variables enabling dune cache. It also adds a [cache] where
-    the {!cache_key} is the job name and with a [pull-push] cache policy: i.e. the
-    cache is pulled when the job starts, and is pushed when the job
-    finishes.
-
-   *)
-  val enable_dune_cache : tezos_job -> tezos_job
-
-  (** Add variable enabling sccache.
-
-    This function should be applied to jobs that build rust files and
-    which has a configured sccache Gitlab CI cache.
-
-    - [error_log] and [log] sets the environment
-    variables [SCCACHE_ERROR_LOG] and [SCCACHE_LOG] respectively.
-    See the sccache documentation for more information on these variables. *)
-  val enable_sccache :
-    ?error_log:string ->
-    ?log:string ->
-    ?policy:Gitlab_ci.Types.cache_policy ->
-    tezos_job ->
-    tezos_job
-
+module Cargo : sig
   (** Value of [CARGO_HOME] *)
-  val cargo_home : string
-
-  (** Allow cargo to access the network by setting [CARGO_NET_OFFLINE=false].
-
-    This function should only be applied to jobs that have a GitLab CI
-    cache for [CARGO_HOME], as enabled through [enable_cache_cargo] (that
-    function calls this function, so there is no need to apply both).
-    Exceptions can be made for jobs that must have CARGO_HOME set to
-    something different than {!cargo_home}. *)
-  val enable_networked_cargo : tezos_job -> tezos_job
-
-  (** Adds a GitLab CI cache for the CARGO_HOME folder.
-
-    More precisely, we only cache the non-SCM dependencies in the
-    sub-directory [registry/cache]. *)
-  val enable_cargo_cache : tezos_job -> tezos_job
+  val home : string
 end
 
 (** A facility for registering images for [image:] keywords.
 
-    Images can be registered in two manners:
-     - {i External} images are built outside the [tezos/tezos] CI and are
-       registered with their path (e.g. [alpine:3.18]).
-
-     - {i Internal} images are built in the pipeline they are
-       used. They are registered an [image_path] and an
-       [image_builder]. The [script:] of an [image_builder]
-       must build the image and push it to [image_path].
-
-    Pipelines with jobs using internal images automatically include
-    corresponding image builder jobs with appropriate dependencies. *)
+    Images are built outside the pipelines that use them -- by the
+    [base_images] pipelines, or outside the [tezos/tezos] CI altogether --
+    and are registered with their path (e.g. [alpine:3.18]). *)
 module Image : sig
   (** A registered Docker image in which a job can execute. *)
   type t
@@ -310,10 +238,6 @@ type dependency =
     imposed limit of 50 [needs:] per job. *)
 type dependencies = Staged of tezos_job list | Dependent of dependency list
 
-(** Add the artifacts of [tezos_job] to a [dependencies] set. *)
-val dependencies_add_artifact_dependency :
-  dependencies -> tezos_job -> dependencies
-
 (** Values for the [GIT_STRATEGY] variable.
 
     This can be used to specify whether a job should [Fetch] or [Clone]
@@ -329,12 +253,6 @@ type git_strategy =
 
           Renamed to avoid clashes with {!Option.None}. *)
 
-(** GitLab CI/CD YAML representation of [git_strategy].
-
-    Translates {!git_strategy} to values of accepted by the GitLab
-    CI/CD YAML variable [GIT_STRATEGY]. *)
-val enc_git_strategy : git_strategy -> string
-
 (** Define a job.
 
     This is a smart constructor for {!Gitlab_ci.Types.job}.
@@ -344,20 +262,9 @@ val enc_git_strategy : git_strategy -> string
     - Translates each {!dependency} to [needs:] and [dependencies:]
       keywords as detailed in the documentation of {!dependency}.
 
-    - [image_dependencies] is a list of internal !{Image.t}s that this
-      job uses indirectly, i.e. not in it's [image:] field. For
-      instance, this can be used by a job that builds a Docker image
-      with an internal image as input.  A run-time error will be thrown
-      if this list includes an external image.
-
     - If both a [template] and an [image] are provided, then a
       run-time error is raised to prevent overriding the image defined
       in the GitLab template.
-
-    - If the [image] used is {!Internal} and [tag] is set to
-      {!Dynamic} then a run-time error is generated as the required
-      architecture for the internal image cannot be statically
-      deduced.
 
     This function accepts the following arguments to specify requirements
     on the runners that are to run the job.
@@ -400,7 +307,6 @@ val job :
   ?id_tokens:Gitlab_ci.Types.id_tokens ->
   ?interruptible:bool ->
   ?dependencies:dependencies ->
-  ?image_dependencies:Image.t list ->
   ?services:Gitlab_ci.Types.service list ->
   ?variables:Gitlab_ci.Types.variables ->
   ?rules:Gitlab_ci.Types.job_rule list ->
@@ -424,116 +330,23 @@ val job :
   string list ->
   tezos_job
 
-(** Define a trigger job for a child pipeline.
+(** Retry policy that disables automatic retry ([max = 0]).
 
-    The trigger job will be named [trigger:CHILD_PIPELINE_NAME].
+    Used e.g. by release jobs, which publish artifacts: retrying could
+    republish the same artifact twice. *)
+val no_retry : Gitlab_ci.Types.retry
 
-    We may provide the [parent_pipeline_name] to include it in the
-    PIPELINE_TYPE variable. This helps observability of pipelines
-    containing child pipelines. *)
-val trigger_job :
-  ?dependencies:dependencies ->
-  ?rules:Gitlab_ci.Types.job_rule list ->
-  ?description:string ->
-  ?variables:(string * string) list ->
-  __POS__:string * int * int * int ->
-  stage:Stage.t ->
-  ?parent_pipeline_name:string ->
-  Pipeline.child_pipeline ->
-  tezos_job
+(** Retry policy that retries up to twice on any failure ([max = 2]). *)
+val retry_twice : Gitlab_ci.Types.retry
 
-(** Adds artifacts to a job without overriding, if possible, existing artifacts.
+(** Retry policy for jobs that run a Docker-in-Docker service.
 
-    Throws error when applied to {!trigger_job}s.
-
-    - If the job already has an artifact with [old_name] and [name] is given, then
-      [name] is used.
-    - If the job already has an artifact exposed as [old_exposed_as] and
-      [exposed_as] is given, then [exposed_as] is used.
-    - If the job already has an artifact added [old_when] and
-      [when_] is given, the new artifact will be added:
-        - at [old_when] if [old_when = when_]
-        - at [Always] if [old_when <> when_]
-    - If the job already has an artifact that expires in [old_expires_in] and
-      [expires_in] is given, then the largest of the two durations is used. Note
-      that for the purpose of this comparison, we consider that a minute is 60
-      seconds, that an hour is 60 minutes, that a week is 7 days, that a
-      month is 31 days, and that a year is 365 days.
-    - Individual fields of a {!report} cannot be combined: a run-time error is
-      raised if [reports] contains a report that is already set in the job.
-    - [paths] are appended to the set of paths in [job]. *)
-val add_artifacts :
-  ?name:string ->
-  ?expose_as:string ->
-  ?reports:Gitlab_ci.Types.reports ->
-  ?expire_in:Gitlab_ci.Types.expiration ->
-  ?when_:Gitlab_ci.Types.when_artifact ->
-  string list ->
-  tezos_job ->
-  tezos_job
-
-(** Append the variables [variables] to the variables of [job].
-
-    Throws error when applied to {!trigger_job}s.
-
-    Raises [Failure] if any of the [variables] is already defined for
-    [job], unless [allow_overwrite] is true (default is [false]). *)
-val append_variables :
-  ?allow_overwrite:bool -> Gitlab_ci.Types.variables -> tezos_job -> tezos_job
-
-(** Append to the [script:] section of a job.
-
-    Throws error when applied to {!trigger_job}s. *)
-val append_script : string list -> tezos_job -> tezos_job
-
-(** Append to the [cache:] section of a job.
-
-    Throws error when applied to {!trigger_job}s. *)
-val append_cache : Gitlab_ci.Types.cache -> tezos_job -> tezos_job
-
-(** Append to the [before_script:] section of a job.
-
-    Throws error when applied to {!trigger_job}s. *)
-val append_before_script : string list -> tezos_job -> tezos_job
-
-(** Append to the [after_script:] section of a job.
-
-    Throws error when applied to {!trigger_job}s. *)
-val append_after_script : string list -> tezos_job -> tezos_job
-
-(** Override the [interruptible:] flag of a job.
-
-    Has no effect on {!trigger_job}s. *)
-val with_interruptible : bool -> tezos_job -> tezos_job
-
-val job_docker_authenticated :
-  ?skip_docker_initialization:bool ->
-  ?ci_docker_hub:bool ->
-  ?artifacts:Gitlab_ci.Types.artifacts ->
-  ?variables:(string * string) list ->
-  ?rules:Gitlab_ci.Types.job_rule list ->
-  ?dependencies:dependencies ->
-  ?image_dependencies:Image.t list ->
-  ?arch:Runner.Arch.t ->
-  ?storage:Runner.Storage.t ->
-  ?tag:Runner.Tag.t ->
-  ?allow_failure:Gitlab_ci.Types.allow_failure_job ->
-  ?parallel:Gitlab_ci.Types.parallel ->
-  ?environment:Gitlab_ci.Types.environment ->
-  ?timeout:Gitlab_ci.Types.time_interval ->
-  ?retry:Gitlab_ci.Types.retry ->
-  ?description:string ->
-  ?dev_infra:bool ->
-  __POS__:string * int * int * int ->
-  stage:Stage.t ->
-  name:string ->
-  string list ->
-  tezos_job
+    Retries (up to twice) on both [Script_failure] and [Runner_system_failure],
+    so that GCP runner preemptions are recovered. *)
+val dind_retry : Gitlab_ci.Types.retry
 
 module Stages : sig
   val start : Stage.t
-
-  val images : Stage.t
 
   val sanity : Stage.t
 
@@ -553,19 +366,24 @@ end
 module Images_external : sig
   val nix : Image.t
 
-  val docker : Image.t
-
   val datadog_ci : Image.t
 
   val hadolint : Image.t
 
   val semgrep_agent : Image.t
+
+  (** Upstream Docker image from Docker Hub, used as the builder image
+      for the [alpine-docker-ci] base image (e.g. ["docker:28.5.1"]).
+      Pinned by SHA digest. *)
+  val upstream_docker : Image.t
+
+  val node_alpine : Image.t
 end
 
 module Images : sig
   val nix : Image.t
 
-  val docker : Image.t
+  val upstream_docker : Image.t
 
   val datadog_ci : Image.t
 
@@ -575,36 +393,9 @@ module Images : sig
 
   val macosx_15 : Image.t
 
-  val rust_toolchain : Image.t
-
-  val rust_sdk_bindings : Image.t
-
   val trivy : Image.t
 
-  module CI : sig
-    val job_docker_ci :
-      Runner.Arch.t -> ?storage:Runner.Storage.t -> unit -> tezos_job
-
-    val runtime : Image.t
-
-    val monitoring : Image.t
-
-    val prebuild : Image.t
-
-    val prebuild_master : Image.t
-
-    val build : Image.t
-
-    val build_master : Image.t
-
-    val test : Image.t
-
-    val test_master : Image.t
-
-    val e2etest : Image.t
-
-    val release_page : Image.t
-  end
+  val node_alpine : Image.t
 
   module Base_images : sig
     (** The prefix of the path of the base images. *)
@@ -612,8 +403,6 @@ module Images : sig
 
     (** The version tag shared by all CI base images. *)
     val base_images_tag : string
-
-    val debian_bookworm : Image.t
 
     val debian_trixie : Image.t
 
@@ -629,24 +418,26 @@ module Images : sig
 
     val ubuntu_build_24_04 : Image.t
 
-    val rockylinux_9 : Image.t
-
-    (* FIXME: Images.rockylinux_10 is currently not used in the CI
-       code. However the corresponding base image is used but called
-       via an interpolated string:
-       cf. https://gitlab.com/tezos/tezos/-/blob/fc6f196b819642ce7c3a39f588de00bd8ebc28e8/.gitlab/ci/pipelines/rpm.daily.yml#L58
-       "${GCP_PROTECTED_REGISTRY}/tezos/tezos/${DISTRIBUTION}:${RELEASE}-master-03271731"
-       We choose to keep this expression
-       for now anticipating a future refactoring that would use it. *)
-    val rockylinux_10 : Image.t
-
-    val fedora_39 : Image.t
-
-    val fedora_42 : Image.t
-
     val debian_homebrew_trixie : Image.t
 
     val debian_rust_trixie : Image.t
+
+    (** Image containing all dependencies required to build the Rust SDK
+        bindings, built in the [base_images.daily] pipeline. *)
+    val debian_rust_sdk_bindings : Image.t
+
+    (** The Docker version used in Docker-in-Docker CI jobs
+        (e.g. ["28.5.1"]). *)
+    val docker_version : string
+
+    (** Index digest of the upstream [docker:<docker_version>] image, shared by
+        the [docker:<v>] and [docker:<v>-dind] tags. Used to pin the docker base
+        image (e.g. the [FROM docker:<v>] of alpine-docker-ci). *)
+    val docker_digest : string
+
+    (** The fully pinned [docker:<version>-dind@sha256:...] service
+        image reference for Docker-in-Docker CI jobs. *)
+    val dind_service : string
 
     (** Base image providing Docker-in-Docker for CI jobs that need
         to build or push Docker images. Based on Alpine Linux,
@@ -654,19 +445,31 @@ module Images : sig
     val alpine_docker_ci : Image.t
 
     val ci_release : Image.t
+
+    val alpine_runtime : Image.t
+
+    val alpine_monitoring : Image.t
+
+    val alpine_prebuild : Image.t
+
+    val alpine_build : Image.t
+
+    val alpine_release_page : Image.t
+
+    val alpine_test : Image.t
+
+    val alpine_e2etest : Image.t
   end
 end
 
+(** [docker_release.sh] invocation stating the CI images the Docker
+    distribution jobs build FROM, passed explicitly as full references: the
+    static [Images.Base_images.alpine_runtime] / [Images.Base_images.alpine_build]
+    images. *)
+val docker_release_script : string
+
 (* OIDC tokens to be generated by GitLab *)
 val id_tokens : Gitlab_ci.Types.id_tokens
-
-val job_datadog_pipeline_trace : tezos_job
-
-(* Toggle to enable security scan jobs. Jobs activated if set to [true]. Currently set to [false]. *)
-val container_scanning_flag : bool
-
-(** Add common variables used by jobs compiling kernels *)
-val enable_kernels : tezos_job -> tezos_job
 
 (** Get the names and locations of the jobs that were registered with the [job] function. *)
 val get_declared_jobs :

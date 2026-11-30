@@ -119,21 +119,70 @@ type tezos_job = {
   description : string option;
   stage : Stage.t;
   template : Gitlab_ci.Types.template option;
-  image_builders : tezos_job list;
 }
 
-type tezos_image =
-  | Internal of {
-      image : Gitlab_ci.Types.image;
-      builder_amd64 : tezos_job;
-      builder_arm64 : tezos_job option;
-    }
-  | External of Gitlab_ci.Types.image
+(* Images are built outside of the pipelines that use them (see the
+   [base_images] pipelines) and referenced by their path. *)
+type tezos_image = Gitlab_ci.Types.image
 
 let name_of_generic_job (generic_job : Gitlab_ci.Types.generic_job) =
   match generic_job with Job {name; _} | Trigger_job {name; _} -> name
 
 let name_of_tezos_job tezos_job = name_of_generic_job tezos_job.job
+
+(* Reorder some entries in a job's definition so that the result is more stable.
+   We only reorder entries that are order-insensitive.
+   The goal is to increase the chance of "git diff" being empty (or simpler)
+   after a refactoring, and also to reduce conflicts. *)
+let stabilize_order_in_job (job : Gitlab_ci.Types.generic_job) :
+    Gitlab_ci.Types.generic_job =
+  match job with
+  | Job job ->
+      Job
+        {
+          job with
+          variables =
+            (* Order of variables does not matter if we assume they are all different.
+               Sort them by name. *)
+            Option.map
+              (List.sort (fun (k1, _) (k2, _) -> String.compare k1 k2))
+              job.variables;
+          cache =
+            (* The order shouldn't matter for caches.
+               GitLab stores all of them in a single .zip file.
+               Each cache key just choose parts of it to restore.
+               Even if there is some overlap in paths,
+               there is only one version of each file to restore,
+               to the order of restoration does not matter.
+               Sort caches by key. *)
+            Option.map
+              (List.sort
+                 (fun (a : Gitlab_ci.Types.cache) (b : Gitlab_ci.Types.cache) ->
+                   String.compare a.key b.key))
+              job.cache;
+        }
+  | Trigger_job _ -> job
+
+(* Reorder config elements so that the result is more stable.
+   Similar to [stabilize_order_in_job], but for a whole YAML file. *)
+let stabilize_toplevel_order config =
+  let compare_elements (a : Gitlab_ci.Types.config_element)
+      (b : Gitlab_ci.Types.config_element) =
+    match (a, b) with
+    | Generic_job (Job a), Generic_job (Job b) ->
+        (* Sort jobs by name. *)
+        String.compare a.name b.name
+    | _, Generic_job _ ->
+        (* Put jobs last. *)
+        -1
+    | Generic_job _, _ ->
+        (* Put jobs last. *)
+        1
+    | _ ->
+        (* For everything else, keep the order as it was. *)
+        0
+  in
+  List.sort compare_elements config
 
 let tezos_job_to_config_elements (j : tezos_job) =
   let source_comment =
@@ -143,7 +192,7 @@ let tezos_job_to_config_elements (j : tezos_job) =
       [Gitlab_ci.Types.Comment source_info]
     else []
   in
-  source_comment @ [Gitlab_ci.Types.Generic_job j.job]
+  source_comment @ [Gitlab_ci.Types.Generic_job (stabilize_order_in_job j.job)]
 
 let header =
   {|# This file was automatically generated, do not edit.
@@ -218,10 +267,6 @@ module Pipeline = struct
   let default = function
     | Pipeline _ -> default_config
     | Child_pipeline {default; _} -> default
-
-  let set_jobs jobs = function
-    | Child_pipeline pl -> Child_pipeline {pl with jobs}
-    | Pipeline pl -> Pipeline {pl with jobs}
 
   let path : name:string -> string =
    fun ~name -> sf ".gitlab/ci/pipelines/%s.yml" name
@@ -372,33 +417,6 @@ module Pipeline = struct
             dependency ) ;
     ()
 
-  (* Pre-process the pipeline:
-
-     - Find usage of internal images. For each internal image
-       dependency, add the appropriate builder job to the pipeline. *)
-  let add_image_builders (pipeline : t) =
-    (* Note: one job can create many different image paths.
-
-       If two different image paths are required that are built by the
-       same job, then make sure it is only include once. *)
-    let image_builders =
-      (* TODO: we currently do not support image_builders that use internal images *)
-      (* [image_builder_jobs] maps image builder job names to the actual job. *)
-      let image_builder_jobs : (string, tezos_job) Hashtbl.t =
-        Hashtbl.create 5
-      in
-      let image_dependencies =
-        List.concat_map
-          (fun {image_builders; _} -> image_builders)
-          (jobs pipeline)
-      in
-      ( Fun.flip List.iter image_dependencies @@ fun builder ->
-        let builder_name = name_of_tezos_job builder in
-        Hashtbl.replace image_builder_jobs builder_name builder ) ;
-      image_builder_jobs |> Hashtbl.to_seq_values |> List.of_seq
-    in
-    set_jobs (image_builders @ jobs pipeline) pipeline
-
   (* Splits the set of registered non-child pipelines into workflow
      rules and includes. Used by the function [write]. *)
   let workflow_includes () :
@@ -463,7 +481,6 @@ module Pipeline = struct
     Hashtbl.to_seq_keys templates |> List.of_seq
 
   let write_registered_pipeline pipeline =
-    let pipeline = add_image_builders pipeline in
     let jobs = jobs pipeline in
     let name = name pipeline in
     if not (Sys.getenv_opt "CI_DISABLE_PRECHECK" = Some "true") then
@@ -504,6 +521,7 @@ module Pipeline = struct
     in
     let config =
       prepend_config @ List.concat_map tezos_job_to_config_elements jobs
+      |> stabilize_toplevel_order
     in
     to_file ~filename config
 
@@ -554,7 +572,6 @@ module Pipeline = struct
     open_vbox 0 ;
     Printf.printf "Registered pipeline types:\n\n" ;
     ( Fun.flip List.iter pipelines @@ fun pipeline ->
-      let pipeline = add_image_builders pipeline in
       let jobs = jobs pipeline in
       let name = name pipeline in
       let filename = path ~name in
@@ -625,7 +642,6 @@ module Pipeline = struct
       List.find_opt (fun pipeline -> name pipeline = pipeline_name) pipelines
     with
     | Some pipeline ->
-        let pipeline = add_image_builders pipeline in
         let jobs = jobs pipeline in
         let name = name pipeline in
         let filename = path ~name in
@@ -664,64 +680,10 @@ end
 module Image = struct
   type t = tezos_image
 
-  (* Track image builders to avoid name collisions. *)
-  let image_builders : (string, tezos_job) Hashtbl.t = Hashtbl.create 5
+  let mk_external ~image_path : t = Image image_path
 
-  let mk_external ~image_path : t = External (Image image_path)
-
-  (** Register internal image for [image_path] built by [image_builder_amd64].
-
-      Optionally, a builder for an arm64 version of the image can be
-      registered by supplying [image_builder_arm64]. If
-      [image_builder_arm64] is supplied, then it must have a distinct
-      name from [image_builder_amd64].
-
-      Note: the name of the image builder(s) must uniquely identify the
-      job definition. If two image builders with the same name but
-      differing job definitions (as per polymorphic comparison of the
-      underlying {!Gitlab_ci.Types.job}) are registered, then this
-      function throws a run-time error. *)
-  let mk_internal ?image_builder_arm64 ~image_builder_amd64 ~image_path () : t =
-    let image =
-      Internal
-        {
-          builder_amd64 = image_builder_amd64;
-          builder_arm64 = image_builder_arm64;
-          image = Image image_path;
-        }
-    in
-    let register_builder image_builder =
-      let builder_name = name_of_tezos_job image_builder in
-      match Hashtbl.find_opt image_builders builder_name with
-      | None -> Hashtbl.add image_builders builder_name image_builder
-      | Some image_builder' when image_builder = image_builder' -> ()
-      | Some _ ->
-          failwith
-            "The image builder '%s' for image '%s' was registered twice with \
-             differing definitions."
-            builder_name
-            image_path
-    in
-    (match
-       ( name_of_tezos_job image_builder_amd64,
-         Option.map name_of_tezos_job image_builder_arm64 )
-     with
-    | name, Some name' when name = name' ->
-        failwith
-          "The the image builders for multi-arch image '%s' must have distinct \
-           names (both are called '%s')."
-          image_path
-          name
-    | _ -> ()) ;
-    register_builder image_builder_amd64 ;
-    Option.iter register_builder image_builder_arm64 ;
-    image
-
-  let image = function Internal {image; _} | External image -> image
-
-  let pp ppf img =
-    match image img with
-    | Image image_name -> Format.fprintf ppf "%s" image_name
+  let pp ppf (img : t) =
+    match img with Image image_name -> Format.fprintf ppf "%s" image_name
 end
 
 module Changeset = struct
@@ -766,11 +728,6 @@ type dependency =
   | Artifacts of tezos_job
 
 type dependencies = Staged of tezos_job list | Dependent of dependency list
-
-let dependencies_add_artifact_dependency dependencies tezos_job =
-  match dependencies with
-  | Staged jobs -> Staged (tezos_job :: jobs)
-  | Dependent dependencies -> Dependent (Artifacts tezos_job :: dependencies)
 
 (* Resolve {!dependencies} into a pair of [needs:] and [dependencies:] *)
 let resolve_dependencies job_name dependencies =
@@ -821,80 +778,12 @@ let declared_jobs = ref String_map.empty
 
 let get_declared_jobs () = !declared_jobs
 
-let job ?(arch : Runner.Arch.t option) ?(after_script = []) ?allow_failure
-    ?artifacts ?(before_script = []) ?cache ?id_tokens ?interruptible
-    ?(dependencies = Dependent []) ?(image_dependencies = []) ?services
-    ?variables ?(rules : Gitlab_ci.Types.job_rule list option)
-    ?(timeout = Gitlab_ci.Types.Minutes 60) ?(tag : Runner.Tag.t option)
-    ?(cpu : Runner.CPU.t option) ?(storage : Runner.Storage.t option)
-    ?interruptible_runner ?git_strategy ?retry ?parallel ?environment
-    ?description ?(dev_infra = false) ~__POS__ ?image ?template
-    ?(datadog = true) ~stage ~name script : tezos_job =
-  declared_jobs := String_map.add name __POS__ !declared_jobs ;
-  (* The tezos/tezos CI uses singleton tags for its runners. *)
-  let tag : Runner.Tag.t =
-    let provider : Runner.Provider.t = if dev_infra then GCP_dev else GCP in
-    let show show_fun = function
-      | None -> "(unspecified)"
-      | Some x -> show_fun x
-    in
-    let provider_string = Runner.Provider.show provider in
-    let arch_string = show Runner.Arch.show_uniform arch in
-    let cpu_string = show Runner.CPU.show cpu in
-    let storage_string = show Runner.Storage.show storage in
-    let interruptible_runner_string =
-      show string_of_bool interruptible_runner
-    in
-    match tag with
-    | None -> (
-        match
-          Runner.Tag.choose
-            ~provider
-            ?arch
-            ?cpu
-            ?storage
-            ?interruptible:interruptible_runner
-            ()
-        with
-        | None ->
-            failwith
-              "job %S: no suitable runner tag found for provider = %s, arch = \
-               %s, cpu = %s, storage = %s, interruptible_runner = %s"
-              name
-              provider_string
-              arch_string
-              cpu_string
-              storage_string
-              interruptible_runner_string
-        | Some tag -> tag)
-    | Some Dynamic ->
-        (* Cannot check, assume the user knows what they are doing. *)
-        Dynamic
-    | Some tag ->
-        if
-          not
-            (Runner.Tag.has
-               ~provider
-               ?arch
-               ?cpu
-               ?storage
-               ?interruptible:interruptible_runner
-               tag)
-        then
-          failwith
-            "job %S: requested tag %s is not compatible with provider = %s, \
-             arch = %s, cpu = %s, storage = %s, interruptible_runner = %s"
-            name
-            (Runner.Tag.show tag)
-            provider_string
-            arch_string
-            cpu_string
-            storage_string
-            interruptible_runner_string ;
-        tag
-  in
-  (* Check [rules]. *)
-  (match rules with
+(** {1 Validation Helpers} *)
+
+(** Reject an empty [~rules] and any rule whose changeset exceeds GitLab's
+    50-entry limit. *)
+let validate_rules ~name (rules : Gitlab_ci.Types.job_rule list option) =
+  match rules with
   | None -> ()
   | Some [] ->
       failwith
@@ -911,20 +800,11 @@ let job ?(arch : Runner.Arch.t option) ?(after_script = []) ?allow_failure
         failwith
           "In job '%s', one of the ~rules has more than 50 entries in its \
            changeset. This is not allowed by GitLab."
-          name) ;
-  let arch = if Option.is_some arch then arch else Runner.Tag.arch tag in
-  (match (image, arch) with
-  | Some (Internal {image = Image image_path; _}), None ->
-      failwith
-        "[job] the job '%s' has tag '%s' whose architecture is not statically \
-         known cannot use the image '%s' since it is Internal. Set a static \
-         tag or use an external image."
-        name
-        (Runner.Tag.show tag)
-        image_path
-  | _ -> ()) ;
-  let tags = Some [Runner.Tag.show tag] in
-  (match (parallel : Gitlab_ci.Types.parallel option) with
+          name
+
+(** Reject a [~parallel] vector below 2 and an empty [matrix]. *)
+let validate_parallel ~name (parallel : Gitlab_ci.Types.parallel option) =
+  match parallel with
   | Some (Vector n) when n < 2 ->
       failwith
         "[job] the argument [parallel] must be at least 2 or omitted, in job \
@@ -935,52 +815,133 @@ let job ?(arch : Runner.Arch.t option) ?(after_script = []) ?allow_failure
         "[job] the argument [matrix] must be at a non empty list of variables, \
          in job '%s'."
         name
-  | _ -> ()) ;
-  let image_dependencies =
-    (match image with
-    | Some (Internal image) -> [Internal image]
-    | Some (External _) | None -> [])
-    @ image_dependencies
-  in
-  (match (template, image) with
+  | _ -> ()
+
+(** Reject a [retry:max] outside the 0-2 range allowed by GitLab. *)
+let validate_retry ~name retry =
+  match retry with
+  | Some Gitlab_ci.Types.{max; when_ = _} when max < 0 || max > 2 ->
+      failwith
+        "Invalid [retry:max] value '%d' for job '%s': must be 0, 1 or 2."
+        max
+        name
+  | _ -> ()
+
+(** Reject specifying both [image] and [template], which would conflict. *)
+let validate_template_image ~name template image =
+  match (template, image) with
   | Some _, Some _ ->
       failwith
         "[job] cannot specify both [image] and [template] in job '%s' as it \
          would override the image defined in the template."
         name
-  | None, _ | _, None -> ()) ;
-  let dependencies, image_builders =
-    ( Fun.flip List.iter image_dependencies @@ function
-      | External (Image image_path) ->
-          failwith
-            "It doesn't make any sense for job %s to depend on the external \
-             image %s"
-            name
-            image_path
-      | Internal _ -> () ) ;
-    let add_builder (dependencies, image_builders) = function
-      | External _ -> (dependencies, image_builders)
-      | Internal {builder_amd64; builder_arm64; _} ->
-          let builder =
-            match (arch, builder_arm64) with
-            | Some Amd64, _ -> builder_amd64
-            | Some Arm64, Some builder_arm64 -> builder_arm64
-            | Some Arm64, None ->
-                failwith "requested arm64 image for which there is no builder"
-            | None, _ -> failwith "unknown arch"
-          in
-          let image_builders = builder :: image_builders in
-          let dependencies =
-            match dependencies with
-            | Staged artifact_dependencies ->
-                Staged (builder :: artifact_dependencies)
-            | Dependent dependencies ->
-                Dependent (Artifacts builder :: dependencies)
-          in
-          (dependencies, image_builders)
-    in
-    List.fold_left add_builder (dependencies, []) image_dependencies
+  | None, _ | _, None -> ()
+
+(** Reject margebot merging a configuration that relies on development
+    runners. *)
+let validate_margebot ~name tag =
+  match
+    (Sys.getenv_opt Gitlab_ci.Predefined_vars.(show gitlab_user_login), tag)
+  with
+  | ( Some "nomadic-margebot",
+      ( Runner.Tag.Gcp_dev | Runner.Tag.Gcp_dev_arm64
+      | Runner.Tag.Gcp_not_interruptible_dev | Runner.Tag.Gcp_tezt_dev
+      | Runner.Tag.Gcp_high_cpu_dev | Runner.Tag.Gcp_very_high_cpu_dev ) ) ->
+      failwith
+        "[job] Attempting to merge a CI configuration using development \
+         runners (job: %s)"
+        name
+  | _ -> ()
+
+(** Select the runner tag for a job: pick a compatible tag when none is given,
+    otherwise check the requested tag is compatible with the constraints. *)
+let select_runner_tag ~name ~dev_infra ~arch ~cpu ~storage
+    ~(interruptible_runner : bool option) (tag : Runner.Tag.t option) =
+  let provider : Runner.Provider.t =
+    if dev_infra then Runner.Provider.GCP_dev else Runner.Provider.GCP
   in
+  let show show_fun = function
+    | None -> "(unspecified)"
+    | Some x -> show_fun x
+  in
+  let provider_string = Runner.Provider.show provider in
+  let arch_string = show Runner.Arch.show_uniform arch in
+  let cpu_string = show Runner.CPU.show cpu in
+  let storage_string = show Runner.Storage.show storage in
+  let interruptible_runner_string = show string_of_bool interruptible_runner in
+  match tag with
+  | None -> (
+      match
+        Runner.Tag.choose
+          ~provider
+          ?arch
+          ?cpu
+          ?storage
+          ?interruptible:interruptible_runner
+          ()
+      with
+      | None ->
+          failwith
+            "job %S: no suitable runner tag found for provider = %s, arch = \
+             %s, cpu = %s, storage = %s, interruptible_runner = %s"
+            name
+            provider_string
+            arch_string
+            cpu_string
+            storage_string
+            interruptible_runner_string
+      | Some tag -> tag)
+  | Some Dynamic ->
+      (* Cannot check, assume the user knows what they are doing. *)
+      Dynamic
+  | Some tag ->
+      if
+        not
+          (Runner.Tag.has
+             ~provider
+             ?arch
+             ?cpu
+             ?storage
+             ?interruptible:interruptible_runner
+             tag)
+      then
+        failwith
+          "job %S: requested tag %s is not compatible with provider = %s, arch \
+           = %s, cpu = %s, storage = %s, interruptible_runner = %s"
+          name
+          (Runner.Tag.show tag)
+          provider_string
+          arch_string
+          cpu_string
+          storage_string
+          interruptible_runner_string ;
+      tag
+
+let job ?(arch : Runner.Arch.t option) ?(after_script = []) ?allow_failure
+    ?artifacts ?(before_script = []) ?cache ?id_tokens ?interruptible
+    ?(dependencies = Dependent []) ?services ?variables
+    ?(rules : Gitlab_ci.Types.job_rule list option)
+    ?(timeout = Gitlab_ci.Types.Minutes 60) ?(tag : Runner.Tag.t option)
+    ?(cpu : Runner.CPU.t option) ?(storage : Runner.Storage.t option)
+    ?interruptible_runner ?git_strategy ?retry ?parallel ?environment
+    ?description ?(dev_infra = false) ~__POS__ ?image ?template
+    ?(datadog = true) ~stage ~name script : tezos_job =
+  declared_jobs := String_map.add name __POS__ !declared_jobs ;
+  (* The tezos/tezos CI uses singleton tags for its runners. *)
+  let tag : Runner.Tag.t =
+    select_runner_tag
+      ~name
+      ~dev_infra
+      ~arch
+      ~cpu
+      ~storage
+      ~interruptible_runner
+      tag
+  in
+  validate_rules ~name rules ;
+  let tags = Some [Runner.Tag.show tag] in
+  validate_parallel ~name parallel ;
+  validate_template_image ~name template image ;
   let needs, dependencies = resolve_dependencies name dependencies in
   let variables =
     match git_strategy with
@@ -990,31 +951,17 @@ let job ?(arch : Runner.Arch.t option) ?(after_script = []) ?allow_failure
           :: Option.value ~default:[] variables)
     | None -> variables
   in
-  (match retry with
-  | Some Gitlab_ci.Types.{max; when_ = _} when max < 0 || max > 2 ->
-      failwith
-        "Invalid [retry:max] value '%d' for job '%s': must be 0, 1 or 2."
-        max
-        name
-  | _ -> ()) ;
-  (match
-     (Sys.getenv_opt Gitlab_ci.Predefined_vars.(show gitlab_user_login), tag)
-   with
-  | ( Some "nomadic-margebot",
-      ( Gcp_dev | Gcp_dev_arm64 | Gcp_not_interruptible_dev | Gcp_tezt_dev
-      | Gcp_high_cpu_dev | Gcp_very_high_cpu_dev ) ) ->
-      failwith
-        "[job] Attempting to merge a CI configuration using development \
-         runners (job: %s)"
-        name
-  | _ -> ()) ;
+  validate_retry ~name retry ;
+  validate_margebot ~name tag ;
   let job : Gitlab_ci.Types.job =
     {
       name;
       after_script =
         Some
-          (". ./scripts/ci/datadog_send_job_cache_info.sh 'after'"
-         :: after_script);
+          (if datadog then
+             ". ./scripts/ci/datadog_send_job_cache_info.sh 'after'"
+             :: after_script
+           else after_script);
       allow_failure;
       artifacts;
       (* Sending job-level info to Datadog is done first. This step should never fail, even if [datadog-ci] is not installed in the image running the job. *)
@@ -1027,7 +974,7 @@ let job ?(arch : Runner.Arch.t option) ?(after_script = []) ?allow_failure
            else before_script);
       cache;
       id_tokens;
-      image = Option.map Image.image image;
+      image;
       interruptible;
       needs;
       (* Note that [dependencies] is always filled, because we want to
@@ -1050,202 +997,18 @@ let job ?(arch : Runner.Arch.t option) ?(after_script = []) ?allow_failure
       environment;
     }
   in
-  {
-    job = Job job;
-    source_position = __POS__;
-    description;
-    stage;
-    image_builders;
-    template;
-  }
+  {job = Job job; source_position = __POS__; description; stage; template}
 
-(* helper function to merge two list of variables, giving the precedence
-   to the values in [variables] over the [default_variables] *)
-let merge_variables ~default_variables variables =
-  let module StringMap = Map.Make (String) in
-  let m1 = List.to_seq default_variables |> StringMap.of_seq in
-  let m2 = List.to_seq variables |> StringMap.of_seq in
-  StringMap.union (fun _ _ v2 -> Some v2) m1 m2
-  |> StringMap.to_seq |> List.of_seq |> List.rev
+(* Convenience retry policies used across job builders. *)
+let no_retry = Gitlab_ci.Types.{max = 0; when_ = []}
 
-let trigger_job ?(dependencies = Staged []) ?rules ?description
-    ?(variables = []) ~__POS__ ~stage ?parent_pipeline_name
-    Pipeline.
-      {
-        name = child_pipeline_name;
-        inherit_;
-        jobs = _;
-        auto_cancel = _;
-        description = _;
-        default = _;
-      } : tezos_job =
-  let job_name = "trigger:" ^ child_pipeline_name in
-  let needs, dependencies = resolve_dependencies job_name dependencies in
-  if dependencies != [] then
-    failwith
-      "[trigger_job] trigger job '%s' has artifact-dependencies, which is not \
-       allowed by GitLab CI."
-      job_name ;
-  let pipeline_type =
-    match parent_pipeline_name with
-    | None -> child_pipeline_name
-    | Some parent_name -> parent_name ^ "-" ^ child_pipeline_name
-  in
-  let trigger_job =
-    Gitlab_ci.Util.trigger_job
-      ?needs
-      ?inherit_
-      ?rules
-      ~stage:(Stage.name stage)
-      ~variables:
-        (merge_variables
-           ~default_variables:
-             [
-               ("PIPELINE_TYPE", pipeline_type);
-               ("DOCKER_FORCE_BUILD", "$DOCKER_FORCE_BUILD");
-             ]
-           variables)
-      ~name:job_name
-      (Pipeline.path ~name:child_pipeline_name)
-  in
-  {
-    job = Trigger_job trigger_job;
-    description;
-    source_position = __POS__;
-    stage;
-    image_builders = [];
-    template = None;
-  }
+let retry_twice = Gitlab_ci.Types.{max = 2; when_ = []}
 
-let map_non_trigger_job ?error_on_trigger (tezos_job : tezos_job)
-    (f : Gitlab_ci.Types.job -> Gitlab_ci.Types.job) : tezos_job =
-  match tezos_job.job with
-  | Job job -> {tezos_job with job = Job (f job)}
-  | _ -> (
-      match error_on_trigger with
-      | None -> tezos_job
-      | Some error_on_trigger -> failwith "%s" error_on_trigger)
-
-let add_artifacts ?name ?expose_as ?reports ?expire_in ?when_ paths
-    (tezos_job : tezos_job) =
-  map_non_trigger_job
-    ~error_on_trigger:
-      (sf
-         "[add_artifacts] attempting to add artifact to trigger job '%s'"
-         (name_of_tezos_job tezos_job))
-    tezos_job
-  @@ fun (job : Gitlab_ci.Types.job) ->
-  match job.artifacts with
-  | None ->
-      {
-        job with
-        artifacts = Some (artifacts ?expose_as ?reports ?expire_in ?when_ paths);
-      }
-  | Some artifacts ->
-      let opt_merge_right o1 o2 =
-        match (o1, o2) with
-        | _, Some value -> Some value
-        | Some value, None -> Some value
-        | None, None -> None
-      in
-      let opt_combine o1 o2 f =
-        match (o1, o2) with
-        | None, opt | opt, None -> opt
-        | Some value1, Some value2 -> Some (f value1 value2)
-      in
-      let name = opt_merge_right artifacts.name name in
-      let expose_as = opt_merge_right artifacts.expose_as expose_as in
-      let expire_in =
-        opt_combine artifacts.expire_in expire_in
-        @@ fun expiration1 expiration2 ->
-        (* This function gives a measure of the size of a duration in seconds.
-           It is only used to compare durations. *)
-        match (expiration1, expiration2) with
-        | Never, _ | _, Never -> Never
-        | Duration interval1, Duration interval2 ->
-            let interval_to_seconds = function
-              | Gitlab_ci.Types.Seconds n -> n
-              | Minutes n -> n * 60
-              | Hours n -> n * 3600
-              | Days n -> n * 24 * 3600
-              | Weeks n -> n * 7 * 24 * 3600
-              | Months n -> n * 31 * 7 * 24 * 3600
-              | Years n -> n * 365 * 7 * 24 * 3600
-            in
-            if interval_to_seconds interval1 > interval_to_seconds interval2
-            then Duration interval1
-            else Duration interval2
-      in
-      let when_ =
-        opt_combine artifacts.when_ when_ @@ fun when1 when2 ->
-        if when1 = when2 then when1 else Always
-      in
-      let paths =
-        match paths with
-        | [] -> artifacts.paths
-        | _ -> Some (Option.value ~default:[] artifacts.paths @ paths)
-      in
-      let reports =
-        opt_combine artifacts.reports reports @@ fun reports1 reports2 ->
-        let opt_combine_fail field o1 o2 =
-          opt_combine o1 o2 @@ fun _v1 _v2 ->
-          failwith
-            "[add_artifacts] attempted to override existing %s report"
-            field
-        in
-        {
-          dotenv = opt_combine_fail "dotenv" reports1.dotenv reports2.dotenv;
-          junit = opt_combine_fail "junit" reports1.junit reports2.junit;
-          coverage_report =
-            opt_combine_fail
-              "coverage_report"
-              reports1.coverage_report
-              reports2.coverage_report;
-          container_scanning =
-            opt_combine_fail
-              "container_scanning"
-              reports1.container_scanning
-              reports2.container_scanning;
-        }
-      in
-      {
-        job with
-        artifacts = Some {name; expose_as; expire_in; when_; paths; reports};
-      }
-
-let append_variables ?(allow_overwrite = false) new_variables
-    (tezos_job : tezos_job) : tezos_job =
-  map_non_trigger_job
-    ~error_on_trigger:
-      (sf
-         "[append_variables] attempting to append variables to trigger job '%s'"
-         (name_of_tezos_job tezos_job))
-    tezos_job
-  @@ fun job ->
-  let variables =
-    let old_variables, new_variables =
-      List.fold_left
-        (fun (old_variables, new_variables) (name, value) ->
-          let old_variables =
-            match List.assoc_opt name old_variables with
-            | Some old_value ->
-                if not allow_overwrite then
-                  failwith
-                    "[Tezos_ci.append_variables] attempted to overwrite the \
-                     variable '%s' (old value: '%s', new value: '%s')"
-                    name
-                    old_value
-                    value ;
-                List.remove_assoc name old_variables
-            | None -> old_variables
-          in
-          (old_variables, (name, value) :: new_variables))
-        (Option.value ~default:[] job.variables, [])
-        new_variables
-    in
-    old_variables @ List.rev new_variables
-  in
-  {job with variables = Some variables}
+(* Retry policy for Docker-in-Docker jobs: retries on both [Script_failure] and
+   [Runner_system_failure] to recover GCP runner preemptions. See the .mli and
+   https://gitlab.com/tezos/tezos/-/issues/8351 for the rationale. *)
+let dind_retry =
+  Gitlab_ci.Types.{max = 2; when_ = [Script_failure; Runner_system_failure]}
 
 let check_files ~remove_extra_files ?(exclude = fun _ -> false) () =
   let all_files =
@@ -1303,66 +1066,12 @@ let check_files ~remove_extra_files ?(exclude = fun _ -> false) () =
         (error_not_generated |> String_set.elements |> String.concat " ")) ;
   if !Cli.has_error then exit 1
 
-let append_script script tezos_job =
-  map_non_trigger_job
-    ~error_on_trigger:
-      (sf
-         "[append_script] attempting to append script to trigger job '%s'"
-         (name_of_tezos_job tezos_job))
-    tezos_job
-  @@ fun job -> {job with script = job.script @ script}
-
-let append_cache cache tezos_job =
-  map_non_trigger_job
-    ~error_on_trigger:
-      (sf
-         "[append_cache] attempting to append a cache to trigger job '%s'"
-         (name_of_tezos_job tezos_job))
-    tezos_job
-  @@ fun job ->
-  let caches = Option.value ~default:[] job.cache in
-  {job with cache = Some (caches @ [cache])}
-
-let append_before_script script tezos_job =
-  map_non_trigger_job
-    ~error_on_trigger:
-      (sf
-         "[append_before_script] attempting to append before_script to trigger \
-          job '%s'"
-         (name_of_tezos_job tezos_job))
-    tezos_job
-  @@ fun job ->
-  let before_script = Option.value ~default:[] job.before_script in
-  {job with before_script = Some (before_script @ script)}
-
-let append_after_script script tezos_job =
-  map_non_trigger_job
-    ~error_on_trigger:
-      (sf
-         "[append_after_script] attempting to append after_script to trigger \
-          job '%s'"
-         (name_of_tezos_job tezos_job))
-    tezos_job
-  @@ fun job ->
-  let after_script = Option.value ~default:[] job.after_script in
-  {job with after_script = Some (after_script @ script)}
-
-(* The reason we don't use [error_on_trigger] here is that this is intended to be
-   used with [List.map] on a whole pipeline, and it's just more convenient to
-   not have to filter out the trigger job to then put it back. *)
-let with_interruptible value tezos_job =
-  map_non_trigger_job tezos_job @@ fun job ->
-  {job with interruptible = Some value}
-
 (* Define [stages:]
 
    The "manual" stage exists to fix a UI problem that occurs when mixing
    manual and non-manual jobs. *)
 module Stages = struct
   let start = Stage.register "start"
-
-  (* All automatic image creation is done in the stage [images]. *)
-  let images = Stage.register "images"
 
   let sanity = Stage.register "sanity"
 
@@ -1379,6 +1088,21 @@ module Stages = struct
   let manual = Stage.register "manual"
 end
 
+(* The docker version used in Docker-in-Docker CI jobs.
+   This is the version of the Docker daemon available in the
+   [alpine_docker_ci] base image (alpine-docker-ci).
+   https://hub.docker.com/layers/library/docker/28.5.1-dind/images/sha256-bfb73322f4302ed5d380fcba01957ba871458a32245d0862758b08e0fe7916d4 *)
+let docker_version = "28.5.1"
+
+(* Index digest of the upstream [docker:<docker_version>] image. The
+   [docker:<v>] (CLI) and [docker:<v>-dind] (daemon) tags share the same
+   index digest, so this is used to pin both: the [docker:<v>-dind] service,
+   the [docker:<v>] builder image ([upstream_docker]), and the
+   [FROM docker:<v>] base of the alpine-docker-ci image. Update together with
+   [docker_version]. *)
+let docker_digest =
+  "sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd"
+
 (* Register external images.
 
    Use this module to register images that are as built outside the
@@ -1390,33 +1114,35 @@ module Images_external = struct
       ~image_path:
         "nixos/nix:2.34.6@sha256:e2fe74e96e965653c7b8f16ac64d1e56581c63c84d7fa07fb0692fd055cd06b0"
 
-  (* Match GitLab executors version and directly use the Docker socket
-     The Docker daemon is already configured, experimental features are enabled
-     The following environment variables are already set:
-     - [BUILDKIT_PROGRESS]
-     - [DOCKER_DRIVER]
-     - [DOCKER_VERSION]
-     For more info, see {{:https://docs.gitlab.com/ee/ci/docker/using_docker_build.html#use-docker-socket-binding}} here.
-
-     This image is defined in {{:https://gitlab.com/tezos/docker-images/ci-docker}tezos/docker-images/ci-docker}. *)
-  let docker =
+  (* Upstream Docker image from Docker Hub, used as the builder image
+     for the [alpine-docker-ci] base image job in [base_images.ml].
+     Version and digest are defined alongside [docker_digest] above. *)
+  let upstream_docker =
     Image.mk_external
-      ~image_path:
-        "${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0"
+      ~image_path:(sf "docker:%s@%s" docker_version docker_digest)
 
   (* Image used in initial pipeline job that sends to Datadog useful
      info for CI visibility.
 
-     https://hub.docker.com/layers/datadog/ci/v5.13.1/images/sha256-cdf912e7d4c2002dcbb40f048449053695f980157b7249d3d7891e5444cd807b
+     https://hub.docker.com/layers/datadog/ci/v5.18.0/images/sha256-07475bc65fc5efec461feeaca7a16cc32c13742393db6cce5352fc5f7e1bd5a2
 
-     The [datadog-ci] version should be consistent across all CI
-     images that use it. At the moment it is installed in the
-     external image below and the internal image [monitoring]. *)
+     The [datadog-ci] version must be kept consistent across all CI
+     images that use it. It lives in two independent places that have
+     to be bumped together:
+       - the external [datadog/ci] image pinned below (tag + Docker Hub
+         digest), and
+       - the static binary installer [images/scripts/install_datadog_static.sh]
+         (the [DATADOG_RELEASE] variable AND the four GitHub-release
+         SHA-256 checksums), used by the internal [monitoring] and
+         [alpine_docker_ci] images.
+     When bumping the version, update BOTH: a new tag here implies a new
+     Docker Hub digest, and a new [DATADOG_RELEASE] there implies four new
+     checksums. *)
 
   let datadog_ci =
     Image.mk_external
       ~image_path:
-        "datadog/ci:v5.13.1@sha256:12dada7483a8bb9b2c0505ec471ed391d32562e43c107cfc3dddbb61c88edbd2"
+        "datadog/ci:v5.18.0@sha256:07475bc65fc5efec461feeaca7a16cc32c13742393db6cce5352fc5f7e1bd5a2"
 
   (* https://hub.docker.com/layers/hadolint/hadolint/v2.14.0-alpine/images/sha256-be27962427a85de242820cb710a374478cce9bfb534a2c07e4fa54741d98908f *)
   let hadolint =
@@ -1456,135 +1182,108 @@ module Images_external = struct
     Image.mk_external
       ~image_path:
         "aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c"
+
+  (* TODO: https://gitlab.com/tezos/tezos/-/issues/8325
+     Add npm to the base images and the datadog CI image
+     so that we can use those instead of this external image. *)
+  let node_alpine = Image.mk_external ~image_path:"node:22-alpine"
 end
 
-let opt_var name f = function Some value -> [(name, f value)] | None -> []
+(* Register base images.
 
-(** {2 Job makers} *)
+   Use this module to register images that are built in the base
+   image pipelines of [tezos/tezos] and pushed to the protected
+   registry (the build jobs push to [${GCP_REGISTRY}], which resolves to the
+   protected registry on protected refs). *)
+module Base_images = struct
+  let path_prefix = "${GCP_PROTECTED_REGISTRY}/tezos/tezos"
 
-(** Helper to create jobs that uses the Docker daemon.
+  (* Version tag shared by all base images below (built together by the
+     [base_images.daily] pipeline). Its value lives in [ci/ci_version.sh] and
+     is read from the [base_images_tag] environment variable, which the CI
+     build sources before running the generator (see [ci/makefile]). *)
+  let base_images_tag =
+    match Sys.getenv_opt "base_images_tag" with
+    | Some tag when tag <> "" -> tag
+    | None | Some _ ->
+        failwith
+          "environment variable base_images_tag is unset or empty; source \
+           ci/ci_version.sh before running the CI generator"
 
-    It sets the appropriate image. Furthermore, unless
-    [skip_docker_initialization] is [true], it:
-    - activates the Docker daemon as a service;
-    - sets up authentification with Docker registries
-    in the job's [before_script] section.
+  let make_img distro =
+    Image.mk_external
+      ~image_path:(sf "%s/%s-%s" path_prefix distro base_images_tag)
 
-    If [ci_docker_hub] is set to [true], then the job will
-    authenticate with Docker Hub provided the environment variable
-    [CI_DOCKER_AUTH] contains the appropriate credentials. *)
-let job_docker_authenticated ?(skip_docker_initialization = false)
-    ?ci_docker_hub ?artifacts ?(variables = []) ?rules
-    ?(dependencies = Staged []) ?image_dependencies ?arch ?storage ?tag
-    ?allow_failure ?parallel ?environment ?timeout ?retry ?description
-    ?dev_infra ~__POS__ ~stage ~name script : tezos_job =
-  let docker_version = "24.0.7" in
-  job
-    ?rules
-    ~dependencies
-    ?image_dependencies
-    ?artifacts
-    ?arch
-    ?storage
-    ?tag
-    ?allow_failure
-    ?parallel
-    ?environment
-    ?timeout
-    ?retry
-    ?description
-    ?dev_infra
-    ~__POS__
-    ~image:Images_external.docker
-    ~variables:
-      ([("DOCKER_VERSION", docker_version)]
-      @ opt_var "CI_DOCKER_HUB" Bool.to_string ci_docker_hub
-      @ variables)
-    ~before_script:
-      (if not skip_docker_initialization then
-         ["./scripts/ci/docker_initialize.sh"]
-       else [])
-    ~services:[{name = "docker:${DOCKER_VERSION}-dind"}]
-    ~stage
-    ~name
-    script
+  (* DEB packaging *)
+  let debian_trixie = make_img "debian:trixie"
 
-(** {2 Caches} *)
-module Cache = struct
-  let enable_dune_cache job =
-    let path = "$CI_PROJECT_DIR/_dune_cache" in
-    job
-    |> append_variables
-         [
-           ("DUNE_CACHE", "enabled");
-           ("DUNE_CACHE_STORAGE_MODE", "hardlink");
-           ("DUNE_CACHE_ROOT", path);
-         ]
-    |> append_cache
-         (cache
-            ~policy:Gitlab_ci.Types.Pull_push
-            ~key:
-              ("dune_cache-" ^ Gitlab_ci.Predefined_vars.(show ci_job_name_slug))
-            [path])
-    |> append_after_script ["eval $(opam env)"; "dune cache trim --size=5GB"]
+  let debian_build_trixie = make_img "debian-build:trixie"
 
-  let enable_sccache ?error_log ?log ?(policy = Gitlab_ci.Types.Pull) job =
-    let rw_mode =
-      match policy with Pull -> "READ_ONLY" | Pull_push | Push -> "READ_WRITE"
-    in
-    job
-    |> append_variables
-         ([
-            (* force incremental build in cargo
+  let ubuntu_22_04 = make_img "ubuntu:22.04"
 
-              see https://github.com/mozilla/sccache?tab=readme-ov-file#known-caveats *)
-            ("CARGO_INCREMENTAL", "0");
-            (* we use GCP backend in r/w mode *)
-            ("SCCACHE_GCS_BUCKET", "$GCP_SCCACHE_BUCKET");
-            ("SCCACHE_GCS_RW_MODE", rw_mode);
-            ("SCCACHE_GCS_KEY_PREFIX", "sccache");
-            (* if network error, fail over local rust compiler instead of stopping *)
-            ("SCCACHE_IGNORE_SERVER_IO_ERROR", "1");
-            (* daemon does not stop if no client request *)
-            ("SCCACHE_IDLE_TIMEOUT", "0");
-          ]
-         @ opt_var "SCCACHE_ERROR_LOG" Fun.id error_log
-         @ opt_var "SCCACHE_LOG" Fun.id log)
-    (* Starts sccache and sets [RUSTC_WRAPPER] *)
-    |> append_before_script [". ./scripts/ci/sccache-start.sh"]
-    |> append_after_script ["./scripts/ci/sccache-stop.sh"]
+  let ubuntu_24_04 = make_img "ubuntu:24.04"
 
-  let cargo_home =
+  let ubuntu_build_24_04 = make_img "ubuntu-build:24.04"
+
+  let ubuntu_26_04 = make_img "ubuntu:26.04"
+
+  let debian_jsonnet_trixie = make_img "debian-jsonnet:trixie"
+
+  let debian_homebrew_trixie = make_img "debian-homebrew:trixie"
+
+  (* [debian-rust-trixie] contains libclang for building rocksdb in CI. *)
+  let debian_rust_trixie = make_img "debian-rust:trixie"
+
+  (* [debian-rust-sdk-bindings-trixie]: all dependencies required to build the
+     Rust SDK bindings. Built by [images.debian-rust-sdk-bindings]. *)
+  let debian_rust_sdk_bindings = make_img "debian-rust-sdk-bindings:trixie"
+
+  let docker_version = docker_version
+
+  let docker_digest = docker_digest
+
+  let dind_service = sf "docker:%s-dind@%s" docker_version docker_digest
+
+  let alpine_docker_ci = make_img (sf "alpine-docker-ci:%s" docker_version)
+
+  (* [ci-release] is built on top of the internal [debian] base image (so it
+     inherits jq, gcloud, datadog, ...). Since !22370. *)
+  let ci_release = make_img "ci-release:trixie"
+
+  (* [alpine-*] CI images, built and pushed by the [images.alpine-ci-all] jobs.
+     Unlike the other base images they have no [<release>] segment (e.g.
+     [debian:bookworm]), so [make_img] -- which appends [-<tag>] to a
+     [<distro>:<release>] name -- would mangle the tag separator. Reference them
+     as [alpine-<component>:<base_images_tag>] instead.
+     TODO (#8378): give them a release version so they follow the standard
+     scheme and can reuse [make_img]. *)
+  let mk_alpine_ci_img name =
+    Image.mk_external
+      ~image_path:(sf "%s/alpine-%s:%s" path_prefix name base_images_tag)
+
+  let alpine_runtime = mk_alpine_ci_img "runtime"
+
+  let alpine_monitoring = mk_alpine_ci_img "monitoring"
+
+  let alpine_prebuild = mk_alpine_ci_img "prebuild"
+
+  let alpine_build = mk_alpine_ci_img "build"
+
+  let alpine_release_page = mk_alpine_ci_img "release-page"
+
+  let alpine_test = mk_alpine_ci_img "test"
+
+  let alpine_e2etest = mk_alpine_ci_img "e2etest"
+end
+
+module Cargo = struct
+  let home =
     (* Note:
        - We want [CARGO_HOME] to be in a sub-folder of
          {!ci_project_dir} to enable GitLab CI caching.
        - We want [CARGO_HOME] to be hidden from dune
          (thus the dot-prefix). *)
     Gitlab_ci.Predefined_vars.(show ci_project_dir) // ".cargo"
-
-  let enable_networked_cargo = append_variables [("CARGO_NET_OFFLINE", "false")]
-
-  let enable_cargo_cache job =
-    job
-    |> append_cache
-         (cache
-            ~key:("cargo-" ^ Gitlab_ci.Predefined_vars.(show ci_job_name_slug))
-            [
-              (* The cache folder contains the .crate (tar.gz) files. *)
-              cargo_home // "registry/cache";
-              (* The index folder contains the database of all
-                 available crates on crates.io. *)
-              cargo_home // "registry/index";
-              (* The src folder contains the unzipped source code
-                 ready for compilation. *)
-              cargo_home // "registry/src";
-              (* cargo_home // "git/db";
-                 These are "bare" git repositories. They contain all
-                 the compressed git history and objects. We might
-                 agree to add them later *)
-            ])
-    (* Allow Cargo to access the network *)
-    |> enable_networked_cargo
 end
 
 (** A set of internally and externally built images.
@@ -1597,220 +1296,20 @@ end
     transparent to job definitions, this module also includes
     {!Images_external}.
 
-    For documentation on the [CI] images and the [rust_toolchain]
-    images, refer to [images/README.md]. *)
+    For documentation on the [CI] images, refer to [images/README.md]. *)
 module Images = struct
   (* Include external images here for convenience. *)
   include Images_external
-
-  module Base_images = struct
-    let path_prefix = "${GCP_PROTECTED_REGISTRY}/tezos/tezos"
-
-    (* DEB packaging *)
-
-    (* All base images below are built together by the [base_images.daily]
-     pipeline and share a single version tag. Current version created by
-     https://gitlab.com/tezos/tezos/-/pipelines/2729110598 (commit e92d4ade). *)
-    let base_images_tag = "master-e92d4ade"
-
-    let make_img distro =
-      Image.mk_external
-        ~image_path:(sf "%s/%s-%s" path_prefix distro base_images_tag)
-
-    let debian_bookworm = make_img "debian:bookworm"
-
-    let debian_trixie = make_img "debian:trixie"
-
-    let debian_build_trixie = make_img "debian-build:trixie"
-
-    let ubuntu_22_04 = make_img "ubuntu:22.04"
-
-    let ubuntu_24_04 = make_img "ubuntu:24.04"
-
-    let ubuntu_build_24_04 = make_img "ubuntu-build:24.04"
-
-    let ubuntu_26_04 = make_img "ubuntu:26.04"
-
-    (* RPM packaging *)
-
-    let rockylinux_9 = make_img "rockylinux:9"
-
-    let rockylinux_10 = make_img "rockylinux:10"
-
-    let fedora_39 = make_img "fedora:39"
-
-    let fedora_42 = make_img "fedora:42"
-
-    let debian_jsonnet_trixie = make_img "debian-jsonnet:trixie"
-
-    let debian_homebrew_trixie = make_img "debian-homebrew:trixie"
-
-    let debian_rust_trixie = make_img "debian-rust:trixie"
-
-    (* Docker CLI image with regctl, gcloud and the usual CI tooling, built by
-       the [images.alpine-docker-ci] job in [base_images.ml]. The [28.5.1] part
-       of the tag is the [docker_version] that job builds it from. *)
-    let alpine_docker_ci = make_img "alpine-docker-ci:28.5.1"
-
-    let ci_release =
-      Image.mk_external
-        ~image_path:
-          "${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-release:v1.8.0"
-
-    let pp = Image.pp
-  end
-
-  (* Internal images are built in the stage {!Stages.images}. *)
-  let stage = Stages.images
-
-  (** The rust toolchain image *)
-  let rust_toolchain =
-    (* The job that builds the rust_toolchain image.
-       This job is automatically included in any pipeline that uses this image. *)
-    let image_builder arch ?storage () =
-      job_docker_authenticated
-        ~__POS__
-        ~arch
-        ?storage
-        ~skip_docker_initialization:true
-        ~stage
-        ~name:("oc.docker:rust-toolchain:" ^ Runner.Arch.show_uniform arch)
-        ~description:
-          ("Build internal rust-toolchain images for "
-          ^ Runner.Arch.show_uniform arch)
-        ~ci_docker_hub:false
-        ~variables:
-          [("IMAGE", Base_images.(Format.asprintf "%a" pp debian_rust_trixie))]
-        ~artifacts:
-          (artifacts
-             ~reports:(reports ~dotenv:"rust_toolchain_image_tag.env" ())
-             [])
-        ["./scripts/ci/docker_rust_toolchain_build.sh"]
-    in
-    let image_path =
-      "${rust_toolchain_image_name}:${rust_toolchain_image_tag}"
-    in
-    Image.mk_internal
-      ~image_builder_amd64:(image_builder Amd64 ())
-      ~image_builder_arm64:(image_builder Arm64 ~storage:Ramfs ())
-      ~image_path
-      ()
-
-  (** The image containing all dependencies required for Rust SDK bindings *)
-  let rust_sdk_bindings =
-    (* The job that builds the rust-sdk-bindings image.
-       This job is automatically included in any pipeline that uses this image. *)
-    let image_builder arch ?storage () =
-      job_docker_authenticated
-        ~__POS__
-        ~arch
-        ?storage
-        ~stage
-        ~name:("oc.docker:rust-sdk-bindings:" ^ Runner.Arch.show_uniform arch)
-        ~description:
-          ("Build internal rust-sdk-bindings images for "
-          ^ Runner.Arch.show_uniform arch)
-        ~ci_docker_hub:false
-        ~artifacts:
-          (artifacts
-             ~reports:(reports ~dotenv:"rust_sdk_bindings_image_tag.env" ())
-             [])
-        ["./scripts/ci/docker_rust_sdk_bindings_build.sh"]
-    in
-    let image_path =
-      "${rust_sdk_bindings_image_name}:${rust_sdk_bindings_image_tag}"
-    in
-    Image.mk_internal
-      ~image_builder_amd64:(image_builder Amd64 ())
-      ~image_builder_arm64:(image_builder Arm64 ~storage:Ramfs ())
-      ~image_path
-      ()
-
-  module CI = struct
-    (* The job that builds the CI images.
-       This job is automatically included in any pipeline that uses any of these images. *)
-    let job_docker_ci arch ?storage () =
-      let variables =
-        Some
-          [
-            ("ARCH", Runner.Arch.show_uniform arch);
-            ("GCLOUD_VERSION", "543.0.0");
-          ]
-      in
-      let retry =
-        match arch with
-        | Amd64 -> None
-        (* We're currently seeing flakiness in the arm64 jobs *)
-        | Arm64 ->
-            Some {Gitlab_ci.Types.max = 1; when_ = [Runner_system_failure]}
-      in
-      job_docker_authenticated
-        ?variables
-        ?retry
-        ~__POS__
-        ~arch
-        ?storage
-        ~skip_docker_initialization:true
-        ~stage
-        ~timeout:(Minutes 90)
-        ~name:("oc.docker:ci:" ^ Runner.Arch.show_uniform arch)
-        ~description:
-          ("Build internal CI images for " ^ Runner.Arch.show_uniform arch)
-        ~ci_docker_hub:false
-        ~artifacts:
-          (artifacts ~reports:(reports ~dotenv:"ci_image_tag.env" ()) [])
-        ["./images/ci_create_ci_images.sh"]
-
-    let mk_ci_image ~image_path =
-      Image.mk_internal
-        ~image_builder_amd64:(job_docker_ci Amd64 ())
-        ~image_builder_arm64:(job_docker_ci Arm64 ~storage:Ramfs ())
-        ~image_path
-        ()
-
-    (* To use static images from the protected
-       registry. [prebuild,build,test-master] are now deprecated in
-       [master] and not available so we use the new
-       [alpine-<name>:<base_images_tag>] images. These images were
-       merged on [master] after [v25-release] branch was cut. *)
-    let mk_ci_image_master name =
-      Image.mk_external
-        ~image_path:
-          ("${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-" ^ name ^ ":"
-         ^ Base_images.base_images_tag)
-
-    (* Reuse the same image_builder job [job_docker_ci] for all
-       the below images, since they're all produced in that same job.
-
-       Depending on any of these images ensures that the job
-       [job_docker_ci] is included exactly once in the pipeline. *)
-    let runtime =
-      mk_ci_image ~image_path:"${ci_image_name}/runtime:${ci_image_tag}"
-
-    let monitoring =
-      mk_ci_image ~image_path:"${ci_image_name}/monitoring:${ci_image_tag}"
-
-    let prebuild =
-      mk_ci_image ~image_path:"${ci_image_name}/prebuild:${ci_image_tag}"
-
-    let build = mk_ci_image ~image_path:"${ci_image_name}/build:${ci_image_tag}"
-
-    let test = mk_ci_image ~image_path:"${ci_image_name}/test:${ci_image_tag}"
-
-    let e2etest =
-      mk_ci_image ~image_path:"${ci_image_name}/e2etest:${ci_image_tag}"
-
-    let release_page =
-      mk_ci_image ~image_path:"${ci_image_name}/release-page:${ci_image_tag}"
-
-    (* Corresponding CI images from the protected registry using the [master] tags. We only define those used in [sanity] jobs. *)
-    let prebuild_master = mk_ci_image_master "prebuild"
-
-    let build_master = mk_ci_image_master "build"
-
-    let test_master = mk_ci_image_master "test"
-  end
+  module Base_images = Base_images
 end
+
+let docker_release_script =
+  Format.asprintf
+    "./scripts/ci/docker_release.sh --runtime-image %a --build-deps-image %a"
+    Image.pp
+    Images.Base_images.alpine_runtime
+    Image.pp
+    Images.Base_images.alpine_build
 
 (* OIDC tokens to be generated by GitLab *)
 let id_tokens =
@@ -1823,22 +1322,3 @@ let id_tokens =
         "https://iam.googleapis.com/projects/${GCP_WORKLOAD_IDENTITY_FEDERATION_PROJECT_ID}/locations/global/workloadIdentityPools/${GCP_WORKLOAD_IDENTITY_FEDERATION_POOL_ID}/providers/${GCP_WORKLOAD_IDENTITY_FEDERATION_PROVIDER_ID}"
     );
   ]
-
-let job_datadog_pipeline_trace : tezos_job =
-  job
-    ~__POS__
-    ~allow_failure:Yes
-    ~name:"datadog_pipeline_trace"
-    ~image:Images.datadog_ci
-    ~stage:Stages.start
-    [
-      "CI_MERGE_REQUEST_IID=${CI_MERGE_REQUEST_IID:-none}";
-      "DATADOG_SITE=datadoghq.eu datadog-ci tag --level pipeline --tags \
-       pipeline_type:$PIPELINE_TYPE --tags mr_number:$CI_MERGE_REQUEST_IID";
-    ]
-
-let container_scanning_flag = false
-
-let enable_kernels =
-  append_variables
-    [("CC", "clang"); ("NATIVE_TARGET", "x86_64-unknown-linux-musl")]

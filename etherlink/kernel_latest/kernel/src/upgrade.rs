@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::blueprint_storage;
+use crate::configuration::CommonConfig;
 use crate::fallback_upgrade::backup_current_kernel;
 use core::fmt;
 
@@ -24,21 +25,21 @@ use tezos_ethereum::rlp_helpers::decode_public_key;
 use tezos_ethereum::rlp_helpers::decode_timestamp;
 use tezos_ethereum::rlp_helpers::next;
 use tezos_evm_logging::{log, Level::*};
-use tezos_evm_runtime::runtime::IsEvmNode;
 use tezos_smart_rollup_core::PREIMAGE_HASH_SIZE;
 use tezos_smart_rollup_encoding::public_key::PublicKey;
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
 use tezos_smart_rollup_host::path::OwnedPath;
-use tezos_smart_rollup_host::path::Path;
-use tezos_smart_rollup_host::path::RefPath;
 use tezos_smart_rollup_host::reveal::HostReveal;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
 use tezos_smart_rollup_installer_config::binary::promote::upgrade_reveal_flow;
+use tezos_smart_rollup_keyspace::extensions::KeySpaceExtRlp;
+use tezos_smart_rollup_keyspace::{Key, KeySpace};
 use tezos_storage::read_optional_rlp;
 
-const KERNEL_UPGRADE: RefPath = RefPath::assert_from(b"/base/kernel_upgrade");
-pub const KERNEL_ROOT_HASH: RefPath = RefPath::assert_from(b"/base/kernel_root_hash");
+const KERNEL_UPGRADE_KEY: Key = Key::from_static(b"/kernel_upgrade");
+pub const KERNEL_ROOT_HASH_KEY: Key = Key::from_static(b"/kernel_root_hash");
+use revm_etherlink::storage::sequencer_key_change::increment_sequencer_change_counter;
 use revm_etherlink::storage::world_state_handler::GOVERNANCE_SEQUENCER_UPGRADE_PATH;
 use revm_etherlink::storage::world_state_handler::SEQUENCER_KEY_CHANGE_PATH;
 
@@ -83,41 +84,32 @@ impl Encodable for KernelUpgrade {
     }
 }
 
-pub fn store_kernel_upgrade<Host>(
-    host: &mut Host,
+pub fn store_kernel_upgrade(
+    base: &mut impl KeySpace,
     kernel_upgrade: &KernelUpgrade,
-) -> anyhow::Result<()>
-where
-    Host: StorageV1 + IsEvmNode,
-{
+    common: &CommonConfig,
+) -> anyhow::Result<()> {
     log!(
         Info,
         "An upgrade to {} is planned for {}",
         hex::encode(kernel_upgrade.preimage_hash),
         kernel_upgrade.activation_timestamp
     );
-    Event::Upgrade(kernel_upgrade.clone()).store(host)?;
-    let path = OwnedPath::from(KERNEL_UPGRADE);
-    let bytes = &kernel_upgrade.rlp_bytes();
-    host.store_write_all(&path, bytes)
+    Event::Upgrade(kernel_upgrade.clone()).store(base, common)?;
+    base.store_rlp(&KERNEL_UPGRADE_KEY, kernel_upgrade)
         .context("Failed to store kernel upgrade")
 }
 
-fn read_kernel_upgrade_at(
-    host: &impl StorageV1,
-    path: &impl Path,
-) -> anyhow::Result<Option<KernelUpgrade>> {
-    read_optional_rlp(host, path).context("Failed to decode kernel upgrade")
-}
-
 pub fn read_kernel_upgrade(
-    host: &impl StorageV1,
+    base: &impl KeySpace,
 ) -> anyhow::Result<Option<KernelUpgrade>> {
-    read_kernel_upgrade_at(host, &KERNEL_UPGRADE)
+    base.read_rlp(&KERNEL_UPGRADE_KEY)
+        .context("Failed to decode kernel upgrade")
 }
 
 pub fn upgrade<Host>(
     host: &mut Host,
+    base: &mut impl KeySpace,
     root_hash: [u8; PREIMAGE_HASH_SIZE],
 ) -> anyhow::Result<()>
 where
@@ -125,19 +117,14 @@ where
 {
     log!(Info, "Kernel upgrade initialisation.");
 
-    backup_current_kernel(host)?;
+    backup_current_kernel(host, base)?;
     let config = upgrade_reveal_flow(root_hash);
     config
         .evaluate(host)
         .map_err(UpgradeProcessError::InternalUpgrade)?;
 
-    host.store_write_all(&KERNEL_ROOT_HASH, &root_hash)?;
-    host.store_delete(&KERNEL_UPGRADE)?;
-
-    // Mark for reboot, the upgrade/migration will happen at next
-    // kernel run, it doesn't matter if it is within the Tezos level
-    // or not.
-    host.mark_for_reboot()?;
+    base.set(&KERNEL_ROOT_HASH_KEY, root_hash)?;
+    base.delete(&KERNEL_UPGRADE_KEY);
 
     log!(Info, "Kernel is ready to be upgraded.");
     Ok(())
@@ -175,6 +162,11 @@ impl Decodable for SequencerUpgrade {
 
         let mut it = decoder.iter();
         let sequencer = decode_public_key(&next(&mut it)?)?;
+        // Reject keys that are not valid points on their curve, so an unusable
+        // key cannot become the sequencer key.
+        sequencer
+            .check_validity()
+            .map_err(|_| DecoderError::Custom("invalid sequencer public key"))?;
         let pool_address: H160 = decode_field(&next(&mut it)?, "sequencer_pool_address")?;
         let activation_timestamp = decode_timestamp(&next(&mut it)?)?;
 
@@ -197,10 +189,12 @@ impl Encodable for SequencerUpgrade {
 
 pub fn store_sequencer_upgrade<Host>(
     host: &mut Host,
+    base: &mut impl KeySpace,
     sequencer_upgrade: SequencerUpgrade,
+    common: &CommonConfig,
 ) -> anyhow::Result<()>
 where
-    Host: StorageV1 + IsEvmNode,
+    Host: StorageV1,
 {
     log!(
         Info,
@@ -209,7 +203,7 @@ where
         sequencer_upgrade.activation_timestamp
     );
     let bytes = &sequencer_upgrade.rlp_bytes();
-    Event::SequencerUpgrade(sequencer_upgrade).store(host)?;
+    Event::SequencerUpgrade(sequencer_upgrade).store(base, common)?;
     let path = OwnedPath::from(GOVERNANCE_SEQUENCER_UPGRADE_PATH);
     host.store_write_all(&path, bytes)
         .context("Failed to store sequencer upgrade")
@@ -238,6 +232,13 @@ where
     log!(Info, "sequencer upgrade initialisation.");
 
     store_sequencer(host, sequencer)?;
+    // Governance changes bump the counter at apply-time. Unlike the precompile
+    // path -- whose signed calldata could otherwise be replayed and so must be
+    // invalidated as soon as a change is *stored* -- a governance upgrade carries
+    // no replayable signature, and the pending upgrade can be re-scheduled from
+    // L1 before activation. Bumping here (rather than at store-time) thus keeps
+    // the counter at exactly +1 per applied governance change.
+    increment_sequencer_change_counter(host)?;
     store_sequencer_pool_address(host, pool_address)?;
     delete_sequencer_upgrade(host)?;
     delete_sequencer_key_change(host)?;
@@ -245,16 +246,16 @@ where
     Ok(())
 }
 
-pub fn possible_sequencer_upgrade<Host>(host: &mut Host) -> anyhow::Result<()>
-where
-    Host: StorageV1,
-{
+pub fn possible_sequencer_upgrade(
+    host: &mut impl StorageV1,
+    base: &mut impl KeySpace,
+) -> anyhow::Result<()> {
     let upgrade = read_sequencer_upgrade(host)?;
     if let Some(upgrade) = upgrade {
-        let ipl_timestamp = storage::read_last_info_per_level_timestamp(host)?;
+        let ipl_timestamp = storage::read_last_info_per_level_timestamp(base)?;
         if ipl_timestamp >= upgrade.activation_timestamp {
             sequencer_upgrade(host, upgrade.pool_address, &upgrade.sequencer)?;
-            blueprint_storage::clear_all_blueprints(host)?;
+            blueprint_storage::clear_all_blueprints(base)?;
         }
     }
     Ok(())
@@ -270,7 +271,7 @@ pub fn read_sequencer_key_change(
 }
 
 fn delete_sequencer_key_change(host: &mut impl StorageV1) -> anyhow::Result<()> {
-    host.store_delete(&SEQUENCER_KEY_CHANGE_PATH)
+    host.store_delete_value(&SEQUENCER_KEY_CHANGE_PATH)
         .context("Failed to delete sequencer key change")
 }
 
@@ -290,19 +291,160 @@ where
     Ok(())
 }
 
-pub fn possible_sequencer_key_change<Host>(
-    host: &mut Host,
+pub fn possible_sequencer_key_change(
+    host: &mut impl StorageV1,
+    base: &mut impl KeySpace,
     evm_timestamp: Timestamp,
-) -> anyhow::Result<()>
-where
-    Host: StorageV1,
-{
+) -> anyhow::Result<()> {
     let upgrade = read_sequencer_key_change(host)?;
     if let Some(upgrade) = upgrade {
         if evm_timestamp >= upgrade.activation_timestamp() {
             sequencer_key_change(host, upgrade)?;
-            blueprint_storage::clear_all_blueprints(host)?;
+            blueprint_storage::clear_all_blueprints(base)?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::load_base;
+    use revm::primitives::U256;
+    use revm_etherlink::storage::sequencer_key_change::{
+        read_sequencer_change_counter, store_sequencer_key_change,
+    };
+    use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+
+    fn test_public_key() -> PublicKey {
+        PublicKey::from_b58check("edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2")
+            .unwrap()
+    }
+
+    // A governance change advances the change counter by exactly one, and
+    // does so when the upgrade is *applied*. Governance carries no replayable
+    // signed calldata (and its pending upgrade can be re-scheduled from L1
+    // before activation), so there is nothing to invalidate at store-time.
+    #[test]
+    fn governance_change_increments_counter_once_on_apply() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+
+        assert_eq!(
+            read_sequencer_change_counter(rk.host()).unwrap(),
+            U256::ZERO
+        );
+
+        {
+            let host = rk.host_mut();
+            store_sequencer_upgrade(
+                host,
+                &mut base,
+                SequencerUpgrade {
+                    sequencer: test_public_key(),
+                    pool_address: H160::zero(),
+                    activation_timestamp: Timestamp::from(100i64),
+                },
+                &CommonConfig::default(),
+            )
+            .unwrap();
+        }
+
+        // Merely scheduling the upgrade must not move the counter.
+        assert_eq!(
+            read_sequencer_change_counter(rk.host()).unwrap(),
+            U256::ZERO
+        );
+
+        // Before activation nothing applies, so the counter stays put.
+        storage::store_last_info_per_level_timestamp(&mut base, Timestamp::from(50i64))
+            .unwrap();
+        possible_sequencer_upgrade(rk.host_mut(), &mut base).unwrap();
+        assert_eq!(
+            read_sequencer_change_counter(rk.host()).unwrap(),
+            U256::ZERO
+        );
+
+        // At/after activation the upgrade applies exactly once: counter is +1.
+        storage::store_last_info_per_level_timestamp(&mut base, Timestamp::from(100i64))
+            .unwrap();
+        possible_sequencer_upgrade(rk.host_mut(), &mut base).unwrap();
+        assert_eq!(read_sequencer_change_counter(rk.host()).unwrap(), U256::ONE);
+    }
+
+    // The precompile path bumps the counter at store-time (in
+    // `EtherlinkVMDB::commit`). Applying the pending change later must *not* bump
+    // it again -- otherwise a single change advances the counter by two and a
+    // legitimately pre-signed next change would verify against a stale value.
+    #[test]
+    fn precompile_change_apply_does_not_increment_counter() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+
+        // Simulate the precompile store-time effects: the pending change is
+        // stored and the counter is bumped exactly once.
+        store_sequencer_key_change(
+            rk.host_mut(),
+            EVMBasedSequencerKeyChange::new(test_public_key(), Timestamp::from(100i64)),
+        )
+        .unwrap();
+        increment_sequencer_change_counter(rk.host_mut()).unwrap();
+        assert_eq!(read_sequencer_change_counter(rk.host()).unwrap(), U256::ONE);
+
+        // Before activation nothing applies.
+        possible_sequencer_key_change(rk.host_mut(), &mut base, Timestamp::from(50i64))
+            .unwrap();
+        assert_eq!(read_sequencer_change_counter(rk.host()).unwrap(), U256::ONE);
+
+        // At/after activation the change applies but the counter is unchanged.
+        possible_sequencer_key_change(rk.host_mut(), &mut base, Timestamp::from(100i64))
+            .unwrap();
+        assert_eq!(read_sequencer_change_counter(rk.host()).unwrap(), U256::ONE);
+    }
+
+    fn upgrade_with(sequencer: PublicKey) -> SequencerUpgrade {
+        SequencerUpgrade {
+            sequencer,
+            pool_address: H160::zero(),
+            activation_timestamp: Timestamp::from(0i64),
+        }
+    }
+
+    #[test]
+    fn sequencer_upgrade_decode_rejects_off_curve_key() {
+        // A secp256k1 key that decodes (length-only) but is not a point on the
+        // curve must be rejected so it cannot become the sequencer key.
+        let invalid = PublicKey::from_b58check(
+            "sppk7bFP2oW86SDDFzqiDCMtbm8j4obhJ9AVYkG1XFzwz4ik6kGmM5V",
+        )
+        .unwrap();
+        let encoded = rlp::encode(&upgrade_with(invalid));
+        assert!(rlp::decode::<SequencerUpgrade>(&encoded).is_err());
+    }
+
+    #[test]
+    fn sequencer_upgrade_decode_accepts_valid_key() {
+        let valid = PublicKey::from_b58check(
+            "edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2",
+        )
+        .unwrap();
+        let encoded = rlp::encode(&upgrade_with(valid));
+        assert!(rlp::decode::<SequencerUpgrade>(&encoded).is_ok());
+    }
+
+    #[test]
+    fn sequencer_upgrade_decode_rejects_invalid_ed25519() {
+        // Unlike Michelson `key` literals, the sequencer key is fully
+        // validated: an Ed25519 key that decodes (length-only) but is not a
+        // valid point is rejected.
+        let invalid = PublicKey::from_b58check(
+            "edpktf7DydMTKVxjkGzpoCefNuUuSdTa7YVquqoVs2uTjNJ5iCqxLn",
+        )
+        .unwrap();
+        let encoded = rlp::encode(&upgrade_with(invalid));
+        assert!(rlp::decode::<SequencerUpgrade>(&encoded).is_err());
+    }
 }

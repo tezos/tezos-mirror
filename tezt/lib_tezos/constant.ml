@@ -37,6 +37,9 @@ let octez_node = Uses.octez_node
 let michelson_test_scripts =
   Uses.make ~tag:"michelson_test_scripts" ~path:"michelson_test_scripts" ()
 
+let tzt_reference_test_suite =
+  Uses.make ~tag:"tzt_reference_test_suite" ~path:"tzt_reference_test_suite" ()
+
 let octez_codec = Uses.make ~tag:"codec" ~path:"./octez-codec" ()
 
 let octez_snoop = Uses.make ~tag:"snoop" ~path:"./octez-snoop" ()
@@ -102,6 +105,9 @@ let _octez_baker_seoul =
 let _octez_baker_tallinn =
   Uses.make ~tag:"baker_psd5wvtj" ~path:"./octez-baker-PtTALLiN" ()
 
+let _octez_baker_ushuaia2 =
+  Uses.make ~tag:"baker_pstudtan" ~path:"./octez-baker-PtUSHuai" ()
+
 let _octez_baker_ushuaia =
   Uses.make ~tag:"baker_psgxqmsv" ~path:"./octez-baker-PsUshuai" ()
 
@@ -119,6 +125,9 @@ let _octez_accuser_seoul =
 
 let _octez_accuser_tallinn =
   Uses.make ~tag:"accuser_tallinn" ~path:"./octez-accuser-PtTALLiN" ()
+
+let _octez_accuser_ushuaia2 =
+  Uses.make ~tag:"accuser_ushuaia2" ~path:"./octez-accuser-PtUSHuai" ()
 
 let _octez_accuser_ushuaia =
   Uses.make ~tag:"accuser_ushuaia" ~path:"./octez-accuser-PsUshuai" ()
@@ -229,22 +238,28 @@ module WASM = struct
         "etherlink/kernel_latest/kernel/tests/resources/failed_migration.wasm"
       ()
 
+  let sink =
+    Uses.make
+      ~tag:"sink"
+      ~path:"etherlink/kernel_latest/kernel/tests/resources/sink_kernel.wasm"
+      ()
+
   let mainnet_kernel =
     Uses.make
       ~tag:"mainnet_kernel"
       ~path:"etherlink/kernel_latest/kernel/tests/resources/mainnet_kernel.wasm"
       ()
 
-  let mainnet_commit = "7af992cf274a0902c172b5e9829397107e817178"
+  let mainnet_commit = "54a7b0920d33be3ce011edcc7dfed25a64868fb4"
 
-  let tezlink_shadownet_kernel =
+  let previewnet_kernel =
     Uses.make
-      ~tag:"tezlink_shadownet_kernel"
+      ~tag:"previewnet_kernel"
       ~path:
-        "etherlink/kernel_latest/kernel/tests/resources/tezlink_shadownet_kernel.wasm"
+        "etherlink/kernel_latest/kernel/tests/resources/previewnet_kernel.wasm"
       ()
 
-  let tezlink_shadownet_commit = "f6eb212728d8b2e7fd4b8092890be25ddf6f74cb"
+  let previewnet_commit = "ae3d731879b9443f52dc14de64e3208ab256d7a0"
 
   let tx_kernel = Uses.make ~tag:"tx_kernel" ~path:"tx_kernel.wasm" ()
 

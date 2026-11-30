@@ -92,15 +92,21 @@ mod tests {
         protocol::TARGET_TEZOS_PROTOCOL,
     };
     use mir::ast::BinWriter;
+    use mir::gas::Gas;
     use tezos_crypto_rs::hash::ScriptExprHash;
 
     #[test]
     pub fn big_map_alloc_compatibility() {
-        let key_type = mir::ast::Micheline::prim0(mir::lexer::Prim::nat)
-            .encode()
+        let mut gas = mir::gas::Gas::default();
+        let key_type = mir::ast::Micheline::prim0(mir::lexer::Prim::nat, &mut gas)
+            .unwrap()
+            .encode(&mut Gas::default())
+            .unwrap()
             .unwrap();
-        let value_type = mir::ast::Micheline::prim0(mir::lexer::Prim::unit)
-            .encode()
+        let value_type = mir::ast::Micheline::prim0(mir::lexer::Prim::unit, &mut gas)
+            .unwrap()
+            .encode(&mut Gas::default())
+            .unwrap()
             .unwrap();
         let diff: LazyStorageDiffList = LazyStorageDiff::BigMap(BigMapDiff {
             id: 0u64.into(),
@@ -169,10 +175,16 @@ mod tests {
 
     #[test]
     pub fn big_map_update_compatibility() {
-        let key = mir::ast::Micheline::Int(1u64.into()).encode().unwrap();
+        let mut gas = mir::gas::Gas::default();
+        let key = mir::ast::Micheline::Int(1u64.into())
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
         let value = Some(
-            mir::ast::Micheline::prim0(mir::lexer::Prim::UNIT)
-                .encode()
+            mir::ast::Micheline::prim0(mir::lexer::Prim::UNIT, &mut gas)
+                .unwrap()
+                .encode(&mut Gas::default())
+                .unwrap()
                 .unwrap(),
         );
         let diff: LazyStorageDiffList = LazyStorageDiff::BigMap(BigMapDiff {

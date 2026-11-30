@@ -47,17 +47,25 @@ type account = {
   balance : int64;
 }
 
+(* The mock baker's raw Ed25519 public key. It is environment-agnostic, so
+   each protocol module can wrap it into its own [public_key_hash] type (the
+   protocol [public_key_hash] variants differ once the protocol environment
+   is bumped). *)
+let baker_ed25519_public_key =
+  match
+    Tezos_crypto.Signature.Ed25519.Public_key.of_bytes_without_validation
+      (Bytes.make 32 '\000')
+  with
+  | None -> (* Unreachable *) assert false
+  | Some pk -> pk
+
 let baker_account =
-  let public_key_internal =
-    let pk_opt =
-      Tezos_crypto.Signature.Ed25519.Public_key.of_bytes_without_validation
-        (Bytes.make 32 '\000')
-    in
-    match pk_opt with None -> (* Unreachable *) assert false | Some pk -> pk
+  let public_key : Imported_context.public_key =
+    Ed25519 baker_ed25519_public_key
   in
-  let public_key : Imported_context.public_key = Ed25519 public_key_internal in
   let public_key_hash : Imported_context.public_key_hash =
-    Ed25519 (Tezos_crypto.Signature.Ed25519.Public_key.hash public_key_internal)
+    Ed25519
+      (Tezos_crypto.Signature.Ed25519.Public_key.hash baker_ed25519_public_key)
   in
   {
     pkh = public_key_hash;
@@ -66,6 +74,17 @@ let baker_account =
          in L1 sandbox *)
     balance = baker_initial_balance;
   }
+
+(* [baker_account.pkh] is typed against the imported protocol; the other
+   supported protocols may use a different environment, so build their
+   [public_key_hash] from the shared raw Ed25519 key separately. *)
+let tallin_baker_pkh : TALLiN_context.public_key_hash =
+  Ed25519
+    (Tezos_crypto.Signature.Ed25519.Public_key.hash baker_ed25519_public_key)
+
+let ushuai_baker_pkh : Ushuai_context.public_key_hash =
+  Ed25519
+    (Tezos_crypto.Signature.Ed25519.Public_key.hash baker_ed25519_public_key)
 
 let contents : Imported_context.Block_header.contents =
   {
@@ -105,7 +124,8 @@ module Operation_metadata = struct
 
   let hard_gas_limit_per_operation =
     Gas.Arith.integral_to_z
-      Tezlink_constants.all_constants.parametric.hard_gas_limit_per_operation
+      (Tezlink_constants.all_constants ()).parametric
+        .hard_gas_limit_per_operation
 
   (** A safe value of gas to return after simulation: almost the hard cap, with
       a little of room because client add a little extra to be safe *)
@@ -198,15 +218,6 @@ module Operation_metadata = struct
     let* contents = contents_list_result length hash op.contents in
     return (Operation_metadata {contents})
 end
-
-let version =
-  let open Tezos_version.Octez_node_version in
-  Tezos_version.
-    {
-      version = Tezos_version_parser.default;
-      network_version = Network_version.Internal_for_tests.mock ();
-      commit_info = Some {commit_hash = ""; commit_date = ""};
-    }
 
 (* This module is a fake storage representation, the raw services gives access to the
    real context. Unfortunately, some values are useless for Tezlink, so we don't want
@@ -326,9 +337,9 @@ module Voting_period = struct
             int32))
 end
 
-let seoulo_balance_udpdate_rewards ~(baker : SeouLo_context.public_key_hash)
+let tallin_balance_udpdate_rewards ~(baker : TALLiN_context.public_key_hash)
     ~amount =
-  let open SeouLo_context.Receipt in
+  let open TALLiN_context.Receipt in
   let debited_rewards =
     item Baking_rewards (Debited amount) Block_application
   in
@@ -338,9 +349,9 @@ let seoulo_balance_udpdate_rewards ~(baker : SeouLo_context.public_key_hash)
   in
   [debited_rewards; credited_rewards]
 
-let tallin_balance_udpdate_rewards ~(baker : TALLiN_context.public_key_hash)
+let ushuai_balance_udpdate_rewards ~(baker : Ushuai_context.public_key_hash)
     ~amount =
-  let open TALLiN_context.Receipt in
+  let open Ushuai_context.Receipt in
   let debited_rewards =
     item Baking_rewards (Debited amount) Block_application
   in
@@ -393,7 +404,7 @@ let list_entrypoints code normalize_types =
   let expr = Script.lazy_expr code in
   (* The following is taken verbatim from the implementation of the contract
      services in the plugin:
-         src/proto_023_PtSeouLo/lib_plugin/contract_services.ml
+         src/proto_025_PsUshuai/lib_plugin/contract_services.ml
   *)
   let legacy = true in
   let open Script_ir_translator in
@@ -476,16 +487,25 @@ let pack_data ~data ~ty ~gas =
   in
   return result
 
-(* Build a synthetic Michelson script from a list of (name, type) entrypoint
-   pairs. Used to mock /script for enshrined TezosX contracts that have no
-   stored Michelson code.
+(* Build a synthetic Michelson script from a contract's entrypoint and
+   synthetic-view metadata. Used to mock /script for enshrined TezosX
+   contracts that have no stored Michelson code.
 
    The script has unit storage and FAILWITH code — it is a type carrier only.
    The parameter type is reconstructed from the entrypoints:
    - empty list         → unit
    - [("default", T)]   → T  (default is implicit for unannotated types)
-   - otherwise          → left-biased or tree, each leaf annotated with %name *)
-let script_of_entrypoints entries =
+   - otherwise          → left-biased or tree, each leaf annotated with %name
+
+   Each entry of [views] (a list of [(name, parameter_type, return_type)]
+   triples) is emitted as a `view "name" T1 T2 { FAILWITH }` declaration in
+   the script's toplevel. The body is a stub: the real implementation lives
+   in the kernel's `try_dispatch_enshrined_view` hook and is unreachable
+   from off-chain Michelson interpretation. This matches the convention
+   used for entrypoints (real types, FAILWITH bodies) and exists so
+   off-chain consumers (wallets, indexers, block explorers) see the views
+   when they fetch /script. *)
+let script_of_metadata ?(views = []) entries =
   let open Imported_protocol in
   let open Imported_env.Micheline in
   let open Michelson_v1_primitives in
@@ -512,34 +532,46 @@ let script_of_entrypoints entries =
   in
   let unit_ty = strip_locations (Prim (0, T_unit, [], [])) in
   let unit_val = strip_locations (Prim (0, D_Unit, [], [])) in
-  let code_expr =
-    strip_locations
-      (Seq
-         ( 0,
-           [
-             Prim (0, K_parameter, [root param_type], []);
-             Prim (0, K_storage, [root unit_ty], []);
-             Prim
-               ( 0,
-                 K_code,
-                 [
-                   Seq
-                     ( 0,
-                       [
-                         Prim (0, I_DROP, [], []);
-                         Prim
-                           ( 0,
-                             I_PUSH,
-                             [
-                               Prim (0, T_string, [], []);
-                               String (0, "Enshrined contract");
-                             ],
-                             [] );
-                         Prim (0, I_FAILWITH, [], []);
-                       ] );
-                 ],
-                 [] );
-           ] ))
+  let failwith_body =
+    Seq
+      ( 0,
+        [
+          Prim (0, I_DROP, [], []);
+          Prim
+            ( 0,
+              I_PUSH,
+              [Prim (0, T_string, [], []); String (0, "Enshrined contract")],
+              [] );
+          Prim (0, I_FAILWITH, [], []);
+        ] )
   in
+  let view_node (name, param_ty, return_ty) =
+    Prim
+      ( 0,
+        K_view,
+        [
+          String (0, name);
+          root param_ty;
+          root return_ty;
+          (* The body is `{ DROP; PUSH string "..."; FAILWITH }` — a
+             stub: the real view dispatch happens in the kernel's
+             `try_dispatch_enshrined_view` hook, which is unreachable
+             from off-chain Michelson interpretation. *)
+          failwith_body;
+        ],
+        [] )
+  in
+  let sorted_views =
+    List.sort (fun (a, _, _) (b, _, _) -> String.compare a b) views
+  in
+  let toplevel_nodes =
+    [
+      Prim (0, K_parameter, [root param_type], []);
+      Prim (0, K_storage, [root unit_ty], []);
+      Prim (0, K_code, [failwith_body], []);
+    ]
+    @ List.map view_node sorted_views
+  in
+  let code_expr = strip_locations (Seq (0, toplevel_nodes)) in
   Imported_context.Script.
     {code = lazy_expr code_expr; storage = lazy_expr unit_val}

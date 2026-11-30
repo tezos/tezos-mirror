@@ -3931,6 +3931,352 @@ module Revamped = struct
        non-minimal slots were refused *)
     let* () = check_mempool ~validated ~refused client in
     unit
+
+  (* A block header states its level twice, once in its shell and once in its
+     fitness. Only the delegate that baked the block can make the two
+     disagree, since the fitness belongs to the signed shell header. The
+     helpers below forge such a header so that the mempool can be fed a
+     denunciation the protocol must refuse. *)
+
+  let header_fields json =
+    match JSON.unannotate json with
+    | `O fields -> fields
+    | _ -> Test.fail "the block header RPC did not return an object"
+
+  (* Keeps the fields that make up the protocol's block header, dropping those
+     that the RPC adds around it. *)
+  let protocol_header json =
+    List.filter
+      (fun (name, _) -> not (List.mem name ["protocol"; "chain_id"; "hash"]))
+      (header_fields json)
+
+  let set_field name value fields =
+    List.map (fun (n, v) -> if n = name then (n, value) else (n, v)) fields
+
+  (* The fitness is [version; level; locked_round; predecessor_round; round],
+     each a hexadecimal string, the level being a big-endian int32. *)
+  let announce_level level fields =
+    let fitness =
+      match List.assoc "fitness" fields with
+      | `A (version :: _level :: rest) ->
+          `A (version :: `String (Printf.sprintf "%08x" level) :: rest)
+      | _ -> Test.fail "unexpected fitness in the block header"
+    in
+    set_field "fitness" fitness fields
+
+  (* The proof of work nonce is not checked on a denounced header, so varying
+     it is a cheap way to mint distinct headers for one baking slot. *)
+  let vary_header n fields =
+    set_field "proof_of_work_nonce" (`String (Printf.sprintf "%016x" n)) fields
+
+  (* A block is identified by the hash of its encoded header, the binary form
+     of which is the shell header followed by the protocol data. *)
+  let block_hash ~protocol fields =
+    let* hex =
+      Codec.encode
+        ~name:(Protocol.encoding_prefix protocol ^ ".block_header")
+        (`O fields)
+    in
+    return (Tezos_crypto.Hashed.Block_hash.hash_bytes [Hex.to_bytes (`Hex hex)])
+
+  (* A block header is signed over its own encoding deprived of the trailing
+     signature, which is the last 64 bytes. Truncating the encoding of the
+     whole header keeps this in step with [block_hash], which is checked
+     against the hashes the node reports. *)
+  let sign_header ~protocol ~chain_id ~signer fields =
+    let* hex =
+      Codec.encode
+        ~name:(Protocol.encoding_prefix protocol ^ ".block_header")
+        (`O fields)
+    in
+    let hex = String.sub hex 0 (String.length hex - (2 * 64)) in
+    let signature =
+      (* The protocol watermarks block headers with a custom tag, which is not
+         the [Block_header] watermark of the shell's signature module. *)
+      Account.sign_bytes
+        ~watermark:
+          (Tezos_crypto.Signature.Custom
+             (Bytes.cat
+                (Bytes.of_string "\x11")
+                (Tezos_crypto.Hashed.Chain_id.to_bytes
+                   (Tezos_crypto.Hashed.Chain_id.of_b58check_exn chain_id))))
+        ~signer
+        (Hex.to_bytes (`Hex hex))
+    in
+    return
+      (set_field
+         "signature"
+         (`String (Tezos_crypto.Signature.to_b58check signature))
+         fields)
+
+  (* Returns the key of the delegate that signed [block], so that forged
+     variants of its header can be signed by the same delegate. *)
+  let baker_of ~block client =
+    let* metadata =
+      Client.RPC.call client
+      @@ RPC.get_chain_block_metadata_raw ~block ~version:"1" ()
+    in
+    let baker = JSON.(metadata |-> "baker" |> as_string) in
+    match
+      List.find_opt
+        (fun (key : Account.key) -> String.equal key.public_key_hash baker)
+        (Array.to_list Account.Bootstrap.keys)
+    with
+    | Some key -> return key
+    | None ->
+        Test.fail "block %s was baked by the unknown delegate %s" block baker
+
+  (* Forges [count] distinct headers for the baking slot of [block], all signed
+     by that block's baker. When [announced_level] is given, the headers
+     announce it in their fitness instead of their own level. *)
+  let forge_headers ~protocol ~chain_id ?announced_level ~count ~block client =
+    let* signer = baker_of ~block client in
+    let* header =
+      Client.RPC.call client @@ RPC.get_chain_block_header ~block ()
+    in
+    let base = protocol_header header in
+    Lwt_list.map_s
+      (fun n ->
+        let fields = vary_header n base in
+        let fields =
+          match announced_level with
+          | None -> fields
+          | Some level -> announce_level level fields
+        in
+        sign_header ~protocol ~chain_id ~signer fields)
+      (List.init count Fun.id)
+
+  (* The protocol requires the first denounced header to have the smaller
+     hash, and rejects the pair on that ground before looking at anything
+     else. *)
+  let inject_double_baking ?error ?force ~protocol bh1 bh2 client =
+    let* hash1 = block_hash ~protocol bh1 in
+    let* hash2 = block_hash ~protocol bh2 in
+    let bh1, bh2 =
+      if Tezos_crypto.Hashed.Block_hash.compare hash1 hash2 < 0 then (bh1, bh2)
+      else (bh2, bh1)
+    in
+    Operation.Anonymous.inject
+      ?error
+      ?force
+      (Operation.Anonymous.double_baking_evidence (`O bh1) (`O bh2))
+      client
+
+  let two_forged_headers = function
+    | [bh1; bh2] -> (bh1, bh2)
+    | _ -> Test.fail "expected two forged headers"
+
+  (** A denunciation is refused when a denounced header announces a different
+      level in its shell than in its fitness. Such a header used to reach the
+      conflict state of the mempool, which records a denunciation under the
+      fitness level but removes it under the shell level. An entry outliving
+      its operation then made a later denunciation dereference an operation
+      hash the mempool no longer held, and the resulting assertion failure
+      took the prevalidator worker down instead of being classified. *)
+  let denunciation_with_inconsistent_level =
+    Protocol.register_test
+      ~__FILE__
+      ~title:"Denunciation with inconsistent level"
+      ~supports:(Protocol.From_protocol 026)
+      ~tags:[team; "mempool"; "denunciation"; "fitness"]
+      ~uses:(fun _ -> [Constant.octez_codec])
+    @@ fun protocol ->
+    log_step 1 "Start a node and bake two blocks to denounce." ;
+    let* node, client =
+      Client.init_with_protocol
+        ~nodes_args:[Connections 0; Synchronisation_threshold 0]
+        ~protocol
+        `Client
+        ()
+    in
+    let* _level = bake_for node client in
+    let* _level = bake_for node client in
+    let* chain_id = Client.RPC.call client @@ RPC.get_chain_chain_id () in
+    let* level = Client.level client in
+
+    log_step
+      2
+      "Inject a denunciation whose headers announce level %d instead of %d."
+      (level + 1000)
+      level ;
+    let* inconsistent =
+      forge_headers
+        ~protocol
+        ~chain_id
+        ~announced_level:(level + 1000)
+        ~count:2
+        ~block:"head"
+        client
+    in
+    let bh1, bh2 = two_forged_headers inconsistent in
+    let* _ =
+      inject_double_baking
+        ~error:(rex "Inconsistent denounced block header")
+        ~protocol
+        bh1
+        bh2
+        client
+    in
+
+    log_step 3 "Check that the node is still serving requests." ;
+    let* _ = Client.RPC.call client @@ RPC.get_chain_block_header () in
+    let* mempool = Mempool.get_mempool client in
+    Check.(
+      (mempool.validated = [])
+        (list string)
+        ~error_msg:"expected an empty mempool, got %L") ;
+
+    log_step 4 "Check that a well-formed denunciation is still accepted." ;
+    let* consistent =
+      forge_headers ~protocol ~chain_id ~count:2 ~block:"head" client
+    in
+    let bh1, bh2 = two_forged_headers consistent in
+    let* (`OpHash oph) = inject_double_baking ~protocol bh1 bh2 client in
+    let* mempool = Mempool.get_mempool client in
+    Check.(
+      (mempool.validated = [oph])
+        (list string)
+        ~error_msg:"expected the denunciation %R in the mempool, got %L") ;
+    unit
+
+  (* Sorts forged headers by block hash, so that the caller can pick pairs
+     whose relative weight is known: two denunciations of the same slot are
+     ordered by the hash of their first denounced header. *)
+  let sort_by_hash ~protocol headers =
+    let* hashed =
+      Lwt_list.map_s
+        (fun header ->
+          let* hash = block_hash ~protocol header in
+          return (hash, header))
+        headers
+    in
+    return
+      (List.map
+         snd
+         (List.sort
+            (fun (h1, _) (h2, _) ->
+              Tezos_crypto.Hashed.Block_hash.compare h1 h2)
+            hashed))
+
+  (** The same conflict entry outliving its operation, but reached by a
+      denunciation that arrives over p2p instead of being injected.
+
+      The two arrivals are handled by different classification paths:
+      injection goes through [legacy_add_operation], which wraps the protocol
+      call in [protect], whereas operations received from a peer go through
+      [add_valid_operation], which does not. Only the second path can let a
+      failure escape to the prevalidator worker.
+
+      Only [node2] bounds its mempool, so only [node2] evicts the first
+      denunciation and is left holding an entry without its operation.
+      [node1] keeps all of them and is therefore able to propagate the third
+      one. *)
+  let denunciation_ghost_over_p2p =
+    Protocol.register_test
+      ~__FILE__
+      ~title:"Denunciation ghost over p2p"
+      ~supports:(Protocol.From_protocol 026)
+      ~tags:[team; "mempool"; "denunciation"; "fitness"; "p2p"]
+      ~uses:(fun _ -> [Constant.octez_codec])
+    @@ fun protocol ->
+    log_step 0 "Initialize and connect two nodes." ;
+    let* node1 =
+      Node.init
+        ~event_sections_levels:[("prevalidator", `Debug)]
+        [Synchronisation_threshold 0; Private_mode]
+    and* node2 =
+      Node.init
+        ~event_sections_levels:[("prevalidator", `Debug)]
+        [Synchronisation_threshold 0; Private_mode]
+    in
+    let* client1 = Client.init ~endpoint:(Node node1) ()
+    and* client2 = Client.init ~endpoint:(Node node2) () in
+    let* () = Client.Admin.trust_address client1 ~peer:node2
+    and* () = Client.Admin.trust_address client2 ~peer:node1 in
+    let* () = Client.Admin.connect_address client1 ~peer:node2 in
+    let* () = Client.activate_protocol_and_wait ~protocol client1 in
+    let* _ = Node.wait_for_level node2 1 in
+    let* _level = bake_for node1 client1 in
+    let* _level = bake_for node1 client1 in
+    let* level = Client.level client1 in
+    let* _ = Node.wait_for_level node2 level in
+
+    log_step
+      1
+      "Bound the mempool of the second node to a single operation, so that it \
+       evicts the first denunciation." ;
+    let* () = Mempool.Config.set_filter ~log:true ~max_operations:1 client2 in
+
+    log_step 2 "Forge the denunciations." ;
+    let* chain_id = Client.RPC.call client1 @@ RPC.get_chain_chain_id () in
+    (* Four headers for one slot, all announcing the same level, so that the
+       two denunciations built from them share a conflict entry. Sorted by
+       hash so that the second denunciation outweighs the first and replaces
+       it on the unbounded node. *)
+    let* shared =
+      forge_headers
+        ~protocol
+        ~chain_id
+        ~announced_level:(level + 1000)
+        ~count:4
+        ~block:(string_of_int (level - 1))
+        client1
+    in
+    let* shared = sort_by_hash ~protocol shared in
+    let bh1, bh2, bh3, bh4 =
+      match shared with
+      | [a; b; c; d] -> (a, b, c, d)
+      | _ -> Test.fail "expected four forged headers"
+    in
+    (* A denunciation of a later block, which therefore outweighs the ones
+       above and evicts them from the bounded mempool. *)
+    let* evicting =
+      forge_headers
+        ~protocol
+        ~chain_id
+        ~announced_level:(level + 2000)
+        ~count:2
+        ~block:"head"
+        client1
+    in
+    let e1, e2 = two_forged_headers evicting in
+
+    log_step
+      3
+      "Force inject the three denunciations, so that the scenario is driven \
+       whether or not the protocol accepts them." ;
+    (* A worker that dies while handling a request never reports the request
+       as completed, so waiting on an arrival would hang rather than fail.
+       Watch for the crash and give propagation a bounded delay instead. *)
+    let crashed =
+      Node.wait_for node2 "crashed_prevalidator.v0" (fun _ -> Some ())
+    in
+    let* _ = inject_double_baking ~force:true ~protocol bh1 bh2 client1 in
+    let* _ = inject_double_baking ~force:true ~protocol e1 e2 client1 in
+    let* _ = inject_double_baking ~force:true ~protocol bh3 bh4 client1 in
+    let* crashed =
+      Lwt.pick
+        [
+          (let* () = crashed in
+           return true);
+          (let* () = Lwt_unix.sleep 20. in
+           return false);
+        ]
+    in
+
+    log_step 4 "Check that the second node kept its prevalidator." ;
+    Check.(
+      (crashed = false)
+        bool
+        ~error_msg:
+          "the prevalidator of the second node crashed while handling a \
+           denunciation received over p2p") ;
+    let* mempool = Mempool.get_mempool client2 in
+    Check.(
+      (mempool.validated = [])
+        (list string)
+        ~error_msg:"expected no denunciation on the second node, got %L") ;
+    unit
 end
 
 let check_operation_is_in_validated_mempool ops oph =
@@ -4445,4 +4791,6 @@ let register ~protocols =
   force_operation_injection protocols ;
   Revamped.injecting_old_operation_fails protocols ;
   Revamped.consensus_minimal_slots_feature_flag protocols ~abaab:false ;
-  Revamped.consensus_minimal_slots_feature_flag protocols ~abaab:true
+  Revamped.consensus_minimal_slots_feature_flag protocols ~abaab:true ;
+  Revamped.denunciation_with_inconsistent_level protocols ;
+  Revamped.denunciation_ghost_over_p2p protocols

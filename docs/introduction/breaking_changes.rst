@@ -16,6 +16,7 @@ calendar of RPCs planned to be removed.
 This page contains the breaking changes and deprecated features of
 current or recent protocols, protocol proposals, and Octez versions:
 
+- :ref:`ushuaia2_breaking_changes`
 - :ref:`ushuaia_breaking_changes`
 - :ref:`tallinn_breaking_changes`
 - :ref:`seoul_breaking_changes`
@@ -38,12 +39,22 @@ versions, see :doc:`past_breaking_changes`.
 
    past_breaking_changes
 
+.. _ushuaia2_breaking_changes:
+
+Protocol Ushuaia2
+-----------------
+
+:doc:`Full Protocol Ushuaia2 Changelog<../protocols/026_ushuaia2>`
+
+(No breaking changes yet.)
+
+
 .. _ushuaia_breaking_changes:
 
 Protocol Ushuaia
 ----------------
 
-:doc:`Full Protocol Ushuaia Changelog<../protocols/025_u025>`
+:doc:`Full Protocol Ushuaia Changelog<../protocols/025_ushuaia>`
 
 (No breaking changes yet.)
 
@@ -60,6 +71,9 @@ Instead, the new ``octez-manager`` tool included in the Octez suite (see https:/
 
 Thus, in Octez v25, installing packages would display a warning about the deprecation and would link to ``octez-manager``.
 
+Alternatively, Debian and Ubuntu packages built along the same lines as the Octez packages, called Tzinit packages, are available.
+See :doc:`tzinit-packages` for instructions on how to migrate to these packages.
+
 
 Removal of Adaptive Issuance vote argument from the baker
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -71,31 +85,26 @@ file. Both have been deprecated in Octez v24. This per-block vote was
 meant to decide the activation of the Adaptive Issuance feature, and
 has had no effects since the Paris protocol has been voted in.
 
+.. _v25_dal_breaking:
 
-Node metrics no longer served on the RPC listener
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+DAL node configuration commands
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-As of Octez v25.1, the ``octez-node`` ``/metrics`` endpoint is no
-longer served on the ``--rpc-addr`` (or ``--external-rpc-addr``)
-listener; querying ``/metrics`` on the RPC port now returns ``404``.
-Metrics are served only by the dedicated metrics server enabled with
-``--metrics-addr``. This removes an ACL bypass by which metrics were
-exposed even under the ``secure`` RPC ACL policy, and aligns the node
-with the smart rollup and DAL nodes. Setups scraping ``/metrics`` on
-the RPC port must now run the node with ``--metrics-addr``.
+``octez-dal-node config init`` now fails if a configuration file already
+exists. The new command ``octez-dal-node config reset`` should be used
+instead to overwrite an existing configuration file.
+
+``octez-dal-node config update`` now fails if no configuration file
+exists. Run ``octez-dal-node config init`` first.
 
 
-DAL node RPC server binds to localhost by default
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Default RPC server of DAL node
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-As of Octez v25.1, the DAL node RPC server binds to
-``127.0.0.1:10732`` by default instead of ``0.0.0.0:10732``. Operators
-who need to expose the RPC interface publicly must explicitly pass
-``--rpc-addr 0.0.0.0:10732``. When bound to a non-loopback address, a
-warning is emitted and a restrictive ACL is applied (only
-safe/read-only endpoints are accessible). The ACL can be overridden
-per-bind-address via the new ``acl`` field in ``config.json``, using
-the same policy syntax as the L1 node's ``rpc.acl``.
+The DAL node RPC server now binds to ``127.0.0.1:10732`` by default instead of ``0.0.0.0:10732``.
+Operators who need to expose the RPC interface publicly must explicitly pass ``--rpc-addr 0.0.0.0:10732`` (or ``[::]:10732``).
+When bound to a non-loopback address, a warning is emitted and a restrictive ACL is applied (only safe/read-only endpoints are accessible).
+The ACL can be overridden per-bind-address via the new ``acl`` field in ``config.json``, using the same policy syntax as the L1 node's ``rpc.acl``.
 
 
 .. _v24_breaking_changes:
@@ -226,7 +235,7 @@ Additionally, fields related to the consensus were added in the block metadata:
 ``attestations`` and ``preattestations``. They can be ``null`` when the corresponding
 consensus operations are not required in the block. Otherwise, they contain three fields:
 the ``total_committee_power`` and ``threshold``, as described in
-:ref:`the consensus documentation<tb_validator_tallinn>`, and the
+:ref:`the consensus documentation<tb_validator>`, and the
 ``recorded_power``, summing the power of all (pre)attestations
 of the block.
 
@@ -426,7 +435,31 @@ Upcoming Octez Release
      "N/A" (unless there are already changes planned for the version
      after the newly released one, of course)
 
-N/A
+Smart rollup node no longer in the Octez suite
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The Octez suite no longer ships ``octez-smart-rollup-node``. The node is
+released on its own, from a dated tag ``octez-smart-rollup-node-vYYYYMMDD``, at
+https://octez.tezos.com/releases/octez-smart-rollup-node/. Install it with
+octez-manager, the standalone static binaries, or the
+``tezos/tezos-bare:octez-smart-rollup-node-latest`` Docker image; a
+docker-compose file is provided at :src:`scripts/docker/smart-rollup-node.yml`.
+The ``octez-smart-rollup-node`` Debian package is removed. The other Octez
+packages are deprecated, see :ref:`octez_packages_v25`. This mirrors how
+``octez-evm-node`` is already released.
+
+Node metrics no longer served on the RPC listener
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The ``octez-node`` ``/metrics`` endpoint is no longer served on the
+``--rpc-addr`` (or ``--external-rpc-addr``) listener; querying
+``/metrics`` on the RPC port now returns ``404``. Metrics are served
+only by the dedicated metrics server enabled with ``--metrics-addr``.
+This removes an ACL bypass by which metrics were exposed even under the
+``secure`` RPC ACL policy, and aligns the node with the smart rollup and
+DAL nodes. Setups scraping ``/metrics`` on the RPC port must now run the
+node with ``--metrics-addr``.
+
 
 .. _alpha_breaking_changes:
 

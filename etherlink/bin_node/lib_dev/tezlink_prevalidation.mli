@@ -56,12 +56,11 @@
     e.g. octez-client.
 *)
 
-(** [parse_and_validate_for_queue state ~data_model raw_op]
+(** [parse_and_validate_for_queue state raw_op]
     parses [raw_op] into an operation, and checks that the operation
     is valid on its own. [state] is the EVM state used to check
     information about the source in the current context (counter,
-    balance, public key); [data_model] is used to know which data
-    model (path-based or RLP-based) to use when checking information.
+    balance, public key).
     This first validation pass should be done at insertion in the
     [tx_queue].
 
@@ -87,23 +86,26 @@
     (one, unless it's a batch) etc. Therefore, any {!Tezos_types.Operation.t}
     value should be created and validated at the same time. *)
 val parse_and_validate_for_queue :
+  ?michelson_hard_gas_limit_per_block:int ->
   simulator_mode:Tezlink_backend_sig.simulator_mode ->
   nanotez_per_michelson_gas:Tezos_types.Tez.nanotez ->
   state:Evm_state.t ->
-  data_model:Tezlink_durable_storage.implicit_account_data_model ->
   string ->
   (Tezos_types.Operation.t, string) result tzresult Lwt.t
 
 (** [gas_limit_could_fit state operation] returns [true] if the operationb,
-    fits into the blueprint being created. Can lead to a new blueprint. *)
+    fits into the blueprint being created. Can lead to a new blueprint. The
+    per-block cap is read from [state]'s Michelson constants. *)
 val gas_limit_could_fit :
   Validation_types.validation_state -> Tezos_types.Operation.t -> bool
 
-(** [init_blueprint_validation state ~data_model ()] creates an empty
-    validation state, from the EVM [state]. *)
+(** [init_blueprint_validation ?michelson_hard_gas_limit_per_block state ()]
+    creates an empty validation state, from the EVM [state].
+    [michelson_hard_gas_limit_per_block] overrides the per-block Michelson
+    gas cap (sandbox only). *)
 val init_blueprint_validation :
+  ?michelson_hard_gas_limit_per_block:int ->
   Evm_state.t ->
-  data_model:Tezlink_durable_storage.implicit_account_data_model ->
   unit ->
   Validation_types.validation_state
 
@@ -122,3 +124,22 @@ val validate_for_blueprint :
   Validation_types.validation_state ->
   Tezos_types.Operation.t ->
   (Validation_types.validation_state, string) result tzresult Lwt.t
+
+module Internal_for_tests : sig
+  (** [parse_unvalidated raw] structurally decodes raw operation bytes into
+      a {!Tezos_types.Operation.t}: it deserializes the binary, flattens the
+      [Single]/[Cons] batch, and accumulates length / fee / gas_limit.
+
+      {b This function performs no semantic validation.} Unlike
+      {!parse_and_validate_for_queue} it does {i not} check the size, the
+      signature, the source's revelation status, the counter sequencing,
+      the balance, the minimal fees, or the batch consistency. Callers
+      must either trust the input or run their own validation before
+      acting on the result.
+
+      Used by Floodgate (MR !21604), which forges and signs its own
+      operations and just needs to materialize the internal
+      representation to inject into the Tx queue. *)
+  val parse_unvalidated :
+    bytes -> (Tezos_types.Operation.t, error trace) result Lwt.t
+end

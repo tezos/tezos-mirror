@@ -155,7 +155,8 @@ let outbox_message_summary (output : Sc_rollup.output) =
     | {message = Whitelist_update pkhs; _} ->
         Outbox_message.Whitelist_update
           (Option.map
-             (List.map Tezos_crypto.Signature.Of_V3.public_key_hash)
+             (* FIXME-PA *)
+             (List.map Protocol.Implicit_account_repr.Forbidden.to_pkh)
              pkhs)
     | {message = Atomic_transaction_batch {transactions}; _} ->
         let transactions = List.map outbox_transaction_summary transactions in
@@ -210,15 +211,6 @@ let produce_serialized_output_proof node_ctxt state ~outbox_level ~message_index
             "Error producing outbox proof (%a)"
             Environment.Error_monad.pp
             err)
-
-module Wasm_2_0_0 = struct
-  let decode_durable_state =
-    Wasm_2_0_0_pvm.Durable_state.Tree_encoding_runner.decode
-
-  let proof_mem_tree = Wasm_2_0_0_pvm.Wasm_2_0_0_proof_format.Tree.mem_tree
-
-  let proof_fold_tree = Wasm_2_0_0_pvm.Wasm_2_0_0_proof_format.Tree.fold
-end
 
 module Unsafe = struct
   let apply_patch (kind : Octez_smart_rollup.Kind.t) state

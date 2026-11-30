@@ -542,6 +542,45 @@ struct
     in
     assert (not (SignatureM.Pop.pop_verify pk proof))
 
+  let test_pop_verify_rejects_proof_of_wrong_length () =
+    (* Draw keys until the proof ends with a null byte, so that dropping that
+       byte leaves a prefix blst would accept if it read the OCaml padding
+       byte (null for this size). *)
+    let rec draw () =
+      let sk = Bls12_381_signature.generate_sk (generate_random_bytes 32) in
+      let proof = SignatureM.Pop.pop_prove sk in
+      if Bytes.get proof (Bytes.length proof - 1) = '\000' then (sk, proof)
+      else draw ()
+    in
+    let sk, proof = draw () in
+    let pk = SignatureM.derive_pk sk in
+    let n = Bytes.length proof in
+    assert (SignatureM.Pop.pop_verify pk proof) ;
+    assert (not (SignatureM.Pop.pop_verify pk (Bytes.sub proof 0 (n - 1)))) ;
+    assert (
+      not
+        (SignatureM.Pop.pop_verify
+           pk
+           (Bytes.cat proof (Bytes.of_string "junk"))))
+
+  let test_pk_of_bytes_opt_rejects_wrong_length () =
+    let pk_bytes =
+      SignatureM.(
+        pk_to_bytes
+          (derive_pk
+             (Bls12_381_signature.generate_sk (generate_random_bytes 32))))
+    in
+    let n = Bytes.length pk_bytes in
+    assert (Option.is_some (SignatureM.pk_of_bytes_opt pk_bytes)) ;
+    List.iter
+      (fun bs -> assert (Option.is_none (SignatureM.pk_of_bytes_opt bs)))
+      [
+        Bytes.sub pk_bytes 0 (n - 1);
+        Bytes.sub pk_bytes 0 (n / 2);
+        Bytes.empty;
+        Bytes.cat pk_bytes (Bytes.of_string "junk");
+      ]
+
   module MakeProperties (Scheme : sig
     val test_vector_filenames : string list
 
@@ -1041,6 +1080,14 @@ struct
             "Verify does not accept signature of pk"
             `Quick
             (Utils.repeat 10 test_pop_verify_does_not_accept_signature_of_pk);
+          test_case
+            "Verify rejects proof of wrong length"
+            `Quick
+            (Utils.repeat 3 test_pop_verify_rejects_proof_of_wrong_length);
+          test_case
+            "pk_of_bytes_opt rejects wrong length"
+            `Quick
+            (Utils.repeat 10 test_pk_of_bytes_opt_rejects_wrong_length);
         ] );
     ]
 end

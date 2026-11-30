@@ -1708,8 +1708,8 @@ let drain_delegate ?hooks ?endpoint ?(wait = "none") ?expect_failure ~delegate
   |> Process.check ?expect_failure
 
 let spawn_originate_contract ?env ?hooks ?log_output ?endpoint ?(wait = "none")
-    ?init ?burn_cap ?gas_limit ?(dry_run = false) ?(force = false) ~alias
-    ~amount ~src ~prg client =
+    ?init ?fee_cap ?burn_cap ?gas_limit ?(dry_run = false) ?(force = false)
+    ~alias ~amount ~src ~prg client =
   spawn_command
     ?env
     ?hooks
@@ -1729,6 +1729,7 @@ let spawn_originate_contract ?env ?hooks ?log_output ?endpoint ?(wait = "none")
         prg;
       ]
     @ optional_arg "init" Fun.id init
+    @ optional_arg "fee-cap" Tez.to_string fee_cap
     @ optional_arg "burn-cap" Tez.to_string burn_cap
     @ optional_arg "gas-limit" string_of_int gas_limit
     @ optional_switch "dry-run" dry_run
@@ -1783,8 +1784,8 @@ let convert_script_to_json ?endpoint ~script client =
 let convert_data_to_json ?endpoint ~data ?typecheck client =
   convert_michelson_to_json ~kind:Data ?endpoint ~input:data ?typecheck client
 
-let originate_contract ?env ?hooks ?log_output ?endpoint ?wait ?init ?burn_cap
-    ?gas_limit ?dry_run ?force ~alias ~amount ~src ~prg client =
+let originate_contract ?env ?hooks ?log_output ?endpoint ?wait ?init ?fee_cap
+    ?burn_cap ?gas_limit ?dry_run ?force ~alias ~amount ~src ~prg client =
   let* client_output =
     spawn_originate_contract
       ?env
@@ -1793,6 +1794,7 @@ let originate_contract ?env ?hooks ?log_output ?endpoint ?wait ?init ?burn_cap
       ?hooks
       ?wait
       ?init
+      ?fee_cap
       ?burn_cap
       ?gas_limit
       ?dry_run
@@ -2457,13 +2459,15 @@ let normalize_script ?hooks ?mode ~script client =
   spawn_normalize_script ?hooks ?mode ~script client
   |> Process.check_and_read_stdout
 
-let spawn_typecheck_data ~data ~typ ?gas ?(legacy = false) client =
+let spawn_typecheck_data ~data ~typ ?gas ?(unlimited_gas = false)
+    ?(legacy = false) client =
   let gas_cmd =
     Option.map Int.to_string gas |> Option.map (fun g -> ["--gas"; g])
   in
   let cmd =
     ["typecheck"; "data"; data; "against"; "type"; typ]
     @ Option.value ~default:[] gas_cmd
+    @ (if unlimited_gas then ["--unlimited-gas"] else [])
     @ if legacy then ["--legacy"] else []
   in
   spawn_command client cmd
@@ -2474,18 +2478,21 @@ let spawn_normalize_type ?hooks ~typ client =
 let normalize_type ?hooks ~typ client =
   spawn_normalize_type ?hooks ~typ client |> Process.check_and_read_stdout
 
-let typecheck_data ~data ~typ ?gas ?(legacy = false) client =
-  spawn_typecheck_data ~data ~typ ?gas ~legacy client |> Process.check
+let typecheck_data ~data ~typ ?gas ?(unlimited_gas = false) ?(legacy = false)
+    client =
+  spawn_typecheck_data ~data ~typ ?gas ~unlimited_gas ~legacy client
+  |> Process.check
 
 let spawn_typecheck_script ?hooks ?protocol_hash ~scripts ?no_base_dir_warnings
     ?(details = false) ?(emacs = false) ?(no_print_source = false) ?gas
-    ?(legacy = false) ?(display_names = false) client =
+    ?(unlimited_gas = false) ?(legacy = false) ?(display_names = false) client =
   let gas_cmd =
     Option.map Int.to_string gas |> Option.map (fun g -> ["--gas"; g])
   in
   spawn_command ?hooks ?protocol_hash ?no_base_dir_warnings client
   @@ ["typecheck"; "script"] @ scripts
   @ Option.value ~default:[] gas_cmd
+  @ (if unlimited_gas then ["--unlimited-gas"] else [])
   @ (if details then ["--details"] else [])
   @ (if emacs then ["--emacs"] else [])
   @ (if no_print_source then ["--no-print-source"] else [])
@@ -2494,7 +2501,7 @@ let spawn_typecheck_script ?hooks ?protocol_hash ~scripts ?no_base_dir_warnings
 
 let typecheck_script ?hooks ?protocol_hash ~scripts ?no_base_dir_warnings
     ?(details = false) ?(emacs = false) ?(no_print_source = false) ?gas
-    ?(legacy = false) ?display_names client =
+    ?(unlimited_gas = false) ?(legacy = false) ?display_names client =
   spawn_typecheck_script
     ?hooks
     ?protocol_hash
@@ -2504,6 +2511,7 @@ let typecheck_script ?hooks ?protocol_hash ~scripts ?no_base_dir_warnings
     ~emacs
     ~no_print_source
     ?gas
+    ~unlimited_gas
     ~legacy
     ?display_names
     client

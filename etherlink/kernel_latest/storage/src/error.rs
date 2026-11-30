@@ -8,12 +8,22 @@ use tezos_data_encoding::enc::BinError;
 use tezos_data_encoding::nom::error::DecodeError;
 use tezos_smart_rollup_host::path::PathError;
 use tezos_smart_rollup_host::runtime::RuntimeError;
+use tezos_smart_rollup_keyspace::{KeyError, KeySpaceError};
+pub use tezosx_types::StorageReadErrorKind;
+use tezosx_types::{KernelStorageError, TezosXRuntimeError};
 use thiserror::Error;
 
 #[derive(Error, Debug, Eq, PartialEq)]
 pub enum Error {
     #[error(transparent)]
     Path(PathError),
+    /// A keyspace key is not valid, as [`KeyError`] describes.
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    /// An operation at a keyspace key failed, as [`KeySpaceError`] describes:
+    /// a failure of the SDK, or a [`StorageReadErrorKind`].
+    #[error(transparent)]
+    KeySpace(#[from] KeySpaceError<StorageReadErrorKind>),
     #[error(transparent)]
     Runtime(RuntimeError),
     #[error(transparent)]
@@ -34,6 +44,14 @@ pub enum Error {
     TcError(String),
     #[error("BigInt conversion error: {0}")]
     TryFromBigIntError(TryFromBigIntError<BigUint>),
+    #[error("Internal invariant violation: {0}")]
+    Internal(String),
+}
+
+impl From<KeySpaceError> for Error {
+    fn from(e: KeySpaceError) -> Self {
+        Self::KeySpace(e.widen())
+    }
 }
 
 impl From<TryFromBigIntError<BigUint>> for Error {
@@ -70,5 +88,17 @@ impl From<BinError> for Error {
     fn from(value: BinError) -> Self {
         let msg = format!("{value}");
         Self::BinWriteError(msg)
+    }
+}
+
+impl From<Error> for KernelStorageError {
+    fn from(e: Error) -> Self {
+        KernelStorageError(e.to_string())
+    }
+}
+
+impl From<Error> for TezosXRuntimeError {
+    fn from(e: Error) -> Self {
+        TezosXRuntimeError::Storage(KernelStorageError(e.to_string()))
     }
 }

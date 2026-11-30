@@ -78,6 +78,24 @@ module Event = struct
       ~msg:"running with {profile} profile"
       ~level:Notice
       ("profile", Configuration.performance_profile_encoding)
+
+  let forced_flush =
+    declare_0
+      ~section
+      ~name:"forced_flush_delayed_inbox_blueprint"
+      ~msg:
+        "forcing publication of the blueprint even though it could not be \
+         applied"
+      ~level:Warning
+      ()
+
+  let published_flushed_delayed_inbox =
+    declare_1
+      ~section
+      ~name:"published_flushed_delayed_inbox_blueprint"
+      ~msg:"publishing blueprint {number} to flush the delayed inbox"
+      ~level:Notice
+      ("number", Data_encoding.z)
 end
 
 module Params = struct
@@ -197,9 +215,11 @@ module Params = struct
       ~name:"kernel-id"
       ~desc:
         "Either a root hash of the kernel to download, or the name of a \
-         supported kernel (\"bifrost\", \"calypso\", \"calypso2\", \
-         \"dionysus\", \"dionysus-r1\", \"ebisu\", \"farfadet\", \
-         \"farfadet-r1\" or \"farfadet-r2\")."
+         supported kernel (\"mainnet-beta\", \"mainnet-gamma\", \"bifrost\", \
+         \"calypso\", \"calypso2\", \"dionysus\", \"dionysus-r1\", \"ebisu\", \
+         \"farfadet\", \"farfadet-r1\", \"farfadet-r2\", \"farfadet-r3\", \
+         \"farfadet-r4\", \"farfadet-r5\", \"farfadet-r6\", \"ganesha\", \
+         \"ganesha-r1\" or \"ganesha-r2\")."
       (parameter (fun _ str ->
            let open Evm_node_lib_dev.Constants in
            let open Lwt_result_syntax in
@@ -231,6 +251,12 @@ module Params = struct
     Tezos_clic.parameter (fun _ s ->
         let list = String.split ',' s in
         Lwt.return_ok list)
+
+  let transaction_hash =
+    let open Tezos_clic in
+    parameter (fun _ str ->
+        Lwt_result.return
+        @@ Evm_node_lib_dev_encoding.Ethereum_types.hash_of_string str)
 
   let profile =
     let open Lwt_result_syntax in
@@ -329,7 +355,7 @@ module Params = struct
 
   let tez_account =
     Tezos_clic.parameter (fun _ public_key ->
-        Lwt.return (Signature.V2.Public_key.of_b58check public_key))
+        Lwt.return (Signature.V3.Public_key.of_b58check public_key))
 
   let tezosx_account =
     Tezos_clic.parameter @@ fun _ address ->
@@ -384,6 +410,17 @@ module Params = struct
         failwith
           "Invalid history mode. Must be archive, full:N, rolling:N or seed:N \
            where N is the retention period in days."
+
+  let gc_time_param =
+    Tezos_clic.parameter @@ fun () s ->
+    let open Lwt_result_syntax in
+    match Configuration.gc_time_of_day_of_string s with
+    | Some seconds -> return seconds
+    | None ->
+        failwith
+          "Invalid GC time %S. Must be a time of day HH:MM (or HH:MM:SS) in \
+           UTC."
+          s
 
   let history next =
     Tezos_clic.param
@@ -582,7 +619,9 @@ let kernel_compat_arg =
       "Generate a configuration compatible with the specified kernel version. \
        Supported values: mainnet-beta, mainnet-gamma, bifrost, calypso, \
        calypso2, dionysus, dionysus-r1, ebisu, farfadet, farfadet-r1, \
-       farfadet-r2, latest."
+       farfadet-r2, farfadet-r3, farfadet-r4, farfadet-r5, farfadet-r6, \
+       ganesha, ganesha-r1, ganesha-r2, previewnet-0.2, previewnet-0.4, \
+       previewnet-0.5, previewnet-0.6, latest."
   @@ Tezos_clic.parameter (fun _ kernel_name ->
          match Evm_node_lib_dev.Constants.kernel_from_string kernel_name with
          | Some kernel -> Lwt.return_ok kernel
@@ -1113,6 +1152,24 @@ let num_download_retries =
     ~placeholder:"1"
     Params.int
 
+let download_concurrency =
+  Tezos_clic.arg
+    ~doc:
+      (Format.sprintf
+         "Number of preimages to download at a time, between 1 and %d. \
+          Downloading a kernel is bound by the latency of the preimages \
+          endpoint, so fetching several at a time is significantly faster; \
+          raise it for a distant endpoint, lower it for one that limits the \
+          number of requests it accepts. Defaults to \
+          `kernel_execution.preimages_download_concurrency` from the \
+          configuration file, `%d` if it is not set."
+         Configuration.max_preimages_download_concurrency
+         Configuration.default_preimages_download_concurrency)
+    ~long:"parallel-download"
+    ~placeholder:
+      (string_of_int Configuration.default_preimages_download_concurrency)
+    Params.int
+
 let history_arg =
   Tezos_clic.arg
     ~long:"history"
@@ -1125,6 +1182,17 @@ let history_arg =
        transactions older than N days, keeps only blueprints and their events."
     ~placeholder:"archive|full:N|rolling:N|seed:N"
     Params.history_param
+
+let gc_time_arg =
+  Tezos_clic.arg
+    ~long:"gc-time"
+    ~doc:
+      "Time of day, in UTC, at which the EVM node performs its daily history \
+       garbage collection, e.g. `03:00`. Only relevant for `full`, `rolling` \
+       and `seed` history modes. When unset, the garbage collection drifts \
+       relative to the previous one."
+    ~placeholder:"HH:MM"
+    Params.gc_time_param
 
 let profiling_arg =
   Tezos_clic.arg_or_switch
@@ -1430,33 +1498,9 @@ let kernel_from_args network kernel =
       | Shadownet -> Some (In_memory Evm_node_supported_installers.shadownet)
       | Previewnet -> Some (In_memory Evm_node_supported_installers.previewnet)))
 
-(** Inject a default tezlink L2 chain and [spawn_rpc] port into
-    [configuration.experimental_features], without overriding any user-provided
-    values. *)
-let add_tezlink_to_node_configuration tezlink_chain_id configuration =
-  let open Configuration in
-  let experimental_features =
-    {
-      configuration.experimental_features with
-      l2_chains =
-        Option.either
-          configuration.experimental_features.l2_chains
-          (Some
-             [
-               {
-                 chain_id = Chain_id Z.(of_int tezlink_chain_id);
-                 chain_family = Ex_chain_family Michelson;
-               };
-             ]);
-      spawn_rpc =
-        Option.either configuration.experimental_features.spawn_rpc (Some 12345);
-    }
-  in
-  {configuration with experimental_features}
-
 (** Read or create the configuration, patch it for sequencer or sandbox
-    mode (including the tezlink sandbox), initialise the logger and GC
-    parameters, then hand control over to {!Evm_node_lib_dev.Sequencer.main}. *)
+    mode, initialise the logger and GC parameters, then hand control over
+    to {!Evm_node_lib_dev.Sequencer.main}. *)
 let start_sequencer ~wallet_ctxt ~data_dir ?sequencer_keys ?rpc_addr ?rpc_port
     ?rpc_batch_limit ?cors_origins ?cors_headers ?enable_websocket
     ?tx_queue_max_lifespan ?tx_queue_max_size ?tx_queue_tx_per_addr_limit
@@ -1466,7 +1510,7 @@ let start_sequencer ~wallet_ctxt ~data_dir ?sequencer_keys ?rpc_addr ?rpc_port
     ?max_blueprints_ahead ?max_blueprints_catchup ?catchup_cooldown
     ?log_filter_max_nb_blocks ?log_filter_max_nb_logs ?log_filter_chunk_size
     ?genesis_timestamp ?restricted_rpcs ?kernel ?dal_slots ?sandbox_config
-    ~finalized_view ?sunset_sec config_file =
+    ~finalized_view ?sunset_sec ?gc_time_of_day config_file =
   let open Lwt_result_syntax in
   let* configuration =
     Cli.create_or_read_config
@@ -1503,6 +1547,7 @@ let start_sequencer ~wallet_ctxt ~data_dir ?sequencer_keys ?rpc_addr ?rpc_port
       ?dal_slots
       ~finalized_view
       ?sunset_sec
+      ?gc_time_of_day
       config_file
   in
   let*! () = init_logs ~daily_logs:true configuration in
@@ -1511,16 +1556,7 @@ let start_sequencer ~wallet_ctxt ~data_dir ?sequencer_keys ?rpc_addr ?rpc_port
     | None ->
         (* We are running in sequencer mode (not in sandbox mode), we need to disable native execution *)
         sequencer_disable_native_execution configuration
-    | Some Evm_node_lib_dev.Sequencer.{tezlink = Some {chain_id; _}; _} ->
-        (* We are running a tezlink sandbox, we need to activate tezlink node *)
-        let configuration =
-          add_tezlink_to_node_configuration chain_id configuration
-        in
-        (* We need to save the configuration to the data_dir, as we spawn a rpc
-           server based on the data_dir *)
-        let*! _ = Configuration.save ~force:true configuration config_file in
-        Lwt.return configuration
-    | _ -> Lwt.return configuration
+    | Some _ -> Lwt.return configuration
   in
   let* () = websocket_checks configuration in
   let*! () = set_gc_parameters configuration in
@@ -1684,8 +1720,8 @@ let start_observer ~data_dir ~keep_alive ?rpc_timeout ?rpc_addr ?rpc_port
     ?evm_node_endpoint ?tx_queue_max_lifespan ?tx_queue_max_size
     ?tx_queue_tx_per_addr_limit ?log_filter_chunk_size ?log_filter_max_nb_logs
     ?log_filter_max_nb_blocks ?restricted_rpcs ?kernel ~no_sync
-    ~init_from_snapshot ?history_mode ~finalized_view ?network ~sandbox
-    config_file =
+    ~init_from_snapshot ?history_mode ?gc_time_of_day ~finalized_view ?network
+    ~sandbox config_file =
   let open Lwt_result_syntax in
   let* config =
     Cli.create_or_read_config
@@ -1717,6 +1753,7 @@ let start_observer ~data_dir ~keep_alive ?rpc_timeout ?rpc_addr ?rpc_port
       ?restricted_rpcs
       ?dal_slots:None
       ?history_mode
+      ?gc_time_of_day
       ~finalized_view
       ?network
       config_file
@@ -2101,6 +2138,140 @@ let dump_to_rlp_command =
 
       return_unit)
 
+let flush_delayed_inbox_command =
+  let open Tezos_clic in
+  command
+    ~group:Groups.debug
+    ~desc:
+      "Create and publish a blueprint containing the current items from the \
+       delayed inbox"
+    (args6
+       data_dir_arg
+       config_path_arg
+       wallet_dir_arg
+       sequencer_key_arg
+       (multiple_arg
+          ~long:"exclude"
+          ~short:'x'
+          ~placeholder:"TXN_HASH"
+          ~doc:
+            "Transactions to exclude from the blueprint crafted by the command"
+          Params.transaction_hash)
+       (force_arg
+          ~doc:"Send the resulting blueprint even if the application fails"))
+    (prefixes ["flush"; "delayed"; "inbox"] @@ stop)
+    (fun ( data_dir,
+           config_file,
+           wallet_dir,
+           sequencer_key_str,
+           excluded_txns,
+           force )
+         ()
+       ->
+      let open Evm_node_lib_dev in
+      let open Lwt_result_syntax in
+      let config_file =
+        Configuration.config_filename ~data_dir ?config_file ()
+      in
+      let wallet_ctxt = register_wallet ~wallet_dir () in
+
+      let* sequencer_key =
+        Option.map_es
+          (Evm_node_lib_dev.Signer.sequencer_key_of_string wallet_ctxt)
+          sequencer_key_str
+      in
+
+      let* configuration =
+        Cli.create_or_read_config
+          ~data_dir
+          ?sequencer_keys:(Option.map (fun x -> [x]) sequencer_key)
+          config_file
+      in
+
+      let* _, smart_rollup_address =
+        Evm_context.start ~configuration ~store_perm:Read_write ()
+      in
+      let*! head_info = Evm_context.head_info () in
+
+      let* delayed_transactions =
+        Evm_state.delayed_inbox_hashes head_info.evm_state
+      in
+
+      let timestamp = Misc.now () in
+      let delayed_hashes =
+        List.filter
+          (fun hash ->
+            List.for_all (( <> ) hash) (Option.value ~default:[] excluded_txns))
+          delayed_transactions
+      in
+      let chunks =
+        Sequencer_blueprint.make_blueprint_chunks
+          ~number:head_info.next_blueprint_number
+          {
+            version = Evm_context.blueprint_version head_info;
+            parent_hash = head_info.current_block_hash;
+            delayed_transactions = delayed_hashes;
+            transactions = [];
+            timestamp;
+          }
+      in
+
+      let* signers =
+        match sequencer_key with
+        | Some key -> Signer.of_sequencer_keys configuration wallet_ctxt [key]
+        | None ->
+            Signer.of_sequencer_keys
+              configuration
+              wallet_ctxt
+              configuration.sequencer.sequencer
+      in
+
+      let* pkh = Durable_storage.read Sequencer_key head_info.evm_state in
+      let*? signer = Signer.get_signer signers pkh in
+
+      let* signed_chunks = Sequencer_blueprint.sign ~signer ~chunks in
+
+      let payload =
+        Sequencer_blueprint.create_inbox_payload
+          ~smart_rollup_address:
+            (Tezos_crypto.Hashed.Smart_rollup_address.to_string
+               smart_rollup_address)
+          ~chunks:signed_chunks
+      in
+
+      let* delayed_transactions_items =
+        List.map_es
+          (Evm_state.get_delayed_inbox_item head_info.evm_state)
+          delayed_hashes
+      in
+      let*! apply_result =
+        Evm_context.apply_blueprint timestamp payload delayed_transactions_items
+      in
+
+      let* () =
+        match apply_result with
+        | Ok _ -> return_unit
+        | Error _err when force ->
+            let*! () = Internal_event.Simple.emit Event.forced_flush () in
+            return_unit
+        | Error err -> Lwt.return (Error err)
+      in
+
+      let (Qty number) = head_info.next_blueprint_number in
+      let*! () =
+        Internal_event.Simple.emit Event.published_flushed_delayed_inbox number
+      in
+      let* () =
+        Rollup_services.publish
+          ~order:number
+          ~keep_alive:configuration.keep_alive
+          ~rollup_node_endpoint:configuration.rollup_node_endpoint
+          ~timeout:configuration.rpc_timeout
+          payload
+      in
+
+      return_unit)
+
 let reset_command =
   let open Tezos_clic in
   command
@@ -2435,7 +2606,7 @@ let init_config_command =
        configuration for the observer mode."
     (merge_options
        common_config_args
-       (args20
+       (args21
           (* sequencer and observer config*)
           preimages_arg
           preimages_endpoint_arg
@@ -2450,6 +2621,7 @@ let init_config_command =
           catchup_cooldown_arg
           evm_node_endpoint_arg
           history_arg
+          gc_time_arg
           fail_on_divergence_arg
           (* other options *)
           dont_track_rollup_node_arg
@@ -2504,6 +2676,7 @@ let init_config_command =
              catchup_cooldown,
              evm_node_endpoint,
              history_mode,
+             gc_time_of_day,
              fail_on_divergence,
              dont_track_rollup_node,
              wallet_dir,
@@ -2567,6 +2740,7 @@ let init_config_command =
           ~finalized_view
           ?network
           ?history_mode
+          ?gc_time_of_day
           ?sunset_sec:sequencer_sunset_sec
           ~fail_on_divergence
           config_file
@@ -2777,7 +2951,11 @@ let make_l2_kernel_config_command =
         | Some l2_chain_id -> return (Chain_id.to_string l2_chain_id)
       in
       Evm_node_lib_dev.Kernel_config.make_l2
-        ?kernel_compat
+        ~storage_version:
+          (Evm_node_lib_dev.Storage_version.storage_version_of_kernel
+             (Option.value
+                ~default:Evm_node_lib_dev.Constants.Latest
+                kernel_compat))
         ~eth_bootstrap_balance
         ~tez_bootstrap_balance
         ?eth_bootstrap_accounts
@@ -2844,7 +3022,7 @@ let make_kernel_config_command =
           (config_key_flag ~name:"enable_fa_bridge")
           (config_key_flag ~name:"enable_revm")
           (config_key_arg ~name:"dal_slots" ~placeholder:"0,1,4,6,..."))
-       (args17
+       (args18
           (config_key_arg
              ~name:"dal_publishers_whitelist"
              ~placeholder:"tz1...,tz2...,...")
@@ -2867,7 +3045,8 @@ let make_kernel_config_command =
           (config_key_arg
              ~name:"michelson_to_evm_gas_multiplier"
              ~placeholder:"10")
-          (config_key_flag ~name:"enable_michelson_gas_refund")))
+          (config_key_flag ~name:"enable_michelson_gas_refund")
+          (config_key_flag ~name:"enable_debug_precompiles")))
     (prefixes ["make"; "kernel"; "installer"; "config"]
     @@ param
          ~name:"kernel config file"
@@ -2914,12 +3093,17 @@ let make_kernel_config_command =
              tez_bootstrap_contracts,
              michelson_runtime_chain_id,
              michelson_to_evm_gas_multiplier,
-             enable_michelson_gas_refund ) )
+             enable_michelson_gas_refund,
+             enable_debug_precompiles ) )
          output
          ()
        ->
       Evm_node_lib_dev.Kernel_config.make
-        ?kernel_compat
+        ~storage_version:
+          (Evm_node_lib_dev.Storage_version.storage_version_of_kernel
+             (Option.value
+                ~default:Evm_node_lib_dev.Constants.Latest
+                kernel_compat))
         ~eth_bootstrap_balance
         ?l2_chain_ids
         ?kernel_root_hash
@@ -2956,6 +3140,7 @@ let make_kernel_config_command =
         ?max_delayed_inbox_blueprint_length
         ?enable_fast_withdrawal
         ?enable_fast_fa_withdrawal
+        ?enable_debug_precompiles
         ?with_runtimes
         ?tez_bootstrap_accounts
         ~tez_bootstrap_balance
@@ -2964,7 +3149,7 @@ let make_kernel_config_command =
         ())
 
 let sequencer_config_args =
-  Tezos_clic.args16
+  Tezos_clic.args17
     preimages_arg
     preimages_endpoint_arg
     time_between_blocks_arg
@@ -2981,6 +3166,7 @@ let sequencer_config_args =
     (Client_config.password_filename_arg ())
     dal_slots_arg
     sunset_sec_arg
+    gc_time_arg
 
 let fund_arg =
   let long = "fund" in
@@ -2994,8 +3180,20 @@ let fund_arg =
     ~placeholder:"0x...|tz..."
     Params.tezosx_account
 
+let michelson_hard_gas_limit_per_block_arg =
+  Tezos_clic.arg
+    ~long:"michelson-hard-gas-limit-per-block"
+    ~placeholder:"GAS"
+    ~doc:
+      (Format.sprintf
+         "Override the Michelson runtime's hard_gas_limit_per_block (default: \
+          %d)."
+         Evm_node_lib_dev_tezlink.Tezlink_constants
+         .default_hard_gas_limit_per_block)
+    Params.int
+
 let sandbox_config_args =
-  Tezos_clic.args13
+  Tezos_clic.args14
     preimages_arg
     preimages_endpoint_arg
     native_execution_policy_arg
@@ -3009,16 +3207,7 @@ let sandbox_config_args =
     (Client_config.password_filename_arg ())
     disable_da_fees_arg
     kernel_verbosity_arg
-
-let tezlink_fund_arg =
-  let long = "fund" in
-  let doc =
-    "The address of an account to provide with funds in Tezlink sandbox (can \
-     be repeated to fund multiple accounts)"
-  in
-  Tezos_clic.multiple_arg ~long ~doc ~placeholder:"edp..." Params.tez_account
-
-let tezlink_sandbox_command_args = Tezos_clic.args1 tezlink_fund_arg
+    michelson_hard_gas_limit_per_block_arg
 
 let etherlink_sandbox_config_args =
   Tezos_clic.args5
@@ -3074,7 +3263,8 @@ let sequencer_command =
              wallet_dir,
              password_filename,
              dal_slots,
-             sunset_sec ) )
+             sunset_sec,
+             gc_time_of_day ) )
          ()
        ->
       let open Lwt_result_syntax in
@@ -3127,6 +3317,7 @@ let sequencer_command =
         ?dal_slots
         ~finalized_view
         ?sunset_sec
+        ?gc_time_of_day
         config_file)
 
 let sandbox_command =
@@ -3177,7 +3368,8 @@ let sandbox_command =
                wallet_dir,
                password_filename,
                disable_da_fees,
-               kernel_verbosity ),
+               kernel_verbosity,
+               michelson_hard_gas_limit_per_block ),
              ( network,
                init_from_snapshot,
                funded_addresses,
@@ -3219,134 +3411,7 @@ let sandbox_command =
             disable_da_fees;
             kernel_verbosity;
             with_runtimes = Option.value ~default:[] with_runtimes;
-            tezlink = None;
-          }
-      in
-      let config_file =
-        Configuration.config_filename ~data_dir ?config_file ()
-      in
-      start_sequencer
-        ~data_dir
-        ~wallet_ctxt
-        ~sequencer_keys
-        ?rpc_addr
-        ?rpc_port
-        ?rpc_batch_limit
-        ?cors_origins
-        ?cors_headers
-        ?enable_websocket
-        ?tx_queue_max_lifespan
-        ?tx_queue_max_size
-        ?tx_queue_tx_per_addr_limit
-        ~keep_alive
-        ?rpc_timeout
-        ~rollup_node_endpoint
-        ~verbose
-        ?profiling
-        ?preimages
-        ?preimages_endpoint
-        ?native_execution_policy
-        ?time_between_blocks
-        ?max_number_of_chunks
-        ?private_rpc_port
-        ~max_blueprints_lag:100_000_000
-        ~max_blueprints_ahead:100_000_000
-        ~max_blueprints_catchup:100_000_000
-        ~catchup_cooldown:100_000_000
-        ?log_filter_max_nb_blocks
-        ?log_filter_max_nb_logs
-        ?log_filter_chunk_size
-        ?genesis_timestamp
-        ?restricted_rpcs
-        ?kernel
-        ~sandbox_config
-        ~finalized_view
-        config_file)
-
-(* Default L2 chain id assigned to the tezlink sandbox when no other
-   chain id is provided. *)
-let tezlink_sandbox_chain_id = 12
-
-let tezlink_sandbox_command =
-  let open Tezos_clic in
-  command
-    ~group:Groups.run
-    ~desc:
-      "Start the EVM node in tezlink sandbox mode. The sandbox mode is a \
-       sequencer-like mode that produces blocks with a fake key and no rollup \
-       node connection."
-    (merge_options
-       common_config_args
-       (merge_options sandbox_config_args tezlink_sandbox_command_args))
-    (prefixes ["run"; "tezlink"; "sandbox"] stop)
-    (fun ( ( data_dir,
-             config_file,
-             rpc_addr,
-             rpc_port,
-             rpc_batch_limit,
-             cors_origins,
-             cors_headers,
-             enable_websocket,
-             log_filter_max_nb_blocks,
-             log_filter_max_nb_logs,
-             log_filter_chunk_size,
-             keep_alive,
-             rpc_timeout,
-             rollup_node_endpoint,
-             _tx_pool_addr_limit,
-             tx_queue_max_lifespan,
-             tx_queue_max_size,
-             tx_queue_tx_per_addr_limit,
-             verbose,
-             restricted_rpcs,
-             blacklisted_rpcs,
-             whitelisted_rpcs,
-             finalized_view,
-             profiling ),
-           ( ( preimages,
-               preimages_endpoint,
-               native_execution_policy,
-               time_between_blocks,
-               max_number_of_chunks,
-               private_rpc_port,
-               sequencer_keys_str,
-               genesis_timestamp,
-               kernel,
-               wallet_dir,
-               password_filename,
-               disable_da_fees,
-               kernel_verbosity ),
-             tezlink_funded_addresses ) )
-         ()
-       ->
-      let open Lwt_result_syntax in
-      let* restricted_rpcs =
-        pick_restricted_rpcs restricted_rpcs whitelisted_rpcs blacklisted_rpcs
-      in
-      let rollup_node_endpoint =
-        Option.value ~default:Uri.empty rollup_node_endpoint
-      in
-      let wallet_ctxt = register_wallet ?password_filename ~wallet_dir () in
-      let* sequencer_keys =
-        get_keys_or_generate_one wallet_ctxt sequencer_keys_str
-      in
-      let sandbox_config =
-        Evm_node_lib_dev.Sequencer.
-          {
-            init_from_snapshot = None;
-            network = None;
-            funded_addresses = [];
-            parent_chain = None;
-            disable_da_fees;
-            kernel_verbosity;
-            with_runtimes = [];
-            tezlink =
-              Some
-                {
-                  chain_id = tezlink_sandbox_chain_id;
-                  funded_addresses =
-                    Option.value ~default:[] tezlink_funded_addresses;
-                };
+            michelson_hard_gas_limit_per_block;
           }
       in
       let config_file =
@@ -3391,7 +3456,7 @@ let tezlink_sandbox_command =
         config_file)
 
 let observer_run_args =
-  Tezos_clic.args12
+  Tezos_clic.args13
     private_rpc_port_arg
     evm_node_endpoint_arg
     preimages_arg
@@ -3402,6 +3467,7 @@ let observer_run_args =
     no_sync_arg
     init_from_snapshot_arg
     history_arg
+    gc_time_arg
     (supported_network_arg
        ~why:
          "If set, additional sanity checks are performed on the node’s startup."
@@ -3449,6 +3515,7 @@ let observer_command =
              no_sync,
              init_from_snapshot,
              history_mode,
+             gc_time_of_day,
              network,
              sandbox ) )
          ()
@@ -3491,6 +3558,7 @@ let observer_command =
         ~no_sync
         ~init_from_snapshot
         ?history_mode
+        ?gc_time_of_day
         ~finalized_view
         ?network
         ~sandbox
@@ -3787,6 +3855,37 @@ let desync_import_snapshot_command =
       in
       return_unit)
 
+let compress_store_command =
+  let open Tezos_clic in
+  command
+    ~group:Groups.storage
+    ~desc:
+      "Compress legacy uncompressed rows in the SQLite store using zstd. \
+       Requires experimental_features.sqlite_compression to be set in the \
+       configuration file. The node must not be running."
+    (args2 data_dir_arg config_path_arg)
+    (prefixes ["compress"; "store"] @@ stop)
+    (fun (data_dir, config_file) () ->
+      let open Lwt_result_syntax in
+      let open Evm_node_lib_dev in
+      let config_file =
+        Configuration.config_filename ~data_dir ?config_file ()
+      in
+      let* config = load_file config_file in
+      let*! () = init_logs ~daily_logs:false config in
+      match config.experimental_features.sqlite_compression with
+      | None ->
+          failwith
+            "experimental_features.sqlite_compression is not set in the \
+             configuration file. Please enable it before running 'compress \
+             store'."
+      | Some sqlite_compression ->
+          Evm_store.compress_store
+            ~sqlite_compression
+            ~chain_family:Evm_node_lib_dev_encoding.L2_types.EVM
+            ~data_dir:config.data_dir
+            ())
+
 let switch_history_mode_command =
   let open Tezos_clic in
   command
@@ -3888,12 +3987,13 @@ let preemptive_kernel_download_command =
   command
     ~group:Groups.kernel
     ~desc:"Preemptively download a kernel before running the EVM node."
-    (args6
+    (args7
        data_dir_arg
        config_path_arg
        preimages_arg
        preimages_endpoint_arg
        num_download_retries
+       download_concurrency
        (supported_network_arg ()))
     (prefixes ["download"; "kernel"] @@ Params.kernel_root_hash @@ stop)
     (fun ( data_dir,
@@ -3901,11 +4001,26 @@ let preemptive_kernel_download_command =
            preimages,
            preimages_endpoint,
            num_download_retries,
+           concurrency,
            network )
          root_hash
          ()
        ->
       let open Lwt_result_syntax in
+      let*? () =
+        Option.iter_e
+          (fun concurrency ->
+            error_unless
+              Compare.Int.(
+                1 <= concurrency
+                && concurrency
+                   <= Configuration.max_preimages_download_concurrency)
+              (error_of_fmt
+                 "--parallel-download must be between 1 and %d, got %d."
+                 Configuration.max_preimages_download_concurrency
+                 concurrency))
+          concurrency
+      in
       let config_file =
         Configuration.config_filename ~data_dir ?config_file ()
       in
@@ -3932,6 +4047,11 @@ let preemptive_kernel_download_command =
         ~preimages
         ~preimages_endpoint
         ?num_download_retries
+        ~concurrency:
+          (Option.value
+             concurrency
+             ~default:kernel_execution_config.preimages_download_concurrency)
+        ~progress:true
         ())
 
 let debug_print_store_schemas_command =
@@ -4109,7 +4229,6 @@ let in_development_commands = []
 let commands =
   [
     sandbox_command;
-    tezlink_sandbox_command;
     sequencer_command;
     observer_command;
     rpc_command;
@@ -4120,6 +4239,7 @@ let commands =
     desync_snapshot_info_command;
     desync_export_snapshot_command;
     desync_import_snapshot_command;
+    compress_store_command;
     switch_history_mode_command;
     show_kms_key_info_command;
     chunker_command;
@@ -4127,6 +4247,7 @@ let commands =
     make_sequencer_upgrade_command;
     init_from_rollup_node_command;
     reset_command;
+    flush_delayed_inbox_command;
     replay_command;
     replay_many_command;
     trace_block_command;

@@ -21,7 +21,7 @@ let build_octez_source =
     ~description:"Check compilation of the Octez tarball."
     ~stage:Test
     ~force:true
-    ~image:Tezos_ci.Images.CI.build
+    ~image:Tezos_ci.Images.Base_images.alpine_build
     ~cpu:Very_high
     ~variables:[("DUNE_BUILD_JOBS", "-j 12")]
     ~cargo_cache:true
@@ -51,7 +51,7 @@ let build_job ~__POS__ ~arch ?storage ~executable_files ?(extra = [])
     ~arch
     ?cpu:(match arch with Amd64 -> Some Very_high | _ -> None)
     ?storage
-    ~image:Tezos_ci.Images.CI.build
+    ~image:Tezos_ci.Images.Base_images.alpine_build
     ~only_if_changed:(Tezos_ci.Changeset.encode Changesets.changeset_octez)
     ~variables:
       (("EXECUTABLE_FILES", executable_files)
@@ -159,7 +159,7 @@ let job_build_layer1_profiling =
       "Build some layer1 executables with the profiler PPX enabled, to check \
        that it can still be built."
     ~stage:Test
-    ~image:Tezos_ci.Images.CI.build
+    ~image:Tezos_ci.Images.Base_images.alpine_build
     ~cpu:Very_high
     ~only_if_changed:(Tezos_ci.Changeset.encode Changesets.changeset_octez)
     ~artifacts:
@@ -199,12 +199,12 @@ let job_build_static_linux_released_binaries =
     ~only_if_changed:(Tezos_ci.Changeset.encode Changesets.changeset_octez)
     ~arch
     ?cpu:(match arch with Amd64 -> Some Very_high | _ -> None)
-    ~image:Tezos_ci.Images.CI.build
+    ~image:Tezos_ci.Images.Base_images.alpine_build
     ~variables:
       [
         ("ARCH", arch_string);
         ("EXECUTABLE_FILES", "script-inputs/octez-released-executables");
-        ("DUNE_BUILD_JOBS", "-j 12");
+        ("DUNE_BUILD_JOBS", match arch with Amd64 -> "-j 12" | Arm64 -> "-j 8");
       ]
     ~artifacts:
       (Gitlab_ci.Util.artifacts
@@ -234,7 +234,7 @@ let job_build_static_linux_experimental_binaries =
     ~only_if_changed:(Tezos_ci.Changeset.encode Changesets.changeset_octez)
     ~arch
     ?cpu:(match arch with Amd64 -> Some Very_high | _ -> None)
-    ~image:Tezos_ci.Images.CI.build
+    ~image:Tezos_ci.Images.Base_images.alpine_build
     ~variables:
       [
         ("ARCH", arch_string);
@@ -252,11 +252,11 @@ let job_build_static_linux_experimental_binaries =
         "./scripts/ci/build_static_binaries.sh";
       ]
 
-let register () =
+let () =
   (* We do not add manual jobs to [merge_train] pipelines,
      only to [before_merging] pipelines. *)
   Cacio.register_jobs
-    Before_merging
+    Tezos_ci_pipelines.before_merging
     [
       (Manual, build_octez_source);
       (Manual, job_build_released Arm64);
@@ -268,7 +268,7 @@ let register () =
   (* Even though the build jobs are automatically added by Cacio as dependencies
      of test jobs, we explicitly want to make sure that the build jobs run
      even if the tests need not be run. *)
-  Cacio.register_merge_request_jobs
+  Tezos_ci_pipelines.register_merge_request_jobs
     [
       (Auto, job_build_released Amd64);
       (Auto, job_build_extra_dev Amd64);
@@ -278,7 +278,7 @@ let register () =
       (Auto, job_build_static_linux_experimental_binaries Amd64);
     ] ;
   Cacio.register_jobs
-    Schedule_extended_test
+    Tezos_ci_pipelines.schedule_extended_test
     [
       (Auto, build_octez_source);
       (Auto, job_build_released Amd64);
@@ -292,7 +292,7 @@ let register () =
       (Auto, job_build_static_linux_experimental_binaries Arm64);
     ] ;
   Cacio.register_jobs
-    Master
+    Tezos_ci_pipelines.master_branch
     [
       (Manual, job_build_released Arm64);
       (Manual, job_build_extra_dev Arm64);

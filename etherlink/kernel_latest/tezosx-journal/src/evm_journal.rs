@@ -4,59 +4,135 @@
 // SPDX-License-Identifier: MIT
 
 use anyhow::anyhow;
+use evm_inspectors::Tracer;
 use revm::{
     context::{transaction::AccessList, JournalInner},
-    primitives::{Address, U256},
+    primitives::{Address, B256},
     JournalEntry,
 };
+use tezos_ethereum::block::BlockConstants;
 
 use crate::LayeredState;
 
-/// Header data from the first incoming CRAC, used to populate the
-/// fields of the fake EVM transaction built at the end of a
-/// foreign-runtime transaction.
+/// Aggregate identity of the incoming CRACs serviced during one
+/// foreign-runtime transaction, used to build the synthetic "fake"
+/// EVM transaction that mirrors them in the EVM block.
+///
+/// Only the invariant top-level identity is kept here. The originator
+/// (`X-Tezos-Source`) is the same for every crossing within a single
+/// foreign-runtime operation, so it is recorded once. The per-crossing
+/// values that *do* vary — the immediate caller (`X-Tezos-Sender`), the
+/// EVM target, and the amount — are deliberately NOT aggregated: a
+/// single EVM transaction has no honest single-valued representation
+/// for N distinct crossings, and summing the amounts onto a tx whose
+/// `from` is the originator would falsely attribute value the senders
+/// actually hold. Those per-crossing facts live in the `CrossRuntimeCallReceived`
+/// logs instead (and, eventually, in the call trace). See L2-1408.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CracTransactionInfo {
-    /// EVM address (alias) of the top-level transaction originator (from X-Tezos-Source).
+    /// EVM address (alias) of the top-level transaction originator
+    /// (`X-Tezos-Source`). Invariant across all crossings in the op.
     pub source: Address,
-    /// EVM address (alias) of the immediate caller (from X-Tezos-Sender).
-    pub sender: Address,
-    /// Gas limit forwarded to the call (from X-Tezos-Gas-Limit).
-    pub gas_limit: U256,
-    /// Value attached to the call (from X-Tezos-Amount), in wei.
-    pub amount: U256,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct EvmJournal {
     pub layered_state: LayeredState,
     pub inner: JournalInner<JournalEntry>,
+    enable_debug_precompiles: bool,
     access_list: Option<AccessList>,
-    /// Header info from the first incoming CRAC.
+    /// Aggregate identity of the incoming CRACs serviced so far.
     crac_tx_info: Option<CracTransactionInfo>,
-    /// Original EVM source (E_0 / `tx.origin`) of the current
-    /// top-level EVM transaction.  Set on the first outgoing
-    /// EVM→Michelson gateway call and re-read on every subsequent
-    /// gateway call — including ones issued by re-entrant EVM frames
-    /// spawned by Michelson `call_evm`.  Lives on `EvmJournal`
-    /// (which persists for the whole transaction across runtime
-    /// crossings) rather than on the per-revm-execution `Journal`
-    /// wrapper, so re-entry preserves it instead of falling back to
-    /// the inner frame's `tx().caller()` (which would be the alias
-    /// of the Michelson contract that called `call_evm`, not the
-    /// EOA).
-    original_evm_source: Option<Address>,
+    crac_chain_depth: u32,
+    revm_call_depth: Option<u32>,
+    /// Alias whose delegation the next run_transaction installs in the
+    /// journaled state. Set by alias materialization, consumed once; None
+    /// for ordinary transactions.
+    pending_alias_delegation: Option<Address>,
+    /// Originator of the inbound CRAC being serviced — the
+    /// `X-Tezos-Source` alias parsed into an EVM `Address`. When `Some`,
+    /// the kernel's custom `ORIGIN` opcode pushes this address instead
+    /// of `TxEnv.caller`, so `tx.origin` carries the real outer-tx
+    /// originator across an `EVM <-> Michelson` boundary while
+    /// `TxEnv.caller` (and thus `msg.sender`, the nonce bump, the value
+    /// deduction, etc.) keep their standard REVM meaning — the
+    /// immediate caller's alias (L2-1363 / L2-1441).
+    cross_runtime_originator: Option<Address>,
+    /// The originating runtime's L2 block environment, supplied at journal
+    /// creation (a native EVM transaction's block, or the EVM-runtime
+    /// block constants of a Michelson operation). When servicing an
+    /// inbound CRAC, `create_block_constants` inherits the block-level
+    /// observables from it — `BASEFEE`, `GASLIMIT` (block gas limit),
+    /// `BLOBBASEFEE`, `PREVRANDAO`, coinbase, number, timestamp — so EVM
+    /// bytecode reached through the gateway sees the same block as the
+    /// native path instead of zero/placeholder values. Block constants are
+    /// block-invariant, so the value set at the top is correct for every
+    /// re-entrant frame (L2-1417).
+    outer_block: BlockConstants,
+    /// EVM-side identity of the operation this journal serves: the real
+    /// transaction hash when EVM-entered, the synthetic one from
+    /// [`crate::TezosXJournal::synthetic_evm_tx_hash`] when
+    /// Michelson-entered. Supplied at creation like `outer_block`, so the
+    /// fake transaction mirroring a crossing is derived once rather than
+    /// recomputed at a second site that has to agree with the first.
+    tx_hash: B256,
+    /// Tracer of the transaction being executed, when tracing was
+    /// requested. The journal owns it so it can follow the transaction
+    /// across execution contexts (a cross-runtime call spawns a fresh EVM
+    /// context which only receives the journal); the `Evm` inspector slot
+    /// holds a stateless handle that borrows it per hook through
+    /// `evm_inspectors::TracerContainer`.
+    tracer: TracerSlot,
 }
 
+/// Owned tracer slot. The tracer is transient diagnostics state: it is
+/// opaque to `Debug` and irrelevant to journal-state equality.
+struct TracerSlot(Option<Box<Tracer>>);
+
+impl core::fmt::Debug for TracerSlot {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "TracerSlot(..)"
+        } else {
+            "TracerSlot(none)"
+        })
+    }
+}
+
+impl PartialEq for TracerSlot {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for TracerSlot {}
+
 impl EvmJournal {
-    pub fn new() -> Self {
+    /// Construct an EVM journal seeded with the originating block
+    /// environment. The block is supplied at creation time — forwarded by
+    /// [`crate::TezosXJournal::new`] — rather than poked in afterwards, so
+    /// the cross-runtime journal owns the single point that distributes
+    /// block context to each runtime's sub-journal.
+    pub fn new(outer_block: BlockConstants, tx_hash: B256) -> Self {
         Self {
             layered_state: LayeredState::new(),
             inner: JournalInner::new(),
+            enable_debug_precompiles: false,
             access_list: None,
             crac_tx_info: None,
-            original_evm_source: None,
+            crac_chain_depth: 0,
+            revm_call_depth: None,
+            cross_runtime_originator: None,
+            outer_block,
+            tx_hash,
+            pending_alias_delegation: None,
+            tracer: TracerSlot(None),
         }
+    }
+
+    /// `B256::ZERO` outside a block-producing context (simulation, tests).
+    pub fn tx_hash(&self) -> B256 {
+        self.tx_hash
     }
 }
 
@@ -65,24 +141,66 @@ impl EvmJournal {
     pub fn clear(&mut self) {
         let _ = self.inner.finalize();
         let _ = self.layered_state.finalize();
-        self.crac_tx_info = None;
         self.access_list = None;
-        self.original_evm_source = None;
+        self.crac_chain_depth = 0;
+        self.revm_call_depth = None;
+        self.cross_runtime_originator = None;
+        self.pending_alias_delegation = None;
+        // `outer_block` is intentionally NOT reset: it is
+        // top-level-transaction context, set once at creation and
+        // invariant for the whole operation. `clear()` runs on a
+        // backtracked Michelson operation to drop accumulated EVM state,
+        // but a later CRAC in the same operation must still observe the
+        // same block — wiping it here would re-zero those observables.
     }
 
-    /// Retrieve the original EVM source captured on the first
-    /// outgoing gateway call of this transaction, if any.
-    pub fn original_evm_source(&self) -> Option<Address> {
-        self.original_evm_source
+    pub fn enable_debug_precompiles(&mut self) {
+        self.enable_debug_precompiles = true;
     }
 
-    /// Capture the original EVM source on the first outgoing gateway
-    /// call.  Subsequent calls are no-ops so re-entrant frames cannot
-    /// overwrite the EOA with an intermediate alias.
-    pub fn set_original_evm_source(&mut self, source: Address) {
-        if self.original_evm_source.is_none() {
-            self.original_evm_source = Some(source);
-        }
+    pub fn debug_precompiles_are_enabled(&self) -> bool {
+        self.enable_debug_precompiles
+    }
+
+    /// Stage the alias whose delegation the next run_transaction installs.
+    pub fn set_pending_alias_delegation(&mut self, alias: Address) {
+        self.pending_alias_delegation = Some(alias);
+    }
+
+    /// Consume the staged alias delegation, if any.
+    pub fn take_pending_alias_delegation(&mut self) -> Option<Address> {
+        self.pending_alias_delegation.take()
+    }
+
+    /// See the field doc on [`Self::cross_runtime_originator`].
+    pub fn cross_runtime_originator(&self) -> Option<Address> {
+        self.cross_runtime_originator
+    }
+
+    /// See the field doc on [`Self::cross_runtime_originator`].
+    pub fn set_cross_runtime_originator(&mut self, originator: Option<Address>) {
+        self.cross_runtime_originator = originator;
+    }
+
+    /// See the field doc on [`Self::outer_block`].
+    pub fn outer_block(&self) -> &BlockConstants {
+        &self.outer_block
+    }
+
+    pub fn crac_chain_depth(&self) -> u32 {
+        self.crac_chain_depth
+    }
+
+    pub fn set_crac_chain_depth(&mut self, depth: u32) {
+        self.crac_chain_depth = depth;
+    }
+
+    pub fn revm_call_depth(&self) -> Option<u32> {
+        self.revm_call_depth
+    }
+
+    pub fn set_revm_call_depth(&mut self, depth: Option<u32>) {
+        self.revm_call_depth = depth;
     }
 
     pub fn set_access_list(
@@ -101,36 +219,56 @@ impl EvmJournal {
         self.access_list.clone().unwrap_or_default()
     }
 
-    /// Set CRAC transaction info from the first incoming CRAC headers.
-    pub fn set_crac_tx_info(
-        &mut self,
-        info: CracTransactionInfo,
-    ) -> Result<(), anyhow::Error> {
-        if self.crac_tx_info.is_some() {
-            return Err(anyhow!(
-                "CRAC transaction info should only be set once per context"
-            ));
+    /// Record one incoming CRAC crossing.
+    ///
+    /// The first crossing fixes the originator (`source`), which is
+    /// invariant across all crossings in a foreign-runtime op. Any
+    /// crossing, mutating or read-only, requires a fake tx.
+    pub fn record_crac_crossing(&mut self, source: Address) {
+        match &mut self.crac_tx_info {
+            Some(_) => (),
+            None => self.crac_tx_info = Some(CracTransactionInfo { source }),
         }
-        self.crac_tx_info = Some(info);
-        Ok(())
     }
 
-    /// Take accumulated CRAC data (logs + tx info).
-    /// Returns `None` if no incoming CRAC happened.
+    /// Take the aggregate CRAC identity, if a fake tx should be built.
+    ///
+    /// Returns `None` iff no crossing was recorded.
     pub fn take_crac_data(&mut self) -> Option<CracTransactionInfo> {
-        let info = self.crac_tx_info.take()?;
-        Some(info)
+        self.crac_tx_info.take()
     }
 
     /// Whether an incoming CRAC has been received.
     pub fn has_crac_data(&self) -> bool {
         self.crac_tx_info.is_some()
     }
+
+    pub fn set_tracer(&mut self, tracer: Tracer) {
+        self.tracer.0 = Some(Box::new(tracer))
+    }
+
+    pub fn tracer(&self) -> Option<&Tracer> {
+        self.tracer.0.as_deref()
+    }
+
+    pub fn has_tracer(&self) -> bool {
+        self.tracer.0.is_some()
+    }
+
+    /// Detach the owned tracer, if any. Pair with [`Self::restore_tracer`].
+    pub fn take_tracer(&mut self) -> Option<Box<Tracer>> {
+        self.tracer.0.take()
+    }
+
+    /// Re-attach a tracer detached by [`Self::take_tracer`].
+    pub fn restore_tracer(&mut self, tracer: Option<Box<Tracer>>) {
+        self.tracer.0 = tracer
+    }
 }
 
 impl Default for EvmJournal {
     fn default() -> Self {
-        Self::new()
+        Self::new(BlockConstants::dummy(), B256::ZERO)
     }
 }
 
@@ -140,115 +278,29 @@ mod tests {
     use revm::primitives::Address;
 
     #[test]
-    fn test_set_crac_tx_info_errors_on_duplicate() {
-        let mut journal = EvmJournal::new();
-        let info1 = CracTransactionInfo {
-            source: Address::from([0x11; 20]),
-            sender: Address::from([0x22; 20]),
-            gas_limit: U256::from(1000),
-            amount: U256::from(42),
-        };
-        let info2 = CracTransactionInfo {
-            source: Address::from([0x33; 20]),
-            sender: Address::from([0x44; 20]),
-            gas_limit: U256::from(2000),
-            amount: U256::from(99),
-        };
-        journal.set_crac_tx_info(info1).unwrap();
-        let err = journal.set_crac_tx_info(info2);
-        assert!(err.is_err());
+    fn test_record_crac_crossing_keeps_first_source() {
+        let mut journal = EvmJournal::new(BlockConstants::dummy(), B256::ZERO);
+        // The originator is invariant across crossings, so the first
+        // one fixes `source` and later crossings never change it.
+        journal.record_crac_crossing(Address::from([0x11; 20]));
+        journal.record_crac_crossing(Address::from([0x33; 20]));
+        let info = journal.take_crac_data().unwrap();
+        assert_eq!(info.source, Address::from([0x11; 20]));
     }
 
     #[test]
     fn test_take_crac_data_returns_none_when_no_crac() {
-        let mut journal = EvmJournal::new();
+        let mut journal = EvmJournal::new(BlockConstants::dummy(), B256::ZERO);
         assert!(journal.take_crac_data().is_none());
-    }
-
-    #[test]
-    fn test_take_crac_data_returns_none_without_tx_info() {
-        let mut journal = EvmJournal::new();
-        // No tx info set → returns None
-        assert!(journal.take_crac_data().is_none());
-    }
-
-    #[test]
-    fn test_take_crac_data_with_info_but_no_logs() {
-        let mut journal = EvmJournal::new();
-        journal
-            .set_crac_tx_info(CracTransactionInfo {
-                source: Address::from([0x11; 20]),
-                sender: Address::from([0x22; 20]),
-                gas_limit: U256::from(1000),
-                amount: U256::ZERO,
-            })
-            .unwrap();
-        // No logs but tx info is set → returns Some with empty logs
-        let _ = journal.take_crac_data().unwrap();
-        assert!(!journal.has_crac_data());
     }
 
     #[test]
     fn test_take_crac_data_consumes() {
-        let mut journal = EvmJournal::new();
-        journal
-            .set_crac_tx_info(CracTransactionInfo {
-                source: Address::from([0x11; 20]),
-                sender: Address::from([0x22; 20]),
-                gas_limit: U256::from(1000),
-                amount: U256::ZERO,
-            })
-            .unwrap();
+        let mut journal = EvmJournal::new(BlockConstants::dummy(), B256::ZERO);
+        journal.record_crac_crossing(Address::from([0x11; 20]));
 
         let _ = journal.take_crac_data().unwrap();
-
-        // Second call returns None (consumed)
         assert!(journal.take_crac_data().is_none());
         assert!(!journal.has_crac_data());
-    }
-
-    // `original_evm_source` starts unset on a fresh journal.
-    #[test]
-    fn test_original_evm_source_starts_unset() {
-        let journal = EvmJournal::new();
-        assert_eq!(journal.original_evm_source(), None);
-    }
-
-    // The first call to `set_original_evm_source` captures the EOA;
-    // subsequent calls are no-ops so a re-entrant EVM frame's
-    // `tx().caller()` (which would be the alias of the Michelson
-    // contract that called `call_evm`, not the EOA) cannot overwrite
-    // the originally-captured value.
-    #[test]
-    fn test_original_evm_source_first_set_wins() {
-        let mut journal = EvmJournal::new();
-        let eoa = Address::from([0xEE; 20]);
-        let intermediate_alias = Address::from([0xCC; 20]);
-
-        journal.set_original_evm_source(eoa);
-        assert_eq!(journal.original_evm_source(), Some(eoa));
-
-        // Simulate the re-entrant frame's first gateway call trying
-        // to set its own (incorrect) source — must be ignored.
-        journal.set_original_evm_source(intermediate_alias);
-        assert_eq!(journal.original_evm_source(), Some(eoa));
-    }
-
-    // `clear()` resets `original_evm_source` so the next operation in
-    // the same kernel iteration starts with a fresh capture window.
-    #[test]
-    fn test_clear_resets_original_evm_source() {
-        let mut journal = EvmJournal::new();
-        let eoa = Address::from([0xEE; 20]);
-        journal.set_original_evm_source(eoa);
-        assert_eq!(journal.original_evm_source(), Some(eoa));
-
-        journal.clear();
-        assert_eq!(journal.original_evm_source(), None);
-
-        // After clear, a new capture should land normally.
-        let next_eoa = Address::from([0xAA; 20]);
-        journal.set_original_evm_source(next_eoa);
-        assert_eq!(journal.original_evm_source(), Some(next_eoa));
     }
 }

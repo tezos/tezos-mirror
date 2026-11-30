@@ -296,7 +296,7 @@ let register_delegate ctxt ~delegate ~edge_of_clst_staking_over_baking_millionth
     if
       not
         (Z.fits_int32 edge_of_clst_staking_over_baking_millionth
-        || Z.fits_int32 ratio_of_clst_staking_over_direct_staking_billionth)
+        && Z.fits_int32 ratio_of_clst_staking_over_direct_staking_billionth)
     then
       Result_syntax.tzfail
         Clst_delegates_parameters_repr.Invalid_clst_delegates_parameters

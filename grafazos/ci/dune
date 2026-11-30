@@ -6,4 +6,7 @@
  (libraries
   gitlab_ci
   tezos_ci
-  cacio))
+  cacio
+  tezos_ci_pipelines
+  release_site_ci)
+ (library_flags (:standard -linkall)))

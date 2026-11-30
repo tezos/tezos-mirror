@@ -11,34 +11,39 @@ use crate::block_storage;
 use crate::blueprint::Blueprint;
 use crate::blueprint_storage::{
     drop_blueprint, read_blueprint, read_current_block_header,
-    store_current_block_header, BlockHeader, ChainHeader,
+    store_current_block_header, BlockHeader, ChainHeader, EVMBlockHeader,
 };
-use crate::chains::{ChainConfigTrait, ChainHeaderTrait, EvmLimits, TransactionTrait};
-use crate::configuration::ConfigurationMode;
-use crate::delayed_inbox::DelayedInbox;
+use crate::chains::{
+    EvmLimits, TezosXBlockConstants, TezosXChainConfig, TezosXTransaction,
+};
+use crate::configuration::{ConfigurationMode, SequencerConfig};
+use crate::delayed_inbox::{DelayedInbox, Hash};
 use crate::error::Error;
 use crate::event::Event;
 use crate::l2block::L2Block;
-use crate::storage;
-use crate::storage::read_block_in_progress;
+use crate::migration::allow_path_not_found;
+use crate::storage::{self, EVM_BLOCK_IN_PROGRESS};
+use crate::storage::{inside_stage_one, read_block_in_progress};
+use crate::transaction::TransactionContent;
 use crate::upgrade;
 use crate::upgrade::KernelUpgrade;
 use crate::Configuration;
 use anyhow::Context;
 use block_in_progress::BlockInProgress;
+use evm_inspectors::TracerInput;
 use primitive_types::{H160, H256, U256};
-use revm_etherlink::inspectors::TracerInput;
 use tezos_ethereum::transaction::TransactionHash;
 use tezos_evm_logging::{__trace_kernel, log, Level::*};
 use tezos_evm_runtime::extensions::WithGas;
-use tezos_evm_runtime::runtime::IsEvmNode;
-use tezos_evm_runtime::safe_storage::SafeStorage;
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+use tezos_evm_runtime::safe_storage::{SafeStorage, TMP_PATH};
 use tezos_smart_rollup::outbox::OutboxQueue;
 use tezos_smart_rollup::types::Timestamp;
-use tezos_smart_rollup_host::path::{OwnedPath, Path};
+use tezos_smart_rollup_host::path::Path;
 use tezos_smart_rollup_host::reveal::HostReveal;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezos_tracing::trace_kernel;
 use tezosx_interfaces::Registry;
 
@@ -102,13 +107,13 @@ pub fn can_fit_in_reboot(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn compute<Host, ChainConfig: ChainConfigTrait>(
-    host: &mut Host,
-    registry: &impl Registry,
-    chain_config: &ChainConfig,
+pub fn compute<Host>(
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
+    chain_config: &TezosXChainConfig,
     outbox_queue: &OutboxQueue<'_, impl Path>,
     block_in_progress: &mut BlockInProgress,
-    block_constants: &ChainConfig::BlockConstants,
+    block_constants: &TezosXBlockConstants,
     sequencer_pool_address: Option<H160>,
     tracer_input: Option<TracerInput>,
     // Per-replay flag threaded down from [produce] / [handle_run_transaction]:
@@ -120,7 +125,7 @@ pub fn compute<Host, ChainConfig: ChainConfigTrait>(
     http_trace_enabled: bool,
 ) -> Result<BlockInProgressComputationResult, anyhow::Error>
 where
-    Host: StorageV1 + WithGas,
+    Host: StorageV1 + WithGas + KeySpaceLoader,
 {
     log!(Debug, "Queue length {}.", block_in_progress.queue_length());
     // iteration over all remaining transaction in the block
@@ -133,7 +138,7 @@ where
         log!(Benchmarking, "Transaction data size: {}", data_size);
 
         if !chain_config.can_fit_in_reboot(
-            host.executed_gas().into(),
+            rk.host().executed_gas().into(),
             &transaction,
             block_constants,
         )? {
@@ -149,13 +154,13 @@ where
 
         let skip_signature_check = false;
         let skip_fees_check = false;
-        // If `apply_transaction` returns `None`, the transaction should be
-        // ignored, i.e. invalid signature or nonce.
-        match __trace_kernel!(
+        // If `apply_transaction` returns `ExecutionResult::Invalid`, the
+        // transaction should be ignored, i.e. invalid signature or nonce.
+        let apply_result = __trace_kernel!(
             "apply_transaction",
             chain_config.apply_transaction(
                 block_in_progress,
-                host,
+                rk,
                 registry,
                 outbox_queue,
                 block_constants,
@@ -167,7 +172,9 @@ where
                 skip_fees_check,
                 http_trace_enabled,
             )?
-        ) {
+        );
+
+        match apply_result {
             ExecutionResult::Valid(execution_info) => {
                 if is_delayed {
                     block_in_progress.register_delayed_transaction(tx_hash);
@@ -177,9 +184,8 @@ where
                     chain_config.michelson_to_evm_gas_multiplier(block_constants);
                 block_in_progress.register_valid_transaction(
                     execution_info,
-                    host,
+                    rk,
                     multiplier,
-                    tracer_input,
                 )?;
             }
             ExecutionResult::Invalid => {
@@ -194,12 +200,13 @@ where
 
 enum BlueprintParsing<BIP> {
     Next(Box<BIP>),
+    Postponed,
     None,
 }
 
-pub fn bip_from_blueprint<Host, ChainConfig: ChainConfigTrait>(
+pub fn bip_from_blueprint<Host>(
     host: &Host,
-    chain_config: &ChainConfig,
+    chain_config: &TezosXChainConfig,
     next_bip_number: U256,
     hash: H256,
     tezos_parent_hash: H256,
@@ -222,17 +229,12 @@ where
     bip
 }
 
-fn get_next_bip_info<Host, ChainConfig: ChainConfigTrait>(
-    host: &mut Host,
-) -> (U256, Timestamp, ChainConfig::ChainHeader)
-where
-    Host: StorageV1,
-{
-    match read_current_block_header(host) {
+fn get_next_bip_info(base: &impl KeySpace) -> (U256, Timestamp, EVMBlockHeader) {
+    match read_current_block_header(base) {
         Err(_) => (
             U256::zero(),
             Timestamp::from(0),
-            ChainConfig::ChainHeader::genesis_header(),
+            EVMBlockHeader::genesis_header(),
         ),
         Ok(BlockHeader {
             blueprint_header,
@@ -245,13 +247,15 @@ where
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "benchmark", inline(never))]
-fn build_next_bip_from_blueprints<Host, ChainConfig: ChainConfigTrait>(
+fn build_next_bip_from_blueprints<Host>(
     host: &mut Host,
-    chain_config: &ChainConfig,
+    base: &mut impl KeySpace,
+    chain_config: &TezosXChainConfig,
     next_bip_number: U256,
     timestamp: Timestamp,
-    chain_header: &ChainConfig::ChainHeader,
+    chain_header: &EVMBlockHeader,
     config: &mut Configuration,
     kernel_upgrade: &Option<KernelUpgrade>,
 ) -> anyhow::Result<BlueprintParsing<BlockInProgress>>
@@ -259,29 +263,26 @@ where
     Host: HostReveal + StorageV1 + WasmHost,
 {
     log!(Debug, "Next blueprint number: {:?}", next_bip_number);
-    let (blueprint, size) = read_blueprint::<_, ChainConfig>(
-        host,
-        config,
-        next_bip_number,
-        timestamp,
-        chain_header,
-    )?;
+    let (blueprint, size) =
+        { read_blueprint(base, config, next_bip_number, timestamp, chain_header)? };
     log!(Benchmarking, "Size of blueprint: {}", size);
     match blueprint {
         Some(blueprint) => {
             if let Some(kernel_upgrade) = kernel_upgrade {
                 if blueprint.timestamp >= kernel_upgrade.activation_timestamp {
-                    upgrade::upgrade(host, kernel_upgrade.preimage_hash)?;
+                    upgrade::upgrade(host, base, kernel_upgrade.preimage_hash)?;
                     // We abort the call, as there is no blueprint to execute,
                     // the kernel will reboot.
-                    return Ok(BlueprintParsing::None);
+                    return Ok(BlueprintParsing::Postponed);
                 }
             }
-            let tezos_parent_hash =
-                block_storage::read_current_hash(host, &crate::chains::TEZ_BLOCKS_PATH)
-                    .unwrap_or_else(|_| {
-                        H256(*tezos_tezlink::block::TezBlock::genesis_block_hash())
-                    });
+            let tezos_parent_hash = block_storage::read_current_hash(
+                host,
+                &crate::chains::TEZ_SAFE_STORAGE_ROOT_PATH,
+            )
+            .unwrap_or_else(|_| {
+                H256(*tezos_tezlink::block::TezBlock::genesis_block_hash())
+            });
             let bip: BlockInProgress = bip_from_blueprint(
                 host,
                 chain_config,
@@ -297,26 +298,30 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn compute_bip<Host, ChainConfig: ChainConfigTrait>(
-    host: &mut Host,
-    registry: &impl Registry,
-    chain_config: &ChainConfig,
+pub fn compute_bip<Host>(
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
+    chain_config: &TezosXChainConfig,
     outbox_queue: &OutboxQueue<'_, impl Path>,
     mut block_in_progress: BlockInProgress,
     sequencer_pool_address: Option<H160>,
     tracer_input: Option<TracerInput>,
     da_fee_per_byte: U256,
     coinbase: H160,
-    chain_header: ChainConfig::ChainHeader,
+    chain_header: EVMBlockHeader,
     http_trace_enabled: bool,
 ) -> anyhow::Result<BlockComputationResult>
 where
-    Host: StorageV1 + WithGas,
+    Host: StorageV1 + WithGas + KeySpaceLoader,
 {
-    let constants: ChainConfig::BlockConstants =
-        chain_config.constants(host, &block_in_progress, da_fee_per_byte, coinbase)?;
+    let constants = chain_config.constants(
+        rk.host_mut(),
+        &block_in_progress,
+        da_fee_per_byte,
+        coinbase,
+    )?;
     let result = compute(
-        host,
+        rk,
         registry,
         chain_config,
         outbox_queue,
@@ -329,20 +334,20 @@ where
     match result {
         BlockInProgressComputationResult::RebootNeeded => {
             log!(Info, "Ask for reboot.");
-            storage::store_block_in_progress(host, &block_in_progress)?;
+            storage::store_block_in_progress(rk.host_mut(), &block_in_progress)?;
             Ok(BlockComputationResult::RebootNeeded)
         }
         BlockInProgressComputationResult::Finished {
             included_delayed_transactions,
         } => {
             crate::gas_price::register_block(
-                host,
+                rk.host_mut(),
                 block_in_progress.cumulative_execution_gas,
                 block_in_progress.timestamp,
                 block_in_progress.queue_length(),
             )?;
             let new_block = chain_config
-                .finalize_and_store(host, block_in_progress, &constants, chain_header)
+                .finalize_and_store(rk, block_in_progress, &constants, chain_header)
                 .context("Failed to finalize the block in progress")?;
             Ok(BlockComputationResult::Finished {
                 included_delayed_transactions,
@@ -353,7 +358,9 @@ where
 }
 
 fn revert_block<Host>(
-    safe_host: &mut SafeStorage<&mut Host>,
+    host: &mut SafeStorage<&mut Host>,
+    base: &mut impl KeySpace,
+    config: &mut Configuration,
     block_in_progress_provenance: &BlockInProgressProvenance,
     number: U256,
     error: anyhow::Error,
@@ -375,27 +382,110 @@ where
         number,
         error
     );
-    safe_host.revert()?;
-    drop_blueprint(safe_host.host, number)?;
+    host.revert()?;
+    drop_invalid_blueprint(base, config)?;
     Ok(())
 }
 
-fn clean_delayed_transactions<Host>(
+pub fn health_check<Host>(
     host: &mut Host,
+    base: &mut impl KeySpace,
+    config: &mut Configuration,
+) -> Result<(), anyhow::Error>
+where
+    Host: StorageV1 + WasmHost,
+{
+    if host.last_run_aborted()? {
+        log!(Error, "Something went wrong during previous kernel_run");
+
+        if !inside_stage_one(base) {
+            // Something went wrong outside stage one, leading us to assume this is most certainly
+            // related to stage 2. We clean-up potential leftovers of the interrupted execution.
+
+            allow_path_not_found(host.store_delete(&TMP_PATH))?;
+            allow_path_not_found(host.store_delete(&EVM_BLOCK_IN_PROGRESS))?;
+
+            drop_invalid_blueprint(base, config)?;
+        }
+
+        return Ok(());
+    }
+
+    Ok(())
+}
+
+/// Drop the blueprint that just failed. If it is a blueprint containing
+/// one delayed transaction, we treat it as a proof that this transaction
+/// is poisoned and we drop it from the delayed inbox.
+///
+/// Multi-transaction blueprints and non-delayed lone transactions leave the
+/// inbox untouched.
+fn drop_invalid_blueprint(
+    base: &mut impl KeySpace,
+    config: &mut Configuration,
+) -> anyhow::Result<()> {
+    let (number, previous_timestamp, ref previous_chain_header) = get_next_bip_info(base);
+
+    if let (Some(blueprint), _) = read_blueprint(
+        base,
+        config,
+        number,
+        previous_timestamp,
+        previous_chain_header,
+    )? {
+        drop_blueprint(base, number)?;
+
+        if blueprint.transactions.len() != 1 {
+            return Ok(());
+        }
+
+        // A lone transaction in a failing blueprint is a certificate that it
+        // triggers a WASM trap. If it comes from the delayed inbox, it can
+        // never be included in a valid blueprint by construction, so it is
+        // dropped to protect the kernel.
+        if let ConfigurationMode::Sequencer(SequencerConfig {
+            ref mut delayed_inbox,
+            ..
+        }) = config.mode
+        {
+            let potential_culprits: Vec<_> = blueprint
+                .transactions
+                .iter()
+                .filter_map(|txn| match txn {
+                    TezosXTransaction::Ethereum(tx) => match tx.content {
+                        TransactionContent::TezosDelayed(_)
+                        | TransactionContent::EthereumDelayed(_) => Some(tx.tx_hash),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+
+            for hash in potential_culprits {
+                delayed_inbox.delete(base, Hash(hash))?;
+                Event::DroppedDelayedTransaction(hash).store(base, &config.common)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn clean_delayed_transactions(
+    base: &mut impl KeySpace,
     delayed_inbox: &mut DelayedInbox,
     delayed_txs: Vec<TransactionHash>,
-) -> anyhow::Result<()>
-where
-    Host: StorageV1,
-{
+) -> anyhow::Result<()> {
     for hash in delayed_txs {
-        delayed_inbox.delete(host, hash.into())?;
+        delayed_inbox.delete(base, hash.into())?;
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn promote_block<Host>(
-    safe_host: &mut SafeStorage<&mut Host>,
+    host: &mut SafeStorage<&mut Host>,
+    base: &mut impl KeySpace,
     outbox_queue: &OutboxQueue<'_, impl Path>,
     block_in_progress_provenance: &BlockInProgressProvenance,
     block_header: BlockHeader<ChainHeader>,
@@ -403,42 +493,47 @@ pub fn promote_block<Host>(
     delayed_txs: Vec<TransactionHash>,
 ) -> anyhow::Result<()>
 where
-    Host: StorageV1 + WasmHost + IsEvmNode,
+    Host: StorageV1 + WasmHost,
 {
     if let BlockInProgressProvenance::Storage = block_in_progress_provenance {
-        storage::delete_block_in_progress(safe_host)?;
+        storage::delete_block_in_progress(host)?;
     }
-    safe_host.promote()?;
-    safe_host.promote_trace()?;
-    drop_blueprint(safe_host.host, block_header.blueprint_header.number)?;
-    store_current_block_header(safe_host.host, &block_header)?;
+    host.promote()?;
+    host.promote_trace()?;
+    host.promote_http_trace()?;
+    drop_blueprint(base, block_header.blueprint_header.number)?;
+    store_current_block_header(base, &block_header)?;
 
     let event = Event::blueprint_applied(block_header);
 
-    event.store(safe_host.host)?;
+    event.store(base, &config.common)?;
 
-    let written = outbox_queue.flush_queue(safe_host.host);
+    let written = outbox_queue.flush_queue(host.host);
     // Log to Info only if we flushed messages.
     let level = if written > 0 { Info } else { Debug };
     log!(level, "Flushed outbox queue messages ({} flushed)", written);
 
-    if let ConfigurationMode::Sequencer { delayed_inbox, .. } = &mut config.mode {
-        clean_delayed_transactions(safe_host.host, delayed_inbox, delayed_txs)?;
+    if let ConfigurationMode::Sequencer(SequencerConfig { delayed_inbox, .. }) =
+        &mut config.mode
+    {
+        clean_delayed_transactions(base, delayed_inbox, delayed_txs)?;
     }
 
     Ok(())
 }
 
 #[trace_kernel("stage_two")]
-pub fn produce<Host, ChainConfig: ChainConfigTrait>(
+#[allow(clippy::too_many_arguments)]
+pub fn produce<Host>(
     host: &mut Host,
-    chain_config: &ChainConfig,
+    mut base: impl KeySpace,
+    chain_config: &TezosXChainConfig,
     config: &mut Configuration,
     sequencer_pool_address: Option<H160>,
     tracer_input: Option<TracerInput>,
 ) -> Result<ComputationResult, anyhow::Error>
 where
-    Host: HostReveal + StorageV1 + WasmHost + WithGas + IsEvmNode,
+    Host: StorageV1 + HostReveal + WasmHost + WithGas + KeySpaceLoader,
 {
     let da_fee_per_byte = crate::retrieve_da_fee(host)?;
 
@@ -448,25 +543,20 @@ where
     // the [SafeStorage]-mirrored world state subtree, and the common
     // (unset) case costs a single [store_has] per block instead of one
     // per transaction.
-    let http_trace_enabled = crate::storage::is_http_trace_enabled(host);
+    let http_trace_enabled = crate::storage::is_http_trace_enabled(&base);
 
-    let kernel_upgrade = upgrade::read_kernel_upgrade(host)?;
+    let kernel_upgrade = upgrade::read_kernel_upgrade(&base)?;
 
     // If there's a pool address, the coinbase in block constants and miner
     // in blocks is set to the pool address.
     let coinbase = sequencer_pool_address.unwrap_or_default();
 
-    let (next_bip_number, timestamp, chain_header) =
-        get_next_bip_info::<Host, ChainConfig>(host);
+    let (next_bip_number, timestamp, chain_header) = get_next_bip_info(&base);
 
-    let mut safe_host = SafeStorage {
-        host,
-        world_states: chain_config
-            .storage_root_paths(next_bip_number)
-            .iter()
-            .map(OwnedPath::from)
-            .collect(),
-    };
+    let world_states = chain_config.world_states(next_bip_number);
+
+    let mut safe_host = SafeStorage { host, world_states };
+
     let outbox_queue = OutboxQueue::new(&WITHDRAWAL_OUTBOX_QUEUE, u32::MAX)?;
 
     let registry = chain_config.init_registry();
@@ -481,29 +571,36 @@ where
             None => {
                 // Using `safe_host.host` allows to escape from the failsafe storage, which is necessary
                 // because the sequencer pool address is located outside of `/evm/world_state`.
-                upgrade::possible_sequencer_upgrade(safe_host.host)?;
+                upgrade::possible_sequencer_upgrade(safe_host.host, &mut base)?;
 
                 log!(Debug, "Creating BIP from Blueprint.");
                 // Execute at most one of the stored blueprints
-                let block_in_progress =
-                    match build_next_bip_from_blueprints::<Host, ChainConfig>(
-                        safe_host.host,
-                        chain_config,
-                        next_bip_number,
-                        timestamp,
-                        &chain_header,
-                        config,
-                        &kernel_upgrade,
-                    )? {
-                        BlueprintParsing::Next(bip) => {
-                            log!(Debug, "Creating BIP from Blueprint: Success.");
-                            bip
-                        }
-                        BlueprintParsing::None => {
-                            log!(Debug, "Creating BIP from Blueprint: Failure.");
-                            return Ok(ComputationResult::Finished);
-                        }
-                    };
+                let block_in_progress = match build_next_bip_from_blueprints(
+                    safe_host.host,
+                    &mut base,
+                    chain_config,
+                    next_bip_number,
+                    timestamp,
+                    &chain_header,
+                    config,
+                    &kernel_upgrade,
+                )? {
+                    BlueprintParsing::Next(bip) => {
+                        log!(Debug, "Creating BIP from Blueprint: Success.");
+                        bip
+                    }
+                    BlueprintParsing::Postponed => {
+                        log!(
+                            Debug,
+                            "Creating BIP from Blueprint: Postponed to apply an upgrade."
+                        );
+                        return Ok(ComputationResult::RebootNeeded);
+                    }
+                    BlueprintParsing::None => {
+                        log!(Debug, "Creating BIP from Blueprint: Failure.");
+                        return Ok(ComputationResult::Finished);
+                    }
+                };
 
                 // We are going to execute a new block, we copy the storage to allow
                 // to revert if the block fails.
@@ -513,8 +610,10 @@ where
         };
 
     let processed_blueprint = block_in_progress.number;
+
+    let mut rk = RuntimeKeyspaces::init(&mut safe_host)?;
     let computation_result = compute_bip(
-        &mut safe_host,
+        &mut rk,
         &registry,
         chain_config,
         &outbox_queue,
@@ -533,28 +632,53 @@ where
             block,
         }) => {
             let timestamp = block.timestamp();
+            // `promote_block` commits these writes with the Tezos genesis block. The
+            // block hashed its state first, so the next Michelson state_root shows them.
+            if chain_config.is_tezos_runtime_enabled(processed_blueprint)
+                && crate::storage::read_michelson_runtime_sunrise_level(rk.host())
+                    .is_none()
+            {
+                crate::storage::store_michelson_runtime_sunrise_level(
+                    rk.host_mut(),
+                    processed_blueprint,
+                )?;
+                // L2-1526: seed the shared Michelson alias implementation
+                // when the runtime activates on a fresh network. Migrations
+                // only run on upgrades, so this is the genesis seeding point.
+                // The write is the same on every replica, and a second run
+                // changes nothing.
+                tezosx_tezos_runtime::alias_forwarder::init_alias_implementation(
+                    rk.tez_accounts_mut(),
+                )
+                .map_err(|e| {
+                    anyhow::anyhow!("seeding alias implementation failed: {e}")
+                })?;
+                // Seed the address registry (null address at index 0) when
+                // the runtime activates on a fresh network. Activation is the
+                // only seeding point.
+                tezos_execution::mir_ctx::init_address_registry(rk.tez_accounts_mut())
+                    .map_err(|e| {
+                        anyhow::anyhow!("seeding address registry failed: {e}")
+                    })?;
+            }
             promote_block(
-                &mut safe_host,
+                rk.host_mut(),
+                &mut base,
                 &outbox_queue,
                 &block_in_progress_provenance,
                 block.header(),
                 config,
                 included_delayed_transactions,
             )?;
-            // Write sunrise_level only after the block has been committed, so
-            // it is atomic with the Tezos genesis block existing in storage.
-            if chain_config.is_tezos_runtime_enabled(processed_blueprint)
-                && crate::storage::read_michelson_runtime_sunrise_level(safe_host.host)
-                    .is_none()
-            {
-                crate::storage::store_michelson_runtime_sunrise_level(
-                    safe_host.host,
-                    processed_blueprint,
-                )?;
-            }
-            upgrade::possible_sequencer_key_change(safe_host.host, timestamp)?;
+            // The mirror is promoted, so its `/tmp` copy is gone: the
+            // sequencer key change runs on the live host.
+            upgrade::possible_sequencer_key_change(
+                rk.host_mut().host,
+                &mut base,
+                timestamp,
+            )?;
 
-            if safe_host.is_evm_node() {
+            if config.common.evm_node_flag {
                 Ok(ComputationResult::Finished)
             } else {
                 Ok(ComputationResult::RebootNeeded)
@@ -567,7 +691,9 @@ where
         }
         Err(err) => {
             revert_block(
-                &mut safe_host,
+                rk.host_mut(),
+                &mut base,
+                config,
                 &block_in_progress_provenance,
                 processed_blueprint,
                 err,
@@ -583,7 +709,9 @@ where
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::disallowed_methods)]
     use super::*;
+    use crate::apply::TezosExecutionInfo;
     use crate::block_in_progress::BlockInProgress;
     use crate::block_storage::internal_for_tests::{
         read_transaction_receipt, read_transaction_receipt_status,
@@ -592,26 +720,26 @@ mod tests {
     use crate::blueprint::Blueprint;
     use crate::blueprint_storage::store_inbox_blueprint_by_number;
     use crate::blueprint_storage::{
-        store_current_tez_block_header, store_inbox_blueprint, BlueprintHeader,
-        TezBlockHeader,
+        store_current_tez_block_header, store_inbox_blueprint, TezBlockHeader,
     };
-    use crate::chains::TezlinkContent;
     use crate::chains::TezlinkOperation;
+    use crate::chains::{DebugFeatures, TezlinkContent};
     use crate::chains::{
-        EvmChainConfig, ExperimentalFeatures, MichelsonChainConfig,
-        TezlinkBlockConstants, TezosXBlockConstants, TezosXTransaction, TEZ_BLOCKS_PATH,
-        TEZ_SAFE_STORAGE_ROOT_PATH, TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH,
+        ExperimentalFeatures, TezlinkBlockConstants, TezosXBlockConstants,
+        TezosXChainConfig, TezosXTransaction, TEZ_SAFE_STORAGE_ROOT_PATH,
     };
+    use crate::configuration::fetch_evm_chain_id;
     use crate::fees::MINIMUM_BASE_FEE_PER_GAS;
     use crate::fees::{DA_FEE_PER_BYTE, DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER};
+    use crate::load_base;
     use crate::registry_impl::RegistryImpl;
+    use crate::retrieve_block_fees;
     use crate::storage::read_block_in_progress;
     use crate::storage::read_last_info_per_level_timestamp;
     use crate::transaction::Transaction;
     use crate::transaction::TransactionContent;
     use crate::transaction::TransactionContent::Ethereum;
     use crate::transaction::TransactionContent::EthereumDelayed;
-    use crate::{retrieve_block_fees, retrieve_chain_id};
     use primitive_types::{H160, U256};
     use revm::primitives::hardfork::SpecId;
     use revm_etherlink::helpers::legacy::{alloy_to_u256, h160_to_alloy, u256_to_alloy};
@@ -629,12 +757,13 @@ mod tests {
     use tezos_ethereum::tx_common::EthereumTransactionCommon;
     use tezos_evm_runtime::extensions::WithGas;
     use tezos_evm_runtime::runtime::MockKernelHost;
-
-    use tezos_execution::account_storage::TezlinkAccount;
-    use tezos_execution::account_storage::{
-        Manager, TezosImplicitAccount, TezosOriginatedAccount,
+    use tezos_evm_runtime::runtime_keyspaces::{
+        TEZ_ACCOUNTS_KEYSPACE_NAME, TEZ_ACCOUNTS_ROOT_PATH,
     };
-    use tezos_execution::context::{self, Context as _};
+    use tezos_evm_runtime::safe_storage::ETHERLINK_SAFE_STORAGE_ROOT_PATH;
+    use tezos_execution::context;
+    use tezos_smart_rollup_keyspace::KeySpaceLoader;
+
     use tezos_protocol::contract::Contract;
     use tezos_smart_rollup::types::PublicKey;
     use tezos_smart_rollup::types::PublicKeyHash;
@@ -642,13 +771,10 @@ mod tests {
     use tezos_smart_rollup_host::path::{concat, RefPath};
     use tezos_tezlink::operation::sign_operation;
     use tezos_tezlink::operation::Parameters;
-    use tezos_tezlink::protocol::{Protocol, TARGET_TEZOS_PROTOCOL};
+    use tezos_tezlink::protocol::{Protocol, INITIAL_PROTOCOL, TARGET_TEZOS_PROTOCOL};
 
-    fn read_current_number<Host>(host: &Host) -> anyhow::Result<U256>
-    where
-        Host: StorageV1,
-    {
-        Ok(crate::blueprint_storage::read_current_blueprint_header(host)?.number)
+    fn read_current_number(base: &impl KeySpace) -> anyhow::Result<U256> {
+        Ok(crate::blueprint_storage::read_current_blueprint_header(base)?.number)
     }
 
     use tezos_smart_rollup_host::storage::StorageV1;
@@ -663,7 +789,6 @@ mod tests {
     use tezos_tezlink::operation::RevealContent;
     use tezos_tezlink::operation::Script;
     use tezos_tezlink::operation::TransferContent;
-    use tezosx_tezos_runtime::context::TezosRuntimeContext;
 
     #[derive(Clone)]
     struct Bootstrap {
@@ -814,37 +939,21 @@ mod tests {
         }
     }
 
-    fn tezlink_blueprint(operations: Vec<Operation>, timestamp: Timestamp) -> Blueprint {
-        let operations = operations
-            .into_iter()
-            .map(|op| {
-                let tx_hash = op.hash().unwrap().into();
-                let content = TezlinkContent::Tezos(op);
-                let op = TezlinkOperation { tx_hash, content };
-                TezosXTransaction::Tezos(op)
-            })
-            .collect();
-        Blueprint {
-            transactions: operations,
-            timestamp,
-        }
-    }
-
     fn address_from_str(s: &str) -> Option<H160> {
         let data = &hex::decode(s).unwrap();
         Some(H160::from_slice(data))
     }
 
-    fn set_balance(host: &mut impl StorageV1, address: &H160, balance: U256) {
+    fn set_balance(eth_accounts: &mut impl KeySpace, address: &H160, balance: U256) {
         let mut account = StorageAccount::from_address(&h160_to_alloy(address)).unwrap();
-        let mut info = account.info(host).unwrap();
+        let mut info = account.info(eth_accounts).unwrap();
         info.balance = u256_to_alloy(&balance);
-        account.set_info(host, info).unwrap();
+        account.set_info(eth_accounts, info).unwrap();
     }
 
-    fn get_balance(host: &mut impl StorageV1, address: &H160) -> U256 {
+    fn get_balance(eth_accounts: &mut impl KeySpace, address: &H160) -> U256 {
         let account = StorageAccount::from_address(&h160_to_alloy(address)).unwrap();
-        let info = account.info(host).unwrap();
+        let info = account.info(eth_accounts).unwrap();
         alloy_to_u256(&info.balance)
     }
 
@@ -852,33 +961,144 @@ mod tests {
     const DUMMY_BASE_FEE_PER_GAS: u64 = MINIMUM_BASE_FEE_PER_GAS;
     const DUMMY_DA_FEE: u64 = DA_FEE_PER_BYTE;
 
-    fn dummy_evm_config(spec_id: SpecId) -> EvmChainConfig {
-        EvmChainConfig::create_config(
+    fn dummy_tezosx_config(spec_id: SpecId) -> TezosXChainConfig {
+        TezosXChainConfig::create_config(
             DUMMY_CHAIN_ID,
             EvmLimits::default(),
             spec_id,
             ExperimentalFeatures::default(),
+            DebugFeatures::default(),
             ChainId::try_from_bytes(&1u32.to_le_bytes()).unwrap(),
         )
     }
 
-    /// Pre-populate the `/tez/world_state` and `/tez/tez_accounts` safe roots
-    /// so that `SafeStorage::start()`'s `store_copy` of each root succeeds.
-    /// Required by every test that produces blocks with the Michelson
-    /// runtime active. Mirrors the production bootstrap performed by
+    /// A sub-block input carrying `tx`, for block `number`.
+    fn sub_block_input(
+        tx: EthereumTransactionCommon,
+        tag: u8,
+        number: u64,
+    ) -> crate::sub_block::SingleTxExecutionInput {
+        crate::sub_block::SingleTxExecutionInput {
+            tx: TezosXTransaction::Ethereum(Box::new(Transaction {
+                tx_hash: [tag; TRANSACTION_HASH_SIZE],
+                content: TransactionContent::Ethereum(tx),
+            })),
+            timestamp: Timestamp::from(0),
+            block_number: U256::from(number),
+        }
+    }
+
+    /// A host with the mirrored roots seeded and the dummy caller funded.
+    fn sub_block_host() -> MockKernelHost {
+        let mut host = MockKernelHost::default();
+        init_safe_storage_roots(&mut host);
+        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+        // The run reads its chain configuration from storage: the dummy
+        // transactions are signed for `DUMMY_CHAIN_ID`.
+        crate::storage::store_evm_chain_id(&mut host, DUMMY_CHAIN_ID).unwrap();
+        let mut eth_accounts = host
+            .load_or_create(
+                tezos_evm_runtime::runtime_keyspaces::ETH_ACCOUNTS_KEYSPACE_NAME,
+            )
+            .unwrap();
+        set_balance(
+            &mut eth_accounts,
+            &dummy_eth_caller(),
+            U256::from(10000000000000000000u64),
+        );
+        host
+    }
+
+    /// The block in progress a sub-block run left under the mirror.
+    fn mirrored_block_in_progress(host: &mut MockKernelHost) -> Option<BlockInProgress> {
+        let safe = SafeStorage {
+            host,
+            world_states: vec![],
+        };
+        read_block_in_progress(&safe).unwrap()
+    }
+
+    /// A second sub-block call for the same block resumes the block in
+    /// progress the first one left under `/tmp`, so the two transactions
+    /// end up in one block.
+    #[test]
+    fn sub_block_run_resumes_the_mirrored_block() {
+        let mut host = sub_block_host();
+
+        let base = load_base(&mut host).unwrap();
+        crate::sub_block::handle_run_transaction(
+            &mut host,
+            base,
+            sub_block_input(dummy_eth_transaction_zero(), 0, 1),
+        )
+        .expect("the first transaction runs");
+        let base = load_base(&mut host).unwrap();
+        crate::sub_block::handle_run_transaction(
+            &mut host,
+            base,
+            sub_block_input(dummy_eth_transaction_one(), 1, 1),
+        )
+        .expect("the second transaction runs");
+
+        let bip = mirrored_block_in_progress(&mut host).expect("a block is in progress");
+        assert_eq!(bip.valid_txs.len(), 2);
+        assert_eq!(bip.cumulative_receipts.len(), 2);
+    }
+
+    /// A sub-block run that fails once a block is in progress drops the
+    /// whole mirror: the block in progress and its transactions are gone.
+    #[test]
+    fn failed_sub_block_run_drops_the_block_in_progress() {
+        let mut host = sub_block_host();
+
+        let base = load_base(&mut host).unwrap();
+        crate::sub_block::handle_run_transaction(
+            &mut host,
+            base,
+            sub_block_input(dummy_eth_transaction_zero(), 0, 1),
+        )
+        .expect("the first transaction runs");
+        assert!(mirrored_block_in_progress(&mut host).is_some());
+
+        // Holding the mirrored accounts keyspace makes the run's own load
+        // fail, the way a storage failure inside the run would.
+        let held = host
+            .load_or_create(
+                tezos_smart_rollup_keyspace::Name::try_from(
+                    "/tmp/evm/eth_accounts".to_string(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let base = load_base(&mut host).unwrap();
+        let result = crate::sub_block::handle_run_transaction(
+            &mut host,
+            base,
+            sub_block_input(dummy_eth_transaction_one(), 1, 1),
+        );
+        drop(held);
+
+        assert!(result.is_err());
+        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
+        assert!(mirrored_block_in_progress(&mut host).is_none());
+    }
+
+    /// Pre-populate all safe storage roots so that `SafeStorage::start()`'s
+    /// `store_copy` of each root succeeds. Required by every test that
+    /// produces blocks. Mirrors the production bootstrap performed by
     /// [`crate::kernel`].
-    fn init_tez_safe_roots(host: &mut impl StorageV1) {
+    fn init_safe_storage_roots(host: &mut impl StorageV1) {
+        host.store_write_all(&ETHERLINK_SAFE_STORAGE_ROOT_PATH, b"placeholder")
+            .expect("Write in durable storage should have succeeded");
+        host.store_write_all(
+            &tezos_evm_runtime::runtime_keyspaces::ETH_ACCOUNTS_ROOT_PATH,
+            b"placeholder",
+        )
+        .expect("Write in durable storage should have succeeded");
         host.store_write_all(&TEZ_SAFE_STORAGE_ROOT_PATH, b"placeholder")
             .expect("Write in durable storage should have succeeded");
-        host.store_write_all(&TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH, b"placeholder")
+        host.store_write_all(&TEZ_ACCOUNTS_ROOT_PATH, b"placeholder")
             .expect("Write in durable storage should have succeeded");
-    }
-
-    fn dummy_tez_config(host: &mut impl StorageV1) -> MichelsonChainConfig {
-        init_tez_safe_roots(host);
-        MichelsonChainConfig::create_config(
-            ChainId::try_from_bytes(&1u32.to_le_bytes()).unwrap(),
-        )
     }
 
     fn dummy_configuration() -> Configuration {
@@ -951,6 +1171,33 @@ mod tests {
         sign_transaction(tx)
     }
 
+    // A type-4 (EIP-7702) transaction whose authorization list is present but
+    // empty. REVM rejects this shape with "Authorization list cannot be empty
+    // per EIP-7702" while building the transaction environment, before any
+    // state is touched (see `revm/src/lib.rs`). Signed with the same key as the
+    // other dummy transactions, so the caller is `dummy_eth_caller()`.
+    fn dummy_eip7702_empty_authorization_list_tx() -> EthereumTransactionCommon {
+        let gas_price = U256::from(DUMMY_BASE_FEE_PER_GAS);
+        let to = address_from_str("423163e58aabec5daa3dd1130b759d24bef0f6ea");
+        let tx = EthereumTransactionCommon::new(
+            TransactionType::Eip7702,
+            Some(DUMMY_CHAIN_ID),
+            0,
+            gas_price,
+            gas_price,
+            100_000u64,
+            to,
+            U256::zero(),
+            vec![],
+            vec![],
+            // The poison shape: an EIP-7702 authorization list that is present
+            // but empty.
+            Some(vec![]),
+            None,
+        );
+        sign_transaction(tx)
+    }
+
     fn dummy_eth_transaction_zero() -> EthereumTransactionCommon {
         // corresponding caller's address is 0xf95abdf6ede4c3703e0e9453771fbee8592d31e9
         // private key 0xe922354a3e5902b5ac474f3ff08a79cff43533826b8f451ae2190b65a9d26158
@@ -1008,16 +1255,14 @@ mod tests {
         )
     }
 
-    fn store_blueprints_from_number<Host, ChainConfig: ChainConfigTrait>(
-        host: &mut Host,
+    fn store_blueprints_from_number(
+        base: &mut impl KeySpace,
         start_number: U256,
         blueprints: Vec<Blueprint>,
-    ) where
-        Host: StorageV1,
-    {
+    ) {
         for (i, blueprint) in blueprints.into_iter().enumerate() {
             store_inbox_blueprint_by_number(
-                host,
+                base,
                 blueprint,
                 start_number + U256::from(i),
             )
@@ -1025,13 +1270,8 @@ mod tests {
         }
     }
 
-    fn store_blueprints<Host, ChainConfig: ChainConfigTrait>(
-        host: &mut Host,
-        blueprints: Vec<Blueprint>,
-    ) where
-        Host: StorageV1,
-    {
-        store_blueprints_from_number::<Host, ChainConfig>(host, U256::zero(), blueprints)
+    fn store_blueprints(base: &mut impl KeySpace, blueprints: Vec<Blueprint>) {
+        store_blueprints_from_number(base, U256::zero(), blueprints)
     }
 
     fn store_block_fees(
@@ -1046,9 +1286,11 @@ mod tests {
         Ok(())
     }
 
-    fn produce_block_with_several_valid_txs<Host>(host: &mut Host)
-    where
-        Host: HostReveal + StorageV1 + WasmHost + WithGas + IsEvmNode,
+    fn produce_block_with_several_valid_txs<Host>(
+        host: &mut Host,
+        mut base: impl KeySpace,
+    ) where
+        Host: StorageV1 + HostReveal + WasmHost + WithGas + KeySpaceLoader,
     {
         let tx_hash_0 = [0; TRANSACTION_HASH_SIZE];
         let tx_hash_1 = [1; TRANSACTION_HASH_SIZE];
@@ -1064,15 +1306,26 @@ mod tests {
             },
         ];
 
-        store_blueprints::<_, EvmChainConfig>(host, vec![blueprint(transactions)]);
+        store_blueprints(&mut base, vec![blueprint(transactions)]);
 
+        let mut eth_accounts = host
+            .load_or_create(
+                tezos_evm_runtime::runtime_keyspaces::ETH_ACCOUNTS_KEYSPACE_NAME,
+            )
+            .unwrap();
         let sender = dummy_eth_caller();
-        set_balance(host, &sender, U256::from(10000000000000000000u64));
+        set_balance(
+            &mut eth_accounts,
+            &sender,
+            U256::from(10000000000000000000u64),
+        );
         store_block_fees(host, &dummy_block_fees()).unwrap();
+        drop(eth_accounts);
 
         produce(
             host,
-            &dummy_evm_config(SpecId::default()),
+            base,
+            &dummy_tezosx_config(SpecId::default()),
             &mut dummy_configuration(),
             None,
             None,
@@ -1089,106 +1342,24 @@ mod tests {
         }
     }
 
-    #[test]
-    // Test if tezlink block production works
-    fn test_produce_tezlink_block() {
-        let mut host = MockKernelHost::default();
-
-        let chain_config = dummy_tez_config(&mut host);
-        let mut config = dummy_configuration();
-
-        store_blueprints::<_, MichelsonChainConfig>(
-            &mut host,
-            vec![
-                tezlink_blueprint(vec![], Timestamp::from(0i64)),
-                tezlink_blueprint(vec![], Timestamp::from(1i64)),
-                tezlink_blueprint(vec![], Timestamp::from(10i64)),
-            ],
-        );
-
-        produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
-        produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
-        produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
-        let computation = produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
-        assert_eq!(ComputationResult::Finished, computation);
-        assert_eq!(U256::from(2), read_current_number(&host).unwrap());
-    }
-
-    #[test]
-    // Test if tezlink block production works with a reveal operation
-    fn test_produce_tezlink_block_with_reveal_operation() {
-        let mut host = MockKernelHost::default();
-        // Disable DA fees so that low-fee test operations are not rejected.
-        storage::store_da_fee(&mut host, U256::zero()).unwrap();
-
-        let chain_config = dummy_tez_config(&mut host);
-        let mut config = dummy_configuration();
-
-        let bootstrap = bootstrap1();
-        let src = bootstrap.pkh.clone();
-
-        let context =
-            context::TezlinkContext::from_root(&TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH)
-                .expect("Context creation should have succeeded");
-
-        let contract = Contract::Implicit(src.clone());
-
-        let account = context
-            .implicit_from_contract(&contract)
-            .expect("Account interface should be correct");
-
-        // Allocate bootstrap 1
-        account
-            .allocate(&mut host)
-            .expect("Contract initialization should have succeeded");
-        account.set_balance(&mut host, &10u64.into()).unwrap();
-        let pk = PublicKey::from_b58check(
-            "edpkuBknW28nW72KG6RoHtYW7p12T6GKc7nAbwYX5m8Wd9sDVC9yav",
-        )
-        .expect("Public key creation should have succeeded");
-
-        let manager = account
-            .manager(&host)
-            .expect("Retrieve manager should have succeeded");
-
-        assert_eq!(Manager::NotRevealed(src), manager);
-
-        // Reveal bootstrap 1 manager
-        let reveal = make_reveal_operation(1, 1, 500, 0, bootstrap);
-
-        store_blueprints::<_, MichelsonChainConfig>(
-            &mut host,
-            vec![tezlink_blueprint(vec![reveal], Timestamp::from(0i64))],
-        );
-
-        produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
-        let computation = produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
-        assert_eq!(ComputationResult::Finished, computation);
-        assert_eq!(U256::from(0), read_current_number(&host).unwrap());
-
-        let manager = account
-            .manager(&host)
-            .expect("Retrieve manager should have succeeded");
-
-        assert_eq!(Manager::Revealed(pk), manager);
-    }
-
-    fn dummy_evm_config_with_tezos_runtime(host: &mut impl StorageV1) -> EvmChainConfig {
+    fn dummy_tezosx_config_with_tezos_runtime<Host>(
+        host: &mut Host,
+        base: &mut impl KeySpace,
+    ) -> TezosXChainConfig
+    where
+        Host: StorageV1 + KeySpaceLoader,
+    {
         host.store_write(&crate::storage::ENABLE_TEZOS_RUNTIME, &[], 0)
             .expect("Should have written feature flag");
-        init_tez_safe_roots(host);
-        let experimental_features = ExperimentalFeatures::read_from_storage(host);
-        EvmChainConfig::create_config(
+        init_safe_storage_roots(host);
+        let experimental_features = ExperimentalFeatures::read_from_storage(base);
+        let debug_features = DebugFeatures::read_from_storage(base);
+        TezosXChainConfig::create_config(
             DUMMY_CHAIN_ID,
             EvmLimits::default(),
             SpecId::default(),
             experimental_features,
+            debug_features,
             ChainId::try_from_bytes(&1u32.to_le_bytes()).unwrap(),
         )
     }
@@ -1196,32 +1367,34 @@ mod tests {
     #[test]
     // Test that a TezBlock is created and stored when Tezos operations are executed via EVM chain config
     fn test_tezblock_stored_after_tezos_operation() {
-        use tezosx_tezos_runtime::account::{set_tezos_account_info, TezosAccountInfo};
+        use tezos_execution::account_storage::TezosAccountInfo;
 
         let mut host = MockKernelHost::default();
+        let mut tez_accounts = host
+            .load_or_create(TEZ_ACCOUNTS_KEYSPACE_NAME)
+            .expect("the accounts keyspace loads on a fresh host");
 
         // Store bootstrap2 in the tezlink context to ensure the
         // Tezlink context is not empty and can thus be backed up
-        context::TezlinkContext::from_root(&TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH)
-            .expect("TezlinkContext creation should have succeed")
-            .implicit_from_public_key_hash(&bootstrap2().pkh)
+        context::implicit_from_public_key_hash(&bootstrap2().pkh)
             .expect("Account interface should be correct")
-            .allocate(&mut host)
+            .allocate(&mut tez_accounts)
             .expect("Contract initialization should have succeed");
 
-        let chain_config = dummy_evm_config_with_tezos_runtime(&mut host);
+        let mut base = load_base(&mut host).unwrap();
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut host, &mut base);
         let mut config = dummy_configuration();
 
         let bootstrap = bootstrap1();
 
         // Initialize the Tezos account in the TezosX storage path
-        // (used by TezosRuntimeContext in apply.rs for TezosDelayed operations)
+        // (read by the Michelson runtime in apply.rs for TezosDelayed operations)
         let account_info = TezosAccountInfo {
             balance: U256::from(10),
             nonce: 0,
             pub_key: None,
         };
-        set_tezos_account_info(&mut host, &bootstrap.pkh, account_info)
+        set_tezos_account_info(&mut tez_accounts, &bootstrap.pkh, account_info)
             .expect("Should have set account info");
 
         // Create a Tezos reveal operation wrapped as TezosDelayed for EVM chain
@@ -1232,45 +1405,50 @@ mod tests {
             content: TransactionContent::TezosDelayed(reveal),
         };
 
-        store_blueprints::<_, EvmChainConfig>(&mut host, vec![blueprint(vec![tezos_tx])]);
+        store_blueprints(&mut base, vec![blueprint(vec![tezos_tx])]);
         store_block_fees(&mut host, &dummy_block_fees()).unwrap();
 
         // Produce the block
-        produce(&mut host, &chain_config, &mut config, None, None)
+        produce(&mut host, base, &chain_config, &mut config, None, None)
             .expect("The block production should have succeeded.");
-        let computation = produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
+        let base = load_base(&mut host).unwrap();
+        let computation =
+            produce(&mut host, base, &chain_config, &mut config, None, None)
+                .expect("The block production should have succeeded.");
         assert_eq!(ComputationResult::Finished, computation);
 
-        // Verify that a TezBlock was stored (at TEZ_BLOCKS_PATH which is under /tez/world_state)
+        // Verify that a TezBlock was stored (under /tez/world_state)
         let tez_block_number =
-            block_storage::read_current_number(&host, &TEZ_BLOCKS_PATH)
+            block_storage::read_current_number(&host, &TEZ_SAFE_STORAGE_ROOT_PATH)
                 .expect("TezBlock number should be readable");
         // Block number is 0 for the first block (same as EVM block numbering)
         assert_eq!(U256::from(0), tez_block_number);
 
-        let tez_block_hash = block_storage::read_current_hash(&host, &TEZ_BLOCKS_PATH)
-            .expect("TezBlock hash should be readable");
+        let tez_block_hash =
+            block_storage::read_current_hash(&host, &TEZ_SAFE_STORAGE_ROOT_PATH)
+                .expect("TezBlock hash should be readable");
         // The hash should not be zero (it's computed from the block content)
         assert_ne!(H256::zero(), tez_block_hash);
     }
 
     #[test]
     fn test_tezblocks_are_chained() {
-        use tezosx_tezos_runtime::account::{set_tezos_account_info, TezosAccountInfo};
+        use tezos_execution::account_storage::TezosAccountInfo;
 
         let mut host = MockKernelHost::default();
+        let mut tez_accounts = host
+            .load_or_create(TEZ_ACCOUNTS_KEYSPACE_NAME)
+            .expect("the accounts keyspace loads on a fresh host");
 
         // Store bootstrap2 in the tezlink context to ensure the
         // Tezlink context is not empty and can thus be backed up
-        context::TezlinkContext::from_root(&TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH)
-            .expect("TezlinkContext creation should have succeed")
-            .implicit_from_public_key_hash(&bootstrap2().pkh)
+        context::implicit_from_public_key_hash(&bootstrap2().pkh)
             .expect("Account interface should be correct")
-            .allocate(&mut host)
+            .allocate(&mut tez_accounts)
             .expect("Contract initialization should have succeed");
 
-        let chain_config = dummy_evm_config_with_tezos_runtime(&mut host);
+        let mut base = load_base(&mut host).unwrap();
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut host, &mut base);
         let mut config = dummy_configuration();
 
         let bootstrap = bootstrap1();
@@ -1280,7 +1458,7 @@ mod tests {
             nonce: 0,
             pub_key: None,
         };
-        set_tezos_account_info(&mut host, &bootstrap.pkh, account_info)
+        set_tezos_account_info(&mut tez_accounts, &bootstrap.pkh, account_info)
             .expect("Should have set account info");
 
         // Block 0: reveal operation
@@ -1291,18 +1469,23 @@ mod tests {
             content: TransactionContent::TezosDelayed(reveal),
         };
 
-        store_blueprints::<_, EvmChainConfig>(&mut host, vec![blueprint(vec![tezos_tx])]);
+        store_blueprints(&mut base, vec![blueprint(vec![tezos_tx])]);
         store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+        drop(base);
 
-        produce(&mut host, &chain_config, &mut config, None, None)
+        let base = load_base(&mut host).unwrap();
+        produce(&mut host, base, &chain_config, &mut config, None, None)
             .expect("The block production should have succeeded.");
-        let computation = produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
+        let base = load_base(&mut host).unwrap();
+        let computation =
+            produce(&mut host, base, &chain_config, &mut config, None, None)
+                .expect("The block production should have succeeded.");
         assert_eq!(ComputationResult::Finished, computation);
 
         // Record block 0 hash
-        let block_0_hash = block_storage::read_current_hash(&host, &TEZ_BLOCKS_PATH)
-            .expect("TezBlock 0 hash should be readable");
+        let block_0_hash =
+            block_storage::read_current_hash(&host, &TEZ_SAFE_STORAGE_ROOT_PATH)
+                .expect("TezBlock 0 hash should be readable");
         assert_ne!(H256::zero(), block_0_hash);
 
         // Block 1: transfer operation
@@ -1323,27 +1506,33 @@ mod tests {
             content: TransactionContent::TezosDelayed(transfer),
         };
 
+        let mut base = load_base(&mut host).unwrap();
         store_inbox_blueprint_by_number(
-            &mut host,
+            &mut base,
             blueprint(vec![tezos_tx]),
             U256::from(1),
         )
         .expect("Should have stored blueprint");
+        drop(base);
 
-        produce(&mut host, &chain_config, &mut config, None, None)
+        let base = load_base(&mut host).unwrap();
+        produce(&mut host, base, &chain_config, &mut config, None, None)
             .expect("The block production should have succeeded.");
-        let computation = produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
+        let base = load_base(&mut host).unwrap();
+        let computation =
+            produce(&mut host, base, &chain_config, &mut config, None, None)
+                .expect("The block production should have succeeded.");
         assert_eq!(ComputationResult::Finished, computation);
 
         // Block 1 hash should be different from block 0
-        let block_1_hash = block_storage::read_current_hash(&host, &TEZ_BLOCKS_PATH)
-            .expect("TezBlock 1 hash should be readable");
+        let block_1_hash =
+            block_storage::read_current_hash(&host, &TEZ_SAFE_STORAGE_ROOT_PATH)
+                .expect("TezBlock 1 hash should be readable");
         assert_ne!(block_0_hash, block_1_hash);
 
         // Read block 1 from storage and check its previous_hash equals block 0's hash
         let block_path = concat(
-            &TEZ_BLOCKS_PATH,
+            &TEZ_SAFE_STORAGE_ROOT_PATH,
             &RefPath::assert_from(b"/blocks/current/block"),
         )
         .expect("Block path should be valid");
@@ -1363,132 +1552,405 @@ mod tests {
         );
     }
 
+    /// Makes sure that a failure of `init_address_registry` at activation
+    /// fails the block before `promote_block`. The Tezos genesis block, the
+    /// sunrise level and the alias implementation do not reach the live
+    /// storage.
     #[test]
-    // Test a scenario where bootstrap 1 reveal its manager and then send mutez to bootstrap 2
-    fn test_produce_tezlink_block_with_reveal_and_transfer() {
+    fn failed_activation_write_commits_nothing() {
         let mut host = MockKernelHost::default();
-        // Disable DA fees so that low-fee test operations are not rejected.
+        // A counter already in place makes `init_address_registry` fail.
+        let registry_counter =
+            RefPath::assert_from(b"/tez/tez_accounts/address_registry/counter");
+        host.store_write_all(&registry_counter, &[1]).unwrap();
+        let mut base = load_base(&mut host).unwrap();
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut host, &mut base);
+        let mut config = dummy_configuration();
+        store_blueprints(&mut base, vec![blueprint(vec![])]);
+        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+
+        let produced = produce(&mut host, base, &chain_config, &mut config, None, None);
+
+        assert!(produced.is_err());
+        assert!(crate::storage::read_michelson_runtime_sunrise_level(&host).is_none());
+        assert!(
+            block_storage::read_current_number(&host, &TEZ_SAFE_STORAGE_ROOT_PATH)
+                .is_err()
+        );
+        let alias_implementation = RefPath::assert_from(
+            b"/tez/tez_accounts/tezosx/__system__/alias_implementation",
+        );
+        assert!(host.store_has(&alias_implementation).unwrap().is_none());
+    }
+
+    /// Build a blueprint carrying Tezos operations wrapped as
+    /// [`TransactionContent::TezosDelayed`] with an explicit timestamp.
+    /// Mirrors the production path taken by delayed Tezos operations on
+    /// the EVM chain config (see `apply.rs`), while letting a test pin the
+    /// block timestamp observed by `NOW`.
+    fn tezos_blueprint(operations: Vec<Operation>, timestamp: Timestamp) -> Blueprint {
+        let transactions = operations
+            .into_iter()
+            .map(|op| {
+                let tx_hash = op.hash().unwrap().into();
+                Transaction {
+                    tx_hash,
+                    content: TransactionContent::TezosDelayed(op),
+                }
+            })
+            .map(TezosXTransaction::from)
+            .collect();
+        Blueprint {
+            transactions,
+            timestamp,
+        }
+    }
+
+    /// Ports the standalone `test_produce_tezlink_block_with_reveal_operation`
+    /// to the TezosX (embedded Michelson runtime) path: a manager must go
+    /// from `NotRevealed` to `Revealed` after a reveal operation is applied
+    /// through the `produce` / `TezosDelayed` pipeline. Implicit-account
+    /// state in TezosX lives in the RLP `/info` blob, so the manager is read
+    /// back via `get_tezos_account_info`.
+    #[test]
+    fn test_tezosx_michelson_reveal_sets_manager() {
+        use tezos_execution::account_storage::TezosAccountInfo;
+
+        let mut host = MockKernelHost::default();
+        let mut tez_accounts = host
+            .load_or_create(TEZ_ACCOUNTS_KEYSPACE_NAME)
+            .expect("the accounts keyspace loads on a fresh host");
+        // Disable DA fees so the low-fee reveal operation is not rejected.
         storage::store_da_fee(&mut host, U256::zero()).unwrap();
 
-        let chain_config = dummy_tez_config(&mut host);
+        // Allocate bootstrap2 in the Tezlink context so the SafeStorage
+        // backup of TEZ_ACCOUNTS_ROOT_PATH succeeds.
+        context::implicit_from_public_key_hash(&bootstrap2().pkh)
+            .expect("Account interface should be correct")
+            .allocate(&mut tez_accounts)
+            .expect("Contract initialization should have succeeded");
+
+        let mut base = load_base(&mut host).unwrap();
+        let chain_config =
+            { dummy_tezosx_config_with_tezos_runtime(&mut host, &mut base) };
         let mut config = dummy_configuration();
 
-        let boostrap1 = bootstrap1();
-        let src = boostrap1.pkh.clone();
+        let bootstrap = bootstrap1();
+        let pkh = bootstrap.pkh.clone();
+        let expected_pk = bootstrap.pk.clone();
 
-        let context =
-            context::TezlinkContext::from_root(&TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH)
-                .expect("TezlinkContext creation should have succeed");
-
-        let bootstrap1_contract = Contract::Implicit(src.clone());
-
-        let bootstrap1 = context
-            .implicit_from_contract(&bootstrap1_contract)
-            .expect("Account interface should be correct");
-
-        // Allocate bootstrap 1 and give some mutez for a transfer
-        bootstrap1
-            .allocate(&mut host)
-            .expect("Contract initialization should have succeed");
-
-        bootstrap1
-            .set_balance(&mut host, &50_u64.into())
-            .expect("Set balance should have succeed");
-
-        let manager = bootstrap1
-            .manager(&host)
-            .expect("Retrieve manager should have succeed");
-
-        // Verify that bootstrap 1 is not revealed
-        assert!(matches!(manager, Manager::NotRevealed(_)));
-
-        let pk = PublicKey::from_b58check(
-            "edpkuBknW28nW72KG6RoHtYW7p12T6GKc7nAbwYX5m8Wd9sDVC9yav",
+        // Seed bootstrap1 in the TezosX storage with a small balance and no
+        // revealed public key.
+        set_tezos_account_info(
+            &mut tez_accounts,
+            &pkh,
+            TezosAccountInfo {
+                balance: U256::from(10000),
+                nonce: 0,
+                pub_key: None,
+            },
         )
-        .expect("Public key creation should have succeed");
+        .expect("Should have set bootstrap1 account info");
 
-        // Reveal bootstrap 1 manager
-        let reveal = make_reveal_operation(1, 1, 500, 0, boostrap1.clone());
+        // Before the reveal, the manager is not revealed.
+        let info_before = get_tezos_account_info(&tez_accounts, &pkh)
+            .expect("account info read should succeed")
+            .expect("bootstrap1 should be allocated");
+        assert_eq!(
+            info_before.pub_key, None,
+            "manager must be unrevealed before the reveal operation"
+        );
 
-        // Bootstrap 1 will transfer 35 mutez to bootstrap 2
+        let reveal = make_reveal_operation(1000, 1, 500, 0, bootstrap);
+        store_blueprints(
+            &mut base,
+            vec![tezos_blueprint(vec![reveal], Timestamp::from(0i64))],
+        );
+        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
 
-        let boostrap2 = bootstrap2();
-        let dst = boostrap2.pkh.clone();
+        produce(&mut host, base, &chain_config, &mut config, None, None)
+            .expect("The block production should have succeeded.");
+        let base = load_base(&mut host).unwrap();
+        let computation =
+            produce(&mut host, base, &chain_config, &mut config, None, None)
+                .expect("The block production should have succeeded.");
+        assert_eq!(ComputationResult::Finished, computation);
 
-        let bootstrap2_contract = Contract::Implicit(dst.clone());
+        // After the reveal, the manager is the bootstrap's public key.
+        let info_after = get_tezos_account_info(&tez_accounts, &pkh)
+            .expect("account info read should succeed")
+            .expect("bootstrap1 should still be allocated");
+        assert_eq!(
+            info_after.pub_key,
+            Some(expected_pk),
+            "manager must be revealed to bootstrap1's public key after the reveal"
+        );
+    }
 
-        let bootstrap2 = context
-            .implicit_from_contract(&bootstrap2_contract)
-            .expect("Contract creation should have succeed");
+    /// Ports the standalone `test_produce_tezlink_block_with_reveal_and_transfer`
+    /// to the TezosX path: bootstrap1 reveals its manager and transfers 35
+    /// mutez to a fresh bootstrap2. Asserts the exact post-execution balances
+    /// of both implicit accounts (read from the TezosX `/info` blob) and that
+    /// the manager is revealed.
+    #[test]
+    fn test_tezosx_michelson_reveal_and_transfer_balances() {
+        use tezos_execution::account_storage::TezosAccountInfo;
 
-        // Verify that bootstrap 2 is not allocated
-        assert!(!bootstrap2
-            .allocated(&host)
-            .expect("Checking allocation should have succeed"));
+        let mut host = MockKernelHost::default();
+        let mut tez_accounts = host
+            .load_or_create(TEZ_ACCOUNTS_KEYSPACE_NAME)
+            .expect("the accounts keyspace loads on a fresh host");
+        // Disable DA fees so the low-fee operations are not rejected.
+        storage::store_da_fee(&mut host, U256::zero()).unwrap();
 
-        // Bootstrap 1 transfer 35 mutez to bootstrap 2
+        let mut base = load_base(&mut host).unwrap();
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut host, &mut base);
+        let mut config = dummy_configuration();
+
+        let bootstrap1 = bootstrap1();
+        let src_pkh = bootstrap1.pkh.clone();
+        let expected_pk = bootstrap1.pk.clone();
+
+        let bootstrap2 = bootstrap2();
+        let dst_pkh = bootstrap2.pkh.clone();
+
+        // Allocate bootstrap2 in the Tezlink context so the SafeStorage
+        // backup of TEZ_ACCOUNTS_ROOT_PATH succeeds.
+        // (bootstrap2's TezosX balance is established below.)
+        context::implicit_from_public_key_hash(&dst_pkh)
+            .expect("Account interface should be correct")
+            .allocate(&mut tez_accounts)
+            .expect("Contract initialization should have succeeded");
+
+        // Seed bootstrap1 with enough mutez to cover both fees and the
+        // transfer. With DA fees disabled and the destination already
+        // present in the TezosX storage, there is no slot burn:
+        // bootstrap1 pays 1000 (reveal fee) + 1000 (transfer fee) + 35 (transfer).
+        let initial_balance = 10000_u64;
+        set_tezos_account_info(
+            &mut tez_accounts,
+            &src_pkh,
+            TezosAccountInfo {
+                balance: U256::from(initial_balance),
+                nonce: 0,
+                pub_key: None,
+            },
+        )
+        .expect("Should have set bootstrap1 account info");
+
+        // bootstrap2 starts with a zero balance.
+        set_tezos_account_info(
+            &mut tez_accounts,
+            &dst_pkh,
+            TezosAccountInfo {
+                balance: U256::zero(),
+                nonce: 0,
+                pub_key: None,
+            },
+        )
+        .expect("Should have set bootstrap2 account info");
+
+        // bootstrap1 is not revealed yet.
+        let info_before = get_tezos_account_info(&tez_accounts, &src_pkh)
+            .expect("account info read should succeed")
+            .expect("bootstrap1 should be allocated");
+        assert_eq!(info_before.pub_key, None);
+
+        let reveal_fee = 1000_u64;
+        let transfer_fee = 1000_u64;
+        let transfer_amount = 35_u64;
+
+        let reveal = make_reveal_operation(reveal_fee, 1, 500, 0, bootstrap1.clone());
         let transfer = make_transaction_operation(
-            1,
+            transfer_fee,
             2,
             3000,
             0,
-            boostrap1,
-            35_u64.into(),
-            bootstrap2_contract,
+            bootstrap1,
+            transfer_amount.into(),
+            Contract::Implicit(dst_pkh.clone()),
             Parameters::default(),
         );
 
-        // Bootstrap 1 reveals its manager and then
-        store_blueprints::<_, MichelsonChainConfig>(
-            &mut host,
-            vec![tezlink_blueprint(
+        store_blueprints(
+            &mut base,
+            vec![tezos_blueprint(
                 vec![reveal, transfer],
                 Timestamp::from(0i64),
             )],
         );
+        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
 
-        produce(&mut host, &chain_config, &mut config, None, None)
+        produce(&mut host, base, &chain_config, &mut config, None, None)
             .expect("The block production should have succeeded.");
-        let computation = produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
+        let base = load_base(&mut host).unwrap();
+        let computation =
+            produce(&mut host, base, &chain_config, &mut config, None, None)
+                .expect("The block production should have succeeded.");
         assert_eq!(ComputationResult::Finished, computation);
-        assert_eq!(U256::from(0), read_current_number(&host).unwrap());
 
-        // Bootstrap 1 should be revealed
+        // bootstrap1 should be revealed.
+        let src_info = get_tezos_account_info(&tez_accounts, &src_pkh)
+            .expect("account info read should succeed")
+            .expect("bootstrap1 should be allocated");
+        assert_eq!(
+            src_info.pub_key,
+            Some(expected_pk),
+            "bootstrap1 manager must be revealed after the reveal operation"
+        );
 
-        let manager = bootstrap1
-            .manager(&host)
-            .expect("Retrieve manager should have succeed");
+        // bootstrap1 paid reveal fee + transfer fee + transfer amount.
+        let expected_src_balance =
+            initial_balance - reveal_fee - transfer_fee - transfer_amount;
+        assert_eq!(
+            src_info.balance,
+            U256::from(expected_src_balance),
+            "bootstrap1 balance must reflect fees and the transferred amount"
+        );
 
-        assert_eq!(Manager::Revealed(pk), manager);
-
-        // Bootstrap 2 should be allocated
-        assert!(bootstrap2
-            .allocated(&host)
-            .expect("Checking allocation should have succeed"));
-
-        // Bootstrap 1 should have sent 35 mutez to Bootstrap 2
-        let bootstrap1_balance = bootstrap1.balance(&host).unwrap();
-
-        // bootstrap 1 should have pay 2 mutez in fees (for reveal and transfer)
-        assert_eq!(bootstrap1_balance, 13_u64.into());
-
-        let bootstrap2_balance = bootstrap2.balance(&host).unwrap();
-
-        assert_eq!(bootstrap2_balance, 35_u64.into());
+        // bootstrap2 received exactly the transferred amount.
+        let dst_info = get_tezos_account_info(&tez_accounts, &dst_pkh)
+            .expect("account info read should succeed")
+            .expect("bootstrap2 should be allocated");
+        assert_eq!(
+            dst_info.balance,
+            U256::from(transfer_amount),
+            "bootstrap2 balance must equal the transferred amount"
+        );
     }
 
+    /// Regression (L2-1748): delayed native operations are branch-checked only
+    /// at delayed-inbox entry, not at inclusion. A transfer whose branch is a
+    /// foreign hash (not a recent block of this instance) that reaches inclusion
+    /// via the delayed inbox is still applied, so a branch aging out of the
+    /// window cannot drop a force-included operation. The entry check itself is
+    /// covered by `delayed_inbox::tests::test_delayed_inbox_tezos_dropped_on_stale_branch`.
     #[test]
-    fn test_tezlink_level_now_chain_id_instructions() {
+    fn test_tezosx_delayed_op_foreign_branch_applied_at_inclusion() {
+        use tezos_execution::account_storage::TezosAccountInfo;
+
         let mut host = MockKernelHost::default();
-        // Disable DA fees so that low-fee test operations are not rejected.
+        let mut tez_accounts = host
+            .load_or_create(TEZ_ACCOUNTS_KEYSPACE_NAME)
+            .expect("the accounts keyspace loads on a fresh host");
         storage::store_da_fee(&mut host, U256::zero()).unwrap();
 
-        let chain_config = dummy_tez_config(&mut host);
+        let mut base = load_base(&mut host).unwrap();
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut host, &mut base);
         let mut config = dummy_configuration();
 
-        // A contract storing the chain id and the level and timestamp
-        // of the last call
+        let bootstrap1 = bootstrap1();
+        let src_pkh = bootstrap1.pkh.clone();
+        let bootstrap2 = bootstrap2();
+        let dst_pkh = bootstrap2.pkh.clone();
+
+        context::implicit_from_public_key_hash(&dst_pkh)
+            .expect("Account interface should be correct")
+            .allocate(&mut tez_accounts)
+            .expect("Contract initialization should have succeeded");
+
+        let initial_balance = 10000_u64;
+        set_tezos_account_info(
+            &mut tez_accounts,
+            &src_pkh,
+            TezosAccountInfo {
+                balance: U256::from(initial_balance),
+                nonce: 0,
+                pub_key: None,
+            },
+        )
+        .expect("Should have set bootstrap1 account info");
+        set_tezos_account_info(
+            &mut tez_accounts,
+            &dst_pkh,
+            TezosAccountInfo {
+                balance: U256::zero(),
+                nonce: 0,
+                pub_key: None,
+            },
+        )
+        .expect("Should have set bootstrap2 account info");
+
+        let transfer_amount = 35_u64;
+        let reveal = make_reveal_operation(1000, 1, 500, 0, bootstrap1.clone());
+        let mut transfer = make_transaction_operation(
+            1000,
+            2,
+            3000,
+            0,
+            bootstrap1.clone(),
+            transfer_amount.into(),
+            Contract::Implicit(dst_pkh.clone()),
+            Parameters::default(),
+        );
+        // Re-branch the transfer on a foreign hash (not genesis, not a block of
+        // this instance) and re-sign, so only its branch is stale.
+        let foreign_branch = tezos_crypto_rs::hash::BlockHash::from([0x11u8; 32]);
+        transfer.signature =
+            sign_operation(&bootstrap1.sk, &foreign_branch, &transfer.content).unwrap();
+        transfer.branch = foreign_branch;
+
+        store_blueprints(
+            &mut base,
+            vec![tezos_blueprint(
+                vec![reveal, transfer],
+                Timestamp::from(0i64),
+            )],
+        );
+        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+
+        produce(&mut host, base, &chain_config, &mut config, None, None)
+            .expect("The block production should have succeeded.");
+        let base = load_base(&mut host).unwrap();
+        let computation =
+            produce(&mut host, base, &chain_config, &mut config, None, None)
+                .expect("The block production should have succeeded.");
+        assert_eq!(ComputationResult::Finished, computation);
+
+        // The foreign-branch transfer was force-included and applied.
+        let dst_info = get_tezos_account_info(&tez_accounts, &dst_pkh)
+            .expect("account info read should succeed")
+            .expect("bootstrap2 should be allocated");
+        assert_eq!(
+            dst_info.balance,
+            U256::from(transfer_amount),
+            "delayed foreign-branch transfer must be applied at inclusion"
+        );
+    }
+
+    /// Ports the standalone `test_tezlink_level_now_chain_id_instructions` to
+    /// the TezosX path: originate a Michelson contract whose code records the
+    /// chain id, level and timestamp at the time of a call, then call it and
+    /// assert the resulting contract storage. Originated (KT1) contracts share
+    /// the unified `/tez/tez_accounts/contracts/` path in both modes, so the
+    /// storage is read back through `context::originated_from_contract`.
+    /// The chain id the contract observes is the `michelson_runtime_chain_id`
+    /// (1u32 LE = 0x01000000).
+    #[test]
+    fn test_tezosx_michelson_chain_id_now_level() {
+        use mir::gas::Gas;
+        use tezos_execution::account_storage::TezosAccountInfo;
+
+        let mut host = MockKernelHost::default();
+        let mut tez_accounts = host
+            .load_or_create(TEZ_ACCOUNTS_KEYSPACE_NAME)
+            .expect("the accounts keyspace loads on a fresh host");
+        // Disable DA fees so the test operations are not rejected.
+        storage::store_da_fee(&mut host, U256::zero()).unwrap();
+
+        // Allocate bootstrap2 in the Tezlink context so the SafeStorage
+        // backup of TEZ_ACCOUNTS_ROOT_PATH succeeds.
+        context::implicit_from_public_key_hash(&bootstrap2().pkh)
+            .expect("Account interface should be correct")
+            .allocate(&mut tez_accounts)
+            .expect("Contract initialization should have succeeded");
+
+        let mut base = load_base(&mut host).unwrap();
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut host, &mut base);
+        let mut config = dummy_configuration();
+
+        // A contract storing the chain id, the level and the timestamp of the
+        // last call.
         let parser = mir::parser::Parser::new();
         let code = parser
             .parse_top_level(
@@ -1499,113 +1961,542 @@ mod tests {
             ",
             )
             .expect("Should have succeeded to parse the script")
-            .encode()
+            .encode(&mut Gas::default())
+            .unwrap()
             .unwrap();
         let storage = parser
             .parse("Pair 0 0 0x00000000")
             .expect("Should have succeeded to parse the storage")
-            .encode()
+            .encode(&mut Gas::default())
+            .unwrap()
             .unwrap();
 
-        let boostrap1 = bootstrap1();
-        let src = boostrap1.pkh.clone();
-        let context =
-            context::TezlinkContext::from_root(&TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH)
-                .expect("TezlinkContext creation should have succeed");
+        let bootstrap1 = bootstrap1();
+        let src_pkh = bootstrap1.pkh.clone();
 
-        let bootstrap1_contract = Contract::Implicit(src.clone());
-        let bootstrap1 = context
-            .implicit_from_contract(&bootstrap1_contract)
-            .expect("Account interface should be correct");
-        // Allocate bootstrap 1 and give some mutez for a transfer
-        bootstrap1
-            .allocate(&mut host)
-            .expect("Contract initialization should have succeed");
-        bootstrap1
-            .set_balance(&mut host, &500_000u64.into())
-            .expect("Set balance should have succeed");
-        let pk = PublicKey::from_b58check(
-            "edpkuBknW28nW72KG6RoHtYW7p12T6GKc7nAbwYX5m8Wd9sDVC9yav",
+        // Seed bootstrap1 with mutez and a revealed manager so it can
+        // originate and call without a separate reveal operation.
+        set_tezos_account_info(
+            &mut tez_accounts,
+            &src_pkh,
+            TezosAccountInfo {
+                balance: U256::from(500_000u64),
+                nonce: 0,
+                pub_key: Some(bootstrap1.pk.clone()),
+            },
         )
-        .expect("Public key creation should have succeed");
-        bootstrap1
-            .set_manager_public_key(&mut host, &pk)
-            .expect("Set manager should have succeed");
+        .expect("Should have set bootstrap1 account info");
+
         let origination = make_origination_operation(
-            1,
-            1,
             1000,
-            0,
-            boostrap1.clone(),
+            1,
+            5000,
+            500,
+            bootstrap1.clone(),
             35_u64.into(),
             code,
             storage,
         );
 
-        // Address generated by the origination
+        // Address generated by the origination (index 0, L1-canonical)
         let generated_contract = Contract::Originated(
-            mir::interpreter::compute_contract_address(&origination.hash().unwrap(), 1),
+            mir::interpreter::compute_contract_address(&origination.hash().unwrap(), 0),
         );
 
         let call = make_transaction_operation(
-            1,
-            2,
             1000,
-            0,
-            boostrap1,
+            2,
+            2000,
+            300,
+            bootstrap1,
             0.into(),
             generated_contract.clone(),
             Parameters::default(),
         );
 
         let timestamp_of_call = 10i64;
-        store_blueprints::<_, MichelsonChainConfig>(
-            &mut host,
+        store_blueprints(
+            &mut base,
             vec![
-                tezlink_blueprint(vec![origination], Timestamp::from(0i64)),
-                tezlink_blueprint(vec![call], Timestamp::from(timestamp_of_call)),
+                tezos_blueprint(vec![origination], Timestamp::from(0i64)),
+                tezos_blueprint(vec![call], Timestamp::from(timestamp_of_call)),
             ],
         );
+        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
 
-        produce(&mut host, &chain_config, &mut config, None, None)
+        // Block 0 (origination), block 1 (call), then drain.
+        produce(&mut host, base, &chain_config, &mut config, None, None)
             .expect("The block production should have succeeded.");
-        produce(&mut host, &chain_config, &mut config, None, None)
+        let base = load_base(&mut host).unwrap();
+        produce(&mut host, base, &chain_config, &mut config, None, None)
             .expect("The block production should have succeeded.");
-        let computation = produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
+        let base = load_base(&mut host).unwrap();
+        let computation =
+            produce(&mut host, base, &chain_config, &mut config, None, None)
+                .expect("The block production should have succeeded.");
         assert_eq!(ComputationResult::Finished, computation);
 
         let expected_level = 1;
+        let base = load_base(&mut host).unwrap();
         assert_eq!(
             U256::from(expected_level),
-            read_current_number(&host).unwrap()
+            read_current_number(&base).unwrap()
         );
         let expected_timestamp = timestamp_of_call;
+        // The chain id observed by the contract is the michelson runtime
+        // chain id, set to 1u32 little-endian by
+        // `dummy_tezosx_config_with_tezos_runtime`.
         let expected_chain_id = "0x01000000";
         let expected_storage = format!(
             "Pair {expected_level} (Pair {expected_timestamp} {expected_chain_id})"
         );
 
+        let stored = context::originated_from_contract(&generated_contract)
+            .expect("originated account interface should be correct")
+            .storage(&tez_accounts)
+            .expect("contract storage should be readable");
+
         assert_eq!(
             parser.parse(&expected_storage).unwrap(),
-            mir::ast::Micheline::decode_raw(
-                &parser.arena,
-                &context
-                    .originated_from_contract(&generated_contract)
-                    .unwrap()
-                    .storage(&host)
-                    .unwrap()
+            mir::ast::Micheline::decode_raw(&parser.arena, &stored, &mut Gas::default(),)
+                .unwrap()
+                .unwrap(),
+            "contract storage must hold the call's (level, timestamp, chain_id)"
+        )
+    }
+
+    /// L2-1727: a delayed-inbox Tezos operation is subject to L1's per-block
+    /// internal-operation cap *cumulatively*. Delayed handling now lives in
+    /// [`TezosXChainConfig::apply_transaction`] (chains.rs), which derives the
+    /// block's prior internal-op count from
+    /// [`BlockInProgress::cumulative_tezos_operation_receipts`] and threads it
+    /// into the Michelson `BlockCtx`, so a sub-operation crossing the cap fails
+    /// the delayed op *in isolation* (backtracked) instead of being applied.
+    ///
+    /// Fail-on-revert guard: with the base forced back to 0 the call below
+    /// stays `Applied` even when seeded at 65_535, so this test goes red.
+    /// A Michelson operation calling the gateway's `%materialize_alias`, with
+    /// the real runtimes: the alias is created, its origination lands in the
+    /// operation's receipt, the operation pays for its storage, and no
+    /// snapshot of the accounts is left behind.
+    #[test]
+    fn materialize_alias_from_a_michelson_operation() {
+        use crate::apply::RuntimeExecutionInfo;
+        use crate::block_in_progress::BlockInProgress;
+        use mir::gas::Gas;
+        use revm_etherlink::storage::world_state_handler::AccountInfo;
+        use std::collections::VecDeque;
+        use tezos_crypto_rs::hash::ContractKt1Hash;
+        use tezos_execution::account_storage::TezosAccountInfo;
+        use tezos_tezlink::operation_result::{
+            Balance, BalanceUpdate, ContentResult, InternalOperationSum,
+            OperationDataAndMetadata, OperationResultSum, TransferTarget, UpdateOrigin,
+        };
+        use tezosx_interfaces::{AliasInfo, Origin, Registry, RuntimeId};
+
+        let mut host = MockKernelHost::default();
+        let mut tez_accounts = host
+            .load_or_create(TEZ_ACCOUNTS_KEYSPACE_NAME)
+            .expect("the accounts keyspace loads on a fresh host");
+        storage::store_da_fee(&mut host, U256::zero()).unwrap();
+        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+        context::implicit_from_public_key_hash(&bootstrap2().pkh)
+            .unwrap()
+            .allocate(&mut tez_accounts)
+            .unwrap();
+        let mut base_ks = load_base(&mut host).unwrap();
+        let chain_config =
+            dummy_tezosx_config_with_tezos_runtime(&mut host, &mut base_ks);
+
+        let bootstrap = bootstrap1();
+        set_tezos_account_info(
+            &mut tez_accounts,
+            &bootstrap.pkh,
+            TezosAccountInfo {
+                balance: U256::from(500_000u64),
+                nonce: 0,
+                pub_key: Some(bootstrap.pk.clone()),
+            },
+        )
+        .unwrap();
+        // An EVM account provably native: it has sent a transaction.
+        let native = "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf";
+        {
+            let mut eth_accounts = host
+                .load_or_create(
+                    tezos_evm_runtime::runtime_keyspaces::ETH_ACCOUNTS_KEYSPACE_NAME,
+                )
+                .unwrap();
+            let mut account = StorageAccount::from_address(&h160_to_alloy(
+                &address_from_str(&native[2..]).unwrap(),
+            ))
+            .unwrap();
+            account
+                .set_info(
+                    &mut eth_accounts,
+                    AccountInfo {
+                        nonce: 1,
+                        ..AccountInfo::default()
+                    },
+                )
+                .unwrap();
+        }
+
+        let parser = mir::parser::Parser::new();
+        let parameter = parser
+            .parse(&format!(r#"Pair "ethereum" (Pair "{native}" None)"#))
+            .unwrap()
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let call = make_transaction_operation(
+            1,
+            1,
+            10_000,
+            1_000,
+            bootstrap.clone(),
+            0.into(),
+            Contract::Originated(
+                ContractKt1Hash::from_base58_check(
+                    "KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw",
+                )
+                .unwrap(),
+            ),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::try_from("materialize_alias").unwrap(),
+                value: parameter,
+            },
+        );
+        let transaction = TezosXTransaction::Ethereum(Box::new(Transaction {
+            tx_hash: call.hash().unwrap().into(),
+            content: TransactionContent::TezosDelayed(call),
+        }));
+
+        // `RuntimeKeyspaces::init` below loads the same keyspace. Drop
+        // `tez_accounts` first.
+        drop(tez_accounts);
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut block_constants = first_block(&mut rk, &base_ks);
+        block_constants.michelson_runtime_block_constants.safe_roots =
+            chain_config.world_states(U256::zero());
+        let block_in_progress = BlockInProgress::new(
+            block_constants.evm_runtime_block_constants.number,
+            VecDeque::new(),
+            U256::from(MINIMUM_BASE_FEE_PER_GAS),
+        );
+        let registry = RegistryImpl::default();
+        let outbox_queue = OutboxQueue::new(&WITHDRAWAL_OUTBOX_QUEUE, u32::MAX).unwrap();
+        let result = chain_config
+            .apply_transaction(
+                &block_in_progress,
+                &mut rk,
+                &registry,
+                &outbox_queue,
+                &block_constants,
+                transaction,
+                0,
+                None,
+                None,
+                false,
+                true,
+                false,
+            )
+            .expect("apply_transaction must not raise a kernel error");
+        let ExecutionResult::Valid(RuntimeExecutionInfo::Tezos(info)) = result else {
+            panic!("the operation must be valid");
+        };
+        let OperationDataAndMetadata::OperationWithMetadata(batch) =
+            info.op.op_and_receipt;
+        let OperationResultSum::Transfer(transfer) = &batch.operations[0].receipt else {
+            panic!("expected a transfer receipt");
+        };
+        // The origination of the alias, then the event announcing it.
+        let [InternalOperationSum::Origination(origination), InternalOperationSum::Event(event)] =
+            transfer.internal_operation_results.as_slice()
+        else {
+            panic!(
+                "expected the alias origination then the event, got {:?}",
+                transfer.internal_operation_results
+            );
+        };
+        let alias = registry
+            .compute_alias(&AliasInfo {
+                runtime: RuntimeId::Tezos,
+                native_address: native.to_string(),
+            })
+            .unwrap();
+        let kt1 = ContractKt1Hash::from_base58_check(&alias).unwrap();
+        let ContentResult::Applied(originated) = &origination.result else {
+            panic!("the alias origination must be applied");
+        };
+        assert_eq!(
+            originated
+                .originated_contracts
+                .iter()
+                .map(|originated| originated.contract.clone())
+                .collect::<Vec<_>>(),
+            vec![kt1.clone()]
+        );
+        assert_eq!(
+            event.content.tag.as_ref().map(|tag| tag.to_string()),
+            Some("alias_materialized".to_string())
+        );
+
+        // The alias is classified as the alias of the EVM account.
+        assert_eq!(
+            tezos_execution::account_storage::TezosOriginatedAccount::from_kt1(&kt1)
+                .unwrap()
+                .origin(rk.tez_accounts())
+                .unwrap(),
+            Some(Origin::Alias(AliasInfo {
+                runtime: RuntimeId::Ethereum,
+                native_address: native.to_string(),
+            }))
+        );
+
+        // The operation pays for the storage of the alias.
+        let storage_cost: i64 =
+            tezos_execution::storage_fees::compute_internal_op_storage_fees(
+                &transfer.internal_operation_results[0],
             )
             .unwrap()
-        )
+            .try_into()
+            .unwrap();
+        assert!(storage_cost > 0);
+        let ContentResult::Applied(TransferTarget::ToContract(success)) =
+            &transfer.result
+        else {
+            panic!("the operation must be applied, got {:?}", transfer.result);
+        };
+        assert_eq!(
+            success.balance_updates,
+            vec![
+                BalanceUpdate {
+                    balance: Balance::Account(Contract::Implicit(bootstrap.pkh.clone())),
+                    changes: -storage_cost,
+                    update_origin: UpdateOrigin::BlockApplication,
+                },
+                BalanceUpdate {
+                    balance: Balance::StorageFees,
+                    changes: storage_cost,
+                    update_origin: UpdateOrigin::BlockApplication,
+                },
+            ]
+        );
+        // 1 mutez of fees, and the storage.
+        assert_eq!(
+            get_tezos_account_info(rk.tez_accounts(), &bootstrap.pkh)
+                .unwrap()
+                .map(|info| info.balance),
+            Some(U256::from(500_000 - 1 - storage_cost))
+        );
+
+        // No snapshot of the accounts is left behind.
+        let snapshot =
+            tezos_smart_rollup_host::path::RefPath::assert_from(b"/0/tez/tez_accounts");
+        assert_eq!(rk.host().store_has(&snapshot).unwrap(), None);
+    }
+
+    #[test]
+    fn delayed_internal_op_cap_is_cumulative() {
+        use crate::apply::tests::{dummy_crac_receipt, make_transfer};
+        use crate::apply::RuntimeExecutionInfo;
+        use crate::block_in_progress::BlockInProgress;
+        use mir::gas::Gas;
+        use mir::interpreter::{compute_contract_address, MAX_INTERNAL_OPERATIONS};
+        use std::collections::VecDeque;
+        use tezos_execution::account_storage::TezosAccountInfo;
+        use tezos_tezlink::block::OperationsWithReceipts;
+        use tezos_tezlink::operation_result::{
+            ContentResult, OperationDataAndMetadata, OperationResult, OperationResultSum,
+        };
+
+        // Apply, via the real delayed-inbox dispatch
+        // ([`TezosXChainConfig::apply_transaction`]), a call to a contract that
+        // EMITs exactly one internal operation, with the block's prior
+        // internal-op count seeded to `base`. Returns whether the top-level
+        // operation was `Applied`.
+        let run = |base: u128| {
+            let mut host = MockKernelHost::default();
+            let mut tez_accounts = host
+                .load_or_create(TEZ_ACCOUNTS_KEYSPACE_NAME)
+                .expect("the accounts keyspace loads on a fresh host");
+            storage::store_da_fee(&mut host, U256::zero()).unwrap();
+            store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+
+            // Allocate bootstrap2 so the SafeStorage backup of the Tezos
+            // accounts root succeeds.
+            context::implicit_from_public_key_hash(&bootstrap2().pkh)
+                .unwrap()
+                .allocate(&mut tez_accounts)
+                .unwrap();
+
+            let mut base_ks = load_base(&mut host).unwrap();
+            let chain_config =
+                dummy_tezosx_config_with_tezos_runtime(&mut host, &mut base_ks);
+            let mut config = dummy_configuration();
+
+            let bootstrap = bootstrap1();
+            set_tezos_account_info(
+                &mut tez_accounts,
+                &bootstrap.pkh,
+                TezosAccountInfo {
+                    balance: U256::from(500_000u64),
+                    nonce: 0,
+                    pub_key: Some(bootstrap.pk.clone()),
+                },
+            )
+            .unwrap();
+
+            // A contract that emits exactly one internal Event operation.
+            let parser = mir::parser::Parser::new();
+            let code = parser
+                .parse_top_level(
+                    "parameter unit; storage unit;
+                     code { CDR; PUSH string \"ping\"; EMIT %ping string;
+                            NIL operation; SWAP; CONS; PAIR }",
+                )
+                .unwrap()
+                .encode(&mut Gas::default())
+                .unwrap()
+                .unwrap();
+            let storage = parser
+                .parse("Unit")
+                .unwrap()
+                .encode(&mut Gas::default())
+                .unwrap()
+                .unwrap();
+
+            // Originate the contract (block 0) through the production pipeline.
+            // The origination is fee-checked by [produce], so it must cover the
+            // execution fees a Tezos operation now pays.
+            let origination = make_origination_operation(
+                1000,
+                1,
+                5000,
+                500,
+                bootstrap.clone(),
+                0_u64.into(),
+                code,
+                storage,
+            );
+            let emitter = Contract::Originated(compute_contract_address(
+                &origination.hash().unwrap(),
+                0,
+            ));
+            store_blueprints(
+                &mut base_ks,
+                vec![tezos_blueprint(vec![origination], Timestamp::from(0i64))],
+            );
+            produce(&mut host, base_ks, &chain_config, &mut config, None, None)
+                .expect("origination block must be produced");
+
+            // Build the delayed call to the emitter (counter 2: after the
+            // origination at counter 1).
+            let call = make_transaction_operation(
+                1,
+                2,
+                5000,
+                300,
+                bootstrap,
+                0.into(),
+                emitter,
+                Parameters::default(),
+            );
+            let transaction = TezosXTransaction::Ethereum(Box::new(Transaction {
+                tx_hash: call.hash().unwrap().into(),
+                content: TransactionContent::TezosDelayed(call),
+            }));
+
+            // `RuntimeKeyspaces::init` below loads the same keyspace. Drop
+            // `tez_accounts` first.
+            drop(tez_accounts);
+            let base_ks = load_base(&mut host).unwrap();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let mut block_constants = first_block(&mut rk, &base_ks);
+            block_constants.michelson_runtime_block_constants.safe_roots =
+                chain_config.world_states(U256::zero());
+
+            // Seed the block's prior internal-op count to `base`: a single
+            // synthetic applied operation carrying `base` internal results is
+            // exactly what [`apply::count_internal_operations`] tallies when
+            // the delayed dispatch derives the cumulative base.
+            let mut block_in_progress = BlockInProgress::new(
+                block_constants.evm_runtime_block_constants.number,
+                VecDeque::new(),
+                U256::from(MINIMUM_BASE_FEE_PER_GAS),
+            );
+            block_in_progress.cumulative_tezos_operation_receipts =
+                OperationsWithReceipts {
+                    list: vec![dummy_crac_receipt(vec![
+                        make_transfer(0, 0);
+                        base as usize
+                    ])],
+                };
+
+            let registry = RegistryImpl::default();
+            let outbox_queue =
+                OutboxQueue::new(&WITHDRAWAL_OUTBOX_QUEUE, u32::MAX).unwrap();
+
+            // skip_fees_check keeps the assertion focused on the internal-op
+            // cap; fee payment on the delayed path is covered elsewhere.
+            let result = chain_config
+                .apply_transaction(
+                    &block_in_progress,
+                    &mut rk,
+                    &registry,
+                    &outbox_queue,
+                    &block_constants,
+                    transaction,
+                    0,
+                    None,
+                    None,
+                    false, // skip_signature_check
+                    true,  // skip_fees_check
+                    false, // http_trace_enabled
+                )
+                .expect("apply_transaction must not raise a kernel error");
+
+            let info = match result {
+                ExecutionResult::Valid(info) => info,
+                ExecutionResult::Invalid => panic!("delayed op must be valid"),
+            };
+            let RuntimeExecutionInfo::Tezos(TezosExecutionInfo { op, .. }) = info else {
+                panic!("delayed op must yield Tezos execution info");
+            };
+            let OperationDataAndMetadata::OperationWithMetadata(batch) =
+                op.op_and_receipt;
+            matches!(
+                batch.operations[0].receipt,
+                OperationResultSum::Transfer(OperationResult {
+                    result: ContentResult::Applied(_),
+                    ..
+                })
+            )
+        };
+
+        // Just below the cap: the EMIT takes a counter under the limit and the
+        // delayed op is applied.
+        assert!(
+            run(MAX_INTERNAL_OPERATIONS - 1),
+            "below the cap the delayed op must be applied"
+        );
+        // At the cap: the EMIT would allocate the limiting counter, so the
+        // delayed op fails in isolation (backtracked), not applied.
+        assert!(
+            !run(MAX_INTERNAL_OPERATIONS),
+            "at the cap the delayed op must fail in isolation"
+        );
     }
 
     #[test]
     // Test if the invalid transactions are producing receipts
     fn test_invalid_transactions_receipt_status() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         crate::storage::store_minimum_base_fee_per_gas(
-            &mut host,
+            rk.host_mut(),
             DUMMY_BASE_FEE_PER_GAS.into(),
         )
         .unwrap();
@@ -1618,22 +2509,25 @@ mod tests {
         };
 
         let transactions: Vec<Transaction> = vec![invalid_tx];
-        store_blueprints::<_, EvmChainConfig>(&mut host, vec![blueprint(transactions)]);
+        store_blueprints(&mut base, vec![blueprint(transactions)]);
 
         let sender = dummy_eth_caller();
-        set_balance(&mut host, &sender, U256::from(30000u64));
-        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+        set_balance(rk.eth_accounts_mut(), &sender, U256::from(30000u64));
+        store_block_fees(rk.host_mut(), &dummy_block_fees()).unwrap();
+        drop(rk);
         produce(
             &mut host,
-            &dummy_evm_config(SpecId::default()),
+            base,
+            &dummy_tezosx_config(SpecId::default()),
             &mut dummy_configuration(),
             None,
             None,
         )
         .expect("The block production failed.");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         assert!(
-            read_transaction_receipt_status(&mut host, &tx_hash).is_err(),
+            read_transaction_receipt_status(rk.host_mut(), &tx_hash).is_err(),
             "Invalid transaction should not have a receipt"
         );
     }
@@ -1642,8 +2536,10 @@ mod tests {
     // Test if a valid transaction is producing a receipt with a success status
     fn test_valid_transactions_receipt_status() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         crate::storage::store_minimum_base_fee_per_gas(
-            &mut host,
+            rk.host_mut(),
             DUMMY_BASE_FEE_PER_GAS.into(),
         )
         .unwrap();
@@ -1656,22 +2552,29 @@ mod tests {
         };
 
         let transactions: Vec<Transaction> = vec![valid_tx];
-        store_blueprints::<_, EvmChainConfig>(&mut host, vec![blueprint(transactions)]);
+        store_blueprints(&mut base, vec![blueprint(transactions)]);
 
         let sender = dummy_eth_caller();
-        set_balance(&mut host, &sender, U256::from(1_000_000_000_000_000_000u64));
-        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+        set_balance(
+            rk.eth_accounts_mut(),
+            &sender,
+            U256::from(1_000_000_000_000_000_000u64),
+        );
+        store_block_fees(rk.host_mut(), &dummy_block_fees()).unwrap();
 
+        drop(rk);
         produce(
             &mut host,
-            &dummy_evm_config(SpecId::default()),
+            base,
+            &dummy_tezosx_config(SpecId::default()),
             &mut dummy_configuration(),
             None,
             None,
         )
         .expect("The block production failed.");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
-        let status = read_transaction_receipt_status(&mut host, &tx_hash)
+        let status = read_transaction_receipt_status(rk.host_mut(), &tx_hash)
             .expect("Should have found receipt");
         assert_eq!(TransactionStatus::Success, status);
     }
@@ -1680,6 +2583,8 @@ mod tests {
     // Test if a valid transaction is producing a receipt with a contract address
     fn test_valid_transactions_receipt_contract_address() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let tx_hash = [0; TRANSACTION_HASH_SIZE];
         let tx = dummy_eth_transaction_deploy();
@@ -1693,21 +2598,28 @@ mod tests {
         };
 
         let transactions: Vec<Transaction> = vec![valid_tx];
-        store_blueprints::<_, EvmChainConfig>(&mut host, vec![blueprint(transactions)]);
+        store_blueprints(&mut base, vec![blueprint(transactions)]);
 
         let sender = H160::from_str("af1276cbb260bb13deddb4209ae99ae6e497f446").unwrap();
-        set_balance(&mut host, &sender, U256::from(5000000000000000u64));
-        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+        set_balance(
+            rk.eth_accounts_mut(),
+            &sender,
+            U256::from(5000000000000000u64),
+        );
+        store_block_fees(rk.host_mut(), &dummy_block_fees()).unwrap();
 
+        drop(rk);
         produce(
             &mut host,
-            &dummy_evm_config(SpecId::default()),
+            base,
+            &dummy_tezosx_config(SpecId::default()),
             &mut dummy_configuration(),
             None,
             None,
         )
         .expect("The block production failed.");
-        let receipt = read_transaction_receipt(&mut host, &tx_hash)
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let receipt = read_transaction_receipt(rk.host_mut(), &tx_hash)
             .expect("should have found receipt");
         assert_eq!(TransactionStatus::Success, receipt.status);
         assert_eq!(
@@ -1730,11 +2642,17 @@ mod tests {
         )
         .unwrap();
 
-        produce_block_with_several_valid_txs(&mut host);
+        let base = load_base(&mut host).unwrap();
+        produce_block_with_several_valid_txs(&mut host, base);
 
         let dest_address =
             H160::from_str("423163e58aabec5daa3dd1130b759d24bef0f6ea").unwrap();
-        let dest_balance = get_balance(&mut host, &dest_address);
+        let mut eth_accounts = host
+            .load_or_create(
+                tezos_evm_runtime::runtime_keyspaces::ETH_ACCOUNTS_KEYSPACE_NAME,
+            )
+            .unwrap();
+        let dest_balance = get_balance(&mut eth_accounts, &dest_address);
 
         assert_eq!(dest_balance, U256::from(1000000000u64))
     }
@@ -1743,8 +2661,10 @@ mod tests {
     // Test if several valid proposals can produce valid blocks
     fn test_several_valid_proposals() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         crate::storage::store_minimum_base_fee_per_gas(
-            &mut host,
+            rk.host_mut(),
             DUMMY_BASE_FEE_PER_GAS.into(),
         )
         .unwrap();
@@ -1762,37 +2682,50 @@ mod tests {
             content: Ethereum(dummy_eth_transaction_one()),
         }];
 
-        store_blueprints::<_, EvmChainConfig>(
-            &mut host,
+        store_blueprints(
+            &mut base,
             vec![blueprint(transaction_0), blueprint(transaction_1)],
         );
 
         let sender = dummy_eth_caller();
-        set_balance(&mut host, &sender, U256::from(10000000000000000000u64));
-        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+        set_balance(
+            rk.eth_accounts_mut(),
+            &sender,
+            U256::from(10000000000000000000u64),
+        );
+        store_block_fees(rk.host_mut(), &dummy_block_fees()).unwrap();
 
         // Produce block for blueprint containing transaction_0
+        drop(rk);
+        drop(base);
+        let base = load_base(&mut host).unwrap();
         produce(
             &mut host,
-            &dummy_evm_config(SpecId::default()),
+            base,
+            &dummy_tezosx_config(SpecId::default()),
             &mut dummy_configuration(),
             None,
             None,
         )
         .expect("The block production failed.");
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
         // Produce block for blueprint containing transaction_1
+        drop(rk);
+        let base = load_base(&mut host).unwrap();
         produce(
             &mut host,
-            &dummy_evm_config(SpecId::default()),
+            base,
+            &dummy_tezosx_config(SpecId::default()),
             &mut dummy_configuration(),
             None,
             None,
         )
         .expect("The block production failed.");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let dest_address =
             H160::from_str("423163e58aabec5daa3dd1130b759d24bef0f6ea").unwrap();
-        let dest_balance = get_balance(&mut host, &dest_address);
+        let dest_balance = get_balance(rk.eth_accounts_mut(), &dest_address);
 
         assert_eq!(dest_balance, U256::from(1000000000u64))
     }
@@ -1801,6 +2734,8 @@ mod tests {
     // Test transfers gas consumption consistency
     fn test_cumulative_transfers_gas_consumption() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let base_gas = U256::from(21000);
         let dummy_block_fees = dummy_block_fees();
@@ -1827,23 +2762,30 @@ mod tests {
             },
         ];
 
-        store_blueprints::<_, EvmChainConfig>(&mut host, vec![blueprint(transactions)]);
+        store_blueprints(&mut base, vec![blueprint(transactions)]);
 
         let sender = dummy_eth_caller();
-        set_balance(&mut host, &sender, U256::from(10000000000000000000u64));
-        store_block_fees(&mut host, &dummy_block_fees).unwrap();
+        set_balance(
+            rk.eth_accounts_mut(),
+            &sender,
+            U256::from(10000000000000000000u64),
+        );
+        store_block_fees(rk.host_mut(), &dummy_block_fees).unwrap();
 
+        drop(rk);
         produce(
             &mut host,
-            &dummy_evm_config(SpecId::default()),
+            base,
+            &dummy_tezosx_config(SpecId::default()),
             &mut dummy_configuration(),
             None,
             None,
         )
         .expect("The block production failed.");
-        let receipt0 = read_transaction_receipt(&mut host, &tx_hash_0)
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let receipt0 = read_transaction_receipt(rk.host_mut(), &tx_hash_0)
             .expect("should have found receipt");
-        let receipt1 = read_transaction_receipt(&mut host, &tx_hash_1)
+        let receipt1 = read_transaction_receipt(rk.host_mut(), &tx_hash_1)
             .expect("should have found receipt");
 
         assert_eq!(receipt0.cumulative_gas_used, base_gas + gas_for_fees);
@@ -1858,8 +2800,9 @@ mod tests {
     // a block production
     fn test_read_storage_current_block_after_block_production_with_filled_queue() {
         let mut host = MockKernelHost::default();
+        let base = load_base(&mut host).unwrap();
 
-        produce_block_with_several_valid_txs(&mut host);
+        produce_block_with_several_valid_txs(&mut host, base);
 
         assert_current_block_reading_validity(&mut host);
     }
@@ -1868,6 +2811,8 @@ mod tests {
     // Test that the same transaction can not be replayed twice
     fn test_replay_attack() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let tx = Transaction {
             tx_hash: [0; TRANSACTION_HASH_SIZE],
@@ -1875,29 +2820,32 @@ mod tests {
         };
 
         let transactions = vec![tx.clone(), tx];
-        store_blueprints::<_, EvmChainConfig>(
-            &mut host,
+        store_blueprints(
+            &mut base,
             vec![blueprint(transactions.clone()), blueprint(transactions)],
         );
 
         let sender = dummy_eth_caller();
         let initial_sender_balance = U256::from(10000000000000000000u64);
-        set_balance(&mut host, &sender, initial_sender_balance);
-        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+        set_balance(rk.eth_accounts_mut(), &sender, initial_sender_balance);
+        store_block_fees(rk.host_mut(), &dummy_block_fees()).unwrap();
 
+        drop(rk);
         produce(
             &mut host,
-            &dummy_evm_config(SpecId::default()),
+            base,
+            &dummy_tezosx_config(SpecId::default()),
             &mut dummy_configuration(),
             None,
             None,
         )
         .expect("The block production failed.");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let dest_address =
             H160::from_str("423163e58aabec5daa3dd1130b759d24bef0f6ea").unwrap();
-        let sender_balance = get_balance(&mut host, &sender);
-        let dest_balance = get_balance(&mut host, &dest_address);
+        let sender_balance = get_balance(rk.eth_accounts_mut(), &sender);
+        let dest_balance = get_balance(rk.eth_accounts_mut(), &dest_address);
 
         let expected_dest_balance = U256::from(500000000u64);
         let expected_gas = 21000;
@@ -1910,31 +2858,30 @@ mod tests {
         assert_eq!(sender_balance, expected_sender_balance, "sender balance");
     }
 
-    fn first_block<MockHost>(host: &mut MockHost) -> TezosXBlockConstants
+    fn first_block<Host>(
+        rk: &mut RuntimeKeyspaces<'_, Host>,
+        base: &Host::KeySpace,
+    ) -> TezosXBlockConstants
     where
-        MockHost: StorageV1,
+        Host: StorageV1 + KeySpaceLoader,
     {
         let timestamp =
-            read_last_info_per_level_timestamp(host).unwrap_or(Timestamp::from(0));
+            read_last_info_per_level_timestamp(base).unwrap_or(Timestamp::from(0));
         let timestamp = U256::from(timestamp.as_u64());
-        let chain_id = retrieve_chain_id(host);
-        let block_fees = retrieve_block_fees(host);
-        assert!(chain_id.is_ok(), "chain_id should be defined");
+        let evm_chain_id = fetch_evm_chain_id(rk.host_mut());
+        let block_fees = retrieve_block_fees(rk.host_mut());
         assert!(block_fees.is_ok(), "block fees should be defined");
         TezosXBlockConstants {
             evm_runtime_block_constants: BlockConstants::first_block(
                 timestamp,
-                chain_id.unwrap(),
+                evm_chain_id,
                 block_fees.unwrap(),
                 crate::block::GAS_LIMIT,
                 H160::zero(),
+                &SpecId::default(),
             ),
             michelson_runtime_block_constants: TezlinkBlockConstants {
                 level: (0.into()),
-                context: TezosRuntimeContext::from_root(
-                    &TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH,
-                )
-                .unwrap(),
                 da_fee_per_byte_mutez: 0,
                 michelson_to_evm_gas_multiplier: DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER,
                 safe_roots: vec![],
@@ -1946,12 +2893,18 @@ mod tests {
     fn test_stop_computation() {
         // init host
         let mut host = MockKernelHost::default();
+        let base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let registry = RegistryImpl::default();
-        let block_constants = first_block(&mut host);
+        let block_constants = first_block(&mut rk, &base);
 
         //provision sender account
         let sender = H160::from_str("af1276cbb260bb13deddb4209ae99ae6e497f446").unwrap();
-        set_balance(&mut host, &sender, U256::from(10000000000000000000u64));
+        set_balance(
+            rk.eth_accounts_mut(),
+            &sender,
+            U256::from(10000000000000000000u64),
+        );
 
         // tx is valid because correct nonce and account provisionned
         let valid_tx = Transaction {
@@ -1973,13 +2926,13 @@ mod tests {
         // run is almost full wrt gas consumption in the current run
         let limits = EvmLimits::default();
         let cumulative_gas_in_run = max_gas_per_reboot(&limits) - 1000;
-        host.add_execution_gas(cumulative_gas_in_run);
+        rk.host_mut().add_execution_gas(cumulative_gas_in_run);
 
-        let chain_config = dummy_evm_config(SpecId::default());
+        let chain_config = dummy_tezosx_config(SpecId::default());
 
         // act
         let result = compute(
-            &mut host,
+            &mut rk,
             &registry,
             &chain_config,
             &OutboxQueue::new(&WITHDRAWAL_OUTBOX_QUEUE, u32::MAX).unwrap(),
@@ -2005,7 +2958,7 @@ mod tests {
             "should not have consumed any gas"
         );
         assert_eq!(
-            host.executed_gas(),
+            rk.host_mut().executed_gas(),
             cumulative_gas_in_run,
             "should not have consumed any gas"
         );
@@ -2013,8 +2966,8 @@ mod tests {
         // the transaction should not have been processed
         let dest_address =
             H160::from_str("423163e58aabec5daa3dd1130b759d24bef0f6ea").unwrap();
-        let sender_balance = get_balance(&mut host, &sender);
-        let dest_balance = get_balance(&mut host, &dest_address);
+        let sender_balance = get_balance(rk.eth_accounts_mut(), &sender);
+        let dest_balance = get_balance(rk.eth_accounts_mut(), &dest_address);
         assert_eq!(sender_balance, U256::from(10000000000000000000u64));
         assert_eq!(dest_balance, U256::from(0u64))
     }
@@ -2035,35 +2988,34 @@ mod tests {
         // rejected and repushed. Revert `host.add_execution_gas` and
         // op2 instead sees the original (still-fitting) counter and
         // is incorrectly applied — this test fails.
-        use tezosx_tezos_runtime::account::{set_tezos_account_info, TezosAccountInfo};
+        use tezos_execution::account_storage::TezosAccountInfo;
 
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         // Allocate bootstrap2 in Tezlink storage so the SafeStorage
-        // backup of TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH succeeds,
+        // backup of TEZ_ACCOUNTS_ROOT_PATH succeeds,
         // mirroring `test_tezblock_stored_after_tezos_operation`.
-        context::TezlinkContext::from_root(&TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH)
-            .expect("TezlinkContext creation should have succeeded")
-            .implicit_from_public_key_hash(&bootstrap2().pkh)
+        context::implicit_from_public_key_hash(&bootstrap2().pkh)
             .expect("Account interface should be correct")
-            .allocate(&mut host)
+            .allocate(rk.tez_accounts_mut())
             .expect("Contract initialization should have succeeded");
 
-        let chain_config = dummy_evm_config_with_tezos_runtime(&mut host);
+        let chain_config = {
+            let (host, base) = (rk.host_mut(), &mut base);
+            dummy_tezosx_config_with_tezos_runtime(host, base)
+        };
         let registry = RegistryImpl::default();
-        let mut block_constants = first_block(&mut host);
-        // Match production safe_roots so SafeStorage::start/revert in
-        // `validate_and_apply_operation` operates on initialised paths.
-        block_constants.michelson_runtime_block_constants.safe_roots = vec![
-            TEZ_SAFE_STORAGE_ROOT_PATH.into(),
-            TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH.into(),
-        ];
+        let mut block_constants = first_block(&mut rk, &base);
+        block_constants.michelson_runtime_block_constants.safe_roots =
+            chain_config.world_states(U256::zero());
 
         // Allocate bootstrap1 in TezosX storage with enough balance to
         // cover fees for both ops.
         let bootstrap = bootstrap1();
         set_tezos_account_info(
-            &mut host,
+            rk.tez_accounts_mut(),
             &bootstrap.pkh,
             TezosAccountInfo {
                 balance: U256::from(1_000_000),
@@ -2073,24 +3025,30 @@ mod tests {
         )
         .expect("Should have set bootstrap1 account info");
 
-        // Two reveal ops with sequential counters. With multiplier =
-        // 10, each declared gas_limit of 5_000 michelson maps to
-        // 50_000 EVM gas. The second op would fail validation
-        // (account already revealed by op1), but it never reaches
-        // apply — it gets repushed by `can_fit_in_reboot`.
+        // Two reveal ops with sequential counters. Each declared
+        // gas_limit of 5_000 michelson maps to `5_000 * multiplier`
+        // EVM gas via `michelson_gas_to_evm_gas`. The second op would
+        // fail validation (account already revealed by op1), but it
+        // never reaches apply — it gets repushed by
+        // `can_fit_in_reboot`.
+        //
+        // `fee` must cover the required execution gas fees (which
+        // scale with the multiplier), otherwise op1 is dropped for
+        // insufficient fees and never advances the gas counter.
         let michelson_gas_limit = 5_000_u64;
+        let fee = 10_000_u64;
         let evm_gas_limit_per_op =
             michelson_gas_limit * DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER;
 
         let op1 =
-            make_reveal_operation(100, 1, michelson_gas_limit, 0, bootstrap.clone());
+            make_reveal_operation(fee, 1, michelson_gas_limit, 0, bootstrap.clone());
         let tx_hash_1 = op1.hash().unwrap().into();
         let tezos_tx_1 = TezosXTransaction::Tezos(TezlinkOperation {
             tx_hash: tx_hash_1,
             content: TezlinkContent::Tezos(op1),
         });
 
-        let op2 = make_reveal_operation(100, 2, michelson_gas_limit, 0, bootstrap);
+        let op2 = make_reveal_operation(fee, 2, michelson_gas_limit, 0, bootstrap);
         let tx_hash_2 = op2.hash().unwrap().into();
         let tezos_tx_2 = TezosXTransaction::Tezos(TezlinkOperation {
             tx_hash: tx_hash_2,
@@ -2112,10 +3070,10 @@ mod tests {
         // counter, op2's declared limit no longer fits.
         let limits = EvmLimits::default();
         let cumulative_gas_in_run = max_gas_per_reboot(&limits) - evm_gas_limit_per_op;
-        host.add_execution_gas(cumulative_gas_in_run);
+        rk.host_mut().add_execution_gas(cumulative_gas_in_run);
 
         let result = compute(
-            &mut host,
+            &mut rk,
             &registry,
             &chain_config,
             &OutboxQueue::new(&WITHDRAWAL_OUTBOX_QUEUE, u32::MAX).unwrap(),
@@ -2131,7 +3089,7 @@ mod tests {
             result,
             BlockInProgressComputationResult::RebootNeeded,
             "second op must trigger a reboot once op1's consumption is \
-             reflected in host.executed_gas()"
+             reflected in rk.host_mut().executed_gas()"
         );
         assert_eq!(
             block_in_progress.queue_length(),
@@ -2143,13 +3101,13 @@ mod tests {
             "exactly one Tezos op should have been applied"
         );
         assert!(
-            host.executed_gas() > cumulative_gas_in_run,
+            rk.host_mut().executed_gas() > cumulative_gas_in_run,
             "host gas counter must advance from op1's Tezos consumption \
-             — this assertion fails if `host.add_execution_gas(...)` is \
+             — this assertion fails if `rk.host_mut().add_execution_gas(...)` is \
              missing from the Michelson branch of \
              `register_valid_transaction`. Got executed_gas = {}, \
              started at {}",
-            host.executed_gas(),
+            rk.host_mut().executed_gas(),
             cumulative_gas_in_run,
         );
     }
@@ -2157,6 +3115,8 @@ mod tests {
     #[test]
     fn invalid_transaction_should_bump_nonce() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let caller =
             address_from_str("f95abdf6ede4c3703e0e9453771fbee8592d31e9").unwrap();
@@ -2164,7 +3124,7 @@ mod tests {
         // Get the balance before the transaction, i.e. 0.
         let caller_account =
             StorageAccount::from_address(&h160_to_alloy(&caller)).unwrap();
-        let info = caller_account.info(&mut host).unwrap();
+        let info = caller_account.info(rk.eth_accounts_mut()).unwrap();
         let default_nonce = info.nonce;
         assert_eq!(default_nonce, 0, "default nonce should be 0");
 
@@ -2173,7 +3133,7 @@ mod tests {
         // the transaction itself, otherwise the transaction will not even be
         // taken into account.
         let fees = U256::from(21000) * tx.gas_limit_with_fees();
-        set_balance(&mut host, &caller, fees);
+        set_balance(rk.eth_accounts_mut(), &caller, fees);
 
         // Prepare a invalid transaction, i.e. with not enough funds.
         let tx_hash = [0; TRANSACTION_HASH_SIZE];
@@ -2181,28 +3141,28 @@ mod tests {
             tx_hash,
             content: Ethereum(tx),
         };
-        store_blueprints::<_, EvmChainConfig>(
-            &mut host,
-            vec![blueprint(vec![transaction])],
-        );
+        store_blueprints(&mut base, vec![blueprint(vec![transaction])]);
 
         // Apply the transaction
-        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+        store_block_fees(rk.host_mut(), &dummy_block_fees()).unwrap();
+        drop(rk);
         produce(
             &mut host,
-            &dummy_evm_config(SpecId::default()),
+            base,
+            &dummy_tezosx_config(SpecId::default()),
             &mut dummy_configuration(),
             None,
             None,
         )
         .expect("The block production failed.");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert!(
-            read_transaction_receipt(&mut host, &tx_hash).is_err(),
+            read_transaction_receipt(rk.host_mut(), &tx_hash).is_err(),
             "Transaction is invalid, so should not have a receipt"
         );
 
         // Nonce should not have been bumped
-        let info = caller_account.info(&mut host).unwrap();
+        let info = caller_account.info(rk.eth_accounts_mut()).unwrap();
         let nonce = info.nonce;
         assert_eq!(nonce, default_nonce, "nonce should not have been bumped");
     }
@@ -2222,59 +3182,71 @@ mod tests {
         blueprint(transactions)
     }
 
-    fn check_current_block_number<Host>(host: &mut Host, nb: usize)
-    where
-        Host: StorageV1,
-    {
+    fn check_current_block_number(base: &impl KeySpace, nb: usize) {
         let current_nb =
-            read_current_number(host).expect("Should have manage to check block number");
+            read_current_number(base).expect("Should have manage to check block number");
         assert_eq!(current_nb, U256::from(nb), "Incorrect block number");
     }
 
     #[test]
     fn test_first_blocks() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        // SafeStorage::start()'s store_copy needs each safe root to exist.
+        init_safe_storage_roots(rk.host_mut());
 
-        let chain_config = dummy_evm_config(SpecId::default());
+        let chain_config = dummy_tezosx_config(SpecId::default());
         // first block should be 0
         let blueprint = almost_empty_blueprint();
-        store_inbox_blueprint(&mut host, blueprint).expect("Should store a blueprint");
-        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+        store_inbox_blueprint(&mut base, blueprint).expect("Should store a blueprint");
+        store_block_fees(rk.host_mut(), &dummy_block_fees()).unwrap();
+        drop(rk);
         produce(
             &mut host,
+            base,
             &chain_config,
             &mut dummy_configuration(),
             None,
             None,
         )
         .expect("Empty block should have been produced");
-        check_current_block_number(&mut host, 0);
+        let mut base = load_base(&mut host).unwrap();
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        check_current_block_number(&base, 0);
 
         // second block
         let blueprint = almost_empty_blueprint();
-        store_inbox_blueprint(&mut host, blueprint).expect("Should store a blueprint");
+        store_inbox_blueprint(&mut base, blueprint).expect("Should store a blueprint");
+        drop(rk);
         produce(
             &mut host,
+            base,
             &chain_config,
             &mut dummy_configuration(),
             None,
             None,
         )
         .expect("Empty block should have been produced");
-        check_current_block_number(&mut host, 1);
+        let mut base = load_base(&mut host).unwrap();
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        check_current_block_number(&base, 1);
 
         // third block
         let blueprint = almost_empty_blueprint();
-        store_inbox_blueprint(&mut host, blueprint).expect("Should store a blueprint");
+        store_inbox_blueprint(&mut base, blueprint).expect("Should store a blueprint");
+        drop(rk);
         produce(
             &mut host,
+            base,
             &chain_config,
             &mut dummy_configuration(),
             None,
             None,
         )
         .expect("Empty block should have been produced");
-        check_current_block_number(&mut host, 2);
+        let base = load_base(&mut host).unwrap();
+        check_current_block_number(&base, 2);
     }
 
     fn hash_from_nonce(nonce: u64) -> TransactionHash {
@@ -2342,17 +3314,19 @@ mod tests {
     fn test_reboot_many_tx_one_proposal() {
         // init host
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         // sanity check: no current block
         assert!(
-            read_current_number(&host).is_err(),
+            read_current_number(&base).is_err(),
             "Should not have found current block number"
         );
 
         //provision sender account
         let sender = H160::from_str(TEST_ADDR).unwrap();
         let sender_initial_balance = U256::from(10000000000000000000u64);
-        set_balance(&mut host, &sender, sender_initial_balance);
+        set_balance(rk.eth_accounts_mut(), &sender, sender_initial_balance);
 
         // These transactions are generated with the loop.sol contract, which are:
         // - create the contract
@@ -2377,22 +3351,33 @@ mod tests {
             wrap_transaction(2, loop_300_tx2),
         ];
 
-        store_blueprints::<_, EvmChainConfig>(&mut host, vec![blueprint(proposals)]);
+        store_blueprints(&mut base, vec![blueprint(proposals)]);
 
-        host.reboot_left().expect("should be some reboot left");
+        rk.host_mut()
+            .reboot_left()
+            .expect("should be some reboot left");
 
-        let mut chain_config = dummy_evm_config(SpecId::default());
+        let mut chain_config = dummy_tezosx_config(SpecId::default());
         chain_config.limits_mut().maximum_gas_limit = 560_000;
         let mut configuration = dummy_configuration();
 
-        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
-        let computation_result =
-            produce(&mut host, &chain_config, &mut configuration, None, None)
-                .expect("Should have produced");
+        store_block_fees(rk.host_mut(), &dummy_block_fees()).unwrap();
+        drop(rk);
+        let computation_result = produce(
+            &mut host,
+            base,
+            &chain_config,
+            &mut configuration,
+            None,
+            None,
+        )
+        .expect("Should have produced");
+        let base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         // test no new block
         assert!(
-            read_current_number(&host).is_err(),
+            read_current_number(&base).is_err(),
             "Should not have found current block number"
         );
 
@@ -2401,12 +3386,8 @@ mod tests {
 
         // The block is in progress, therefore it is in the safe storage.
         let safe_host = SafeStorage {
-            host: &mut host,
-            world_states: chain_config
-                .storage_root_paths(U256::zero())
-                .iter()
-                .map(OwnedPath::from)
-                .collect(),
+            host: rk.host_mut(),
+            world_states: chain_config.world_states(U256::zero()),
         };
         let bip = read_block_in_progress(&safe_host)
             .expect("Should be able to read the block in progress")
@@ -2431,22 +3412,24 @@ mod tests {
     fn test_reboot_many_tx_many_proposal() {
         // init host
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         crate::storage::store_minimum_base_fee_per_gas(
-            &mut host,
+            rk.host_mut(),
             DUMMY_BASE_FEE_PER_GAS.into(),
         )
         .unwrap();
 
         // sanity check: no current block
         assert!(
-            read_current_number(&host).is_err(),
+            read_current_number(&base).is_err(),
             "Should not have found current block number"
         );
         //provision sender account
         let sender = H160::from_str(TEST_ADDR).unwrap();
         let sender_initial_balance = U256::from(10000000000000000000u64);
-        set_balance(&mut host, &sender, sender_initial_balance);
+        set_balance(rk.eth_accounts_mut(), &sender, sender_initial_balance);
 
         // These transactions are generated with the loop.sol contract, which are:
         // - create the contract
@@ -2474,26 +3457,44 @@ mod tests {
             ]),
         ];
 
-        store_blueprints::<_, EvmChainConfig>(&mut host, proposals);
+        store_blueprints(&mut base, proposals);
 
-        let mut chain_config = dummy_evm_config(SpecId::default());
+        let mut chain_config = dummy_tezosx_config(SpecId::default());
         chain_config.limits_mut().maximum_gas_limit = 560_000;
         let mut configuration = dummy_configuration();
 
-        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
-        let computation_result =
-            produce(&mut host, &chain_config, &mut configuration, None, None)
-                .expect("Should have produced");
+        store_block_fees(rk.host_mut(), &dummy_block_fees()).unwrap();
+        drop(rk);
+        let computation_result = produce(
+            &mut host,
+            base,
+            &chain_config,
+            &mut configuration,
+            None,
+            None,
+        )
+        .expect("Should have produced");
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
         // test reboot is set
         matches!(computation_result, ComputationResult::RebootNeeded);
 
-        let computation_result =
-            produce(&mut host, &chain_config, &mut configuration, None, None)
-                .expect("Should have produced");
+        drop(rk);
+        let base = load_base(&mut host).unwrap();
+        let computation_result = produce(
+            &mut host,
+            base,
+            &chain_config,
+            &mut configuration,
+            None,
+            None,
+        )
+        .expect("Should have produced");
+        let base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         // test no new block
         assert_eq!(
-            read_current_number(&host).expect("should have found a block number"),
+            read_current_number(&base).expect("should have found a block number"),
             U256::zero(),
             "There should have been one block registered"
         );
@@ -2503,12 +3504,8 @@ mod tests {
 
         // The block is in progress, therefore it is in the safe storage.
         let safe_host = SafeStorage {
-            host: &mut host,
-            world_states: chain_config
-                .storage_root_paths(U256::zero())
-                .iter()
-                .map(OwnedPath::from)
-                .collect(),
+            host: rk.host_mut(),
+            world_states: chain_config.world_states(U256::zero()),
         };
         let bip = read_block_in_progress(&safe_host)
             .expect("Should be able to read the block in progress")
@@ -2543,6 +3540,8 @@ mod tests {
 
         // init host
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         // see
         // https://basescan.org/tx/0x07471adfe8f4ec553c1199f495be97fc8be8e0626ae307281c22534460184ed1
@@ -2570,28 +3569,94 @@ mod tests {
 
         let transactions: Vec<Transaction> = vec![tx];
 
-        store_blueprints::<_, EvmChainConfig>(&mut host, vec![blueprint(transactions)]);
+        store_blueprints(&mut base, vec![blueprint(transactions)]);
 
         let sender = H160::from_str("05f32b3cc3888453ff71b01135b34ff8e41263f2").unwrap();
-        set_balance(&mut host, &sender, U256::from(1_000_000_000_000_000_000u64));
+        set_balance(
+            rk.eth_accounts_mut(),
+            &sender,
+            U256::from(1_000_000_000_000_000_000u64),
+        );
 
+        drop(rk);
         produce(
             &mut host,
-            &dummy_evm_config(SpecId::default()),
+            base,
+            &dummy_tezosx_config(SpecId::default()),
             &mut dummy_configuration(),
             None,
             None,
         )
         .expect("The block production failed.");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         // See address at https://www.multicall3.com/ on in the github repository linked above
         let expected_created_contract =
             H160::from_str("0xcA11bde05977b3631167028862bE2a173976CA11").unwrap();
 
-        let receipt = read_transaction_receipt(&mut host, &tx_hash)
+        let receipt = read_transaction_receipt(rk.host_mut(), &tx_hash)
             .expect("Should have found receipt");
         assert_eq!(TransactionStatus::Success, receipt.status);
         assert_eq!(Some(expected_created_contract), receipt.contract_address);
+    }
+
+    #[test]
+    // Regression test for L2-1407 / F-1357: a forced-inclusion (delayed) type-4
+    // transaction whose authorization list is present but empty must NOT abort
+    // block production. REVM rejects the shape with "Authorization list cannot
+    // be empty per EIP-7702"; because the transaction is delayed and cannot be
+    // dropped by the sequencer, that error is demoted to an invalid transaction
+    // and skipped, keeping the forced blueprint valid. Before this was
+    // hardened, the error propagated as a block-level failure and the whole
+    // forced blueprint was reverted, halting the chain.
+    fn test_delayed_empty_eip7702_authorization_list_does_not_abort_block() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        crate::storage::store_minimum_base_fee_per_gas(
+            rk.host_mut(),
+            DUMMY_BASE_FEE_PER_GAS.into(),
+        )
+        .unwrap();
+
+        let tx_hash = [0; TRANSACTION_HASH_SIZE];
+
+        // Injected through the delayed inbox: a delayed transaction cannot be
+        // dropped by the sequencer, so its failure must never revert the
+        // blueprint.
+        let poison_tx = Transaction {
+            tx_hash,
+            content: EthereumDelayed(dummy_eip7702_empty_authorization_list_tx()),
+        };
+
+        store_blueprints(&mut base, vec![blueprint(vec![poison_tx])]);
+
+        let sender = dummy_eth_caller();
+        set_balance(
+            rk.eth_accounts_mut(),
+            &sender,
+            U256::from(1_000_000_000_000_000_000u64),
+        );
+        store_block_fees(rk.host_mut(), &dummy_block_fees()).unwrap();
+
+        // The block must be produced despite the poison transaction.
+        drop(rk);
+        produce(
+            &mut host,
+            base,
+            &dummy_tezosx_config(SpecId::default()),
+            &mut dummy_configuration(),
+            None,
+            None,
+        )
+        .expect("Block production must not be aborted by a delayed transaction");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+
+        // The poison transaction is skipped as invalid: it leaves no receipt.
+        assert!(
+            read_transaction_receipt_status(rk.host_mut(), &tx_hash).is_err(),
+            "The poison delayed transaction must be skipped without a receipt"
+        );
     }
 
     // Comment out `ignore` when resigning the dummy transactions
@@ -2617,8 +3682,10 @@ mod tests {
     // Test if a valid transaction is producing a receipt with a success status
     fn test_type_propagation() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         crate::storage::store_minimum_base_fee_per_gas(
-            &mut host,
+            rk.host_mut(),
             DUMMY_BASE_FEE_PER_GAS.into(),
         )
         .unwrap();
@@ -2644,103 +3711,39 @@ mod tests {
 
         let transactions: Vec<Transaction> =
             vec![valid_tx, valid_tx_eip1559, valid_tx_eip2930];
-        store_blueprints::<_, EvmChainConfig>(&mut host, vec![blueprint(transactions)]);
+        store_blueprints(&mut base, vec![blueprint(transactions)]);
 
         let sender = dummy_eth_caller();
-        set_balance(&mut host, &sender, U256::from(1_000_000_000_000_000_000u64));
-        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+        set_balance(
+            rk.eth_accounts_mut(),
+            &sender,
+            U256::from(1_000_000_000_000_000_000u64),
+        );
+        store_block_fees(rk.host_mut(), &dummy_block_fees()).unwrap();
 
+        drop(rk);
         produce(
             &mut host,
-            &dummy_evm_config(SpecId::default()),
+            base,
+            &dummy_tezosx_config(SpecId::default()),
             &mut dummy_configuration(),
             None,
             None,
         )
         .expect("The block production failed.");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
-        let receipt = read_transaction_receipt(&mut host, &tx_hash)
+        let receipt = read_transaction_receipt(rk.host_mut(), &tx_hash)
             .expect("Should have found receipt");
         assert_eq!(receipt.type_, TransactionType::Legacy);
 
-        let receipt_eip1559 = read_transaction_receipt(&mut host, &tx_hash_eip1559)
+        let receipt_eip1559 = read_transaction_receipt(rk.host_mut(), &tx_hash_eip1559)
             .expect("Should have found receipt");
         assert_eq!(receipt_eip1559.type_, TransactionType::Eip1559);
 
-        let receipt_eip2930 = read_transaction_receipt(&mut host, &tx_hash_eip2930)
+        let receipt_eip2930 = read_transaction_receipt(rk.host_mut(), &tx_hash_eip2930)
             .expect("Should have found receipt");
         assert_eq!(receipt_eip2930.type_, TransactionType::Eip2930);
-    }
-
-    #[test]
-    fn test_tezlink_upgrade_protocol() {
-        fn read_protocol_and_next_protocol(tez_block: &[u8]) -> (Protocol, Protocol) {
-            let rlp = rlp::Rlp::new(tez_block);
-            let protocol: Protocol = rlp.val_at(5).unwrap();
-            let next_protocol: Protocol = rlp.val_at(6).unwrap();
-            (protocol, next_protocol)
-        }
-
-        let mut host = MockKernelHost::default();
-
-        let chain_config = dummy_tez_config(&mut host);
-        let mut config = dummy_configuration();
-
-        let previous_protocol = Protocol::S023;
-        let current_protocol = TARGET_TEZOS_PROTOCOL;
-
-        // Store a dummy block header with [next_protocol] set to the
-        // previous protocol to simulate that the previous block was
-        // produced from a kernel whose protocol is the previous one.
-        let block_header = BlockHeader {
-            blueprint_header: BlueprintHeader {
-                number: U256::zero(),
-                timestamp: Timestamp::from(0i64),
-            },
-            chain_header: ChainHeader::Tez(TezBlockHeader {
-                hash: H256(*TezBlock::genesis_block_hash()),
-                next_protocol: previous_protocol,
-            }),
-        };
-        store_current_block_header(&mut host, &block_header).unwrap();
-
-        store_blueprints_from_number::<_, MichelsonChainConfig>(
-            &mut host,
-            block_header.blueprint_header.number + 1,
-            vec![
-                tezlink_blueprint(vec![], Timestamp::from(1i64)),
-                tezlink_blueprint(vec![], Timestamp::from(1i64)),
-            ],
-        );
-
-        // As the previous block was produced from a kernel on the
-        // previous protocol, the new block must have its [protocol]
-        // set to the previous protocol and its [next_protocol] set to
-        // the current protocol.
-        let computation = produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
-        assert_eq!(ComputationResult::RebootNeeded, computation);
-        let block = read_tez_current_block(&mut host).unwrap();
-        let (protocol, next_protocol) = read_protocol_and_next_protocol(&block);
-        assert_eq!(protocol, previous_protocol);
-        assert_eq!(next_protocol, current_protocol);
-
-        // As the previous block was produced from the current kernel,
-        // the new block must have its [protocol] and [next_protocol]
-        // set to the current protocol.
-        let computation = produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
-        assert_eq!(ComputationResult::RebootNeeded, computation);
-        let block = read_tez_current_block(&mut host).unwrap();
-        let (protocol, next_protocol) = read_protocol_and_next_protocol(&block);
-        assert_eq!(protocol, current_protocol);
-        assert_eq!(next_protocol, current_protocol);
-
-        // No more blueprints: produce returns Finished, 2 blocks total.
-        let computation = produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
-        assert_eq!(ComputationResult::Finished, computation);
-        assert_eq!(U256::from(2), read_current_number(&host).unwrap());
     }
 
     #[test]
@@ -2753,12 +3756,22 @@ mod tests {
         }
 
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
-        let chain_config = dummy_evm_config_with_tezos_runtime(&mut host);
+        let chain_config = {
+            let (host, base) = (rk.host_mut(), &mut base);
+            dummy_tezosx_config_with_tezos_runtime(host, base)
+        };
         let mut config = dummy_configuration();
 
-        let previous_protocol = Protocol::S023;
+        // The oldest still-supported protocol upgrading to the target one.
+        let previous_protocol = INITIAL_PROTOCOL;
         let current_protocol = TARGET_TEZOS_PROTOCOL;
+        assert_ne!(
+            previous_protocol, current_protocol,
+            "the test needs two distinct protocols to observe an upgrade"
+        );
 
         // Store a TezBlockHeader with next_protocol set to the previous
         // protocol to simulate that the previous block was produced from
@@ -2767,37 +3780,144 @@ mod tests {
             hash: H256(*TezBlock::genesis_block_hash()),
             next_protocol: previous_protocol,
         };
-        store_current_tez_block_header(&mut host, &header).unwrap();
+        store_current_tez_block_header(rk.host_mut(), &header).unwrap();
 
         // First block: protocol = previous (from stored header),
         // next_protocol = current (TARGET_TEZOS_PROTOCOL)
-        store_blueprints::<_, EvmChainConfig>(&mut host, vec![blueprint(vec![])]);
-        store_block_fees(&mut host, &dummy_block_fees()).unwrap();
+        store_blueprints(&mut base, vec![blueprint(vec![])]);
+        store_block_fees(rk.host_mut(), &dummy_block_fees()).unwrap();
 
-        produce(&mut host, &chain_config, &mut config, None, None)
+        drop(rk);
+        produce(&mut host, base, &chain_config, &mut config, None, None)
             .expect("The block production should have succeeded.");
-        let computation = produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        drop(rk);
+        let base = load_base(&mut host).unwrap();
+        let computation =
+            produce(&mut host, base, &chain_config, &mut config, None, None)
+                .expect("The block production should have succeeded.");
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert_eq!(ComputationResult::Finished, computation);
 
-        let block = read_tez_current_block(&mut host).unwrap();
+        let block = read_tez_current_block(rk.host_mut()).unwrap();
         let (protocol, next_protocol) = read_protocol_and_next_protocol(&block);
         assert_eq!(protocol, previous_protocol);
         assert_eq!(next_protocol, current_protocol);
 
         // Second block: both protocol and next_protocol should be current
-        store_inbox_blueprint_by_number(&mut host, blueprint(vec![]), U256::from(1))
+        store_inbox_blueprint_by_number(&mut base, blueprint(vec![]), U256::from(1))
             .expect("Should have stored blueprint");
 
-        produce(&mut host, &chain_config, &mut config, None, None)
+        drop(rk);
+        produce(&mut host, base, &chain_config, &mut config, None, None)
             .expect("The block production should have succeeded.");
-        let computation = produce(&mut host, &chain_config, &mut config, None, None)
-            .expect("The block production should have succeeded.");
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        drop(rk);
+        let base = load_base(&mut host).unwrap();
+        let computation =
+            produce(&mut host, base, &chain_config, &mut config, None, None)
+                .expect("The block production should have succeeded.");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert_eq!(ComputationResult::Finished, computation);
 
-        let block = read_tez_current_block(&mut host).unwrap();
+        let block = read_tez_current_block(rk.host_mut()).unwrap();
         let (protocol, next_protocol) = read_protocol_and_next_protocol(&block);
         assert_eq!(protocol, current_protocol);
         assert_eq!(next_protocol, current_protocol);
+    }
+
+    #[test]
+    fn test_can_fit_in_reboot_tezos_operation() {
+        // Test that can_fit_in_reboot accounts for the gas of Tezos
+        // operations.  Before the fix, TezosXChainConfig::can_fit_in_reboot
+        // returned Ok(true) for all Tezos operations regardless of gas,
+        // so this test would see Finished instead of RebootNeeded.
+
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let registry = RegistryImpl::default();
+        let block_constants = first_block(&mut rk, &base);
+
+        // Build a Tezos reveal operation with gas_limit = 500.
+        let reveal = make_reveal_operation(1, 1, 500, 0, bootstrap1());
+        let tx_hash = reveal.hash().unwrap().into();
+        let tezos_op = TezlinkOperation {
+            tx_hash,
+            content: TezlinkContent::Tezos(reveal),
+        };
+        let tezos_tx = TezosXTransaction::Tezos(tezos_op);
+
+        let transactions = vec![tezos_tx].into();
+        let mut block_in_progress = BlockInProgress::new(
+            U256::from(1),
+            transactions,
+            block_constants
+                .evm_runtime_block_constants
+                .block_fees
+                .base_fee_per_gas(),
+        );
+
+        // Fill the run's gas to just below the reboot limit so that
+        // the Tezos operation's converted gas pushes it over.
+        let limits = EvmLimits::default();
+        let cumulative_gas_in_run = max_gas_per_reboot(&limits) - 1;
+        rk.host_mut().add_execution_gas(cumulative_gas_in_run);
+
+        let chain_config = {
+            let (host, base) = (rk.host_mut(), &mut base);
+            dummy_tezosx_config_with_tezos_runtime(host, base)
+        };
+
+        let result = compute(
+            &mut rk,
+            &registry,
+            &chain_config,
+            &OutboxQueue::new(&WITHDRAWAL_OUTBOX_QUEUE, u32::MAX).unwrap(),
+            &mut block_in_progress,
+            &block_constants,
+            None,
+            None,
+            false,
+        )
+        .expect("compute should succeed");
+
+        assert_eq!(
+            result,
+            BlockInProgressComputationResult::RebootNeeded,
+            "Tezos operation should not fit when gas is nearly exhausted"
+        );
+    }
+
+    fn get_tezos_account_info(
+        tez_accounts: &impl tezos_smart_rollup_keyspace::KeySpace,
+        pub_key_hash: &PublicKeyHash,
+    ) -> Result<
+        Option<tezos_execution::account_storage::TezosAccountInfo>,
+        tezosx_types::TezosXRuntimeError,
+    > {
+        use tezos_execution::account_storage::{
+            get_tezos_account_info_at, key_to_tezos_account,
+        };
+        Ok(get_tezos_account_info_at(
+            tez_accounts,
+            &key_to_tezos_account(pub_key_hash)?,
+        )?)
+    }
+
+    fn set_tezos_account_info(
+        tez_accounts: &mut impl tezos_smart_rollup_keyspace::KeySpace,
+        pub_key_hash: &PublicKeyHash,
+        info: tezos_execution::account_storage::TezosAccountInfo,
+    ) -> Result<(), tezosx_types::TezosXRuntimeError> {
+        use tezos_execution::account_storage::{
+            key_to_tezos_account, set_tezos_account_info_at,
+        };
+        Ok(set_tezos_account_info_at(
+            tez_accounts,
+            &key_to_tezos_account(pub_key_hash)?,
+            info,
+        )?)
     }
 }

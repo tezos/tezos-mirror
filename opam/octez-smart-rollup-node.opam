@@ -10,14 +10,14 @@ license: "MIT"
 depends: [
   "dune" { >= "3.11.1" }
   "ocaml" { >= "4.14" }
-  "octez-rust-deps" { = version }
+  "octez-rollup-node-rust-deps" { = version }
   "bls12-381" { = version }
   "octez-libs" { = version }
   "octez-shell-libs" { = version }
   "octez-l2-libs" { = version }
   "octez-smart-rollup-node-lib" { = version }
-  "octez-smart-rollup-node-PtTALLiN" { = version }
   "octez-smart-rollup-node-PsUshuai" { = version }
+  "octez-smart-rollup-node-PtUSHuai" { = version }
 ]
 depopts: [
   "octez-smart-rollup-node-Proxford"
@@ -26,6 +26,7 @@ depopts: [
   "octez-smart-rollup-node-PsQuebec"
   "octez-smart-rollup-node-PsRiotum"
   "octez-smart-rollup-node-PtSeouLo"
+  "octez-smart-rollup-node-PtTALLiN"
   "octez-smart-rollup-node-alpha"
 ]
 conflicts: [
@@ -35,6 +36,7 @@ conflicts: [
   "octez-smart-rollup-node-PsQuebec" { != version }
   "octez-smart-rollup-node-PsRiotum" { != version }
   "octez-smart-rollup-node-PtSeouLo" { != version }
+  "octez-smart-rollup-node-PtTALLiN" { != version }
   "octez-smart-rollup-node-alpha" { != version }
 ]
 build: [

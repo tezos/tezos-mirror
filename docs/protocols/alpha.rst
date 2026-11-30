@@ -1,10 +1,12 @@
+.. TODO #2170: search shifted protocol name/number & adapt
+
 Protocol Alpha
 ==============
 
 This page documents the changes brought by protocol Alpha with respect
-to U025 (see :ref:`naming_convention`).
+to Ushuaia (see :ref:`naming_convention`).
 
-For changes brought by Quebec with respect to Paris, see :doc:`../protocols/021_quebec`.
+For changes brought by Ushuaia with respect to Tallinn, see :doc:`../protocols/025_ushuaia`.
 
 The code can be found in directory :src:`src/proto_alpha` of the ``master``
 branch of Octez.
@@ -25,6 +27,15 @@ Smart Rollups
 
 Data Availability Layer
 -----------------------
+
+Enshrined Liquid Staking
+------------------------
+
+- Updated allocation agorithm of sTEZ rights at cycle end. The algorithm
+  greedily allocates to bakers in increasing fee order. In case of a tie, the
+  rights are distributed proportionally to their available space for the bakers
+  with equal fees. (MR :gl:`!21994`)
+
 
 Adaptive Issuance
 -----------------
@@ -65,6 +76,11 @@ Bug Fixes
   ``cache_nonce_from_block_header``, so that two blocks sharing the same
   payload but baked at different rounds obtain distinct nonces. (MR
   :gl:`!22462`)
+
+- Rejected ``stake`` operations from an external staker whose amount is too
+  small to mint any staking pseudotoken at the delegate's current
+  tez/pseudotoken rate, with a new ``stake_amount_too_small`` error. (MR
+  :gl:`!XXXXX`)
 
 Minor Changes
 -------------

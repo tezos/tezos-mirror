@@ -39,13 +39,11 @@ RUN apt-get update && apt-get install -y \
     sudo \
     # to clone Tzkt and faucet sources
     git \
-    # to run the faucet application
-    npm \
     # to generate SSL certificates
     certbot \
     python3-certbot-nginx \
-    # to build Umami
-    nodejs \
+    # to extract the Node.js .tar.xz tarball
+    xz-utils \
     # DL3015: Use --no-install-recommends
     --no-install-recommends
 
@@ -81,11 +79,32 @@ RUN sed -i 's/#PermitUserEnvironment no/PermitUserEnvironment yes/' /etc/ssh/ssh
 CMD ["-D", "-p", "30000", "-e"]
 ENTRYPOINT ["/usr/sbin/sshd"]
 
-# Build Umami
+# Debian Trixie ships Node.js 20, but the pnpm used to build Umami below
+# requires Node >=22.13 and otherwise crashes with ERR_UNKNOWN_BUILTIN_MODULE.
+# Install Node.js 22 from the official binary tarball (which also provides npm),
+# avoiding apt-repo signature issues on newer Debian (same rationale as the
+# dotnet install above).
+ENV NODE_VERSION=22.22.3
+RUN ARCH=$(dpkg --print-architecture) && \
+    case "$ARCH" in \
+    amd64) NODE_ARCH=x64 ;; \
+    arm64) NODE_ARCH=arm64 ;; \
+    *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
+    esac && \
+    wget -q "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -O /tmp/node.tar.xz && \
+    tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && \
+    rm /tmp/node.tar.xz
+
+# Build Umami. Upstream ships pnpm-lock.yaml; --frozen-lockfile makes the
+# build deterministic and fails loudly if upstream's package.json drifts from
+# its committed lockfile. pnpm is pinned to the version umami-v2's
+# packageManager field declares (pnpm@9.9.0) so --frozen-lockfile validates
+# against the lockfile that version produced, rather than whatever pnpm major
+# happens to be latest.
 RUN git clone https://github.com/trilitech/umami-v2 /tmp/umami-v2
 WORKDIR /tmp/umami-v2
-RUN npm install -g yarn pnpm turbo
-RUN pnpm install
+RUN npm install -g yarn pnpm@9.9.0 turbo
+RUN pnpm install --frozen-lockfile
 
 FROM base AS full
 # Path where binaries should be stored on the docker container

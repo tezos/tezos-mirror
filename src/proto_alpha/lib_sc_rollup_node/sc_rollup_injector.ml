@@ -47,7 +47,11 @@ let injector_operation_to_manager :
       let refutation =
         Sc_rollup_proto_types.Game.refutation_of_octez refutation
       in
-      let opponent = Signature.Of_V_latest.get_public_key_hash_exn opponent in
+      (* FIXME-PA *)
+      let opponent =
+        Protocol.Implicit_account_repr.Forbidden.of_pkh
+          (Signature.Of_V_latest.get_public_key_hash_exn opponent)
+      in
       Manager (Sc_rollup_refute {rollup; opponent; refutation})
   | Timeout {rollup; stakers} ->
       let rollup = Sc_rollup_proto_types.Address.of_octez rollup in
@@ -55,7 +59,11 @@ let injector_operation_to_manager :
       Manager (Sc_rollup_timeout {rollup; stakers})
   | Recover_bond {rollup; staker} ->
       let rollup = Sc_rollup_proto_types.Address.of_octez rollup in
-      let staker = Signature.Of_V_latest.get_public_key_hash_exn staker in
+      (* FIXME-PA *)
+      let staker =
+        Protocol.Implicit_account_repr.Forbidden.of_pkh
+          (Signature.Of_V_latest.get_public_key_hash_exn staker)
+      in
       Manager (Sc_rollup_recover_bond {sc_rollup = rollup; staker})
   | Execute_outbox_message {rollup; cemented_commitment; output_proof} ->
       let rollup = Sc_rollup_proto_types.Address.of_octez rollup in
@@ -103,7 +111,11 @@ let injector_operation_of_manager : type kind.
       let refutation =
         Sc_rollup_proto_types.Game.refutation_to_octez refutation
       in
-      let opponent = Tezos_crypto.Signature.Of_V3.public_key_hash opponent in
+      (* FIXME-PA *)
+      let opponent =
+        Tezos_crypto.Signature.Of_V3.public_key_hash
+          (Protocol.Implicit_account_repr.Forbidden.to_pkh opponent)
+      in
       Some (Refute {rollup; opponent; refutation; index_proof = []})
   | Sc_rollup_timeout {rollup; stakers} ->
       let rollup = Sc_rollup_proto_types.Address.to_octez rollup in
@@ -145,7 +157,7 @@ module Proto_client = struct
     let contents =
       Manager_operation
         {
-          source = Signature.Public_key_hash.zero;
+          source = Protocol.Implicit_account_repr.zero;
           operation;
           fee = Tez.zero;
           counter = Manager_counter.Internal_for_tests.of_int 0;
@@ -178,7 +190,7 @@ module Proto_client = struct
     let dummy_contents =
       Manager_operation
         {
-          source = Signature.Public_key_hash.zero;
+          source = Protocol.Implicit_account_repr.zero;
           operation = dummy_operation;
           fee = Tez.of_mutez_exn 3_000_000L;
           counter = Manager_counter.Internal_for_tests.of_int 500_000;
@@ -293,6 +305,18 @@ module Proto_client = struct
     @@ Tezos_crypto.Signature.Secret_key.of_b58check_exn
          "edsk3UqeiQWXX7NFEY1wUs6J1t2ez5aQ3hEWdqX5Jr5edZiGLW8nZr"
 
+  (** [trace_exceeds_quota trace] returns [true] if [trace] contains a gas
+      exhaustion error, for either the operation or the block quota. *)
+  let trace_exceeds_quota trace =
+    TzTrace.fold
+      (fun exceeds -> function
+        | Environment.Ecoproto_error
+            (Gas.Block_quota_exceeded | Gas.Operation_quota_exceeded) ->
+            true
+        | _ -> exceeds)
+      false
+      trace
+
   let simulate_operations cctxt ~force ~source ~src_pk ~successor_level
       ~fee_parameter ?safety_guard operations =
     let open Lwt_result_syntax in
@@ -335,8 +359,8 @@ module Proto_client = struct
         ~simulation:true (* Only simulation here *)
         ~force
         ~chain:cctxt#chain
-        ~block:(`Head 0)
-        ~source
+        ~block:(`Head 0) (* FIXME-PA *)
+        ~source:(Protocol.Implicit_account_repr.Forbidden.of_pkh source)
         ~src_pk
         ~src_sk:dummy_sk_uri
           (* Use dummy secret key as it is not used by simulation *)
@@ -349,19 +373,9 @@ module Proto_client = struct
         annot_op
     in
     match simulation_result with
-    | Error trace ->
-        let exceeds_quota =
-          TzTrace.fold
-            (fun exceeds -> function
-              | Environment.Ecoproto_error
-                  (Gas.Block_quota_exceeded | Gas.Operation_quota_exceeded) ->
-                  true
-              | _ -> exceeds)
-            false
-            trace
-        in
-        fail (if exceeds_quota then `Exceeds_quotas trace else `TzError trace)
-    | Ok (_oph, packed_op, _contents, results) ->
+    | Error trace when trace_exceeds_quota trace -> fail (`Exceeds_quotas trace)
+    | Error trace -> fail (`TzError trace)
+    | Ok (_oph, packed_op, _contents, results) -> (
         let nb_ops = List.length operations in
         let results = Apply_results.to_list (Contents_result_list results) in
         (* packed_op can have reveal operations added automatically. *)
@@ -377,14 +391,37 @@ module Proto_client = struct
             results
           |> List.rev
         in
-        let unsigned_operation =
-          let {shell; protocol_data = Operation_data {contents; signature = _}}
-              =
-            packed_op
-          in
-          (shell, Contents_list contents)
+        let several_operations =
+          match operations with _ :: _ :: _ -> true | _ -> false
         in
-        return {operations_statuses; unsigned_operation}
+        let gas_exhausted_trace =
+          (* In force mode with several operations, a simulation that succeeds
+             globally can still contain operations which individually failed
+             with gas exhaustion. Report the batch as exceeding quotas so that
+             the caller splits it instead of discarding these operations. *)
+          if force && several_operations then
+            List.find_map
+              (fun {status; _} ->
+                match status with
+                | Unsuccessful (Failed trace) when trace_exceeds_quota trace ->
+                    Some trace
+                | _ -> None)
+              operations_statuses
+          else None
+        in
+        match gas_exhausted_trace with
+        | Some trace -> fail (`Exceeds_quotas trace)
+        | None ->
+            let unsigned_operation =
+              let {
+                shell;
+                protocol_data = Operation_data {contents; signature = _};
+              } =
+                packed_op
+              in
+              (shell, Contents_list contents)
+            in
+            return {operations_statuses; unsigned_operation})
 
   let sign_operation cctxt src_sk
       ((shell, Contents_list contents) as unsigned_op) =
@@ -520,7 +557,8 @@ module Proto_client = struct
       Plugin.Alpha_services.Contract.balance
         cctxt
         (cctxt#chain, block)
-        (Implicit pkh)
+        (* FIXME-PA *)
+        (Implicit (Protocol.Implicit_account_repr.Forbidden.of_pkh pkh))
     in
     Protocol.Alpha_context.Tez.to_mutez balance
 end

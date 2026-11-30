@@ -15,7 +15,8 @@ use tezos_smart_rollup_encoding::entrypoint::EntrypointError;
 use tezos_smart_rollup_encoding::michelson::ticket::TicketError;
 use tezos_smart_rollup_host::path::PathError;
 use tezos_smart_rollup_host::runtime::RuntimeError;
-use tezos_storage::error::Error as GenStorageError;
+use tezos_smart_rollup_keyspace::{KeyError, KeySpaceError};
+use tezos_storage::error::{Error as GenStorageError, StorageReadErrorKind};
 use tezos_tezlink::enc_wrappers::BlockNumberOverflowError;
 use thiserror::Error;
 
@@ -57,6 +58,16 @@ pub enum StorageError {
     InvalidLoadValue { expected: usize, actual: usize },
     #[error("Storage error: storing the current block hash failed")]
     BlockHashStorageFailed,
+    #[error(transparent)]
+    KeySpace(#[from] KeySpaceError<StorageReadErrorKind>),
+    #[error(transparent)]
+    Key(#[from] KeyError),
+}
+
+impl From<KeySpaceError> for StorageError {
+    fn from(e: KeySpaceError) -> Self {
+        Self::KeySpace(e.widen())
+    }
 }
 
 #[derive(Error, Debug)]
@@ -85,14 +96,6 @@ pub enum EncodingError {
 }
 
 #[derive(Error, Debug)]
-pub enum TezlinkSimulationError {
-    #[error("Unexpected end of inbox")]
-    UnexpectedEndOfInbox,
-    #[error("Unexpected simulation input: {0:?}, expecting either 0x00 to skip signature checking or 0x01 to check signature")]
-    UnexpectedSkipSigTag(Vec<u8>),
-}
-
-#[derive(Error, Debug)]
 #[allow(clippy::enum_variant_names)]
 pub enum Error {
     #[error(transparent)]
@@ -111,8 +114,6 @@ pub enum Error {
     InvalidRunTransaction(revm_etherlink::EvmRunError),
     #[error("Simulation failed: {0}")]
     Simulation(revm_etherlink::EvmRunError),
-    #[error("Tezlink simulation failed: {0}")]
-    TezlinkSimulation(TezlinkSimulationError),
     #[error(transparent)]
     UpgradeError(UpgradeProcessError),
     #[error(transparent)]
@@ -135,6 +136,8 @@ pub enum Error {
     TcError(String),
     #[error("BigInt conversion error: {0}")]
     TryFromBigIntError(TryFromBigIntError<BigUint>),
+    #[error("Internal invariant violation: {0}")]
+    Internal(String),
     #[error("Unexpected error from native bridge: {0}")]
     BridgeError(String),
     #[error(transparent)]
@@ -178,6 +181,18 @@ impl From<PathError> for Error {
 impl From<RuntimeError> for Error {
     fn from(e: RuntimeError) -> Self {
         Self::Storage(StorageError::Runtime(e))
+    }
+}
+
+impl From<KeySpaceError> for Error {
+    fn from(e: KeySpaceError) -> Self {
+        Self::Storage(e.into())
+    }
+}
+
+impl From<KeyError> for Error {
+    fn from(e: KeyError) -> Self {
+        Self::Storage(StorageError::Key(e))
     }
 }
 
@@ -252,6 +267,11 @@ impl From<IndexableStorageError> for Error {
             IndexableStorageError::TryFromBigIntError(msg) => {
                 Error::TryFromBigIntError(msg)
             }
+            IndexableStorageError::Internal(msg) => Error::Internal(msg),
+            IndexableStorageError::KeySpace(e) => {
+                Error::Storage(StorageError::KeySpace(e))
+            }
+            IndexableStorageError::Key(e) => Error::Storage(StorageError::Key(e)),
         }
     }
 }
@@ -261,6 +281,8 @@ impl From<GenStorageError> for Error {
         match e {
             GenStorageError::Path(e) => Error::Storage(StorageError::Path(e)),
             GenStorageError::Runtime(e) => Error::Storage(StorageError::Runtime(e)),
+            GenStorageError::Key(e) => Error::Storage(StorageError::Key(e)),
+            GenStorageError::KeySpace(e) => Error::Storage(StorageError::KeySpace(e)),
             GenStorageError::Storage(e) => Error::Storage(StorageError::Storage(e)),
             GenStorageError::RlpDecoderError(e) => Error::RlpDecoderError(e),
             GenStorageError::InvalidLoadValue { expected, actual } => {
@@ -274,6 +296,7 @@ impl From<GenStorageError> for Error {
             GenStorageError::OriginatedToImplicit => Error::OriginatedToImplicit,
             GenStorageError::TcError(msg) => Error::TcError(msg),
             GenStorageError::TryFromBigIntError(msg) => Error::TryFromBigIntError(msg),
+            GenStorageError::Internal(msg) => Error::Internal(msg),
         }
     }
 }

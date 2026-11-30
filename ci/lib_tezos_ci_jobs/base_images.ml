@@ -6,14 +6,14 @@
 (*****************************************************************************)
 
 open Gitlab_ci.Types
-open Gitlab_ci.Util
 open Tezos_ci
+module CI = Cacio.Shared
 
 (* Helper function to standardise the path of a base image built in the same
    pipeline. Used to build more complex base images and avoid code duplications *)
 let base_dep_img_name image =
   let prefix = "${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos" in
-  let tag = "${RELEASE}-${CI_COMMIT_REF_SLUG}" in
+  let tag = "${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}" in
   Format.sprintf "%s/%s:%s" prefix image tag
 
 type compilation =
@@ -32,9 +32,10 @@ type compilation =
 type upstream_image = Pipeline_dep of string | Upstream of string
 (* Datatype to differenciate between variable passed with IMAGE_PATH to the
    dockerfile via --build-arg IMAGE=IMAGE_PATH.
-   Upstream is the name of an upstream image ( eg. debian:trixie )
+   Upstream is the full upstream image ref ( eg. debian:$RELEASE or
+   debian:$RELEASE-slim ).
    Pipeline_dep is the name of an image generate in this pipeline ( eg.
-   ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:trixie-$COMMIT_REF_SLUG )
+   ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:trixie-$CI_COMMIT_REF_SLUG-$CI_COMMIT_SHORT_SHA )
 *)
 
 module Files = struct
@@ -58,17 +59,6 @@ module Files = struct
      NB: This is enforced by Cacio, so this part will be simplified if the jobs are migrated.
 
    *)
-
-  let rpm_base =
-    [
-      "images/base-images/Dockerfile.rpm";
-      (* scripts used in Dockerfile *)
-      "scripts/kiss-fetch.sh";
-      "images/scripts/configure_rpm_proxy.sh";
-      "images/scripts/install_datadog_static.sh";
-      "images/scripts/install-gcloud-dnf.sh";
-    ]
-    @ build_script
 
   let debian_base =
     [
@@ -130,13 +120,20 @@ module Files = struct
     ]
     @ build_script
 
+  let rust_sdk_bindings =
+    [
+      "images/base-images/Dockerfile.rust-sdk-bindings";
+      (* script used in Dockerfile *)
+      "images/scripts/install_sccache_static.sh";
+    ]
+    @ build_script
+
   let alpine_docker_ci =
     [
       "images/base-images/Dockerfile.alpine-docker-ci";
       "images/scripts/install-gcloud-apk.sh";
       "scripts/ci/docker_initialize.sh";
-      "images/ci/datadog/package.json";
-      "images/ci/datadog/package-lock.json";
+      "images/scripts/install_datadog_static.sh";
     ]
     @ build_script
 
@@ -148,280 +145,152 @@ module Files = struct
       "images/scripts/install-gcloud.sh";
       "images/base-images/Dockerfile.debian-release";
     ]
+
+  (* Inputs of the static "alpine-*" CI images built by [docker buildx bake]
+     (images/ci/ci-images.hcl): the bake file, the per-image Dockerfiles and
+     everything they COPY from the build context (repository root). *)
+  let ci_images =
+    [
+      "images/ci/**";
+      "opam/virtual/*.opam.locked";
+      "pyproject.toml";
+      "poetry.lock";
+      "scripts/version.sh";
+      "scripts/kiss-fetch.sh";
+      "scripts/kiss-logs.sh";
+      "scripts/install_dal_trusted_setup.sh";
+      "images/scripts/install_opam_static.sh";
+      "images/scripts/install_sccache_static.sh";
+      "images/scripts/install_datadog_static.sh";
+      "images/common/install-nvm.sh";
+    ]
 end
 
-module Distribution = struct
-  type t = Debian | Ubuntu | Fedora | Rockylinux
+let release_matrix distro = [("RELEASE", Distro.supported_releases distro)]
 
-  let name = function
-    | Debian -> "debian"
-    | Ubuntu -> "ubuntu"
-    | Fedora -> "fedora"
-    | Rockylinux -> "rockylinux"
+let dockerfile = function
+  | Distro.Debian | Ubuntu -> "images/base-images/Dockerfile.debian"
 
-  let releases = function
-    | Debian -> ["bookworm"; "trixie"]
-    | Ubuntu -> ["22.04"; "24.04"; "26.04"]
-    | Fedora -> ["39"; "42"]
-    | Rockylinux -> ["9"; "10"]
+(* ── Cacio helpers ───────────────────────────────────────────────────────── *)
 
-  let release_matrix distro = [("RELEASE", releases distro)]
+(* Partial application of [CI.job] that fixes the docker-auth settings:
+   alpine_docker_ci image, dind service, DOCKER_VERSION variable, and
+   docker_initialize.sh prepended to the script (Cacio has no before_script).
+   All other [CI.job] arguments are left for the caller. *)
+let docker_job ?(extra_variables = []) ?(retry = Tezos_ci.dind_retry) ~script =
+  CI.job
+    ~stage:Build
+    ~image:Images.Base_images.alpine_docker_ci
+    ~services:[{name = Images.Base_images.dind_service}]
+    ~retry
+    ~variables:
+      (("DOCKER_VERSION", Images.Base_images.docker_version) :: extra_variables)
+    ~script:("./scripts/ci/docker_initialize.sh" :: script)
 
-  let dockerfile = function
-    | Debian | Ubuntu -> "images/base-images/Dockerfile.debian"
-    | Fedora | Rockylinux -> "images/base-images/Dockerfile.rpm"
-
-  let base_changeset = function
-    | Debian | Ubuntu -> Files.debian_base
-    | Fedora | Rockylinux -> Files.rpm_base
-end
-
-(* Set to [true] to include RPM-based distribution images (Fedora, Rockylinux)
-   in the pipeline. Set to [false] to deprecate them.
-   See https://gitlab.com/tezos/tezos/-/work_items/8205 *)
-let enable_rpm_images = false
-
-(* [start_job] used to add dependency to [trigger] in [before_merging] pipelines.
-
-   [changeset] should be set to [true] for [before_merging]/[merge_train] parent pipelines only.
-   Changesets should be ignored for other pipelines:
-   - branch pipelines such as [base_images.daily] because they are then ignored by GitLab
-   - in the manually triggered base images child pipeline as we may want to trigger all base images jobs.
- *)
-let jobs ?start_job ?(changeset = false) () =
-  (* This function can build docker images both in an emulated environment using
-     qemu or natively. The advantage of choosing emulated vs native depends on
-     the build time associated with the image. Small images are more efficiently
-     built in an emulated environment, while larger images are better build
-     natively.
-
-     [name] is the name of the job.
-
-     [matrix] is a parallel/matrix gitlab construct. Here we use it with the
-     RELEASE variable to build multiple images for the same distribution, but
-     different releases. This parameter is optional: Some images do no need this.
-
-     [image_name] is the name of the final docker image.
-
-     [base_name] is the name of the image upon the newly created image is FROM.
-     It can be either the upstream image, or an image generated in this pipeline.
-
-     [compilation] determines the type of the image.
-     If [compilation] parameter is either set to [Emulated] or omitted then we
-     build for two different architectures using qemu. This handles both build
-     and merging the manifest of the images.
-
-     If [compilation] is either [ Amd64_only ] or [ Arm64_only ] we build the
-     images natively, but the arm64 image is going to be suffixed with "-arm64".
-
-     If [compilation] is set to [Native] we build for both architectures using
-     a native runner. In this case we also must add a merge manifest job.
-     *)
-  let make_job_base_images ~__POS__ ?(matrix = []) ~image_name
-      ?(base_name = Upstream image_name) ?(changes = Changeset.make [])
-      ?(compilation = Emulated) ?(variables = []) ?dependencies dockerfile =
-    let script =
-      Printf.sprintf "scripts/ci/build-base-images.sh %s" dockerfile
-    in
-    (* if provided, add [start_job] to the dependencies. *)
-    let dependencies =
-      match start_job with
-      | None -> dependencies
-      | Some job -> (
-          match dependencies with
-          | None -> Some (Dependent [Job job])
-          | Some (Dependent lst) -> Some (Dependent (Job job :: lst))
-          | Some (Staged _) ->
-              failwith
-                "Only job dependencies in base_image jobs. Stage dependencies \
-                 are not allowed.")
-    in
-    (* cf. [scripts/ci/build-base-images.sh] for more details on the coupling between $PLATFORM and $TAGS *)
-    let platform, tags =
-      match compilation with
-      | Amd64_only -> ("linux/amd64", [])
-      | Arm64_only -> ("", [("TAGS", [Runner.Tag.show Gcp_arm64])])
-      | Emulated -> ("linux/amd64,linux/arm64", []) (* default *)
-      | Native ->
-          ( "",
-            [
-              ( "TAGS",
-                [Runner.Tag.show Gcp_very_high_cpu; Runner.Tag.show Gcp_arm64]
-              );
-            ] )
-    in
-    let emulated = tags = [] in
-    let variables =
-      [
-        ("DISTRIBUTION", image_name);
-        (* if the base name is passed explicitely, then we assume is a
-           fully qualified image, otherwise we add the release component
-           to the image name *)
-        ( "IMAGE_PATH",
-          match base_name with
-          | Upstream name -> Format.asprintf "%s:$RELEASE" name
-          | Pipeline_dep name -> base_dep_img_name name );
-        ("PLATFORM", platform);
-      ]
-      @ variables
-    in
-    job_docker_authenticated
-      ~__POS__
-      ~name:("images." ^ image_name)
-      ~stage:Stages.build
-      ~variables
-      ~rules:
-        (if changeset then
-           [job_rule ~changes:(Changeset.encode changes) ~when_:On_success ()]
-         (* To force the run of the job. A bit hackish but simpler
-            than to have no rule and consistent with what is done in
-            [code_verification]. Will be done cleanly when migrated to
-            Cacio. *)
-           else [job_rule ~when_:On_success ()])
-      ~parallel:(Matrix [matrix @ tags])
-      ~tag:(if emulated then Gcp_very_high_cpu else Dynamic)
-      ?dependencies
-      [script]
+(* Partial application of [docker_job] that fixes the image-build variables
+   (DISTRIBUTION, IMAGE_PATH, PLATFORM) and the compilation strategy
+   (tag and matrix). All other arguments are left for the caller. *)
+let base_image_job ~image_name
+    ?(base_name = Upstream (image_name ^ ":$RELEASE")) ~matrix ~compilation
+    ?(extra_variables = []) dockerfile =
+  let platform, extra_tags =
+    match compilation with
+    | Amd64_only -> ("linux/amd64", [])
+    | Arm64_only -> ("", [("TAGS", [Runner.Tag.show Gcp_arm64])])
+    | Emulated -> ("linux/amd64,linux/arm64", [])
+    | Native ->
+        ( "",
+          [
+            ( "TAGS",
+              [Runner.Tag.show Gcp_very_high_cpu; Runner.Tag.show Gcp_arm64] );
+          ] )
   in
+  let emulated = extra_tags = [] in
+  docker_job
+    ~extra_variables:
+      ([
+         ("DISTRIBUTION", image_name);
+         ( "IMAGE_PATH",
+           match base_name with
+           | Upstream image_ref -> image_ref
+           | Pipeline_dep name -> base_dep_img_name name );
+         ("PLATFORM", platform);
+       ]
+      @ extra_variables)
+    ~script:[Printf.sprintf "scripts/ci/build-base-images.sh %s" dockerfile]
+    ~retry:Tezos_ci.dind_retry
+    ~tag:(if emulated then Gcp_very_high_cpu else Dynamic)
+    ~parallel:(Matrix [matrix @ extra_tags])
 
-  (* specialisation of [make_job_base_images] for distribution images.
-     - [base_name] used only for Rockylinux.
-     - if [changes] is not provided, we use the base changeset of the
-     distribution. This applies to base images that are not a
-     dependency of other images.  *)
-  let make_job_base_image_distribution ?base_name ?changes distro =
-    make_job_base_images
-      ~__POS__
-      ~matrix:(Distribution.release_matrix distro)
-      ~image_name:(Distribution.name distro)
-      ?base_name
-      ~changes:
-        (* except for Debian, job changeset is the [Distribution.base_changeset] *)
-        (match changes with
-        | None -> Changeset.make @@ Distribution.base_changeset distro
-        | Some changes -> changes)
-      (Distribution.dockerfile distro)
-  in
+(* ── Base distribution jobs ─────────────────────────────────────────────── *)
 
-  (* base images: deb and rpm distros *)
-  let job_debian_based_images =
-    let changes =
-      (* we need the [debian] base job if we have [debian-homebrew] or
-         [debian-rust] jobs *)
-      Changeset.make
-        (Files.debian_base @ Files.debian_homebrew @ Files.debian_rust_build
-       @ Files.merge_script @ Files.debian_build @ Files.merge_script
-       @ Files.debian_systemd @ Files.debian_jsonnet)
-    in
-    make_job_base_image_distribution ~changes Distribution.Debian
-  in
-  let job_ubuntu_based_images =
-    let changes =
-      Changeset.make
-        (Files.debian_base @ Files.debian_build @ Files.merge_script
-       @ Files.debian_systemd)
-    in
-    make_job_base_image_distribution ~changes Distribution.Ubuntu
-  in
-  let job_fedora_based_images =
-    make_job_base_image_distribution Distribution.Fedora
-  in
-  let job_rockylinux_based_images =
-    make_job_base_image_distribution
-      ~base_name:(Upstream "rockylinux/rockylinux")
-      Distribution.Rockylinux
-  in
-  (* debian-rust: based on [debian:trixie]. *)
-  let job_rust_based_images =
-    make_job_base_images
-      ~__POS__
-      ~image_name:"debian-rust"
-      ~base_name:(Pipeline_dep "debian")
-      ~matrix:[("RELEASE", ["trixie"])]
-      ~dependencies:(Dependent [Job job_debian_based_images])
-      ~compilation:Native
-      ~changes:
-        (Changeset.make
-           (Files.debian_rust_build
-          (* Adding the changeset of debian job as we want to test the
-             build of [debian-rust] if [debian] is rebuild. *)
-          @ Files.debian_base
-           (* If we run [debian-rust] merge job, we need [debian-rust] build job *)
-           @ Files.merge_script))
-      "images/base-images/Dockerfile.rust"
-  in
-  (* dedicated merge job exist because QEMU compilation takes too much
-     time. Build job reached timeout. *)
-  let job_rust_based_images_merge =
-    job_docker_authenticated
-      ~__POS__
-      ~name:"images.debian-rust.merge"
-      ~stage:Stages.build
-      ~dependencies:(Dependent [Job job_rust_based_images])
-      ~rules:
-        (if changeset then
-           [
-             job_rule
-               ~changes:
-                 (Changeset.encode
-                    (Changeset.make
-                       (Files.merge_script
-                      (* Adding changesets of [debian] and
-                        [debian-rust] build jobs as if we rebuild one
-                        of these images, we want to test the
-                        [debian-rust] merge job *)
-                      @ Files.debian_rust_build
-                       @ Files.debian_base)))
-               ~when_:On_success
-               ();
-           ]
-         (* To force the run of the job. Similar to
-            [make_job_base_images] and cf. comment above.
-            Migration to Cacio will clean this hack. *)
-           else [job_rule ~when_:On_success ()])
-      ~variables:
-        [
-          ("RELEASE", "trixie");
-          ("IMAGE_NAME", "${GCP_REGISTRY}/tezos/tezos/debian-rust");
-        ]
-      ["scripts/ci/docker-merge-base-images.sh"]
-  in
-  let job_ci_release_based_images =
-    make_job_base_images
-      ~__POS__
-      ~image_name:"ci-release"
-      ~base_name:(Upstream "debian")
-      ~matrix:[("RELEASE", ["trixie"])]
-      ~compilation:Amd64_only
-      ~changes:(Changeset.make Files.(ci_releases @ debian_base))
-      "images/base-images/Dockerfile.debian-release"
-  in
+(* ── Cacio: debian ───────────────────────────────────────────────────────── *)
 
-  (* debian-homebrew: based on [debian:trixie] *)
-  let job_debian_homebrew_base_images =
-    make_job_base_images
-      ~__POS__
-      ~image_name:"debian-homebrew"
-      ~base_name:(Pipeline_dep "debian")
-      ~dependencies:(Dependent [Job job_debian_based_images])
-      ~matrix:[("RELEASE", ["trixie"])]
-      ~compilation:Amd64_only
-        (* Adding the changeset of [debian] job as we want to test the
-         build of [debian-homebrew] if [debian] is rebuild. *)
-      ~changes:(Changeset.make (Files.debian_homebrew @ Files.debian_base))
-      "images/base-images/Dockerfile.debian-homebrew"
-  in
-  (* this base image is different from the others as we initialize the
-     docker-ci image starting from scratch. It is the only job using
-     Images_external.docker . All other jobs will user
-     Images.Base_images.docker as default.
-     The changeset is also different to ensure this image is always up-to-date *)
-  let job_docker_ci_based_images =
-    (* use docker/docker image to bootstrap docker-ci base images. This is
-       the upstream image for this image *)
-    (* See also the comment on [let version] in [docker.ml]. *)
-    let docker_version = "28.5.1" in
-    let variables =
+(* Root job. Cacio propagates the changeset to dependent jobs automatically
+   via [~needs], so only the files this job directly depends on are listed. *)
+let job_debian_based_images =
+  (* Build from the slim upstream variant. The slim suffix is on the upstream
+     [FROM] only: [RELEASE], and hence the tag we produce, is unchanged, so
+     consumers and pinned versions keep referring to e.g. [debian:trixie-...]. *)
+  base_image_job
+    ~image_name:"debian"
+    ~base_name:(Upstream "debian:$RELEASE-slim")
+    ~matrix:(release_matrix Debian)
+    ~compilation:Emulated
+    (dockerfile Debian)
+    ~__POS__
+    ~description:"Build debian base images"
+    ~only_if_changed:Files.debian_base
+    "images.debian"
+
+(* ── Cacio: ubuntu ───────────────────────────────────────────────────────── *)
+
+let job_ubuntu_based_images =
+  base_image_job
+    ~image_name:"ubuntu"
+    ~matrix:(release_matrix Ubuntu)
+    ~compilation:Emulated
+    (dockerfile Ubuntu)
+    ~__POS__
+    ~description:"Build ubuntu base images"
+    ~only_if_changed:Files.debian_base
+    "images.ubuntu"
+
+(* ── Standalone jobs (no job dependencies within this file) ─────────────── *)
+
+(* ── Cacio: ci-release ───────────────────────────────────────────────────── *)
+
+let job_ci_release_based_images =
+  base_image_job
+    ~image_name:"ci-release"
+    ~base_name:(Pipeline_dep "debian")
+    ~matrix:[("RELEASE", ["trixie"])]
+    ~compilation:Amd64_only
+    "images/base-images/Dockerfile.debian-release"
+    ~__POS__
+    ~description:"Build ci-release base images"
+    ~only_if_changed:Files.(ci_releases @ debian_base)
+    ~needs:[(Job, job_debian_based_images)]
+    "images.ci-release"
+
+(* ── Cacio: alpine-docker-ci ─────────────────────────────────────────────── *)
+
+(* This job is special: it bootstraps from the upstream docker:<version> image
+   (not alpine-docker-ci itself) and has a custom build procedure. *)
+let job_docker_ci_based_images =
+  let docker_version = Images.Base_images.docker_version in
+  CI.job
+    "images.alpine-docker-ci"
+    ~__POS__
+    ~description:
+      "Build alpine-docker-ci base images (bootstrapped from upstream docker)"
+    ~stage:Build
+    ~image:Images.upstream_docker
+    ~services:[{name = Images.Base_images.dind_service}]
+    ~retry:Tezos_ci.dind_retry
+    ~tag:Gcp_very_high_cpu
+    ~only_if_changed:Files.alpine_docker_ci
+    ~variables:
       [
         ("RELEASE", docker_version);
         ("DISTRIBUTION", "alpine-docker-ci");
@@ -429,167 +298,320 @@ let jobs ?start_job ?(changeset = false) () =
         ("GCLOUD_VERSION", "543.0.0");
         ("HADOLINT_VERSION", "2.10.0");
         ("DOCKER_VERSION", docker_version);
+        ("DOCKER_DIGEST", Images.Base_images.docker_digest);
         ("REGCTL_VERSION", "v0.4.3");
         ("PLATFORM", "linux/amd64,linux/arm64");
         ("CI_DOCKER_HUB", "false");
       ]
-    in
-    job
-      ~rules:
-        (if changeset then
-           [
-             job_rule
-               ~changes:Changeset.(encode (make Files.alpine_docker_ci))
-               ~when_:On_success
-               ();
-           ]
-         else [job_rule ~when_:On_success ()])
-      ~tag:Gcp_very_high_cpu
-      ~__POS__
-      ~image:Images_external.docker
-      ~variables
-      ~services:[{name = "docker:${DOCKER_VERSION}-dind"}]
-      ~stage:Stages.build
-      ?dependencies:(Option.map (fun j -> Dependent [Job j]) start_job)
-      ~name:"images.alpine-docker-ci"
+    ~script:
       [
-        (* minimal set of tools needed to bootstrap the docker-ci image *)
         "images/scripts/install-gcloud-apk.sh";
         "export PATH=$PATH:/google-cloud-sdk/bin";
         "scripts/ci/docker_initialize.sh";
         "scripts/ci/build-base-images.sh \
          images/base-images/Dockerfile.alpine-docker-ci";
       ]
-  in
-  let job_debian_build_base_images =
-    make_job_base_images
-      ~__POS__
-      ~image_name:"debian-build"
-      ~base_name:(Pipeline_dep "debian")
-      ~dependencies:(Dependent [Job job_debian_based_images])
-      ~matrix:Distribution.(release_matrix Debian)
-      ~compilation:Native
-      ~changes:
-        (Changeset.make
-           (Files.debian_build @ Files.debian_base @ Files.merge_script))
-      "images/base-images/Dockerfile.debian-build"
-  in
-  let job_debian_build_base_images_merge =
-    job_docker_authenticated
-      ~__POS__
-      ~name:"images.debian-build.merge"
-      ~stage:Stages.build
-      ~dependencies:(Dependent [Job job_debian_build_base_images])
-      ~rules:
-        (if changeset then
-           [
-             job_rule
-               ~changes:
-                 (Changeset.encode
-                    (Changeset.make
-                       (Files.merge_script @ Files.debian_build
-                      @ Files.debian_base)))
-               ~when_:On_success
-               ();
-           ]
-         else [job_rule ~when_:On_success ()])
-      ~parallel:(Matrix [Distribution.(release_matrix Debian)])
-      ~variables:[("IMAGE_NAME", "${GCP_REGISTRY}/tezos/tezos/debian-build")]
-      ["scripts/ci/docker-merge-base-images.sh"]
-  in
-  let job_ubuntu_build_base_images =
-    make_job_base_images
-      ~__POS__
-      ~image_name:"ubuntu-build"
-      ~base_name:(Pipeline_dep "ubuntu")
-      ~dependencies:(Dependent [Job job_ubuntu_based_images])
-      ~matrix:Distribution.(release_matrix Ubuntu)
-      ~compilation:Native
-      ~changes:
-        (Changeset.make
-           (Files.debian_build @ Files.debian_base @ Files.merge_script))
-      "images/base-images/Dockerfile.debian-build"
-  in
-  let job_ubuntu_build_base_images_merge =
-    job_docker_authenticated
-      ~__POS__
-      ~name:"images.ubuntu-build.merge"
-      ~stage:Stages.build
-      ~dependencies:(Dependent [Job job_ubuntu_build_base_images])
-      ~rules:
-        (if changeset then
-           [
-             job_rule
-               ~changes:
-                 (Changeset.encode
-                    (Changeset.make
-                       (Files.merge_script @ Files.debian_build
-                      @ Files.debian_base)))
-               ~when_:On_success
-               ();
-           ]
-         else [job_rule ~when_:On_success ()])
-      ~parallel:(Matrix [Distribution.(release_matrix Ubuntu)])
-      ~variables:[("IMAGE_NAME", "${GCP_REGISTRY}/tezos/tezos/ubuntu-build")]
-      ["scripts/ci/docker-merge-base-images.sh"]
-  in
-  let job_debian_systemd_base_images =
-    make_job_base_images
-      ~__POS__
-      ~image_name:"debian-systemd"
-      ~base_name:(Pipeline_dep "debian")
-      ~dependencies:(Dependent [Job job_debian_based_images])
-      ~matrix:Distribution.(release_matrix Debian)
-      ~compilation:Amd64_only
-      ~changes:(Changeset.make (Files.debian_systemd @ Files.debian_base))
-      "images/base-images/Dockerfile.debian-systemd"
-  in
-  let job_ubuntu_systemd_base_images =
-    make_job_base_images
-      ~__POS__
-      ~image_name:"ubuntu-systemd"
-      ~base_name:(Pipeline_dep "ubuntu")
-      ~dependencies:(Dependent [Job job_ubuntu_based_images])
-      ~matrix:Distribution.(release_matrix Ubuntu)
-      ~compilation:Amd64_only
-      ~changes:(Changeset.make (Files.debian_systemd @ Files.debian_base))
-      "images/base-images/Dockerfile.debian-systemd"
-  in
-  (* debian-jsonnet: based on [debian:trixie] *)
-  let job_jsonnet_base_images =
-    make_job_base_images
-      ~__POS__
-      ~image_name:"debian-jsonnet"
-      ~base_name:(Pipeline_dep "debian")
-      ~dependencies:(Dependent [Job job_debian_based_images])
-      ~matrix:[("RELEASE", ["trixie"])]
-      ~compilation:Amd64_only
-      ~changes:(Changeset.make (Files.debian_jsonnet @ Files.debian_base))
-      "images/base-images/Dockerfile.debian-jsonnet"
-  in
-  [
-    job_debian_based_images;
-    job_ubuntu_based_images;
-    job_rust_based_images;
-    job_rust_based_images_merge;
-    job_debian_homebrew_base_images;
-    job_docker_ci_based_images;
-    job_debian_build_base_images;
-    job_debian_build_base_images_merge;
-    job_ubuntu_build_base_images;
-    job_ubuntu_build_base_images_merge;
-    job_debian_systemd_base_images;
-    job_ubuntu_systemd_base_images;
-    job_jsonnet_base_images;
-    job_ci_release_based_images;
-  ]
-  @
-  if enable_rpm_images then
-    [job_fedora_based_images; job_rockylinux_based_images]
-  else []
 
-let child_pipeline =
-  Pipeline.register_child
-    "base_images"
-    ~description:"Build CI base images"
-    ~jobs:(job_datadog_pipeline_trace :: jobs ())
+(* ── Rust family ────────────────────────────────────────────────────────── *)
+
+(* ── Cacio: debian-rust ──────────────────────────────────────────────────── *)
+
+let job_rust_based_images =
+  base_image_job
+    ~image_name:"debian-rust"
+    ~base_name:(Pipeline_dep "debian")
+    ~matrix:[("RELEASE", ["trixie"])]
+    ~compilation:Native
+    "images/base-images/Dockerfile.rust"
+    ~__POS__
+    ~description:"Build debian-rust base images"
+    ~only_if_changed:Files.(debian_rust_build @ debian_base)
+    ~needs:[(Job, job_debian_based_images)]
+    "images.debian-rust"
+
+(* ── Cacio: debian-rust.merge ────────────────────────────────────────────── *)
+
+(* Note: dedicated merge job exist because QEMU compilation takes too much time.
+   Without them the build job reaches a timeout. *)
+
+let job_rust_based_images_merge =
+  docker_job
+    ~extra_variables:
+      [
+        ("RELEASE", "trixie");
+        ("IMAGE_NAME", "${GCP_REGISTRY}/tezos/tezos/debian-rust");
+      ]
+    ~script:["scripts/ci/docker-merge-base-images.sh"]
+    ~__POS__
+    ~description:"Merge debian-rust base image manifests"
+    ~only_if_changed:Files.(merge_script @ debian_rust_build @ debian_base)
+    ~needs:[(Job, job_rust_based_images)]
+    "images.debian-rust.merge"
+
+(* ── debian-homebrew ────────────────────────────────────────────────────── *)
+
+(* ── Cacio: debian-homebrew ──────────────────────────────────────────────── *)
+
+(* debian_base is included so that a change to debian files triggers a
+   rebuild of this derived image even when the debian job itself is not
+   explicitly in scope. *)
+let job_debian_homebrew_based_images =
+  base_image_job
+    ~image_name:"debian-homebrew"
+    ~base_name:(Pipeline_dep "debian")
+    ~matrix:[("RELEASE", ["trixie"])]
+    ~compilation:Amd64_only
+    "images/base-images/Dockerfile.debian-homebrew"
+    ~__POS__
+    ~description:"Build debian-homebrew base images"
+    ~only_if_changed:Files.(debian_homebrew @ debian_base)
+    ~needs:[(Job, job_debian_based_images)]
+    "images.debian-homebrew"
+
+(* ── debian-build and ubuntu-build families ─────────────────────────────── *)
+
+(* ── Cacio: debian-build ─────────────────────────────────────────────────── *)
+
+let job_debian_build_based_images =
+  base_image_job
+    ~image_name:"debian-build"
+    ~base_name:(Pipeline_dep "debian")
+    ~matrix:(release_matrix Debian)
+    ~compilation:Native
+    "images/base-images/Dockerfile.debian-build"
+    ~__POS__
+    ~description:"Build debian-build base images"
+    ~only_if_changed:Files.(debian_build @ debian_base)
+    ~needs:[(Job, job_debian_based_images)]
+    "images.debian-build"
+
+(* ── Cacio: debian-build.merge ───────────────────────────────────────────── *)
+
+let job_debian_build_based_images_merge =
+  docker_job
+    ~extra_variables:
+      [("IMAGE_NAME", "${GCP_REGISTRY}/tezos/tezos/debian-build")]
+    ~script:["scripts/ci/docker-merge-base-images.sh"]
+    ~__POS__
+    ~description:"Merge debian-build base image manifests"
+    ~parallel:(Matrix [release_matrix Debian])
+    ~only_if_changed:Files.(merge_script @ debian_build @ debian_base)
+    ~needs:[(Job, job_debian_build_based_images)]
+    "images.debian-build.merge"
+
+(* ── Cacio: ubuntu-build ─────────────────────────────────────────────────── *)
+
+let job_ubuntu_build_based_images =
+  base_image_job
+    ~image_name:"ubuntu-build"
+    ~base_name:(Pipeline_dep "ubuntu")
+    ~matrix:(release_matrix Ubuntu)
+    ~compilation:Native
+    "images/base-images/Dockerfile.debian-build"
+    ~__POS__
+    ~description:"Build ubuntu-build base images"
+    ~only_if_changed:Files.(debian_build @ debian_base)
+    ~needs:[(Job, job_ubuntu_based_images)]
+    "images.ubuntu-build"
+
+(* ── Cacio: ubuntu-build.merge ───────────────────────────────────────────── *)
+
+let job_ubuntu_build_based_images_merge =
+  docker_job
+    ~extra_variables:
+      [("IMAGE_NAME", "${GCP_REGISTRY}/tezos/tezos/ubuntu-build")]
+    ~script:["scripts/ci/docker-merge-base-images.sh"]
+    ~__POS__
+    ~description:"Merge ubuntu-build base image manifests"
+    ~parallel:(Matrix [release_matrix Ubuntu])
+    ~only_if_changed:Files.(merge_script @ debian_build @ debian_base)
+    ~needs:[(Job, job_ubuntu_build_based_images)]
+    "images.ubuntu-build.merge"
+
+(* ── Systemd images ──────────────────────────────────────────────────────── *)
+
+(* ── Cacio: debian-systemd ───────────────────────────────────────────────── *)
+
+let job_debian_systemd_based_images =
+  base_image_job
+    ~image_name:"debian-systemd"
+    ~base_name:(Pipeline_dep "debian")
+    ~matrix:(release_matrix Debian)
+    ~compilation:Amd64_only
+    "images/base-images/Dockerfile.debian-systemd"
+    ~__POS__
+    ~description:"Build debian-systemd base images"
+    ~only_if_changed:Files.(debian_systemd @ debian_base)
+    ~needs:[(Job, job_debian_based_images)]
+    "images.debian-systemd"
+
+(* ── Cacio: ubuntu-systemd ───────────────────────────────────────────────── *)
+
+let job_ubuntu_systemd_based_images =
+  base_image_job
+    ~image_name:"ubuntu-systemd"
+    ~base_name:(Pipeline_dep "ubuntu")
+    ~matrix:(release_matrix Ubuntu)
+    ~compilation:Amd64_only
+    "images/base-images/Dockerfile.debian-systemd"
+    ~__POS__
+    ~description:"Build ubuntu-systemd base images"
+    ~only_if_changed:Files.(debian_systemd @ debian_base)
+    ~needs:[(Job, job_ubuntu_based_images)]
+    "images.ubuntu-systemd"
+
+(* ── debian-jsonnet ──────────────────────────────────────────────────────── *)
+
+(* ── Cacio: debian-jsonnet ───────────────────────────────────────────────── *)
+
+let job_jsonnet_based_images =
+  base_image_job
+    ~image_name:"debian-jsonnet"
+    ~base_name:(Pipeline_dep "debian")
+    ~matrix:[("RELEASE", ["trixie"])]
+    ~compilation:Amd64_only
+    "images/base-images/Dockerfile.debian-jsonnet"
+    ~__POS__
+    ~description:"Build debian-jsonnet base images"
+    ~only_if_changed:Files.(debian_jsonnet @ debian_base)
+    ~needs:[(Job, job_debian_based_images)]
+    "images.debian-jsonnet"
+
+(* ── rust-sdk-bindings ───────────────────────────────────────────────────── *)
+
+(* ── Cacio: rust-sdk-bindings ────────────────────────────────────────────── *)
+
+let job_rust_sdk_bindings_based_images =
+  base_image_job
+    ~image_name:"debian-rust-sdk-bindings"
+    ~base_name:(Pipeline_dep "debian")
+    ~matrix:[("RELEASE", ["trixie"])]
+    ~compilation:Amd64_only
+    "images/base-images/Dockerfile.rust-sdk-bindings"
+    ~__POS__
+    ~description:"Build debian-rust-sdk-bindings base images"
+    ~only_if_changed:Files.(rust_sdk_bindings @ debian_base)
+    ~needs:[(Job, job_debian_based_images)]
+    "images.debian-rust-sdk-bindings"
+
+(* ── Cacio: static "alpine-*" CI images (docker buildx bake) ─────────────── *)
+
+(* Build the static "alpine-*" CI images (runtime, monitoring, prebuild,
+   build, test, e2etest, release-page) with [docker buildx bake]
+   (images/ci/ci-images.hcl). Each architecture is built natively; the
+   per-arch images are then merged into multi-arch manifests by
+   [job_alpine_ci_merge].
+
+   [--allow=fs.read=/tmp/npm_token.txt] grants the filesystem entitlement that
+   recent buildx requires to read the npm_token secret declared on the e2etest
+   target (its src is outside the build context).
+
+   When the operator sets [DOCKER_FORCE_BUILD=true] (e.g. in the scheduled
+   [base_images.daily] pipeline), pass [--no-cache] to bake so the images are
+   rebuilt from scratch with fresh packages, as
+   [scripts/ci/build-base-images.sh] does for the other base images. *)
+let job_alpine_ci =
+  Cacio.parameterize @@ fun arch ->
+  let arch_str = Runner.Arch.show_uniform arch in
+  docker_job
+    ~extra_variables:
+      [
+        ("REGISTRY", "${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos");
+        ( "TAG",
+          Format.sprintf
+            "${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-%s"
+            arch_str );
+      ]
+    ~script:
+      [
+        "docker buildx create --driver docker-container --use --name tezos";
+        Format.sprintf
+          "docker buildx bake --allow=fs.read=/tmp/npm_token.txt --push --set \
+           \"*.platform=linux/%s\" $(if [ \"${DOCKER_FORCE_BUILD:-false}\" = \
+           \"true\" ]; then echo \"--no-cache\"; fi) -f \
+           images/ci/ci-images.hcl"
+          arch_str;
+      ]
+    ~__POS__
+    ~description:("Build the static alpine-* CI images for " ^ arch_str)
+    ~timeout:(Minutes 90)
+    ~arch
+      (* amd64 builds on a very-high-CPU runner to shorten the build; arm64
+         builds on a ramfs (memory-backed) work volume for build I/O. *)
+    ?cpu:(match arch with Amd64 -> Some Runner.CPU.Very_high | _ -> None)
+    ?storage:(match arch with Arm64 -> Some Runner.Storage.Ramfs | _ -> None)
+      (* Inherits [dind_retry] from [docker_job], which retries on both
+         [Script_failure] and [Runner_system_failure] to recover preemptions. *)
+    ~only_if_changed:Files.ci_images
+    ("images.alpine-ci-all:" ^ arch_str)
+
+let job_alpine_ci_merge =
+  (* Branch-only tag, as for the other base images: it lets a test branch
+     pin [base_images_tag] to its slug once instead of at every commit. *)
+  let tag_generic = "${CI_COMMIT_REF_SLUG}" in
+  let tag = tag_generic ^ "-${CI_COMMIT_SHORT_SHA}" in
+  let registry = "${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos" in
+  docker_job
+    ~script:
+      ("docker buildx create --driver docker-container --use --name tezos"
+      :: List.map
+           (fun image_short_name ->
+             let image_name = registry ^ "/alpine-" ^ image_short_name in
+             String.concat
+               " "
+               [
+                 "docker buildx imagetools create";
+                 (* Output tags *)
+                 "--tag " ^ image_name ^ ":" ^ tag;
+                 "--tag " ^ image_name ^ ":" ^ tag_generic;
+                 (* Input tags *)
+                 image_name ^ ":" ^ tag ^ "-amd64";
+                 image_name ^ ":" ^ tag ^ "-arm64";
+               ])
+           [
+             "runtime";
+             "monitoring";
+             "prebuild";
+             "build";
+             "release-page";
+             "test";
+             "e2etest";
+           ])
+    ~__POS__
+    ~description:
+      "Merge the per-arch static alpine-* CI images into multi-arch manifests, \
+       tagged both <ref-slug>-<short-sha> and <ref-slug>"
+    ~only_if_changed:Files.ci_images
+    ~needs:[(Job, job_alpine_ci Amd64); (Job, job_alpine_ci Arm64)]
+    "images.alpine-ci-all.merge"
+
+(* ── Cacio pipeline registrations ───────────────────────────────────────── *)
+
+let () =
+  let jobs : (Cacio.trigger * Cacio.job) list =
+    [
+      (Auto, job_ci_release_based_images);
+      (Auto, job_docker_ci_based_images);
+      (Auto, job_debian_homebrew_based_images);
+      (Auto, job_jsonnet_based_images);
+      (Auto, job_rust_sdk_bindings_based_images);
+      (Auto, job_debian_systemd_based_images);
+      (Auto, job_ubuntu_systemd_based_images);
+      (Auto, job_debian_build_based_images);
+      (Auto, job_debian_build_based_images_merge);
+      (Auto, job_ubuntu_build_based_images);
+      (Auto, job_ubuntu_build_based_images_merge);
+      (Auto, job_rust_based_images);
+      (Auto, job_rust_based_images_merge);
+      (Auto, job_debian_based_images);
+      (Auto, job_ubuntu_based_images);
+      (Auto, job_alpine_ci Amd64);
+      (Auto, job_alpine_ci Arm64);
+      (Auto, job_alpine_ci_merge);
+    ]
+  in
+  Tezos_ci_pipelines.register_merge_request_jobs jobs ;
+  Cacio.register_jobs Tezos_ci_pipelines.base_images_daily jobs ;
+  (* Same jobs as the daily pipeline; the [base_images.refresh] pipeline only
+     runs on the [master-ci-images] branch (see [Rules.base_images_refresh]). *)
+  Cacio.register_jobs Tezos_ci_pipelines.base_images_refresh jobs

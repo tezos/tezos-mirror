@@ -6,7 +6,7 @@ stages:
 - build
 
 datadog_pipeline_trace:
-  image: datadog/ci:v5.13.1@sha256:12dada7483a8bb9b2c0505ec471ed391d32562e43c107cfc3dddbb61c88edbd2
+  image: datadog/ci:v5.18.0@sha256:07475bc65fc5efec461feeaca7a16cc32c13742393db6cce5352fc5f7e1bd5a2
   stage: start
   tags:
   - gcp
@@ -27,180 +27,138 @@ datadog_pipeline_trace:
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
 
-images.debian:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
-  stage: build
-  tags:
-  - gcp_very_high_cpu
-  rules:
-  - when: on_success
-  dependencies: []
-  timeout: 60 minutes
-  interruptible: false
-  before_script:
-  - SCRIPT_STEP_BEGIN=$(date +%s)
-  - . ./scripts/ci/datadog_send_job_info.sh
-  - ./scripts/ci/docker_initialize.sh
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
-  script:
-  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian
-  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
-  after_script:
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
-  services:
-  - docker:${DOCKER_VERSION}-dind
-  variables:
-    DOCKER_VERSION: 24.0.7
-    DISTRIBUTION: debian
-    IMAGE_PATH: debian:$RELEASE
-    PLATFORM: linux/amd64,linux/arm64
-  parallel:
-    matrix:
-    - RELEASE:
-      - bookworm
-      - trixie
-
-images.ubuntu:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
-  stage: build
-  tags:
-  - gcp_very_high_cpu
-  rules:
-  - when: on_success
-  dependencies: []
-  timeout: 60 minutes
-  interruptible: false
-  before_script:
-  - SCRIPT_STEP_BEGIN=$(date +%s)
-  - . ./scripts/ci/datadog_send_job_info.sh
-  - ./scripts/ci/docker_initialize.sh
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
-  script:
-  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian
-  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
-  after_script:
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
-  services:
-  - docker:${DOCKER_VERSION}-dind
-  variables:
-    DOCKER_VERSION: 24.0.7
-    DISTRIBUTION: ubuntu
-    IMAGE_PATH: ubuntu:$RELEASE
-    PLATFORM: linux/amd64,linux/arm64
-  parallel:
-    matrix:
-    - RELEASE:
-      - "22.04"
-      - "24.04"
-      - "26.04"
-
-images.debian-rust:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
-  stage: build
-  tags:
-  - $TAGS
-  rules:
-  - when: on_success
-  needs:
-  - images.debian
-  dependencies: []
-  timeout: 60 minutes
-  interruptible: false
-  before_script:
-  - SCRIPT_STEP_BEGIN=$(date +%s)
-  - . ./scripts/ci/datadog_send_job_info.sh
-  - ./scripts/ci/docker_initialize.sh
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
-  script:
-  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.rust
-  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
-  after_script:
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
-  services:
-  - docker:${DOCKER_VERSION}-dind
-  variables:
-    DOCKER_VERSION: 24.0.7
-    DISTRIBUTION: debian-rust
-    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}
-    PLATFORM: ""
-  parallel:
-    matrix:
-    - RELEASE:
-      - trixie
-      TAGS:
-      - gcp_very_high_cpu
-      - gcp_arm64
-
-images.debian-rust.merge:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
+images.alpine-ci-all.merge:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
   stage: build
   tags:
   - gcp
-  rules:
-  - when: on_success
   needs:
-  - images.debian-rust
+  - images.alpine-ci-all:amd64
+  - images.alpine-ci-all:arm64
   dependencies: []
   timeout: 60 minutes
   interruptible: false
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
-  - ./scripts/ci/docker_initialize.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
-  - scripts/ci/docker-merge-base-images.sh
+  - ./scripts/ci/docker_initialize.sh
+  - docker buildx create --driver docker-container --use --name tezos
+  - docker buildx imagetools create --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-runtime:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-runtime:${CI_COMMIT_REF_SLUG}
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-runtime:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-amd64
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-runtime:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-arm64
+  - docker buildx imagetools create --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-monitoring:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-monitoring:${CI_COMMIT_REF_SLUG}
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-monitoring:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-amd64
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-monitoring:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-arm64
+  - docker buildx imagetools create --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-prebuild:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-prebuild:${CI_COMMIT_REF_SLUG}
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-prebuild:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-amd64
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-prebuild:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-arm64
+  - docker buildx imagetools create --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-build:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-build:${CI_COMMIT_REF_SLUG}
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-build:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-amd64
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-build:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-arm64
+  - docker buildx imagetools create --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-release-page:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-release-page:${CI_COMMIT_REF_SLUG}
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-release-page:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-amd64
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-release-page:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-arm64
+  - docker buildx imagetools create --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-test:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-test:${CI_COMMIT_REF_SLUG}
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-test:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-amd64
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-test:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-arm64
+  - docker buildx imagetools create --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-e2etest:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    --tag ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-e2etest:${CI_COMMIT_REF_SLUG}
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-e2etest:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-amd64
+    ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos/alpine-e2etest:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-arm64
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
   services:
-  - docker:${DOCKER_VERSION}-dind
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
   variables:
-    DOCKER_VERSION: 24.0.7
-    RELEASE: trixie
-    IMAGE_NAME: ${GCP_REGISTRY}/tezos/tezos/debian-rust
+    DOCKER_VERSION: 28.5.1
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
 
-images.debian-homebrew:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
+images.alpine-ci-all:amd64:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
   stage: build
   tags:
   - gcp_very_high_cpu
-  rules:
-  - when: on_success
-  needs:
-  - images.debian
+  needs: []
   dependencies: []
-  timeout: 60 minutes
+  timeout: 90 minutes
   interruptible: false
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
-  - ./scripts/ci/docker_initialize.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
-  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-homebrew
+  - ./scripts/ci/docker_initialize.sh
+  - docker buildx create --driver docker-container --use --name tezos
+  - docker buildx bake --allow=fs.read=/tmp/npm_token.txt --push --set "*.platform=linux/amd64"
+    $(if [ "${DOCKER_FORCE_BUILD:-false}" = "true" ]; then echo "--no-cache"; fi)
+    -f images/ci/ci-images.hcl
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
   services:
-  - docker:${DOCKER_VERSION}-dind
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
   variables:
-    DOCKER_VERSION: 24.0.7
-    DISTRIBUTION: debian-homebrew
-    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}
-    PLATFORM: linux/amd64
-  parallel:
-    matrix:
-    - RELEASE:
-      - trixie
+    DOCKER_VERSION: 28.5.1
+    REGISTRY: ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos
+    TAG: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-amd64
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
+
+images.alpine-ci-all:arm64:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
+  stage: build
+  tags:
+  - gcp_arm64
+  needs: []
+  dependencies: []
+  timeout: 90 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh
+  - docker buildx create --driver docker-container --use --name tezos
+  - docker buildx bake --allow=fs.read=/tmp/npm_token.txt --push --set "*.platform=linux/arm64"
+    $(if [ "${DOCKER_FORCE_BUILD:-false}" = "true" ]; then echo "--no-cache"; fi)
+    -f images/ci/ci-images.hcl
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    DOCKER_VERSION: 28.5.1
+    REGISTRY: ${GCP_REGISTRY}/${CI_PROJECT_NAMESPACE}/tezos
+    TAG: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}-arm64
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
 
 images.alpine-docker-ci:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
+  image: docker:28.5.1@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
   stage: build
   tags:
   - gcp_very_high_cpu
-  rules:
-  - when: on_success
   needs: []
   dependencies: []
   timeout: 60 minutes
@@ -218,25 +176,29 @@ images.alpine-docker-ci:
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
   services:
-  - docker:${DOCKER_VERSION}-dind
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
   variables:
-    RELEASE: 28.5.1
+    CI_DOCKER_HUB: "false"
     DISTRIBUTION: alpine-docker-ci
-    IMAGE_PATH: ""
+    DOCKER_DIGEST: sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+    DOCKER_VERSION: 28.5.1
     GCLOUD_VERSION: 543.0.0
     HADOLINT_VERSION: 2.10.0
-    DOCKER_VERSION: 28.5.1
-    REGCTL_VERSION: v0.4.3
+    IMAGE_PATH: ""
     PLATFORM: linux/amd64,linux/arm64
-    CI_DOCKER_HUB: "false"
+    REGCTL_VERSION: v0.4.3
+    RELEASE: 28.5.1
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
 
-images.debian-build:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
+images.ci-release:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
   stage: build
   tags:
-  - $TAGS
-  rules:
-  - when: on_success
+  - gcp_very_high_cpu
   needs:
   - images.debian
   dependencies: []
@@ -245,36 +207,111 @@ images.debian-build:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
-  - ./scripts/ci/docker_initialize.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
+  - ./scripts/ci/docker_initialize.sh
+  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-release
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    DISTRIBUTION: ci-release
+    DOCKER_VERSION: 28.5.1
+    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    PLATFORM: linux/amd64
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
+  parallel:
+    matrix:
+    - RELEASE:
+      - trixie
+
+images.debian:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
+  stage: build
+  tags:
+  - gcp_very_high_cpu
+  needs: []
+  dependencies: []
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh
+  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    DISTRIBUTION: debian
+    DOCKER_VERSION: 28.5.1
+    IMAGE_PATH: debian:$RELEASE-slim
+    PLATFORM: linux/amd64,linux/arm64
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
+  parallel:
+    matrix:
+    - RELEASE:
+      - trixie
+
+images.debian-build:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
+  stage: build
+  tags:
+  - $TAGS
+  needs:
+  - images.debian
+  dependencies: []
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh
   - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-build
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
   services:
-  - docker:${DOCKER_VERSION}-dind
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
   variables:
-    DOCKER_VERSION: 24.0.7
     DISTRIBUTION: debian-build
-    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}
+    DOCKER_VERSION: 28.5.1
+    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
     PLATFORM: ""
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
   parallel:
     matrix:
     - RELEASE:
-      - bookworm
       - trixie
       TAGS:
       - gcp_very_high_cpu
       - gcp_arm64
 
 images.debian-build.merge:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
   stage: build
   tags:
   - gcp
-  rules:
-  - when: on_success
   needs:
   - images.debian-build
   dependencies: []
@@ -283,31 +320,291 @@ images.debian-build.merge:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
-  - ./scripts/ci/docker_initialize.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
+  - ./scripts/ci/docker_initialize.sh
   - scripts/ci/docker-merge-base-images.sh
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
   services:
-  - docker:${DOCKER_VERSION}-dind
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
   variables:
-    DOCKER_VERSION: 24.0.7
+    DOCKER_VERSION: 28.5.1
     IMAGE_NAME: ${GCP_REGISTRY}/tezos/tezos/debian-build
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
   parallel:
     matrix:
     - RELEASE:
-      - bookworm
       - trixie
 
-images.ubuntu-build:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
+images.debian-homebrew:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
+  stage: build
+  tags:
+  - gcp_very_high_cpu
+  needs:
+  - images.debian
+  dependencies: []
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh
+  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-homebrew
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    DISTRIBUTION: debian-homebrew
+    DOCKER_VERSION: 28.5.1
+    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    PLATFORM: linux/amd64
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
+  parallel:
+    matrix:
+    - RELEASE:
+      - trixie
+
+images.debian-jsonnet:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
+  stage: build
+  tags:
+  - gcp_very_high_cpu
+  needs:
+  - images.debian
+  dependencies: []
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh
+  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-jsonnet
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    DISTRIBUTION: debian-jsonnet
+    DOCKER_VERSION: 28.5.1
+    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    PLATFORM: linux/amd64
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
+  parallel:
+    matrix:
+    - RELEASE:
+      - trixie
+
+images.debian-rust:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
   stage: build
   tags:
   - $TAGS
-  rules:
-  - when: on_success
+  needs:
+  - images.debian
+  dependencies: []
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh
+  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.rust
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    DISTRIBUTION: debian-rust
+    DOCKER_VERSION: 28.5.1
+    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    PLATFORM: ""
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
+  parallel:
+    matrix:
+    - RELEASE:
+      - trixie
+      TAGS:
+      - gcp_very_high_cpu
+      - gcp_arm64
+
+images.debian-rust-sdk-bindings:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
+  stage: build
+  tags:
+  - gcp_very_high_cpu
+  needs:
+  - images.debian
+  dependencies: []
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh
+  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.rust-sdk-bindings
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    DISTRIBUTION: debian-rust-sdk-bindings
+    DOCKER_VERSION: 28.5.1
+    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    PLATFORM: linux/amd64
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
+  parallel:
+    matrix:
+    - RELEASE:
+      - trixie
+
+images.debian-rust.merge:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
+  stage: build
+  tags:
+  - gcp
+  needs:
+  - images.debian-rust
+  dependencies: []
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh
+  - scripts/ci/docker-merge-base-images.sh
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    DOCKER_VERSION: 28.5.1
+    IMAGE_NAME: ${GCP_REGISTRY}/tezos/tezos/debian-rust
+    RELEASE: trixie
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
+
+images.debian-systemd:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
+  stage: build
+  tags:
+  - gcp_very_high_cpu
+  needs:
+  - images.debian
+  dependencies: []
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh
+  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-systemd
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    DISTRIBUTION: debian-systemd
+    DOCKER_VERSION: 28.5.1
+    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    PLATFORM: linux/amd64
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
+  parallel:
+    matrix:
+    - RELEASE:
+      - trixie
+
+images.ubuntu:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
+  stage: build
+  tags:
+  - gcp_very_high_cpu
+  needs: []
+  dependencies: []
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh
+  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    DISTRIBUTION: ubuntu
+    DOCKER_VERSION: 28.5.1
+    IMAGE_PATH: ubuntu:$RELEASE
+    PLATFORM: linux/amd64,linux/arm64
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
+  parallel:
+    matrix:
+    - RELEASE:
+      - "22.04"
+      - "24.04"
+      - "26.04"
+
+images.ubuntu-build:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
+  stage: build
+  tags:
+  - $TAGS
   needs:
   - images.ubuntu
   dependencies: []
@@ -316,20 +613,25 @@ images.ubuntu-build:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
-  - ./scripts/ci/docker_initialize.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
+  - ./scripts/ci/docker_initialize.sh
   - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-build
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
   services:
-  - docker:${DOCKER_VERSION}-dind
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
   variables:
-    DOCKER_VERSION: 24.0.7
     DISTRIBUTION: ubuntu-build
-    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/ubuntu:${RELEASE}-${CI_COMMIT_REF_SLUG}
+    DOCKER_VERSION: 28.5.1
+    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/ubuntu:${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
     PLATFORM: ""
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
   parallel:
     matrix:
     - RELEASE:
@@ -341,12 +643,10 @@ images.ubuntu-build:
       - gcp_arm64
 
 images.ubuntu-build.merge:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
   stage: build
   tags:
   - gcp
-  rules:
-  - when: on_success
   needs:
   - images.ubuntu-build
   dependencies: []
@@ -355,18 +655,23 @@ images.ubuntu-build.merge:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
-  - ./scripts/ci/docker_initialize.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
+  - ./scripts/ci/docker_initialize.sh
   - scripts/ci/docker-merge-base-images.sh
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
   services:
-  - docker:${DOCKER_VERSION}-dind
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
   variables:
-    DOCKER_VERSION: 24.0.7
+    DOCKER_VERSION: 28.5.1
     IMAGE_NAME: ${GCP_REGISTRY}/tezos/tezos/ubuntu-build
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
   parallel:
     matrix:
     - RELEASE:
@@ -374,48 +679,11 @@ images.ubuntu-build.merge:
       - "24.04"
       - "26.04"
 
-images.debian-systemd:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
-  stage: build
-  tags:
-  - gcp_very_high_cpu
-  rules:
-  - when: on_success
-  needs:
-  - images.debian
-  dependencies: []
-  timeout: 60 minutes
-  interruptible: false
-  before_script:
-  - SCRIPT_STEP_BEGIN=$(date +%s)
-  - . ./scripts/ci/datadog_send_job_info.sh
-  - ./scripts/ci/docker_initialize.sh
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
-  script:
-  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-systemd
-  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
-  after_script:
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
-  services:
-  - docker:${DOCKER_VERSION}-dind
-  variables:
-    DOCKER_VERSION: 24.0.7
-    DISTRIBUTION: debian-systemd
-    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}
-    PLATFORM: linux/amd64
-  parallel:
-    matrix:
-    - RELEASE:
-      - bookworm
-      - trixie
-
 images.ubuntu-systemd:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-a416870e
   stage: build
   tags:
   - gcp_very_high_cpu
-  rules:
-  - when: on_success
   needs:
   - images.ubuntu
   dependencies: []
@@ -424,89 +692,28 @@ images.ubuntu-systemd:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
-  - ./scripts/ci/docker_initialize.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
+  - ./scripts/ci/docker_initialize.sh
   - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-systemd
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
   services:
-  - docker:${DOCKER_VERSION}-dind
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
   variables:
-    DOCKER_VERSION: 24.0.7
     DISTRIBUTION: ubuntu-systemd
-    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/ubuntu:${RELEASE}-${CI_COMMIT_REF_SLUG}
+    DOCKER_VERSION: 28.5.1
+    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/ubuntu:${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
     PLATFORM: linux/amd64
+  retry:
+    max: 2
+    when:
+    - script_failure
+    - runner_system_failure
   parallel:
     matrix:
     - RELEASE:
       - "22.04"
       - "24.04"
       - "26.04"
-
-images.debian-jsonnet:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
-  stage: build
-  tags:
-  - gcp_very_high_cpu
-  rules:
-  - when: on_success
-  needs:
-  - images.debian
-  dependencies: []
-  timeout: 60 minutes
-  interruptible: false
-  before_script:
-  - SCRIPT_STEP_BEGIN=$(date +%s)
-  - . ./scripts/ci/datadog_send_job_info.sh
-  - ./scripts/ci/docker_initialize.sh
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
-  script:
-  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-jsonnet
-  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
-  after_script:
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
-  services:
-  - docker:${DOCKER_VERSION}-dind
-  variables:
-    DOCKER_VERSION: 24.0.7
-    DISTRIBUTION: debian-jsonnet
-    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}
-    PLATFORM: linux/amd64
-  parallel:
-    matrix:
-    - RELEASE:
-      - trixie
-
-images.ci-release:
-  image: ${GCP_RELEASE_REGISTRY}/tezos/docker-images/ci-docker:v1.13.0
-  stage: build
-  tags:
-  - gcp_very_high_cpu
-  rules:
-  - when: on_success
-  dependencies: []
-  timeout: 60 minutes
-  interruptible: false
-  before_script:
-  - SCRIPT_STEP_BEGIN=$(date +%s)
-  - . ./scripts/ci/datadog_send_job_info.sh
-  - ./scripts/ci/docker_initialize.sh
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
-  script:
-  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-release
-  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
-  after_script:
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
-  services:
-  - docker:${DOCKER_VERSION}-dind
-  variables:
-    DOCKER_VERSION: 24.0.7
-    DISTRIBUTION: ci-release
-    IMAGE_PATH: debian:$RELEASE
-    PLATFORM: linux/amd64
-  parallel:
-    matrix:
-    - RELEASE:
-      - trixie

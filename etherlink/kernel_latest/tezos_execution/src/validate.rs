@@ -4,13 +4,13 @@
 
 use num_bigint::{BigInt, Sign, TryFromBigIntError};
 use num_traits::ops::checked::CheckedSub;
-use tezos_crypto_rs::PublicKeySignatureVerifier;
+use tezos_crypto_rs::{PublicKeySignatureVerifier, PublicKeyWithHash};
 use tezos_data_encoding::enc::BinWriter;
 use tezos_data_encoding::types::Narith;
 use tezos_evm_logging::{log, Level::*};
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::{PublicKey, PublicKeyHash};
-use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::KeySpace;
 use tezos_tezlink::{
     operation::{
         serialize_unsigned_operation, ManagerOperation, ManagerOperationContent,
@@ -20,9 +20,10 @@ use tezos_tezlink::{
 };
 
 use crate::{
-    account_storage::{Manager, TezlinkAccount, TezosImplicitAccount},
-    context::Context,
+    account_storage::{Manager, TezosAccount, TezosImplicitAccount},
+    context,
     gas::TezlinkOperationGas,
+    storage_fees::HARD_STORAGE_LIMIT_PER_OPERATION,
     BalanceUpdate,
 };
 
@@ -97,16 +98,28 @@ fn compute_fees_balance_updates(
 /// making it a special case. In this case, we obtain the public key
 /// from the operation's payload. When processing a batch, the reveal operation is the
 /// first operation on it.
-fn get_revealed_key<Host: StorageV1, A: TezosImplicitAccount>(
-    host: &Host,
-    account: &A,
+fn get_revealed_key(
+    tez_accounts: &impl KeySpace,
+    account: &TezosImplicitAccount,
     first_content: &ManagerOperationContent,
 ) -> Result<PublicKey, ValidityError> {
     match first_content {
-        ManagerOperationContent::Reveal(content) => Ok(content.operation.pk.clone()),
+        ManagerOperationContent::Reveal(content) => {
+            let pk = content.operation.pk.clone();
+            // The revealed key must belong to the source. Otherwise an attacker
+            // could authenticate a batch with their own key while charging the
+            // victim's fee/counter: application would later reject the reveal
+            // with InconsistentPublicKey, but the fee/counter debit is already
+            // promoted. Reject here, before any state change (mirrors the
+            // application-phase check in `reveal`).
+            if pk.pk_hash() != *account.pkh() {
+                return Err(ValidityError::InconsistentPublicKey(account.pkh().clone()));
+            }
+            Ok(pk)
+        }
         _ => {
             let manager = account
-                .manager(host)
+                .manager(tez_accounts)
                 .map_err(|_| ValidityError::FailedToFetchManagerKey)?;
             match manager {
                 Manager::Revealed(public_key) => Ok(public_key),
@@ -130,11 +143,10 @@ fn check_storage_limit(
     }
 }
 
-fn validate_source<Host: StorageV1, C: Context>(
-    host: &Host,
-    context: &C,
+fn validate_source(
+    tez_accounts: &impl KeySpace,
     content: &[ManagerOperationContent],
-) -> Result<(PublicKey, C::ImplicitAccountType), ValidityError> {
+) -> Result<(PublicKey, TezosImplicitAccount), ValidityError> {
     let source = &content[0].source()?;
 
     for c in content {
@@ -143,19 +155,18 @@ fn validate_source<Host: StorageV1, C: Context>(
         }
     }
 
-    let account = context
-        .implicit_from_public_key_hash(source)
+    let account = context::implicit_from_public_key_hash(source)
         .map_err(|_| ValidityError::FailedToFetchAccount)?;
 
     // Account must exist in the durable storage
     if !account
-        .allocated(host)
+        .allocated(tez_accounts)
         .map_err(|_| ValidityError::FailedToFetchBalance)?
     {
         return Err(ValidityError::EmptyImplicitContract);
     }
 
-    let pk = get_revealed_key(host, &account, &content[0])?;
+    let pk = get_revealed_key(tez_accounts, &account, &content[0])?;
 
     Ok((pk, account))
 }
@@ -169,14 +180,15 @@ fn validate_individual_operation(
 ) -> Result<ValidatedOperation, ValidityError> {
     gas.consume(crate::gas::Cost::manager_operation())?;
     check_and_increment_counter(account_counter, &content.counter)?;
-    // TODO: hard storage limit per operation is a Tezos constant, for now we took the one from ghostnet
-    let hard_storage_limit = 60000_u64;
-    check_storage_limit(&hard_storage_limit.into(), &content.storage_limit)?;
+    check_storage_limit(
+        &HARD_STORAGE_LIMIT_PER_OPERATION.into(),
+        &content.storage_limit,
+    )?;
     log!(
         Debug,
         "Validation: OK - the storage_limit {:?} does not exceed the {:?} threshold.",
         &content.storage_limit,
-        hard_storage_limit
+        HARD_STORAGE_LIMIT_PER_OPERATION
     );
 
     // The manager account must be solvent to pay the announced fees.
@@ -212,8 +224,8 @@ pub struct ValidatedOperation {
     pub content: ManagerOperation<OperationContent>,
 }
 
-pub struct ValidatedBatch<A: TezosImplicitAccount> {
-    pub source_account: A,
+pub struct ValidatedBatch {
+    pub source_account: TezosImplicitAccount,
     // Used in TezosX to produce aliases
     pub source_public_key: Vec<u8>,
     pub validated_operations: Vec<ValidatedOperation>,
@@ -242,16 +254,12 @@ pub fn verify_signature(
     Ok(check)
 }
 
-pub fn execute_validation<Host, C: Context>(
-    host: &mut Host,
-    context: &C,
+pub fn execute_validation(
+    tez_accounts: &mut impl KeySpace,
     operation: tezos_tezlink::operation::Operation,
     skip_signature_check: bool,
     required_fees: Option<u64>,
-) -> Result<ValidatedBatch<C::ImplicitAccountType>, ValidityError>
-where
-    Host: StorageV1,
-{
+) -> Result<ValidatedBatch, ValidityError> {
     if operation.content.is_empty() {
         return Err(ValidityError::EmptyBatch);
     }
@@ -261,7 +269,7 @@ where
         TezlinkOperationGas::start(operation.content[0].gas_limit()?)
             .map_err(|err| ValidityError::GasLimitSetError(err.to_string()))?;
 
-    let (pk, source_account) = validate_source(host, context, &operation.content)?;
+    let (pk, source_account) = validate_source(tez_accounts, &operation.content)?;
 
     match verify_signature(
         &operation.content,
@@ -290,10 +298,10 @@ where
         .collect::<Result<_, _>>()?;
 
     let mut source_balance = source_account
-        .balance(host)
+        .balance(tez_accounts)
         .map_err(|_| ValidityError::FailedToFetchBalance)?;
     let mut source_counter = source_account
-        .counter(host)
+        .counter(tez_accounts)
         .map_err(|_| ValidityError::FailedToFetchCounter)?;
 
     let mut validated_operations = Vec::new();
@@ -341,11 +349,11 @@ where
     }
 
     source_account
-        .set_balance(host, &source_balance)
+        .set_balance(tez_accounts, &source_balance)
         .map_err(|_| ValidityError::FailedToUpdateBalance)?;
 
     source_account
-        .increment_counter(host, validated_operations.len())
+        .increment_counter(tez_accounts, validated_operations.len())
         .map_err(|_| ValidityError::FailedToIncrementCounter)?;
 
     let mut source_public_key = Vec::new();

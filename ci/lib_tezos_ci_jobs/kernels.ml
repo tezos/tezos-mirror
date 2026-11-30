@@ -22,16 +22,11 @@ end
 module CI = Cacio.Shared
 
 (* Common configuration for kernel jobs. *)
-let job_kernel ?(sccache = Cacio.sccache ()) =
+let job_kernel ?(variables = []) ?sccache_policy =
   CI.job
     ~cargo_cache:true
-    ~sccache
-    ~variables:
-      [
-        ("CC", "clang");
-        ("NATIVE_TARGET", "x86_64-unknown-linux-musl");
-        ("EVM_KERNEL_SKIP_BYTECODE", "yes");
-      ]
+    ~sccache:(Cacio.sccache ?policy:sccache_policy ())
+    ~variables:(("CC", "clang") :: variables)
 
 let job_check_riscv_kernels =
   job_kernel
@@ -57,6 +52,18 @@ let job_audit_riscv_deps =
     ~description:"Run 'make audit' in 'src/riscv' and 'src/lib_riscv/kernels'."
     ~only_if_changed:Files.kernels
     ~image:Tezos_ci.Images.Base_images.debian_rust_trixie
+    ~cache:
+      [
+        Gitlab_ci.Util.cache
+          ~key:
+            ("cargo-advisory-db-"
+            ^ Gitlab_ci.Predefined_vars.(show ci_job_name_slug))
+          [
+            (* Cache the RustSec advisory database to avoid
+               cargo-audit failures when GitHub is down. *)
+            Tezos_ci.Cargo.home // "advisory-db";
+          ];
+      ]
     ~script:["make -C src/riscv audit"; "make -C src/lib_riscv/kernels audit"]
 
 let job_test_kernels =
@@ -96,6 +103,7 @@ let job_build_kernels =
          [
            "evm_kernel.wasm";
            "smart-rollup-installer";
+           "smart-rollup-instrument";
            "sequenced_kernel.wasm";
            "tx_kernel.wasm";
            "tx_kernel_dal.wasm";
@@ -103,11 +111,16 @@ let job_build_kernels =
            "riscv-echo";
            "riscv-echo.checksum";
          ])
-    ~sccache:(Cacio.sccache ~policy:Pull_push ())
+    ~sccache_policy:Pull_push
+    ~variables:
+      [
+        ("EVM_KERNEL_SKIP_BYTECODE", "yes");
+        ("NATIVE_TARGET", "x86_64-unknown-linux-musl");
+      ]
     ~script:["make -f kernels.mk build"; "make -f etherlink.mk evm_kernel.wasm"]
 
-let register () =
-  Cacio.register_merge_request_jobs
+let () =
+  Tezos_ci_pipelines.register_merge_request_jobs
     [
       (Auto, job_check_riscv_kernels);
       (Immediate, job_audit_riscv_deps);
@@ -115,7 +128,7 @@ let register () =
       (Auto, job_build_kernels);
     ] ;
   Cacio.register_jobs
-    Schedule_extended_test
+    Tezos_ci_pipelines.schedule_extended_test
     [
       (Auto, job_check_riscv_kernels);
       (Auto, job_audit_riscv_deps);

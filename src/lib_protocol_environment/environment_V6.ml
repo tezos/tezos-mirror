@@ -280,7 +280,7 @@ struct
   module P256 = Signature.P256
   module Signature = Signature.V0
   module Timelock = Tezos_crypto.Timelock_legacy
-  module Vdf = Class_group_vdf.Vdf_self_contained
+  module Vdf = Environment_vdf
 
   module S = struct
     module type T = Tezos_base.S.T

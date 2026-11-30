@@ -9,6 +9,14 @@ The Octez rollup node is used by a rollup operator to deploy a
 rollup. The rollup node is responsible for making the rollup progress
 by publishing commitments and by playing refutation games.
 
+.. warning::
+
+   By default, the Octez rollup node can exposes RPCs triggering the injection
+   of Tezos L1 operations. It is not intended to be a public facing service
+   accessible from the Internet by unauthenticated, untrusted users. You should
+   always configure Octez rollup nodes you operate to only be accessible from
+   localhost or a private network under your control.
+
 A complete manual page of the rollup node is available :ref:`here <smart_rollup_node_manual>`.
 
 Just like the Octez node, the Octez rollup node provides an :doc:`RPC
@@ -296,6 +304,16 @@ For example for the ``operator`` mode we can replace
 batching:${OPERATOR_ADDR2}``.  Where the rollup node will use
 ``${OPERATOR_ADDR2}`` for the batching purpose and
 ``${OPERATOR_ADDR1}`` for everything else.
+
+.. note::
+
+   It is recommended to use a dedicated key for the ``cementing``
+   purpose. When the ``cementing`` purpose shares its key with the
+   ``operating`` purpose, cement operations share an injector queue
+   (and the one-manager-operation-per-block slot of that key) with
+   publish operations. With a separate key, cementation gets its own
+   injector worker and can proceed independently of commitment
+   publication.
 
 The L1 chain has a limitation of one manager operation per key per
 block (see :ref:`one_manager_op_per_manager_per_block`). In the case of a high
@@ -1135,7 +1153,17 @@ upgrades. The WASM PVM will upgrade itself when it reads the
 +--------------+----------------+
 | Quebec       | 2.0.0-r5       |
 +--------------+----------------+
-| Alpha        | 2.0.0-r5       |
+| Rio          | 2.0.0-r5       |
++--------------+----------------+
+| Seoul        | 2.0.0-r5       |
++--------------+----------------+
+| Tallinn      | 2.0.0-r5       |
++--------------+----------------+
+| Ushuaia      | 2.0.0-r6       |
++--------------+----------------+
+| Ushuaia2     | 2.0.0-r7       |
++--------------+----------------+
+| Alpha        | 2.0.0-r7       |
 +--------------+----------------+
 
 The changes in each WASM PVM version can be found by searching for string "PVM" in the corresponding protocol's changelog, section ``Smart Rollups`` (e.g. `this section <../protocols/alpha.html#smart-rollups>`__ for protocol Alpha).

@@ -4,6 +4,27 @@
 
 ### SDK
 
+- Add `KeySpaceExtNum`, integer accessors implemented for every `KeySpace`:
+  `get_le`, `get_be`, their `_or` counterparts, `store_le` and
+  `store_be`. The width comes from the integer type, so a caller never names
+  a byte count.
+- Add `KeySpaceExtRlp` behind the `rlp` feature, `store_rlp`, `read_rlp` and
+  `read_rlp_or` for every `KeySpace`.
+- Add `KeySpaceExtBin` behind the `tezos-encoding` feature, `store_bin`,
+  `read_nom` and `read_nom_or` for every `KeySpace`.
+- Remove `StoreBinError`: `store_bin` reports a value that does not encode as
+  a write error.
+- Add `KeySpaceError`, the error of every fallible `KeySpace` operation, typed
+  reads and writes included. It names the key space and the key where the
+  operation failed, and replaces `KeySpaceWriteError`.
+- `read_rlp`, `read_nom` and their `_or` variants return `KeySpaceError`, with
+  a `ReadKind`, in place of `rlp::DecoderError` and `NomReadError`.
+- Add an `Ext` variant to `ReadKind` and `WriteKind`. A crate outside the SDK
+  can report its own read or write failures as a `KeySpaceError`, and
+  `KeySpaceError::widen` carries the SDK failures into that error.
+- Add `ExtensionError`. When the failure type of an extension implements it,
+  `?` converts a `KeySpaceError` into the extended error, as
+  `KeySpaceError::widen` does.
 - Add support for the `DalAttestedSlots` inbox message behind the `proto-alpha` flag.
 - Add support for the `ProtocolMigration` inbox message.
 - Add experimental support for compiling kernels to a RISC-V image behind the `proto-alpha` flag.
@@ -58,6 +79,14 @@
 - StorageV1 `store_read` / `store_read_slice` now support reading more than `MAX_FILE_CHUNK_SIZE` in one go.
 - fixed InMemoryStore `store_read` to match out-of-bounds check of
   irmin durable storage.
+- `store_read_all` skips the `store_value_size` call when the value fits in
+  a single chunk, saving one host call per read.
+- Add initial NDS support for the Wasm PVM - via `WasmNds` trait and `WasmNdsHandle`. Intended for use by kernels only via the
+  `KeySpace` trait in future.
+- Add `clear_reboot_mark` to `WasmHost`, to cancel the effect of `mark_for_reboot`.
+- `store_get_hash` in the `MockHost` now hashes the stored subtree, so it is
+  idempotent and sensitive only to that subtree, and returns `StoreNotANode` for
+  an absent path as the PVM does. The values still do not match the PVM's.
 
 ### Installer client/kernel
 

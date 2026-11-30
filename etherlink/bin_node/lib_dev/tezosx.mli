@@ -25,10 +25,10 @@ val known_runtimes : runtime list
     enable the feature. *)
 val feature_flag : runtime -> string
 
-(** [target_sunrise_level_path runtime] is the path of the target sunrise
-    level (the EVM block level at which the [runtime] will start producing
-    blocks). *)
-val target_sunrise_level_path : runtime -> string
+(** [target_sunrise_level_path ~storage_version runtime] is the path of the
+    target sunrise level (the EVM block level at which the [runtime] will
+    start producing blocks) in a durable storage at [storage_version]. *)
+val target_sunrise_level_path : storage_version:int -> runtime -> string
 
 (** [encode_target_sunrise_level n] encodes [n] as a 32-byte little-endian
     U256 value suitable for writing at [target_sunrise_level_path]. *)
@@ -41,15 +41,20 @@ module Ethereum_runtime : sig
 end
 
 module Tezos_runtime : sig
-  type address = Signature.V2.public_key_hash
+  type address = Signature.V3.public_key_hash
 
   type account_info = {
     balance : Tezos_types.Tez.t;
     nonce : int64;
-    public_key : Signature.V2.public_key option;
+    public_key : Signature.V3.public_key option;
   }
 
   val decode_account_info : bytes -> account_info tzresult
+
+  (** [extract_field f bytes] decodes [bytes] as an [account_info] and
+      returns [f info]. Helper for [Durable_storage] resolvers that only
+      need to project a single field out of the RLP-encoded info. *)
+  val extract_field : (account_info -> 'a) -> bytes -> 'a tzresult
 
   val encode_account_info : account_info -> bytes
 

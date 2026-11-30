@@ -195,6 +195,12 @@ module Request = struct
     in
     {method_ = "tez_kernelRootHash"; parameters}
 
+  let tez_getSequencerKeyChangeCounter ?(block = Latest) () =
+    {
+      method_ = "tez_getSequencerKeyChangeCounter";
+      parameters = `A [block_param_to_json block];
+    }
+
   let tez_getMichelsonActivationLevel =
     {method_ = "tez_getMichelsonActivationLevel"; parameters = `Null}
 
@@ -322,6 +328,7 @@ module Request = struct
     | Syncing
     | NewIncludedTransactions
     | NewPreconfirmedReceipts
+    | L1L2Levels of int option
 
   let param_of_sub_kind = function
     | NewHeads -> `A [`String "newHeads"]
@@ -335,6 +342,13 @@ module Request = struct
     | Syncing -> `A [`String "syncing"]
     | NewIncludedTransactions -> `A [`String "tez_newIncludedTransactions"]
     | NewPreconfirmedReceipts -> `A [`String "tez_newPreconfirmedReceipts"]
+    | L1L2Levels None -> `A [`String "tez_l1L2Levels"]
+    | L1L2Levels (Some from_l1_level) ->
+        `A
+          [
+            `String "tez_l1L2Levels";
+            `O [("fromL1Level", `Float (float_of_int from_l1_level))];
+          ]
 
   let eth_subscribe ~kind =
     {method_ = "eth_subscribe"; parameters = param_of_sub_kind kind}
@@ -805,6 +819,19 @@ let tez_kernelRootHash ?websocket ?block evm_node =
   return
   @@ decode_or_error
        (fun response -> Evm_node.extract_result response |> JSON.as_string_opt)
+       response
+
+let tez_getSequencerKeyChangeCounter ?websocket ?block evm_node =
+  let* response =
+    Evm_node.jsonrpc
+      ?websocket
+      evm_node
+      (Request.tez_getSequencerKeyChangeCounter ?block ())
+  in
+  return
+  @@ decode_or_error
+       (fun response ->
+         Evm_node.extract_result response |> JSON.as_string |> Int64.of_string)
        response
 
 let tez_getMichelsonActivationLevel ?websocket evm_node =

@@ -5,16 +5,16 @@
 
 use crate::{
     blueprint_storage::DEFAULT_MAX_BLUEPRINT_LOOKAHEAD_IN_SECONDS,
-    chains::{ChainConfig, ChainFamily, EvmChainConfig, EvmLimits, ExperimentalFeatures},
+    chains::{DebugFeatures, EvmLimits, ExperimentalFeatures, TezosXChainConfig},
     delayed_inbox::DelayedInbox,
     retrieve_minimum_base_fee_per_gas,
     storage::{
         dal_slots, enable_dal, is_enable_fa_bridge, max_blueprint_lookahead_in_seconds,
-        read_admin, read_chain_family, read_delayed_transaction_bridge,
+        read_admin, read_delayed_transaction_bridge, read_evm_chain_id,
         read_kernel_governance, read_kernel_security_governance,
         read_maximum_allowed_ticks, read_michelson_runtime_chain_id,
         read_or_set_maximum_gas_per_transaction, read_sequencer_governance, sequencer,
-        store_michelson_runtime_chain_id,
+        store_evm_chain_id, store_michelson_runtime_chain_id,
     },
     tick_model::constants::{MAXIMUM_GAS_LIMIT, MAX_ALLOWED_TICKS},
 };
@@ -22,67 +22,90 @@ use primitive_types::U256;
 use revm_etherlink::storage::{read_ticketer, version::read_evm_version};
 use tezos_crypto_rs::{
     blake2b,
-    hash::{ChainId, ContractKt1Hash, HashTrait},
+    hash::{ChainId, ContractKt1Hash},
 };
 use tezos_evm_logging::{log, Level::*};
-use tezos_evm_runtime::runtime::IsEvmNode;
+use tezos_evm_runtime::runtime::evm_node_flag;
 use tezos_smart_rollup_encoding::public_key::PublicKey;
 use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::KeySpace;
 
 /// The chain id will need to be unique when the EVM rollup is deployed in
 /// production.
-pub const CHAIN_ID: u32 = 1337;
+pub const EVM_CHAIN_ID: u32 = 1337;
 
 #[derive(Debug, Clone, Default)]
 pub struct DalConfiguration {
     pub slot_indices: Vec<u8>,
 }
 
+pub struct SequencerConfig {
+    pub delayed_bridge: ContractKt1Hash,
+    pub delayed_inbox: Box<DelayedInbox>,
+    pub sequencer: PublicKey,
+    pub dal: Option<DalConfiguration>,
+    pub max_blueprint_lookahead_in_seconds: i64,
+}
+
 pub enum ConfigurationMode {
     Proxy,
-    Sequencer {
-        delayed_bridge: ContractKt1Hash,
-        delayed_inbox: Box<DelayedInbox>,
-        sequencer: PublicKey,
-        dal: Option<DalConfiguration>,
-        evm_node_flag: bool,
-        max_blueprint_lookahead_in_seconds: i64,
-    },
+    Sequencer(SequencerConfig),
+}
+
+impl std::fmt::Display for SequencerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let SequencerConfig {
+            delayed_bridge,
+            delayed_inbox: _, // Ignoring delayed_inbox
+            sequencer,
+            dal,
+            max_blueprint_lookahead_in_seconds,
+        } = self;
+        write!(
+            f,
+            "Sequencer {{ delayed_bridge: {delayed_bridge:?}, sequencer: {sequencer:?}, dal: {dal:?}, max_blueprints_lookahead_in_seconds: {max_blueprint_lookahead_in_seconds} }}"
+        )
+    }
 }
 
 impl std::fmt::Display for ConfigurationMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ConfigurationMode::Proxy => write!(f, "Proxy"),
-            ConfigurationMode::Sequencer {
-                delayed_bridge,
-                delayed_inbox: _, // Ignoring delayed_inbox
-                sequencer,
-                dal,
-                evm_node_flag,
-                max_blueprint_lookahead_in_seconds,
-            } => write!(
-                f,
-                "Sequencer {{ delayed_bridge: {delayed_bridge:?}, sequencer: {sequencer:?}, dal: {dal:?}, evm_node_flag: {evm_node_flag}, max_blueprints_lookahead_in_seconds: {max_blueprint_lookahead_in_seconds} }}"
-            ),
+            ConfigurationMode::Sequencer(seq) => write!(f, "{seq}"),
+        }
+    }
+}
+
+/// Configuration shared by every mode (proxy and sequencer alike).
+pub struct CommonConfig {
+    pub tezos_contracts: TezosContracts,
+    pub maximum_allowed_ticks: u64,
+    pub enable_fa_bridge: bool,
+    pub evm_node_flag: bool,
+}
+
+impl Default for CommonConfig {
+    fn default() -> Self {
+        Self {
+            tezos_contracts: TezosContracts::default(),
+            maximum_allowed_ticks: MAX_ALLOWED_TICKS,
+            enable_fa_bridge: false,
+            evm_node_flag: false,
         }
     }
 }
 
 pub struct Configuration {
-    pub tezos_contracts: TezosContracts,
+    pub common: CommonConfig,
     pub mode: ConfigurationMode,
-    pub maximum_allowed_ticks: u64,
-    pub enable_fa_bridge: bool,
 }
 
 impl Default for Configuration {
     fn default() -> Self {
         Self {
-            tezos_contracts: TezosContracts::default(),
+            common: CommonConfig::default(),
             mode: ConfigurationMode::Proxy,
-            maximum_allowed_ticks: MAX_ALLOWED_TICKS,
-            enable_fa_bridge: false,
         }
     }
 }
@@ -92,7 +115,7 @@ impl std::fmt::Display for Configuration {
         write!(
             f,
             "Tezos Contracts: {}, Mode: {}, Enable FA Bridge: {}",
-            &self.tezos_contracts, &self.mode, &self.enable_fa_bridge
+            &self.common.tezos_contracts, &self.mode, &self.common.enable_fa_bridge
         )
     }
 }
@@ -144,22 +167,24 @@ impl TezosContracts {
     }
 }
 
-fn fetch_tezos_contracts(host: &mut impl StorageV1) -> TezosContracts {
+// The `/evm` contracts are read through the raw host; the `/base` ones go
+// through the keyspace handle.
+fn fetch_tezos_contracts(host: &impl StorageV1, base: &impl KeySpace) -> TezosContracts {
     // 1. Fetch the kernel's ticketer, returns `None` if it is badly
     //    encoded or absent.
     let ticketer = read_ticketer(host);
     // 2. Fetch the kernel's administrator, returns `None` if it is badly
     //    encoded or absent.
-    let admin = read_admin(host);
+    let admin = read_admin(base);
     // 3. Fetch the sequencer governance, returns `None` if it is badly
     //    encoded or absent.
     let sequencer_governance = read_sequencer_governance(host);
     // 4. Fetch the kernel_governance contract, returns `None` if it is badly
     //    encoded or absent.
-    let kernel_governance = read_kernel_governance(host);
+    let kernel_governance = read_kernel_governance(base);
     // 5. Fetch the kernel_security_governance contract, returns `None` if it is badly
     //    encoded or absent.
-    let kernel_security_governance = read_kernel_security_governance(host);
+    let kernel_security_governance = read_kernel_security_governance(base);
 
     TezosContracts {
         ticketer,
@@ -170,10 +195,7 @@ fn fetch_tezos_contracts(host: &mut impl StorageV1) -> TezosContracts {
     }
 }
 
-pub fn fetch_evm_limits<Host>(host: &mut Host) -> EvmLimits
-where
-    Host: StorageV1,
-{
+pub fn fetch_evm_limits(host: &mut impl StorageV1) -> EvmLimits {
     let maximum_gas_limit =
         read_or_set_maximum_gas_per_transaction(host).unwrap_or(MAXIMUM_GAS_LIMIT);
 
@@ -185,25 +207,31 @@ where
     }
 }
 
-fn fetch_dal_configuration<Host>(host: &mut Host) -> Option<DalConfiguration>
-where
-    Host: StorageV1 + IsEvmNode,
-{
-    let enable_dal = enable_dal(host).unwrap_or(false);
-    if enable_dal {
-        let slot_indices: Vec<u8> = dal_slots(host).unwrap_or(None)?;
+fn fetch_dal_configuration(
+    base: &impl KeySpace,
+    is_evm_node: bool,
+) -> Option<DalConfiguration> {
+    if enable_dal(base, is_evm_node) {
+        let slot_indices: Vec<u8> = dal_slots(base)?;
         Some(DalConfiguration { slot_indices })
     } else {
         None
     }
 }
 
-fn fetch_evm_chain_configuration<Host>(host: &mut Host, chain_id: U256) -> ChainConfig
-where
-    Host: StorageV1,
-{
-    let config = fetch_pure_evm_config(host, chain_id);
-    ChainConfig::Evm(Box::new(config))
+pub fn fetch_evm_chain_id(host: &mut impl StorageV1) -> U256 {
+    read_evm_chain_id(host).unwrap_or_else(|err| {
+        // Chain id not in storage yet: fall back to the default and persist.
+        log!(
+            Info,
+            "Failed to read the EVM chain id ({err:?}), falling back to the default."
+        );
+        let evm_chain_id = U256::from(EVM_CHAIN_ID);
+        if let Err(err) = store_evm_chain_id(host, evm_chain_id) {
+            log!(Error, "Failed to persist the default EVM chain id: {err:?}");
+        }
+        evm_chain_id
+    })
 }
 
 /// Derive the Michelson runtime chain ID from the EVM chain ID by
@@ -222,98 +250,75 @@ fn fetch_michelson_runtime_chain_id(
     evm_chain_id: U256,
 ) -> ChainId {
     let chain_id_res = read_michelson_runtime_chain_id(host);
+    if let Err(err) = &chain_id_res {
+        log!(
+            Info,
+            "Failed to read the Michelson runtime chain id ({err:?}), deriving it from the EVM chain id."
+        );
+    }
     match chain_id_res {
-        Ok(Some(chain_id)) => chain_id,
+        Ok(Some(michelson_chain_id)) => michelson_chain_id,
         Ok(None) | Err(_) => {
-            // Chain id not in storage yet: derive from the EVM chain id and persist.
-            let chain_id = derive_michelson_chain_id(evm_chain_id);
-            let _ = store_michelson_runtime_chain_id(host, &chain_id);
-            chain_id
+            // Chain id not in storage yet (or unreadable): derive from the EVM
+            // chain id and persist.
+            let michelson_chain_id = derive_michelson_chain_id(evm_chain_id);
+            if let Err(err) = store_michelson_runtime_chain_id(host, &michelson_chain_id)
+            {
+                log!(
+                    Error,
+                    "Failed to persist the Michelson runtime chain id: {err:?}"
+                );
+            }
+            michelson_chain_id
         }
     }
 }
 
-pub fn fetch_pure_evm_config<Host>(host: &mut Host, chain_id: U256) -> EvmChainConfig
-where
-    Host: StorageV1,
-{
+pub fn fetch_tezosx_configuration(
+    host: &mut impl StorageV1,
+    base: &impl KeySpace,
+) -> TezosXChainConfig {
+    // Read both runtime chain ids from storage. The EVM chain id falls back to
+    // the default and is persisted on first use; the Michelson runtime chain id
+    // is derived from it and persisted if absent.
+    let evm_chain_id = fetch_evm_chain_id(host);
     let limits = fetch_evm_limits(host);
     let spec_id = read_evm_version(host).into();
-    let experimental_features = ExperimentalFeatures::read_from_storage(host);
-    let michelson_runtime_chain_id = fetch_michelson_runtime_chain_id(host, chain_id);
-    EvmChainConfig::create_config(
-        chain_id,
+    let experimental_features = ExperimentalFeatures::read_from_storage(base);
+    let debug_features = DebugFeatures::read_from_storage(base);
+    let michelson_chain_id = fetch_michelson_runtime_chain_id(host, evm_chain_id);
+    TezosXChainConfig::create_config(
+        evm_chain_id,
         limits,
         spec_id,
         experimental_features,
-        michelson_runtime_chain_id,
+        debug_features,
+        michelson_chain_id,
     )
 }
 
-fn fetch_michelson_chain_configuration(
-    _host: &mut impl StorageV1,
-    chain_id: ChainId,
-) -> ChainConfig {
-    ChainConfig::new_michelson_config(chain_id)
-}
-
-fn try_chain_id_from_u256(chain_id: U256) -> Option<ChainId> {
-    // Tezos-compatible chain ids have only 4 bytes.
-    let chain_id_low_bytes = chain_id.low_u32();
-
-    if chain_id != chain_id_low_bytes.into() {
-        log!(
-            Error,
-            "Configured chain family is Michelson but chain id does not fit on 4 bytes."
-        );
-        return None;
-    }
-
-    match ChainId::try_from_bytes(&chain_id_low_bytes.to_le_bytes()) {
-        Err(_) => {
-            // This is unexpected, any u32 should be decodable as a chain id
-            log!(Error,
-                "Configured chain family is Michelson and the chain id fits on 4 bytes but converting to ChainId failed."
-            );
-            None
-        }
-        Ok(chain_id) => Some(chain_id),
-    }
-}
-
-pub fn fetch_chain_configuration<Host>(host: &mut Host, chain_id: U256) -> ChainConfig
-where
-    Host: StorageV1,
-{
-    // if the info is not in durable storage, we must not fail, but treat it as EVM
-    let chain_family = read_chain_family(host, chain_id).unwrap_or_default();
-    match chain_family {
-        ChainFamily::Evm => fetch_evm_chain_configuration(host, chain_id),
-        ChainFamily::Michelson => {
-            if let Some(chain_id) = try_chain_id_from_u256(chain_id) {
-                fetch_michelson_chain_configuration(host, chain_id)
-            } else {
-                log!(Error, "Falling back to EVM chain family.");
-                fetch_evm_chain_configuration(host, chain_id)
-            }
-        }
-    }
-}
-
-pub fn fetch_configuration<Host>(host: &mut Host) -> Configuration
-where
-    Host: StorageV1 + IsEvmNode,
-{
-    let tezos_contracts = fetch_tezos_contracts(host);
+pub fn fetch_common_config(host: &impl StorageV1, base: &impl KeySpace) -> CommonConfig {
+    let tezos_contracts = fetch_tezos_contracts(host, base);
     let maximum_allowed_ticks =
-        read_maximum_allowed_ticks(host).unwrap_or(MAX_ALLOWED_TICKS);
+        read_maximum_allowed_ticks(base).unwrap_or(MAX_ALLOWED_TICKS);
+    let enable_fa_bridge = is_enable_fa_bridge(base);
+    let evm_node_flag = evm_node_flag(base);
+    CommonConfig {
+        tezos_contracts,
+        maximum_allowed_ticks,
+        enable_fa_bridge,
+        evm_node_flag,
+    }
+}
+
+pub fn fetch_configuration(host: &impl StorageV1, base: &impl KeySpace) -> Configuration {
     let sequencer = sequencer(host).unwrap_or_default();
-    let enable_fa_bridge = is_enable_fa_bridge(host).unwrap_or_default();
-    let dal: Option<DalConfiguration> = fetch_dal_configuration(host);
-    let evm_node_flag = host.is_evm_node();
+    let common = fetch_common_config(host, base);
+    let dal: Option<DalConfiguration> =
+        fetch_dal_configuration(base, common.evm_node_flag);
     match sequencer {
         Some(sequencer) => {
-            let delayed_bridge = read_delayed_transaction_bridge(host)
+            let delayed_bridge = read_delayed_transaction_bridge(base)
                 // The sequencer must declare a delayed transaction bridge. This
                 // default value is only to facilitate the testing.
                 .unwrap_or_else(|| {
@@ -324,21 +329,18 @@ where
                 });
             // Default to 5 minutes.
             let max_blueprint_lookahead_in_seconds =
-                max_blueprint_lookahead_in_seconds(host)
+                max_blueprint_lookahead_in_seconds(base)
                     .unwrap_or(DEFAULT_MAX_BLUEPRINT_LOOKAHEAD_IN_SECONDS);
-            match DelayedInbox::new(host) {
+            match DelayedInbox::from_base(base) {
                 Ok(delayed_inbox) => Configuration {
-                    tezos_contracts,
-                    mode: ConfigurationMode::Sequencer {
+                    common,
+                    mode: ConfigurationMode::Sequencer(SequencerConfig {
                         delayed_bridge,
                         delayed_inbox: Box::new(delayed_inbox),
                         sequencer,
                         dal,
-                        evm_node_flag,
                         max_blueprint_lookahead_in_seconds,
-                    },
-                    maximum_allowed_ticks,
-                    enable_fa_bridge,
+                    }),
                 },
                 Err(err) => {
                     log!(Fatal, "The kernel failed to created the delayed inbox, reverting configuration to proxy ({:?})", err);
@@ -347,10 +349,8 @@ where
             }
         }
         None => Configuration {
-            tezos_contracts,
+            common,
             mode: ConfigurationMode::Proxy,
-            maximum_allowed_ticks,
-            enable_fa_bridge,
         },
     }
 }

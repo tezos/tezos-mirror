@@ -111,7 +111,7 @@ module Types = struct
       Lwt.catch
         (fun () -> Etherlink_durable_storage.base_fee_per_gas state)
         (function
-          | Durable_storage.Invalid_block_structure _ ->
+          | Durable_storage.Block_not_found _ ->
               (* Placeholder value for observer starting from genesis.
                  It will be updated after the first block *)
               return (Qty Z.zero)
@@ -299,7 +299,12 @@ let validate_nonce ~next_nonce:(Qty next_nonce)
     (transaction : Transaction_object.t) =
   let open Lwt_result_syntax in
   let (Qty nonce) = Transaction_object.nonce transaction in
-  if nonce >= next_nonce then return (Ok ()) else return (Error "Nonce too low")
+  if Z.lt nonce next_nonce then return (Error "Nonce too low")
+  else if Z.gt Z.(nonce - next_nonce) (Z.of_int Nonce_bitset.max_offset) then
+    (* fail early when the nonce is too far in the future to be stored
+       in the tx_queue Nonce_bitset *)
+    return (Error "Nonce too high")
+  else return (Ok ())
 
 let validate_gas_limit session (transaction : Transaction_object.t) :
     (unit, string) result tzresult Lwt.t =
@@ -349,6 +354,15 @@ let validate_authorizations txn =
   let open Lwt_result_syntax in
   let authorization_list = Transaction_object.authorization_list txn in
   if not (Transaction_object.is_eip7702 txn) then return (Ok ())
+  else if Option.is_none (Transaction_object.to_ txn) then
+    (* EIP-7702 type-4 transactions cannot create contracts: a destination
+       address is mandatory. A type-4 transaction with [to = null] is rejected
+       by the kernel as a block-level error (revm fails to derive the
+       transaction type, "missing target for EIP-7702"), which invalidates the
+       whole blueprint instead of being recorded as a failed transaction.
+       Reject it at admission so it never enters the tx pool or a produced
+       blueprint. *)
+    return (Error "EIP-7702 transaction must have a destination address.")
   else if List.is_empty authorization_list then
     return (Error "Authorization list cannot be empty per EIP-7702.")
   else
@@ -648,8 +662,7 @@ module Handlers = struct
     ctxt.session <- session ;
     return_unit
 
-  let is_tezlink_tx_valid ~data_model ~simulator_mode ctxt session
-      raw_transaction :
+  let is_tezlink_tx_valid ~simulator_mode ctxt session raw_transaction :
       (Tezos_types.Operation.t prevalidation_result, string) result tzresult
       Lwt.t =
     let open Lwt_result_syntax in
@@ -667,10 +680,11 @@ module Handlers = struct
     in
     let** op =
       Tezlink_prevalidation.parse_and_validate_for_queue
+        ?michelson_hard_gas_limit_per_block:
+          session.ctxt.michelson_hard_gas_limit_per_block
         ~simulator_mode
         ~nanotez_per_michelson_gas
         ~state:session.state
-        ~data_model
         raw_transaction
     in
     return (Ok {next_nonce = Qty op.first_counter; transaction_object = op})
@@ -685,18 +699,8 @@ module Handlers = struct
         protect @@ fun () -> is_tx_valid ctxt session raw_transaction
     | Refresh_state -> protect @@ fun () -> refresh_state ctxt session
     | Prevalidate_raw_transaction_tezlink {raw_transaction; simulator_mode} ->
-        let data_model =
-          match ctxt.chain_family with
-          | Ex_chain_family Michelson -> Tezlink_durable_storage.Path
-          | Ex_chain_family EVM -> Tezlink_durable_storage.Rlp
-        in
         protect @@ fun () ->
-        is_tezlink_tx_valid
-          ctxt
-          session
-          raw_transaction
-          ~data_model
-          ~simulator_mode
+        is_tezlink_tx_valid ctxt session raw_transaction ~simulator_mode
 
   let on_completion (type a err) _self (_r : (a, err) Request.t) (_res : a) _st
       =

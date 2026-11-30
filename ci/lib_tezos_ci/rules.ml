@@ -56,12 +56,16 @@ let schedule_extended_tests =
 
 let debian_daily = scheduled && var "TZ_SCHEDULE_KIND" == str "debian.daily"
 
-let rpm_daily = scheduled && var "TZ_SCHEDULE_KIND" == str "rpm.daily"
-
 let homebrew_daily = scheduled && var "TZ_SCHEDULE_KIND" == str "homebrew.daily"
 
 let base_images_daily =
   scheduled && var "TZ_SCHEDULE_KIND" == str "base_images.daily"
+
+(* The refresh pipeline rebuilds the base images from scratch. It has its own
+   schedule kind ([base_images.refresh]) and should only run on refresh branches
+   such as e.g. [master-ci-images] branch. *)
+let base_images_refresh =
+  scheduled && var "TZ_SCHEDULE_KIND" == str "base_images.refresh"
 
 let schedule_extended_rpc_tests =
   scheduled && var "TZ_SCHEDULE_KIND" == str "EXTENDED_RPC_TESTS"
@@ -80,19 +84,6 @@ let schedule_test_release =
 
 let schedule_security_scans =
   scheduled && var "TZ_SCHEDULE_KIND" == str "SECURITY_SCANS"
-
-let schedule_container_scanning_master =
-  scheduled && var "TZ_SCHEDULE_KIND" == str "CONTAINER_SCANNING_MASTER"
-
-let schedule_container_scanning_octez_releases =
-  scheduled && var "TZ_SCHEDULE_KIND" == str "CONTAINER_SCANNING_OCTEZ_RELEASES"
-
-let schedule_container_scanning_octez_rc =
-  scheduled && var "TZ_SCHEDULE_KIND" == str "CONTAINER_SCANNING_OCTEZ_RC"
-
-let schedule_container_scanning_evm_node_releases =
-  scheduled
-  && var "TZ_SCHEDULE_KIND" == str "CONTAINER_SCANNING_EVM_NODE_RELEASES"
 
 let schedule_documentation =
   scheduled && var "TZ_SCHEDULE_KIND" == str "DOCUMENTATION"

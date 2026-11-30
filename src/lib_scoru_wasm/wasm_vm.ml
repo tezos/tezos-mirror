@@ -33,9 +33,21 @@ module type S = sig
 
   val patch_flags_on_eval_successful : Durable.t -> Durable.t Lwt.t
 
+  val patch_flags_on_eval_trapped : Durable.t -> Durable.t Lwt.t
+
+  val current_level_of : pvm_state -> int32
+
   val should_compute : ?reveal_builtins:Builtins.reveals -> pvm_state -> bool
 
   val has_reboot_flag : Durable.t -> bool Lwt.t
+
+  val has_activate_nds_flag : Durable.t -> bool Lwt.t
+
+  val maybe_activate_nds :
+    version:Wasm_pvm_state.version ->
+    current_level:int32 ->
+    pvm_storage ->
+    pvm_storage Lwt.t
 
   val mark_for_reboot :
     pvm_state -> [`Forcing_yield | `Reboot | `Yielding] Lwt.t
@@ -45,9 +57,13 @@ module type S = sig
   val save_fallback_kernel : Durable.t -> Durable.t Lwt.t
 end
 
-module Make_vm (Config : sig
+module type Params = sig
   val config : Wasm_pvm_config.t
-end) : S = struct
+
+  val make_empty_nds : (unit -> Nds.t) option
+end
+
+module Make_vm (Params : Params) : S = struct
   (** [current_level_of pvm_state] returns the inbox level of the
       most recent input, or [0l] before the first input. Used as the
       reference level for {!Wasm_pvm_config} feature gates. *)
@@ -65,6 +81,7 @@ end) : S = struct
     | ParisC -> V4
     | Proto_alpha -> V6
     | U025 -> V6
+    | U026 -> V6
     | T024 -> V5
     | S023 -> V5
     | R022 -> V5
@@ -112,6 +129,57 @@ end) : S = struct
     in
     allows_reboot <> None
 
+  let has_activate_nds_flag durable =
+    let open Lwt_syntax in
+    let+ flag = Durable.(find_value durable Constants.activate_nds_flag_key) in
+    Option.is_some flag
+
+  let maybe_activate_nds ~version ~current_level storage =
+    let open Lwt_syntax in
+    match storage with
+    | Dual _ ->
+        (* Already activated: pure no-op with no storage access. A
+           sentinel re-written by the kernel after activation is
+           ignored (not consumed) on purpose, so this branch stays
+           free of any [find_value] on the per-boundary hot path. *)
+        return storage
+    | Durable_only _ -> (
+        if
+          (* Gate first; both checks are storage-free, so when NDS is
+           unavailable this whole function is free of proof cost even
+           though it runs at every reboot boundary. Activation requires
+           BOTH the PVM version that introduces the NDS host functions
+           (V6+, matching {!Host_funcs.lookup_opt}) and the
+           [Nds_host_functions] feature enabled at [current_level] —
+           activating below V6 would build an NDS backing host functions
+           that are not even importable at that version. Only once both
+           gates are open do we read the kernel's sentinel. *)
+          (not Wasm_pvm_state.(at_least version V6))
+          || not
+               (Wasm_pvm_config.nds_host_functions_enabled
+                  Params.config
+                  ~current_level)
+        then return storage
+        else
+          let durable = durable_of storage in
+          let* has_flag = has_activate_nds_flag durable in
+          if not has_flag then return storage
+          else
+            match Params.make_empty_nds with
+            | None ->
+                Stdlib.failwith
+                  "Wasm_vm.maybe_activate_nds: kernel requested NDS activation \
+                   and the Nds_host_functions gate is open, but this Make_vm \
+                   instantiation was built with [make_empty_nds = None]. \
+                   Provide a factory at the instantiation site."
+            | Some make_empty_nds ->
+                (* The sentinel is intentionally left in place. Once
+                   storage is [Dual] the sentinel is never read again
+                   (see the [Dual] branch above), so clearing it would
+                   only add a storage write — and its proof cost — for
+                   no observable effect. *)
+                return (Dual {durable; nds = make_empty_nds ()}))
+
   let has_stuck_flag durable =
     let open Lwt_syntax in
     let+ stuck = Durable.(find_value durable Constants.stuck_flag_key) in
@@ -134,7 +202,7 @@ end) : S = struct
 
   let stack_size_limit = function
     | Wasm_pvm_state.V0 -> 300
-    | V1 | V2 | V3 | V4 | V5 | V6 | VExperimental -> 60_000
+    | V1 | V2 | V3 | V4 | V5 | V6 | V7 | VExperimental -> 60_000
   (* The limit 60_000 has been chosen such that the simplest WASM program
    consisting in trying to recursively call 60,000 times the same function
    results in Wasmer raising a runtime error.
@@ -150,6 +218,14 @@ end) : S = struct
 
    As a result, the key idea is that any program executing with Wasmer without
    an error could be executing by the WASM PVM. *)
+
+  let patch_flags_on_eval_trapped durable =
+    Durable.write_value_exn
+      ~edit_readonly:true
+      durable
+      Constants.stuck_flag_key
+      0L
+      ""
 
   let patch_flags_on_eval_successful durable =
     let open Lwt_syntax in
@@ -255,11 +331,23 @@ end) : S = struct
           ~status:Failing
           (Stuck (Wasm_pvm_errors.invalid_state "Collect is a input tick"))
     | Padding when is_time_for_snapshot pvm_state -> (
+        (* Consume a pending NDS activation request at this clean reboot
+           boundary, regardless of whether the kernel asked for a reboot:
+           a kernel that only yields still gets the NDS activated here
+           rather than waiting for the next level's reboot.  This is
+           independent of [mark_for_reboot], which only reads the reboot
+           flag and counter. *)
+        let* storage =
+          maybe_activate_nds
+            ~version
+            ~current_level:(current_level_of pvm_state)
+            storage
+        in
         let* reboot_status = mark_for_reboot pvm_state in
         match reboot_status with
-        | `Reboot -> return ~status:Reboot Snapshot
-        | `Forcing_yield -> return ~status:Forcing_yield Collect
-        | `Yielding -> return ~status:Yielding Collect)
+        | `Reboot -> return ~storage ~status:Reboot Snapshot
+        | `Forcing_yield -> return ~storage ~status:Forcing_yield Collect
+        | `Yielding -> return ~storage ~status:Yielding Collect)
     | _ when is_time_for_snapshot pvm_state ->
         (* Execution took too many ticks *)
         return ~status:Failing (Stuck Too_many_ticks)
@@ -374,14 +462,7 @@ end) : S = struct
         return (Init {self; ast_module; init_kont; module_reg})
     | Padding -> return Padding
     | Eval {config = {step_kont = Wasm.Eval.(SK_Trapped _msg); _}; _} ->
-        let* durable =
-          Durable.write_value_exn
-            ~edit_readonly:true
-            durable
-            Constants.stuck_flag_key
-            0L
-            ""
-        in
+        let* durable = patch_flags_on_eval_trapped durable in
         return ~storage:(update_durable storage durable) Padding
     | _ when eval_has_finished tick_state ->
         (* We have an empty set of admin instructions, but need to wait until we can restart *)
@@ -433,7 +514,24 @@ end) : S = struct
         | Tezos_webassembly_interpreter.Eval.Nds_host_func_without_nds_storage
           ->
             Lwt.reraise exn
+        | Nds_errors.Verification_failed _ ->
+            (* A Verify-mode NDS operation read data the proof does not
+               cover, so the proof supports no transition for this tick.
+               Every state this function can answer with asserts one,
+               [Stuck] included, so the verdict belongs to the replay
+               boundary instead: [Nds.with_verification] turns the
+               re-raised exception into an [Error] and the dual state's
+               [verify_proof] rejects the proof. *)
+            Lwt.reraise exn
         | _ ->
+            (* TODO: https://linear.app/tezos/issue/L2-1987
+               An operational Verify-mode NDS failure — a [Failure] raised
+               when the worker thread behind the NDS FFI dies — supports no
+               transition either, but is indistinguishable from a kernel
+               error here, so it is committed as a [Stuck] that asserts
+               one. The distinction belongs to the FFI: raising
+               [Verification_failed] for the operational case routes it
+               through the arm above. *)
             let+ tick_state = exn_to_stuck pvm_state exn in
             (pvm_state.storage, tick_state, Failing))
 
@@ -565,7 +663,7 @@ end) : S = struct
     let stack_size_limit = stack_size_limit version in
     let nds_host_functions_enabled =
       Wasm_pvm_config.nds_host_functions_enabled
-        Config.config
+        Params.config
         ~current_level:(current_level_of pvm_state)
     in
     compute_step_with_host_functions
@@ -583,7 +681,7 @@ end) : S = struct
     let* version = get_wasm_version pvm_state in
     let nds_host_functions_enabled =
       Wasm_pvm_config.nds_host_functions_enabled
-        Config.config
+        Params.config
         ~current_level:(current_level_of pvm_state)
     in
     compute_step_with_host_functions
@@ -677,7 +775,7 @@ end) : S = struct
     let stack_size_limit = stack_size_limit version in
     let nds_host_functions_enabled =
       Wasm_pvm_config.nds_host_functions_enabled
-        Config.config
+        Params.config
         ~current_level:(current_level_of pvm_state)
     in
     let host_function_registry =
@@ -784,7 +882,7 @@ end) : S = struct
 
   let apply_migration version pvm_state =
     match version with
-    | Wasm_pvm_state.V5 | V6 | VExperimental -> pvm_state
+    | Wasm_pvm_state.V5 | V6 | V7 | VExperimental -> pvm_state
     | V4 ->
         {
           pvm_state with

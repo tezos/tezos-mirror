@@ -12,7 +12,8 @@
                   -- --file test_relabelled_inbox_proof.ml
     Subject:      A refutation Proof move whose inbox proof shows rewritten
                   indices is found in its batch, using the index proof the same
-                  batch publishes.
+                  batch publishes, by the mempool filter and by block
+                  validation.
 *)
 
 open Alpha_context
@@ -110,10 +111,10 @@ let relabel_head payloads_proof =
              :> Payloads.t list));
   }
 
-let manager operation =
+let manager ?(source = Signature.Public_key_hash.zero) operation =
   Manager_operation
     {
-      source = Signature.Public_key_hash.zero;
+      source;
       fee = Tez.zero;
       counter = Manager_counter.Internal_for_tests.of_int 1;
       operation;
@@ -122,19 +123,22 @@ let manager operation =
     }
 
 (* [find_relabelled_inbox_proof] reads the inbox proof only, so the PVM step is
-   left empty. *)
-let refute inclusion payloads_proof =
+   empty by default. *)
+let empty_pvm_step =
+  Data_encoding.Json.destruct Sc_rollup.Proof.serialized_encoding (`String "")
+
+let refute ?(rollup = Sc_rollup.Address.zero) ?source
+    ?(opponent = Signature.Public_key_hash.zero) ?(pvm_step = empty_pvm_step)
+    inclusion payloads_proof =
   let proof =
     Sc_rollup.Inbox.Internal_for_tests.make_proof inclusion payloads_proof
   in
-  let pvm_step =
-    Data_encoding.Json.destruct Sc_rollup.Proof.serialized_encoding (`String "")
-  in
   manager
+    ?source
     (Sc_rollup_refute
        {
-         rollup = Sc_rollup.Address.zero;
-         opponent = Signature.Public_key_hash.zero;
+         rollup;
+         opponent;
          refutation =
            Sc_rollup.Game.Move
              {
@@ -155,7 +159,8 @@ let refute inclusion payloads_proof =
              };
        })
 
-let add_messages messages = manager (Sc_rollup_add_messages {messages})
+let add_messages ?source messages =
+  manager ?source (Sc_rollup_add_messages {messages})
 
 let pack contents : packed_operation =
   Operation.pack
@@ -233,3 +238,155 @@ let () =
           ( add_messages index_proof,
             Single (refute inclusion (relabel_head payloads_proof)) ))) ;
   unit
+
+(* A block in which [player] has opened a refutation game against [opponent]
+   on an arith rollup. Both commitments are one tick long, so the section at
+   the initial tick is a single tick that a Proof move may close. *)
+let game_block () =
+  let open Lwt_result_syntax in
+  let* block, (player, opponent) =
+    Context.init_with_constants2
+      {
+        Context.default_test_constants with
+        consensus_threshold_size = 0;
+        sc_rollup =
+          {
+            Context.default_test_constants.sc_rollup with
+            arith_pvm_enable = true;
+          };
+      }
+  in
+  let* origination, rollup =
+    Sc_rollup_helpers.origination_op
+      (B block)
+      player
+      Sc_rollup.Kind.Example_arith
+  in
+  let* block = Block.bake ~operation:origination block in
+  let* genesis_info = Context.Sc_rollup.genesis_info (B block) rollup in
+  let* constants = Context.get_constants (B block) in
+  let commitment_period =
+    constants.parametric.sc_rollup.commitment_period_in_blocks
+  in
+  let* number_of_ticks =
+    match Sc_rollup.Number_of_ticks.of_value 1L with
+    | Some number_of_ticks -> return number_of_ticks
+    | None -> failwith "one tick is not a valid number of ticks"
+  in
+  let commitment state =
+    Sc_rollup.Commitment.
+      {
+        predecessor = genesis_info.commitment_hash;
+        inbox_level = Raw_level.add genesis_info.level commitment_period;
+        number_of_ticks;
+        compressed_state =
+          Sc_rollup.State_hash.context_hash_to_state_hash
+            (Context_hash.hash_string [state]);
+      }
+  in
+  let player_commitment = commitment "player" in
+  let opponent_commitment = commitment "opponent" in
+  let* block =
+    Block.bake_until_level
+      player_commitment.Sc_rollup.Commitment.inbox_level
+      block
+  in
+  let* publish_player =
+    Op.sc_rollup_publish (B block) player rollup player_commitment
+  in
+  let* publish_opponent =
+    Op.sc_rollup_publish (B block) opponent rollup opponent_commitment
+  in
+  let* block =
+    Block.bake ~operations:[publish_player; publish_opponent] block
+  in
+  (* A game may start one commitment period after the commitments. *)
+  let* block = Block.bake_n (commitment_period - 1) block in
+  let opponent = Account.pkh_of_contract_exn opponent in
+  let* start =
+    Op.sc_rollup_refute
+      (B block)
+      player
+      rollup
+      opponent
+      (Sc_rollup.Game.Start
+         {
+           player_commitment_hash =
+             Sc_rollup.Commitment.hash_uncarbonated player_commitment;
+           opponent_commitment_hash =
+             Sc_rollup.Commitment.hash_uncarbonated opponent_commitment;
+         })
+  in
+  let* block = Block.bake ~operation:start block in
+  return (block, rollup, Account.pkh_of_contract_exn player, opponent)
+
+(* A PVM step the arith PVM decodes, so that block validation reaches the end
+   of its checks on an honest move. *)
+let arith_pvm_step () =
+  let open Lwt_result_wrap_syntax in
+  let module Arith_pvm = Sc_rollup_helpers.Arith_pvm in
+  let empty = Arith_pvm.make_empty_state () in
+  let*! state = Arith_pvm.initial_state ~empty in
+  let*! state = Arith_pvm.install_boot_sector state "" in
+  let*@ pvm_step =
+    Arith_pvm.produce_proof
+      (Arith_pvm.make_empty_context ())
+      ~is_reveal_enabled:Sc_rollup_helpers.is_reveal_enabled_default
+      (Some (Sc_rollup_helpers.make_external_input "c4c4"))
+      state
+  in
+  let*?@ pvm_step =
+    Sc_rollup.Proof.serialize_pvm_step ~pvm:(module Arith_pvm) pvm_step
+  in
+  return pvm_step
+
+let check_in_block ~__LOC__ block expected operation =
+  let open Lwt_syntax in
+  let* incremental = Incremental.begin_construction block in
+  let* incremental = ok_or_fail ~__LOC__ incremental in
+  let state =
+    Plugin.Block_validation.init_block_validation_state
+      (Incremental.validation_state incremental)
+  in
+  let+ result = Plugin.Block_validation.check_block_operation state operation in
+  let found =
+    match result with
+    | Ok _ -> "accepted"
+    | Error [error] -> error_name error
+    | Error _ -> "several errors"
+  in
+  Check.((found = expected) string)
+    ~error_msg:(__LOC__ ^ ": expected %R, got %L")
+
+let () =
+  register_test
+    ~title:"block validation applies the index check to a game in the context"
+  @@ fun () ->
+  let* block, rollup, source, opponent =
+    Lwt.bind (game_block ()) (ok_or_fail ~__LOC__)
+  in
+  let* pvm_step = Lwt.bind (arith_pvm_step ()) (ok_or_fail ~__LOC__) in
+  let* inclusion, payloads_proof, index_proof =
+    Lwt.bind (honest_parts ()) (ok_or_fail ~__LOC__)
+  in
+  let refute = refute ~rollup ~source ~opponent ~pvm_step inclusion in
+  let add_messages = add_messages ~source index_proof in
+  let* () =
+    check_in_block
+      ~__LOC__
+      block
+      "accepted"
+      (pack (Cons (add_messages, Single (refute payloads_proof))))
+  in
+  let* () =
+    check_in_block
+      ~__LOC__
+      block
+      "missing index proof"
+      (pack (Single (refute payloads_proof)))
+  in
+  check_in_block
+    ~__LOC__
+    block
+    "relabelled indices"
+    (pack (Cons (add_messages, Single (refute (relabel_head payloads_proof)))))

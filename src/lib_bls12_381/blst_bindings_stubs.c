@@ -36,6 +36,14 @@
 #define Is_some(v) Is_block(v)
 #endif
 
+// Sizes of the point encodings read by blst_p{1,2}_uncompress (compressed)
+// and blst_p{1,2}_deserialize (uncompressed). blst reads exactly that many
+// bytes whatever the buffer length, so the stubs reject any other length.
+#define G1_COMPRESSED_SIZE_IN_BYTES 48
+#define G1_UNCOMPRESSED_SIZE_IN_BYTES 96
+#define G2_COMPRESSED_SIZE_IN_BYTES 96
+#define G2_UNCOMPRESSED_SIZE_IN_BYTES 192
+
 static struct custom_operations blst_scalar_ops = {"blst_scalar",
                                                    custom_finalize_default,
                                                    custom_compare_default,
@@ -540,12 +548,18 @@ CAMLprim value caml_blst_p1_compress_stubs(value buffer, value p) {
 
 CAMLprim value caml_blst_p1_deserialize_stubs(value buffer, value p) {
   CAMLparam2(buffer, p);
+  if (caml_string_length(p) != G1_UNCOMPRESSED_SIZE_IN_BYTES) {
+    CAMLreturn(Val_int(BLST_BAD_ENCODING));
+  }
   int r = blst_p1_deserialize(Blst_p1_affine_val(buffer), Bytes_val(p));
   CAMLreturn(Val_int(r));
 }
 
 CAMLprim value caml_blst_p1_uncompress_stubs(value buffer, value p) {
   CAMLparam2(buffer, p);
+  if (caml_string_length(p) != G1_COMPRESSED_SIZE_IN_BYTES) {
+    CAMLreturn(Val_int(BLST_BAD_ENCODING));
+  }
   int r = blst_p1_uncompress(Blst_p1_affine_val(buffer), Bytes_val(p));
   CAMLreturn(Val_int(r));
 }
@@ -600,8 +614,11 @@ CAMLprim value caml_blst_p1_affine_array_of_compressed_bytes_stubs(
   bool in_g1 = true;
 
   for (int i = 0; i < npoints_c; i++) {
-    r = blst_p1_uncompress(affine_points_c + i,
-                           Bytes_val(Field(points_in_bytes, i)));
+    value point_in_bytes = Field(points_in_bytes, i);
+    if (caml_string_length(point_in_bytes) != G1_COMPRESSED_SIZE_IN_BYTES) {
+      CAMLreturn(Val_int(BLST_BAD_ENCODING));
+    }
+    r = blst_p1_uncompress(affine_points_c + i, Bytes_val(point_in_bytes));
     // fails if the point is not on the curve
     if (r != 0) {
       CAMLreturn(Val_int(r));
@@ -744,12 +761,18 @@ CAMLprim value caml_blst_p2_compress_stubs(value buffer, value p) {
 
 CAMLprim value caml_blst_p2_deserialize_stubs(value buffer, value p) {
   CAMLparam2(buffer, p);
+  if (caml_string_length(p) != G2_UNCOMPRESSED_SIZE_IN_BYTES) {
+    CAMLreturn(Val_int(BLST_BAD_ENCODING));
+  }
   int r = blst_p2_deserialize(Blst_p2_affine_val(buffer), Bytes_val(p));
   CAMLreturn(Val_int(r));
 }
 
 CAMLprim value caml_blst_p2_uncompress_stubs(value buffer, value p) {
   CAMLparam2(buffer, p);
+  if (caml_string_length(p) != G2_COMPRESSED_SIZE_IN_BYTES) {
+    CAMLreturn(Val_int(BLST_BAD_ENCODING));
+  }
   int r = blst_p2_uncompress(Blst_p2_affine_val(buffer), Bytes_val(p));
   CAMLreturn(Val_int(r));
 }
@@ -804,8 +827,11 @@ CAMLprim value caml_blst_p2_affine_array_of_compressed_bytes_stubs(
   bool in_g2 = true;
 
   for (int i = 0; i < npoints_c; i++) {
-    r = blst_p2_uncompress(affine_points_c + i,
-                           Bytes_val(Field(points_in_bytes, i)));
+    value point_in_bytes = Field(points_in_bytes, i);
+    if (caml_string_length(point_in_bytes) != G2_COMPRESSED_SIZE_IN_BYTES) {
+      CAMLreturn(Val_int(BLST_BAD_ENCODING));
+    }
+    r = blst_p2_uncompress(affine_points_c + i, Bytes_val(point_in_bytes));
     // fails if the point is not on the curve
     if (r != 0) {
       CAMLreturn(Val_int(r));

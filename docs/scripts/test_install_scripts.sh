@@ -17,9 +17,6 @@ UBUNTU_22_04=public.ecr.aws/lts/ubuntu:22.04_stable
 # Ubuntu 26.04 LTS:
 UBUNTU_26_04=ubuntu:26.04
 
-# Debian oldstable
-DEBIAN_BOOKWORM=debian:bookworm
-
 # Debian stable
 DEBIAN_TRIXIE=debian:trixie
 
@@ -37,16 +34,14 @@ where <test-name> can be:
 * install-bin-rc-26.04
 * install-bin-rc-24.04
 * install-bin-rc-22.04
-* install-bin-bookworm
 * install-bin-trixie
-* install-bin-rc-bookworm
-* compile-release-sources-bookworm
-* compile-sources-bookworm
+* install-bin-rc-trixie
+* compile-release-sources-trixie
+* compile-sources-trixie
 * compile-sources-oracular
 * install-python-26.04
 * install-python-24.04
 * install-python-22.04
-* install-python-bookworm
 !EOF
 }
 
@@ -60,37 +55,34 @@ fi
 for test_case in "$@"; do
   case "$test_case" in
   "install-bin-26.04")
-    docker run --rm -i -e RELEASETYPE=Master -v "$DOCS_DIR/..":/Tezos "$UBUNTU_26_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 26.04"
+    docker run --rm -i -e RELEASETYPE=Master -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_26_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 26.04 && apt-get install -y octez-baker && octez-node --version"
     ;;
   "install-bin-24.04")
-    docker run --rm -i -e RELEASETYPE=Master -v "$DOCS_DIR/..":/Tezos "$UBUNTU_24_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 24.04"
+    docker run --rm -i -e RELEASETYPE=Master -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_24_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 24.04 && apt-get install -y octez-baker && octez-node --version"
     ;;
   "install-bin-22.04")
-    docker run --rm -i -e RELEASETYPE=Master -v "$DOCS_DIR/..":/Tezos "$UBUNTU_22_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 22.04"
+    docker run --rm -i -e RELEASETYPE=Master -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_22_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 22.04 && apt-get install -y octez-baker && octez-node --version"
     ;;
   "install-bin-rc-26.04")
-    docker run --rm -i -e RELEASETYPE=ReleaseCandidate -v "$DOCS_DIR/..":/Tezos "$UBUNTU_26_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 26.04"
+    docker run --rm -i -e RELEASETYPE=ReleaseCandidate -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_26_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 26.04 && apt-get install -y octez-baker && octez-node --version"
     ;;
   "install-bin-rc-24.04")
-    docker run --rm -i -e RELEASETYPE=ReleaseCandidate -v "$DOCS_DIR/..":/Tezos "$UBUNTU_24_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 24.04"
+    docker run --rm -i -e RELEASETYPE=ReleaseCandidate -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_24_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 24.04 && apt-get install -y octez-baker && octez-node --version"
     ;;
   "install-bin-rc-22.04")
-    docker run --rm -i -e RELEASETYPE=ReleaseCandidate -v "$DOCS_DIR/..":/Tezos "$UBUNTU_22_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 22.04"
-    ;;
-  "install-bin-bookworm")
-    docker run --rm -i -e RELEASETYPE=Master -v "$DOCS_DIR/..":/Tezos "$DEBIAN_BOOKWORM" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh debian bookworm"
+    docker run --rm -i -e RELEASETYPE=ReleaseCandidate -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_22_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 22.04 && apt-get install -y octez-baker && octez-node --version"
     ;;
   "install-bin-trixie")
-    docker run --rm -i -e RELEASETYPE=Master -v "$DOCS_DIR/..":/Tezos "$DEBIAN_TRIXIE" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh debian trixie"
+    docker run --rm -i -e RELEASETYPE=Master -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$DEBIAN_TRIXIE" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh debian trixie && apt-get install -y octez-baker && octez-node --version"
     ;;
-  "install-bin-rc-bookworm")
-    docker run --rm -i -e RELEASETYPE=ReleaseCandidate -v "$DOCS_DIR/..":/Tezos "$DEBIAN_BOOKWORM" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh debian bookworm"
+  "install-bin-rc-trixie")
+    docker run --rm -i -e RELEASETYPE=ReleaseCandidate -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$DEBIAN_TRIXIE" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh debian trixie && apt-get install -y octez-baker && octez-node --version"
     ;;
-  "compile-release-sources-bookworm")
-    docker run --rm -i -v "$DOCS_DIR/introduction":/Scripts ocaml/opam:debian-12 /Scripts/compile-sources.sh tezos/tezos latest-release
+  "compile-release-sources-trixie")
+    docker run --rm -i -v "$DOCS_DIR/introduction":/Scripts ocaml/opam:debian-13 /Scripts/compile-sources.sh tezos/tezos latest-release
     ;;
-  "compile-sources-bookworm")
-    docker run --rm -i -v "$DOCS_DIR/introduction":/Scripts ocaml/opam:debian-12 /Scripts/compile-sources.sh tezos/tezos master
+  "compile-sources-trixie")
+    docker run --rm -i -v "$DOCS_DIR/introduction":/Scripts ocaml/opam:debian-13 /Scripts/compile-sources.sh tezos/tezos master
     ;;
   "compile-sources-oracular")
     docker run --rm -i -v "$DOCS_DIR/introduction":/Scripts ocaml/opam:ubuntu-24.10 /Scripts/compile-sources.sh tezos/tezos master
@@ -104,9 +96,6 @@ for test_case in "$@"; do
   "install-python-22.04")
     docker run --rm -i -v "$DOCS_DIR/developer":/Scripts "$UBUNTU_22_04" /Scripts/install-python-debian-ubuntu.sh
     ;;
-  "install-python-bookworm")
-    docker run --rm -i -v "$DOCS_DIR/developer":/Scripts debian:12 /Scripts/install-python-debian-ubuntu.sh
-    ;;
   *)
     echo "unknown test name: '$test_case'"
     usage
@@ -115,7 +104,8 @@ for test_case in "$@"; do
 
   esac
 
-  echo "test $test_case returned $?"
+  echo "test $test_case
+  $?"
   echo "*******************************************************************"
 done
 

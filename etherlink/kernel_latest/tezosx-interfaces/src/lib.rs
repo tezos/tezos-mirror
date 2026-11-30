@@ -2,82 +2,68 @@
 //
 // SPDX-License-Identifier: MIT
 
-pub mod headers;
+//! Traits binding TezosX runtimes to a shared journal. Pure types
+//! shared with [`tezosx-journal`] live in [`tezosx-types`] and are
+//! re-exported here for convenience — existing consumers can keep
+//! `use tezosx_interfaces::{RuntimeId, ...}` unchanged.
 
+pub use tezosx_types::headers;
+pub use tezosx_types::{
+    canonicalize_native_address, resolve_routing, AliasInfo, Classification,
+    CrossRuntimeContext, EvmGas, Gas, KernelStorageError, Milligas, Origin,
+    OriginalSource, RoutingDecision, RuntimeId, TezosXRuntimeError, ALIAS_LOOKUP_COST,
+    ERR_FORBIDDEN_TEZOS_HEADER, ERR_SAME_RUNTIME_NAC, MAX_CRAC_DEPTH, X_TEZOS_AMOUNT,
+    X_TEZOS_BLOCK_NUMBER, X_TEZOS_CRAC_DEPTH, X_TEZOS_CRAC_ID, X_TEZOS_GAS_CONSUMED,
+    X_TEZOS_GAS_LIMIT, X_TEZOS_SENDER, X_TEZOS_SOURCE, X_TEZOS_SOURCE_RUNTIME,
+    X_TEZOS_STORAGE_COST, X_TEZOS_TIMESTAMP,
+};
+
+#[cfg(feature = "testing")]
 use primitive_types::U256;
-use tezos_data_encoding::{enc::BinWriter, encoding::HasEncoding, nom::NomReader};
-use tezos_smart_rollup_host::runtime::RuntimeError;
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup_host::storage::StorageV1;
-use tezosx_journal::TezosXJournal;
-use thiserror::Error;
+#[cfg(feature = "testing")]
+use tezos_smart_rollup_keyspace::KeySpace;
+use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
-/// Header names for the Tezos cross-runtime execution context.
+/// Result of an alias-resolution call.
 ///
-/// These headers are injected by the gateway precompile so that the
-/// target runtime's `serve` implementation can recover the call context
-/// (sender, source, amount, gas, and block info).
-pub const X_TEZOS_SENDER: &str = "X-Tezos-Sender";
-pub const X_TEZOS_SOURCE: &str = "X-Tezos-Source";
-pub const X_TEZOS_AMOUNT: &str = "X-Tezos-Amount";
-pub const X_TEZOS_GAS_LIMIT: &str = "X-Tezos-Gas-Limit";
-pub const X_TEZOS_GAS_CONSUMED: &str = "X-Tezos-Gas-Consumed";
-pub const X_TEZOS_TIMESTAMP: &str = "X-Tezos-Timestamp";
-pub const X_TEZOS_BLOCK_NUMBER: &str = "X-Tezos-Block-Number";
-pub const X_TEZOS_CRAC_ID: &str = "X-Tezos-CRAC-ID";
-
-/// Error message emitted when a user supplies an X-Tezos-* header that must
-/// only be injected by the trusted gateway.
-pub const ERR_FORBIDDEN_TEZOS_HEADER: &str =
-    "user-supplied X-Tezos-* headers are forbidden";
-
-/// Context shared across runtimes for cross-runtime operations.
-#[derive(Clone, Debug)]
-pub struct CrossRuntimeContext {
-    /// block gas limit
-    pub gas_limit: u64,
-    /// Timestamp for the block
-    pub timestamp: U256,
-    /// Block number
-    pub block_number: U256,
+/// Returned alongside the alias string by `Registry::ensure_alias` and
+/// `RuntimeInterface::ensure_alias`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AliasResolution {
+    /// Gas remaining after the resolution work has been deducted, in the
+    /// target runtime's unit.
+    pub gas_remaining: Gas,
+    /// Storage cost the target runtime asks the caller to bill, in
+    /// mutez, for bytes allocated during this resolution. `None` when
+    /// the target runtime makes no claim on the caller for this
+    /// materialization.
+    pub delegated_storage_cost: Option<u64>,
 }
 
-// TODO: L2-971
-// cleanup this, and remove use of Custom for more specific errors
-#[derive(Eq, PartialEq, Debug, Error)]
-pub enum TezosXRuntimeError {
-    #[error("RuntimeId not in registry")]
-    RuntimeNotFound(RuntimeId),
-    #[error("Conversion error: {0}")]
-    ConversionError(String),
-    #[error("Runtime error: {0}")]
-    Runtime(#[from] RuntimeError),
-    #[error("Storage error: {0}")]
-    Storage(#[from] tezos_storage::error::Error),
-    #[error("Path error: {0}")]
-    Path(#[from] tezos_smart_rollup_host::path::PathError),
-    #[error("Custom error: {0}")]
-    Custom(String),
-    /// The request is malformed (invalid URL, missing/invalid headers, bad
-    /// encoding). Maps to HTTP 400.
-    #[error("Bad request: {0}")]
-    BadRequest(String),
-    /// The target address was not found. Maps to HTTP 404.
-    #[error("Not found: {0}")]
-    NotFound(String),
-    /// The HTTP method is not supported by the target resource (e.g.
-    /// `PUT` on the cross-runtime endpoint, which only accepts `POST`
-    /// for entrypoint calls and `GET` for view calls). Maps to HTTP 405.
-    #[error("Method not allowed: {0}")]
-    MethodNotAllowed(String),
-    /// An X-Tezos-* header is missing or contains an invalid value.
-    /// Indicates a gateway bug; propagates as Err and reverts the blueprint.
-    #[error("Header error: {0}")]
-    HeaderError(String),
-    /// The callee ran out of gas. Maps to HTTP 429.
-    #[error("Gas exhaustion")]
-    OutOfGas,
+impl AliasResolution {
+    pub fn build(gas_remaining: Gas) -> Self {
+        Self {
+            gas_remaining,
+            delegated_storage_cost: None,
+        }
+    }
+
+    pub fn build_with_delegated_storage_cost(
+        gas_remaining: Gas,
+        delegated_storage_cost: u64,
+    ) -> Self {
+        Self {
+            gas_remaining,
+            delegated_storage_cost: Some(delegated_storage_cost),
+        }
+    }
 }
+
 pub trait Registry {
+    type Journal;
+
     /// Idempotently ensure that the alias of `alias_info` exists in
     /// `target_runtime`, materializing the forwarder and recording the
     /// classification record if needed.
@@ -91,26 +77,46 @@ pub trait Registry {
     /// Ethereum). The function consumes gas incrementally and fails
     /// early if the budget is exceeded.
     ///
-    /// Returns `(alias, gas_remaining_after)`. On a fresh deploy the
-    /// behavior matches the legacy alias generation. When the alias is
-    /// already classified, the call is a no-op and the gas budget is
-    /// returned unchanged. When a forwarder exists but the
-    /// classification path is empty (a legacy account from before this
-    /// work), the call writes the classification only and skips the
-    /// redeploy.
+    /// Returns `(alias, AliasResolution)`. See [`AliasResolution`] for
+    /// the meaning of each field. On a fresh deploy the behavior matches
+    /// the legacy alias generation. When the alias is already classified,
+    /// the call is a no-op and the gas budget is returned unchanged.
+    /// When a forwarder exists but the classification path is empty
+    /// (a legacy account from before this work), the call writes the
+    /// classification only and skips the redeploy.
     #[allow(clippy::too_many_arguments)]
     fn ensure_alias<Host>(
         &self,
-        host: &mut Host,
-        journal: &mut TezosXJournal,
+        rk: &mut RuntimeKeyspaces<'_, Host>,
+        journal: &mut Self::Journal,
         alias_info: AliasInfo,
         native_public_key: Option<&[u8]>,
         target_runtime: RuntimeId,
         context: CrossRuntimeContext,
-        gas_remaining: u64,
-    ) -> Result<(String, u64), TezosXRuntimeError>
+        gas_remaining: Gas,
+    ) -> Result<(String, AliasResolution), TezosXRuntimeError>
     where
-        Host: StorageV1;
+        Host: StorageV1 + KeySpaceLoader;
+
+    fn alias_exists<Host>(
+        &self,
+        rk: &mut RuntimeKeyspaces<'_, Host>,
+        journal: &mut Self::Journal,
+        target_runtime: RuntimeId,
+        alias: &str,
+    ) -> Result<bool, TezosXRuntimeError>
+    where
+        Host: StorageV1 + KeySpaceLoader;
+
+    /// Derive the alias naming `alias_info.native_address` inside
+    /// `alias_info.runtime`.
+    ///
+    /// Note the direction: the `runtime` field here is the runtime the
+    /// alias *lives in* (the target), not the native address's own
+    /// runtime. It is the opposite of the [`AliasInfo`] stored in an
+    /// `Origin::Alias` record, whose `runtime` names the source.
+    fn compute_alias(&self, alias_info: &AliasInfo)
+        -> Result<String, TezosXRuntimeError>;
 
     fn address_from_string(
         &self,
@@ -118,50 +124,98 @@ pub trait Registry {
         runtime_id: RuntimeId,
     ) -> Result<Vec<u8>, TezosXRuntimeError>;
 
+    /// Binary encoding of `public_key`, a public key of `runtime_id` in its
+    /// human-readable form, as aliases store it.
+    fn public_key_from_string(
+        &self,
+        public_key: &str,
+        runtime_id: RuntimeId,
+    ) -> Result<Vec<u8>, TezosXRuntimeError>;
+
+    /// Read the classification of `addr` in `addr_runtime`.
+    ///
+    /// `addr_runtime` is the dispatch key: the request is forwarded to the
+    /// per-runtime impl that owns `addr`'s address format and storage layout.
+    ///
+    /// `budget` and the returned `consumed` value carry their own unit, so
+    /// no conversion is needed at the boundary. `consumed` is what
+    /// `read_origin` charged from the budget for its internal work — the
+    /// primary `/origin` lookup, plus the EVM code-presence back-stop when
+    /// it fires. `consumed ≤ budget` on the `Ok` path; insufficient budget
+    /// returns `Err(OutOfGas)`.
+    fn read_origin<Host>(
+        &self,
+        rk: &RuntimeKeyspaces<'_, Host>,
+        addr_runtime: RuntimeId,
+        addr: &str,
+        budget: Gas,
+    ) -> Result<(Classification, Gas /* consumed */), TezosXRuntimeError>
+    where
+        Host: StorageV1 + KeySpaceLoader;
+
+    /// Check that `address` is provably native to `addr_runtime`, i.e. that
+    /// it is not an alias, by dispatching to that runtime's
+    /// [`RuntimeInterface::check_is_native_address`].
+    ///
+    /// `public_key`, when given, must be the public key of `address`. Each
+    /// runtime decides when a key is required or refused.
+    ///
+    /// Fails with [`TezosXRuntimeError::CheckNativeAddressError`] when
+    /// `address` is not provably native or `public_key` is rejected, and with
+    /// [`TezosXRuntimeError::OutOfGas`] when `budget` runs out. The cost of
+    /// the check is consumed from `budget`, even when it fails.
+    fn check_is_native_address<Host>(
+        &self,
+        rk: &RuntimeKeyspaces<'_, Host>,
+        addr_runtime: RuntimeId,
+        address: &str,
+        public_key: Option<&str>,
+        budget: &mut Gas,
+    ) -> Result<(), TezosXRuntimeError>
+    where
+        Host: StorageV1 + KeySpaceLoader;
+
     /// Route an HTTP request to the appropriate runtime based on the URL host.
     fn serve<Host>(
         &self,
-        host: &mut Host,
-        journal: &mut TezosXJournal,
+        rk: &mut RuntimeKeyspaces<'_, Host>,
+        journal: &mut Self::Journal,
         request: http::Request<Vec<u8>>,
     ) -> http::Response<Vec<u8>>
     where
-        Host: StorageV1;
+        Host: StorageV1 + KeySpaceLoader;
 }
 
 pub trait RuntimeInterface {
-    /// Idempotently ensure that the alias of `alias_info` exists in
-    /// this runtime. `alias_info.runtime` is the source runtime where
-    /// the underlying native account lives, and `alias_info.native_address`
-    /// holds the UTF-8 bytes of its canonical address string.
-    ///
-    /// `gas_remaining` is the caller's remaining budget in this runtime
-    /// gas units. Returns `(alias, gas_remaining_after)`. Fails if the
-    /// budget is exceeded.
-    ///
-    /// Three branches:
-    /// - if the alias account already has an alias classification
-    ///   recorded, the call is a no-op and returns the address with
-    ///   `gas_remaining` unchanged;
-    /// - if the alias account exists with forwarder bytecode but the
-    ///   classification path is empty (a legacy account from before
-    ///   this work), the call writes the classification only and
-    ///   skips the redeploy;
-    /// - otherwise the call deploys the forwarder and records the
-    ///   classification.
+    type Journal;
+
+    /// Materialize `alias` — already derived by the registry and named
+    /// in this runtime — for the account `alias_info` describes.
     #[allow(clippy::too_many_arguments)]
-    fn ensure_alias<Host>(
+    fn create_alias<Host>(
         &self,
-        registry: &impl Registry,
-        host: &mut Host,
-        journal: &mut TezosXJournal,
+        registry: &impl Registry<Journal = Self::Journal>,
+        rk: &mut RuntimeKeyspaces<'_, Host>,
+        journal: &mut Self::Journal,
+        alias: &str,
         alias_info: AliasInfo,
         native_public_key: Option<&[u8]>,
         context: CrossRuntimeContext,
-        gas_remaining: u64,
-    ) -> Result<(String, u64), TezosXRuntimeError>
+        gas_remaining: Gas,
+    ) -> Result<AliasResolution, TezosXRuntimeError>
     where
-        Host: StorageV1;
+        Host: StorageV1 + KeySpaceLoader;
+
+    fn alias_exists<Host>(
+        &self,
+        rk: &mut RuntimeKeyspaces<'_, Host>,
+        journal: &mut Self::Journal,
+        alias: &str,
+    ) -> Result<bool, TezosXRuntimeError>
+    where
+        Host: StorageV1 + KeySpaceLoader;
+
+    fn compute_alias(&self, native_address: &[u8]) -> Result<String, TezosXRuntimeError>;
 
     /// Handle an incoming cross-runtime HTTP request.
     ///
@@ -175,13 +229,13 @@ pub trait RuntimeInterface {
     /// failure (4xx/5xx), along with runtime-specific response headers and body.
     fn serve<Host>(
         &self,
-        registry: &impl Registry,
-        host: &mut Host,
-        journal: &mut TezosXJournal,
+        registry: &impl Registry<Journal = Self::Journal>,
+        rk: &mut RuntimeKeyspaces<'_, Host>,
+        journal: &mut Self::Journal,
         request: http::Request<Vec<u8>>,
     ) -> http::Response<Vec<u8>>
     where
-        Host: StorageV1;
+        Host: StorageV1 + KeySpaceLoader;
 
     /// The URL host that identifies this runtime in HTTP requests routed
     /// by the registry (e.g. `"tezos"`, `"ethereum"`).
@@ -192,297 +246,102 @@ pub trait RuntimeInterface {
         address_str: &str,
     ) -> Result<Vec<u8>, TezosXRuntimeError>;
 
+    /// Binary encoding of `public_key`, a public key of this runtime in its
+    /// human-readable form, as aliases store it.
+    fn public_key_from_string(
+        &self,
+        public_key: &str,
+    ) -> Result<Vec<u8>, TezosXRuntimeError>;
+
+    /// Read the classification of `addr` in this runtime.
+    ///
+    /// `budget` carries its own unit; `consumed` is returned in this
+    /// runtime's unit. Malformed addresses short-circuit to
+    /// `(Unknown, Gas::ZERO)` — no storage read, no charge.
+    ///
+    /// For the EVM runtime, when the account is unclassified **and**
+    /// exposes non-empty bytecode (CREATE contract or EIP-7702 SET_CODE
+    /// delegation), the back-stop fires and returns `Native`. A single
+    /// account-record read serves the whole lookup, charged
+    /// `ALIAS_LOOKUP_COST`. Returns `OutOfGas` when the budget is
+    /// insufficient.
+    ///
+    /// For the Tezos runtime, no back-stop is applied — a storage miss
+    /// returns `Unknown` after charging `ALIAS_LOOKUP_COST`.
+    fn read_origin<Host>(
+        &self,
+        rk: &RuntimeKeyspaces<'_, Host>,
+        addr: &str,
+        budget: Gas,
+    ) -> Result<(Classification, Gas /* consumed */), TezosXRuntimeError>
+    where
+        Host: StorageV1 + KeySpaceLoader;
+
+    /// Check that `address` is provably native to this runtime, i.e. that it
+    /// is not an alias, consuming the cost of the check from `budget`, even
+    /// when it fails.
+    ///
+    /// - Michelson runtime: an implicit account is native; its `public_key`
+    ///   is required and must match it. A contract is native if it is
+    ///   classified so, or unclassified with code; no `public_key` must be
+    ///   given. Enshrined contracts are rejected.
+    /// - EVM runtime: precompiles are rejected. An address is native if it is
+    ///   classified so, has a positive nonce or code other than an alias's;
+    ///   otherwise `public_key` must be given and hash to it.
+    fn check_is_native_address<Host>(
+        &self,
+        rk: &RuntimeKeyspaces<'_, Host>,
+        address: &str,
+        public_key: Option<&str>,
+        budget: &mut Gas,
+    ) -> Result<(), TezosXRuntimeError>
+    where
+        Host: StorageV1 + KeySpaceLoader;
+
     #[cfg(feature = "testing")]
     fn string_from_address(&self, address: &[u8]) -> Result<String, TezosXRuntimeError>;
 
-    #[cfg(feature = "testing")]
-    fn get_balance(
-        &self,
-        host: &mut impl StorageV1,
-        address: &[u8],
-    ) -> Result<U256, TezosXRuntimeError>;
-}
-
-#[derive(Eq, PartialEq, Hash, Debug, Clone, Copy, BinWriter, NomReader, HasEncoding)]
-#[encoding(tags = "u8")]
-pub enum RuntimeId {
-    #[encoding(tag = 0)]
-    Tezos = 0,
-    #[encoding(tag = 1)]
-    Ethereum = 1,
-}
-
-/// Payload carried by the alias variant of Origin/
-///
-/// The address bytes hold the UTF-8 form of the address string (hex
-/// for EVM, b58check for Tezos). That is the same byte sequence the
-/// alias derivation hashes, so the read path can reconstruct the
-/// original string with a UTF-8 decode instead of going through the
-/// source runtime address decoder.
-#[derive(Clone, Debug, Eq, PartialEq, BinWriter, NomReader, HasEncoding)]
-pub struct AliasInfo {
-    pub runtime: RuntimeId,
-    #[encoding(dynamic, bytes)]
-    pub native_address: Vec<u8>,
-}
-
-/// Classification record stored at an account classification path.
-///
-/// Three states are possible: native, alias (with the runtime where
-/// the underlying account lives and the bytes of its address), and
-/// unrecorded (the absence of any Origin value at the path). The alias
-/// variant carries both the runtime and the address so that the kernel
-/// can short-circuit a translation back to the originating runtime
-/// without rerunning the derivation step.
-#[derive(Clone, Debug, Eq, PartialEq, BinWriter, NomReader, HasEncoding)]
-#[encoding(tags = "u8")]
-pub enum Origin {
-    #[encoding(tag = 0)]
-    Native,
-    #[encoding(tag = 1)]
-    Alias(AliasInfo),
-}
-
-/// How a source's translation toward a chosen target runtime should be routed.
-pub enum RoutingDecision {
-    /// Source is recorded as an alias of an account in the target
-    /// runtime. The recorded bytes are the answer; decode and return.
-    RoundTrip(String),
-    /// Source is recorded as an alias of an account in a runtime other
-    /// than the target. Use the recorded info as the basis for derivation
-    /// so chained translations agree with the direct path. Unreachable in
-    /// two runtime mode.
-    Transitive(AliasInfo),
-    /// Source is recorded as native, or has no classification. Derive
-    /// from the source address as if it were native on the source runtime.
-    Native,
-}
-
-/// Resolve the routing of the source's translation toward the target
-/// runtime from the source's classification record.
-pub fn resolve_routing(
-    origin: Option<Origin>,
-    target_runtime: RuntimeId,
-) -> Result<RoutingDecision, std::string::FromUtf8Error> {
-    match origin {
-        Some(Origin::Alias(info)) if info.runtime == target_runtime => {
-            String::from_utf8(info.native_address).map(RoutingDecision::RoundTrip)
-        }
-        Some(Origin::Alias(info)) => Ok(RoutingDecision::Transitive(info)),
-        Some(Origin::Native) | None => Ok(RoutingDecision::Native),
-    }
-}
-
-impl From<RuntimeId> for u8 {
-    fn from(value: RuntimeId) -> Self {
-        match value {
-            RuntimeId::Tezos => 0,
-            RuntimeId::Ethereum => 1,
-        }
-    }
-}
-
-impl TryFrom<u8> for RuntimeId {
-    type Error = &'static str;
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(RuntimeId::Tezos),
-            1 => Ok(RuntimeId::Ethereum),
-            _ => Err("Invalid RuntimeId value"),
-        }
-    }
-}
-
-impl RuntimeId {
-    /// Parse a `RuntimeId` from the URL host string used in cross-runtime
-    /// HTTP requests (e.g. `"tezos"`, `"ethereum"`).
-    pub fn from_host(host: &str) -> Option<Self> {
-        match host {
-            "tezos" => Some(RuntimeId::Tezos),
-            "ethereum" => Some(RuntimeId::Ethereum),
-            _ => None,
-        }
-    }
-}
-
-#[cfg(test)]
-mod from_host_tests {
-    use super::*;
-
-    #[test]
-    fn tezos() {
-        assert_eq!(RuntimeId::from_host("tezos"), Some(RuntimeId::Tezos));
-    }
-
-    #[test]
-    fn ethereum() {
-        assert_eq!(RuntimeId::from_host("ethereum"), Some(RuntimeId::Ethereum));
-    }
-
-    #[test]
-    fn unknown_returns_none() {
-        assert_eq!(RuntimeId::from_host("michelson"), None);
-        assert_eq!(RuntimeId::from_host(""), None);
-    }
-
-    #[test]
-    fn case_sensitive() {
-        assert_eq!(RuntimeId::from_host("Tezos"), None);
-        assert_eq!(RuntimeId::from_host("Ethereum"), None);
-    }
-}
-
-#[cfg(test)]
-mod origin_tests {
-    use super::*;
-    use tezos_data_encoding::{enc::BinWriter, nom::NomReader};
-
-    fn encode(o: &Origin) -> Vec<u8> {
-        let mut buf = Vec::new();
-        o.bin_write(&mut buf).expect("encoding succeeds");
-        buf
-    }
-
-    fn decode(bytes: &[u8]) -> Origin {
-        let (rest, o) = Origin::nom_read(bytes).expect("decoding succeeds");
-        assert!(rest.is_empty(), "decoder must consume all bytes");
-        o
-    }
-
-    #[test]
-    fn native_roundtrip() {
-        let bytes = encode(&Origin::Native);
-        assert_eq!(bytes, vec![0u8]);
-        assert_eq!(decode(&bytes), Origin::Native);
-    }
-
-    #[test]
-    fn alias_ethereum_roundtrip() {
-        let origin = Origin::Alias(AliasInfo {
-            runtime: RuntimeId::Ethereum,
-            native_address: vec![0xde, 0xad, 0xbe, 0xef],
-        });
-        let bytes = encode(&origin);
-        // Outer enum tag (1 byte) + RuntimeId tag (1 byte) +
-        // dynamic length prefix (4 bytes) + 4 payload bytes = 10 bytes.
-        assert_eq!(bytes.len(), 10);
-        assert_eq!(bytes[0], 1u8);
-        assert_eq!(bytes[1], 1u8);
-        assert_eq!(decode(&bytes), origin);
-    }
-
-    #[test]
-    fn alias_tezos_roundtrip() {
-        let origin = Origin::Alias(AliasInfo {
-            runtime: RuntimeId::Tezos,
-            native_address: b"tz1...".to_vec(),
-        });
-        let bytes = encode(&origin);
-        assert_eq!(bytes[0], 1u8);
-        assert_eq!(bytes[1], 0u8);
-        assert_eq!(decode(&bytes), origin);
-    }
-
-    #[test]
-    fn invalid_tag_rejected() {
-        assert!(Origin::nom_read(&[0xff]).is_err());
-    }
-
-    #[test]
-    fn truncated_alias_rejected() {
-        assert!(Origin::nom_read(&[0x01]).is_err());
-    }
-}
-
-/// Gas conversion utilities for cross-runtime calls.
-///
-/// **Convention**: Both `X-Tezos-Gas-Limit` and `X-Tezos-Gas-Consumed` are
-/// in the **called** runtime's gas units. Gateways convert on the way out
-/// (for the limit) and on the way back (for consumed); receiving runtimes
-/// read/write directly without conversion.
-///
-/// **Ratio**: 1 EVM gas = [`tezosx_constants::EVM_GAS_TO_MILLIGAS`] Tezos
-/// milligas.
-/// **Tezos unit**: milligas (the native unit of the Tezos runtime).
-pub mod gas {
-    use crate::RuntimeId;
-    use tezosx_constants::EVM_GAS_TO_MILLIGAS;
-
-    /// Convert `gas` from `source` runtime units to `target` runtime units.
+    /// Returns the balance of `address` read from `accounts`, the accounts
+    /// keyspace of this runtime.
     ///
-    /// Returns `None` on overflow (only possible for Ethereum→Tezos when
-    /// `gas > u64::MAX / EVM_GAS_TO_MILLIGAS`). Returns `Some(gas)`
-    /// unchanged when `source == target`.
-    pub fn convert(source: RuntimeId, target: RuntimeId, gas: u64) -> Option<u64> {
-        match (source, target) {
-            (RuntimeId::Ethereum, RuntimeId::Tezos) => {
-                gas.checked_mul(EVM_GAS_TO_MILLIGAS)
-            }
-            (RuntimeId::Tezos, RuntimeId::Ethereum) => Some(gas / EVM_GAS_TO_MILLIGAS),
-            _ => Some(gas),
-        }
-    }
+    /// Returns zero for an account that holds nothing or whose balance the
+    /// keyspace fails to read.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `address` cannot form a key of `accounts`.
+    #[cfg(feature = "testing")]
+    fn get_balance(&self, accounts: &impl KeySpace, address: &[u8]) -> U256;
+}
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn ethereum_to_tezos() {
-            assert_eq!(
-                convert(RuntimeId::Ethereum, RuntimeId::Tezos, 100),
-                Some(100 * EVM_GAS_TO_MILLIGAS)
-            );
-            assert_eq!(
-                convert(RuntimeId::Ethereum, RuntimeId::Tezos, 1_000_000),
-                Some(1_000_000 * EVM_GAS_TO_MILLIGAS)
-            );
-        }
-
-        #[test]
-        fn ethereum_to_tezos_overflow() {
-            let large = u64::MAX / EVM_GAS_TO_MILLIGAS + 1;
-            assert_eq!(convert(RuntimeId::Ethereum, RuntimeId::Tezos, large), None);
-        }
-
-        #[test]
-        fn tezos_to_ethereum() {
-            assert_eq!(
-                convert(
-                    RuntimeId::Tezos,
-                    RuntimeId::Ethereum,
-                    100 * EVM_GAS_TO_MILLIGAS
-                ),
-                Some(100)
-            );
-        }
-
-        #[test]
-        fn tezos_to_ethereum_truncates() {
-            // EVM_GAS_TO_MILLIGAS + half a unit's worth → still 1 EVM gas.
-            assert_eq!(
-                convert(
-                    RuntimeId::Tezos,
-                    RuntimeId::Ethereum,
-                    EVM_GAS_TO_MILLIGAS + EVM_GAS_TO_MILLIGAS / 2
-                ),
-                Some(1)
-            );
-        }
-
-        #[test]
-        fn identity() {
-            assert_eq!(
-                convert(RuntimeId::Ethereum, RuntimeId::Ethereum, 42),
-                Some(42)
-            );
-            assert_eq!(convert(RuntimeId::Tezos, RuntimeId::Tezos, 42), Some(42));
-        }
-
-        #[test]
-        fn zero() {
-            assert_eq!(convert(RuntimeId::Ethereum, RuntimeId::Tezos, 0), Some(0));
-            assert_eq!(convert(RuntimeId::Tezos, RuntimeId::Ethereum, 0), Some(0));
-        }
+/// Translate the captured original source into its address in `target`.
+///
+/// [`OriginalSource`] stores the originator's address in its own native
+/// runtime ([`OriginalSource::runtime`]), the canonical form from which
+/// every runtime's alias is deterministically derived. So:
+/// - when `target` is that native runtime, the native address is the
+///   answer directly — a "straightforward conversion", no work;
+/// - otherwise the answer is [`Registry::compute_alias`] of the native
+///   address bytes, which reproduces the materialized alias the
+///   state-mutating path would have written — a pure hash, no durable
+///   `get_origin` read.
+///
+/// This is the on-demand translation that lets the journal cache only the
+/// native `(runtime, address)` pair instead of every runtime's alias.
+pub fn translate_original_source<R: Registry>(
+    registry: &R,
+    source: &OriginalSource,
+    target: RuntimeId,
+) -> Result<String, TezosXRuntimeError> {
+    if target == source.runtime() {
+        Ok(source.original_address().to_string())
+    } else {
+        registry.compute_alias(&AliasInfo {
+            runtime: target,
+            native_address: source.original_address().to_string(),
+        })
     }
 }
+
+#[cfg(feature = "testing")]
+pub mod testing;

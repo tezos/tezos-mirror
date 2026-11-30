@@ -87,6 +87,15 @@ let make_blockchain_network ~alias ~chain_name ?old_chain_name
     dal_config;
   }
 
+(* A user-activated upgrade [(level, protocol)] makes the block at [level]
+   the last block of the current protocol: that protocol validates and
+   applies it and produces its metadata. The header of this block already
+   carries the incremented [proto_level], so the [protocols] RPC reports
+   [protocol] as its [next_protocol]. The migration to [protocol] runs on
+   the context that this block produces. The block at [level + 1] is the
+   first block that [protocol] applies. To start [protocol] at the first
+   level of a cycle, [level] must be the last level of the previous cycle. *)
+
 (* The script in scripts/user_activated_upgrade.sh patches the following lines
    when it needs to set the user activated upgrade levels for Mainnet. *)
 (* BEGIN_PATCHING_ZONE_FOR_MAINNET_USER_ACTIVATED_UPGRADES *)
@@ -95,6 +104,7 @@ let mainnet_user_activated_upgrades =
     (28082l, "PsYLVpVvgbLhAhoqAkMFUo6gudkJ9weNXhUYCiLDzcUpFpkk8Wt");
     (204761l, "PsddFKi32cMJ2qPjf43Qv5GDWLDPZb3T3bF6fLKiF5HtvHNU7aP");
     (5898241l, "PsParisCZo7KAh1Z1smVd9ZMZ1HHn5gkzbM94V3PLCpknFWhUAi");
+    (16046688l, "PtUSHuaiA2pg9vB3Lruk6qkuvu55J41qxECxUuNRXj3HDFmykQy");
   ]
 
 (* END_PATCHING_ZONE_FOR_MAINNET_USER_ACTIVATED_UPGRADES *)

@@ -7,22 +7,29 @@
  (instrumentation (backend bisect_ppx))
  (foreign_archives octez_rust_deps))
 
-(dirs :standard .cargo (not target))
-
 (rule
  (targets liboctez_rust_deps.a dlloctez_rust_deps.so)
  (deps
+  (sandbox none)
   (file build.sh)
   (file Cargo.toml)
   (file Cargo.lock)
   (file ../../rust-toolchain)
   (source_tree .cargo)
   (source_tree ../rustzcash_deps)
-  (source_tree wasmer-3.3.0)
+  (source_tree wasmer-7.2.1)
   (source_tree rust_igd_next)
   (source_tree rust_tezos_context)
   (source_tree src)
   (source_tree ../riscv)
   (source_tree ../kernel_sdk)
   (source_tree ../../sdk/rust))
- (action (no-infer (system ./build.sh))))
+ (action
+  (no-infer
+   (run
+    ./build.sh
+    %{workspace_root}/../.cargo-target/%{context_name}/rust-deps
+    sh
+    %{dep:../../scripts/cargo-build.sh}
+    %{profile}
+    %{env:OCTEZ_RUST_INCREMENTAL=0}))))

@@ -29,6 +29,8 @@ module Wasmer = Tezos_wasmer
 
 module Wasm_vm = Wasm_vm.Make_vm (struct
   let config = Wasm_pvm_config.empty
+
+  let make_empty_nds = None
 end)
 
 include (Wasm_vm : Wasm_vm_sig.S)
@@ -85,8 +87,8 @@ let preload_kernel ~hooks durable =
   let* _ = load_kernel ~hooks durable in
   return_unit
 
-let compute ?(wasm_entrypoint = Constants.wasm_entrypoint) ~hooks ~version
-    ~reveal_builtins ~write_debug durable buffers =
+let compute ?(wasm_entrypoint = Constants.wasm_entrypoint) ~hooks ~version ~nds
+    ~nds_host_functions_enabled ~reveal_builtins ~write_debug durable buffers =
   let open Lwt.Syntax in
   let* module_ = load_kernel ~hooks durable in
 
@@ -95,9 +97,14 @@ let compute ?(wasm_entrypoint = Constants.wasm_entrypoint) ~hooks ~version
     match !main_mem with Some x -> x () | None -> assert false
   in
 
-  let host_state = Funcs.{retrieve_mem; buffers; durable} in
+  let host_state = Funcs.{retrieve_mem; buffers; durable; nds} in
   let host_funcs =
-    Funcs.make ~version ~reveal_builtins ~write_debug host_state
+    Funcs.make
+      ~version
+      ~nds_host_functions_enabled
+      ~reveal_builtins
+      ~write_debug
+      host_state
   in
 
   let with_durable f =
@@ -121,8 +128,33 @@ let compute ?(wasm_entrypoint = Constants.wasm_entrypoint) ~hooks ~version
 
   main_mem := Some (fun () -> Wasmer.Exports.mem0 exports) ;
 
-  let* () =
-    Lwt.finalize kernel_run (fun () ->
+  let* success =
+    Lwt.finalize
+      (fun () ->
+        Lwt.catch
+          (fun () ->
+            let* () = kernel_run () in
+            Lwt.return_true)
+          (function
+            | Tezos_wasmer.Trap rust_str as exn -> (
+                (* [String.split_on_char] never returns [] so using
+                   [Stdlib.List.hd] is safe. *)
+                let str =
+                  Stdlib.List.hd (String.split_on_char '\000' rust_str)
+                in
+                match str with
+                | "unreachable" | "out of bounds memory access"
+                | "integer divide by zero" | "indirect call type mismatch" ->
+                    let* () =
+                      Option.value
+                        ~default:(Fun.const Lwt.return_unit)
+                        hooks.fast_exec.wasm_trap
+                        str
+                    in
+                    Lwt.return_false
+                | _ -> Lwt.reraise exn)
+            | exn -> Lwt.reraise exn))
+      (fun () ->
         (* Make sure that the instance is deleted regardless of whether
            [kernel_run] succeeds or not. *)
         main_mem := None ;
@@ -131,7 +163,10 @@ let compute ?(wasm_entrypoint = Constants.wasm_entrypoint) ~hooks ~version
         Lwt.return_unit)
   in
 
-  let* durable = Wasm_vm.patch_flags_on_eval_successful host_state.durable in
+  let* durable =
+    if success then Wasm_vm.patch_flags_on_eval_successful host_state.durable
+    else Wasm_vm.patch_flags_on_eval_trapped host_state.durable
+  in
   (* TODO: #4283
      The module is cached, but the cash is never cleaned.
      This is the point where it was scrubed before.*)

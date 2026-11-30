@@ -73,25 +73,6 @@ let main_server state cctxt =
   let*! out = Lwt.join [dumper; main] in
   return out
 
-let server_to_json_chunk : Server_archiver.chunk -> Json_archiver.chunk option =
-  function
-  | Block (level, (block, cycle_info, (endos, preendos), baking_rights)) ->
-      Some
-        (Block
-           ( level,
-             block.Data.Block.hash,
-             block.Data.Block.predecessor,
-             block.round,
-             block.timestamp,
-             block.reception_times,
-             block.delegate,
-             cycle_info,
-             endos @ preendos,
-             baking_rights ))
-  | Mempool (level, ops) -> Some (Mempool (None, level, ops))
-  | Rights (_, _) -> None
-  | Dal_shards (_, _) -> None
-
 let select_commands _ctxt Client_config.{chain; _} =
   return
     [
@@ -188,7 +169,7 @@ let select_commands _ctxt Client_config.{chain; _} =
       Tezos_clic.command
         ~group
         ~desc:"run the archiver to a teztale_server"
-        (Tezos_clic.args2
+        (Tezos_clic.args4
            (Tezos_clic.arg
               ~doc:"dump failed post data"
               ~long:"backup-dir"
@@ -201,11 +182,37 @@ let select_commands _ctxt Client_config.{chain; _} =
               (Tezos_clic.parameter (fun _ arg ->
                    match Log.level_of_string arg with
                    | Some level -> return level
-                   | None -> fail []))))
+                   | None -> fail [])))
+           (Tezos_clic.arg
+              ~doc:
+                "timeout in seconds for each POST to the teztale server \
+                 (default: 30)"
+              ~long:"send-timeout"
+              ~placeholder:"SECONDS"
+              (Tezos_clic.parameter (fun _ s ->
+                   match float_of_string_opt s with
+                   | Some f when f > 0. -> return f
+                   | _ -> fail [])))
+           (Tezos_clic.switch
+              ~doc:
+                "periodically re-send the POSTs saved in --backup-dir and \
+                 delete each once the server accepts it (requires \
+                 --backup-dir)"
+              ~long:"replay-backups"
+              ()))
         (Tezos_clic.prefixes ["feed"] @@ Tezos_clic.seq_of_param endpoint_param)
-        (fun (backup_path, level) endpoints cctxt ->
+        (fun (backup_path, level, send_timeout, replay_backups)
+             endpoints
+             cctxt
+           ->
           Option.iter (fun level -> Log.verbosity := level) level ;
+          Option.iter Server_archiver.set_request_timeout send_timeout ;
           let logger = Log.logger () in
+          let* () =
+            if replay_backups && Option.is_none backup_path then
+              failwith "--replay-backups requires --backup-dir"
+            else return_unit
+          in
           List.iter
             (fun h -> Log.info logger (fun () -> Protocol_hash.to_b58check h))
             !General_archiver.supported_protocols ;
@@ -241,13 +248,15 @@ let select_commands _ctxt Client_config.{chain; _} =
                             level
                             kind) ;
                       Lwt.return_unit)
-                    ~some:(fun prefix chunk ->
-                      match server_to_json_chunk chunk with
-                      | None -> Lwt.return_unit
-                      | Some chunk -> Json_archiver.dump prefix chunk)
+                    ~some:Server_archiver.backup_post
                     backup_path;
               }
           in
+          (match (replay_backups, backup_path) with
+          | true, Some dir ->
+              Lwt.async (fun () ->
+                  Server_archiver.replay_backups_loop state dir)
+          | _ -> ()) ;
           main_server state cctxt);
     ]
 
@@ -275,6 +284,7 @@ module M022 = PsRiotum_machine.M
 module M023 = PtSeouLo_machine.M
 module M024 = PtTALLiN_machine.M
 module M025 = PsUshuai_machine.M
+module M026 = PtUSHuai_machine.M
 module Malpha = Alpha_machine.M
 module M021 = PsQuebec_machine.M
 

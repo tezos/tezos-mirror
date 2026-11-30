@@ -1,0 +1,4 @@
+# UNPACK of a chest_key with nonce 2^128 - 1, the largest accepted value.
+code { UNPACK chest_key } ;
+input { Stack_elt bytes 0x050a00000016020101ffffffffffffffffffffffffffffffffffff03 } ;
+output { Stack_elt (option chest_key) (Some 0x020101ffffffffffffffffffffffffffffffffffff03) }

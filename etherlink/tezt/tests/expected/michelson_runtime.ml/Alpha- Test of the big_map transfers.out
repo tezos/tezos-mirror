@@ -2,7 +2,7 @@ Test transferring big map from "sender_fresh" to "receiver_drop"
 
 ./octez-client --wait 0 transfer 0 from bootstrap1 to '[CONTRACT_HASH]' --burn-cap 1 --arg '"[CONTRACT_HASH]"'
 Node is bootstrapped.
-Estimated gas: 289.183 units (will add 100 for safety)
+Estimated gas: 2482.207 units (will add 100 for safety)
 Estimated storage: no bytes added
 Operation successfully injected in the node.
 Operation hash is '[OPERATION_HASH]'
@@ -11,13 +11,13 @@ Operation found in block: [BLOCK_HASH] (pass: 3, offset: 0)
 This sequence of operations was run:
   Manager signed operations:
     From: [PUBLIC_KEY_HASH]
-    Fee to the baker: ꜩ0.000104
+    Fee to the baker: ꜩ0.000217
     Expected counter: 3
-    Gas limit: 390
+    Gas limit: 2583
     Storage limit: 0 bytes
     Balance updates:
-      [PUBLIC_KEY_HASH] ... -ꜩ0.000104
-      payload fees(the block proposer) ....... +ꜩ0.000104
+      [PUBLIC_KEY_HASH] ... -ꜩ0.000217
+      payload fees(the block proposer) ....... +ꜩ0.000217
     Transaction:
       Amount: ꜩ0
       From: [PUBLIC_KEY_HASH]
@@ -29,7 +29,7 @@ This sequence of operations was run:
         New temp(1) of type (big_map string bytes)
         Set temp(1)["d"] to 0x
       Storage size: 79 bytes
-      Consumed gas: 185.626
+      Consumed gas: 1376.665
       Internal operations:
         Internal Transaction:
           Amount: ꜩ0
@@ -39,7 +39,7 @@ This sequence of operations was run:
           This transaction was successfully applied
           Updated storage: Unit
           Storage size: 34 bytes
-          Consumed gas: 103.425
+          Consumed gas: 1105.540
 
 The operation has only been included 0 blocks ago.
 We recommend to wait more.
@@ -50,8 +50,8 @@ Test transferring big map from "sender_fresh" to "receiver_store"
 
 ./octez-client --wait 0 transfer 0 from bootstrap1 to '[CONTRACT_HASH]' --burn-cap 1 --arg '"[CONTRACT_HASH]"'
 Node is bootstrapped.
-Estimated gas: 289.843 units (will add 100 for safety)
-Estimated storage: no bytes added
+Estimated gas: 2484.092 units (will add 100 for safety)
+Estimated storage: 70 bytes added (will add 20 for safety)
 Operation successfully injected in the node.
 Operation hash is '[OPERATION_HASH]'
 Waiting for the operation to be included...
@@ -59,13 +59,13 @@ Operation found in block: [BLOCK_HASH] (pass: 3, offset: 0)
 This sequence of operations was run:
   Manager signed operations:
     From: [PUBLIC_KEY_HASH]
-    Fee to the baker: ꜩ0.000104
+    Fee to the baker: ꜩ0.000217
     Expected counter: 6
-    Gas limit: 390
-    Storage limit: 0 bytes
+    Gas limit: 2585
+    Storage limit: 90 bytes
     Balance updates:
-      [PUBLIC_KEY_HASH] ... -ꜩ0.000104
-      payload fees(the block proposer) ....... +ꜩ0.000104
+      [PUBLIC_KEY_HASH] ... -ꜩ0.000217
+      payload fees(the block proposer) ....... +ꜩ0.000217
     Transaction:
       Amount: ꜩ0
       From: [PUBLIC_KEY_HASH]
@@ -77,7 +77,7 @@ This sequence of operations was run:
         New temp(1) of type (big_map string bytes)
         Set temp(1)["d"] to 0x
       Storage size: 79 bytes
-      Consumed gas: 185.626
+      Consumed gas: 1377.665
       Internal operations:
         Internal Transaction:
           Amount: ꜩ0
@@ -87,10 +87,14 @@ This sequence of operations was run:
           This transaction was successfully applied
           Updated storage: 1
           Updated big_maps:
-            Copy temp(1) to map(1)
             Clear map(0)
-          Storage size: 38 bytes
-          Consumed gas: 104.085
+            Copy temp(1) to map(1)
+          Storage size: 141 bytes
+          Paid storage size diff: 70 bytes
+          Consumed gas: 1106.425
+          Balance updates:
+            [PUBLIC_KEY_HASH] ... -ꜩ0.00007
+            storage fees ........................... +ꜩ0.00007
 
 The operation has only been included 0 blocks ago.
 We recommend to wait more.
@@ -101,8 +105,8 @@ Test transferring big map from "sender_fresh" to "receiver_store_updated"
 
 ./octez-client --wait 0 transfer 0 from bootstrap1 to '[CONTRACT_HASH]' --burn-cap 1 --arg '"[CONTRACT_HASH]"'
 Node is bootstrapped.
-Estimated gas: 294.213 units (will add 100 for safety)
-Estimated storage: no bytes added
+Estimated gas: 2901.188 units (will add 100 for safety)
+Estimated storage: 72 bytes added (will add 20 for safety)
 Operation successfully injected in the node.
 Operation hash is '[OPERATION_HASH]'
 Waiting for the operation to be included...
@@ -110,13 +114,13 @@ Operation found in block: [BLOCK_HASH] (pass: 3, offset: 0)
 This sequence of operations was run:
   Manager signed operations:
     From: [PUBLIC_KEY_HASH]
-    Fee to the baker: ꜩ0.000104
+    Fee to the baker: ꜩ0.000236
     Expected counter: 9
-    Gas limit: 395
-    Storage limit: 0 bytes
+    Gas limit: 3002
+    Storage limit: 92 bytes
     Balance updates:
-      [PUBLIC_KEY_HASH] ... -ꜩ0.000104
-      payload fees(the block proposer) ....... +ꜩ0.000104
+      [PUBLIC_KEY_HASH] ... -ꜩ0.000236
+      payload fees(the block proposer) ....... +ꜩ0.000236
     Transaction:
       Amount: ꜩ0
       From: [PUBLIC_KEY_HASH]
@@ -128,7 +132,7 @@ This sequence of operations was run:
         New temp(1) of type (big_map string bytes)
         Set temp(1)["d"] to 0x
       Storage size: 79 bytes
-      Consumed gas: 185.626
+      Consumed gas: 1387.845
       Internal operations:
         Internal Transaction:
           Amount: ꜩ0
@@ -138,12 +142,16 @@ This sequence of operations was run:
           This transaction was successfully applied
           Updated storage: 3
           Updated big_maps:
+            Clear map(2)
             Copy temp(1) to map(3)
             Unset map(3)["d"]
             Set map(3)["c"] to 0x1124
-            Clear map(2)
-          Storage size: 85 bytes
-          Consumed gas: 108.455
+          Storage size: 190 bytes
+          Paid storage size diff: 72 bytes
+          Consumed gas: 1513.341
+          Balance updates:
+            [PUBLIC_KEY_HASH] ... -ꜩ0.000072
+            storage fees ........................... +ꜩ0.000072
 
 The operation has only been included 0 blocks ago.
 We recommend to wait more.
@@ -154,7 +162,7 @@ Test transferring big map from "sender_stored" to "receiver_drop"
 
 ./octez-client --wait 0 transfer 0 from bootstrap1 to '[CONTRACT_HASH]' --burn-cap 1 --arg '"[CONTRACT_HASH]"'
 Node is bootstrapped.
-Estimated gas: 287.246 units (will add 100 for safety)
+Estimated gas: 2279.551 units (will add 100 for safety)
 Estimated storage: no bytes added
 Operation successfully injected in the node.
 Operation hash is '[OPERATION_HASH]'
@@ -163,13 +171,13 @@ Operation found in block: [BLOCK_HASH] (pass: 3, offset: 0)
 This sequence of operations was run:
   Manager signed operations:
     From: [PUBLIC_KEY_HASH]
-    Fee to the baker: ꜩ0.000104
+    Fee to the baker: ꜩ0.000208
     Expected counter: 12
-    Gas limit: 388
+    Gas limit: 2380
     Storage limit: 0 bytes
     Balance updates:
-      [PUBLIC_KEY_HASH] ... -ꜩ0.000104
-      payload fees(the block proposer) ....... +ꜩ0.000104
+      [PUBLIC_KEY_HASH] ... -ꜩ0.000208
+      payload fees(the block proposer) ....... +ꜩ0.000208
     Transaction:
       Amount: ꜩ0
       From: [PUBLIC_KEY_HASH]
@@ -179,8 +187,8 @@ This sequence of operations was run:
       Updated storage: 4
       Updated big_maps:
         Copy map(4) to temp(1)
-      Storage size: 56 bytes
-      Consumed gas: 183.689
+      Storage size: 159 bytes
+      Consumed gas: 1174.009
       Internal operations:
         Internal Transaction:
           Amount: ꜩ0
@@ -190,7 +198,7 @@ This sequence of operations was run:
           This transaction was successfully applied
           Updated storage: Unit
           Storage size: 34 bytes
-          Consumed gas: 103.425
+          Consumed gas: 1105.540
 
 The operation has only been included 0 blocks ago.
 We recommend to wait more.
@@ -201,8 +209,8 @@ Test transferring big map from "sender_stored" to "receiver_store"
 
 ./octez-client --wait 0 transfer 0 from bootstrap1 to '[CONTRACT_HASH]' --burn-cap 1 --arg '"[CONTRACT_HASH]"'
 Node is bootstrapped.
-Estimated gas: 287.906 units (will add 100 for safety)
-Estimated storage: no bytes added
+Estimated gas: 2281.436 units (will add 100 for safety)
+Estimated storage: 70 bytes added (will add 20 for safety)
 Operation successfully injected in the node.
 Operation hash is '[OPERATION_HASH]'
 Waiting for the operation to be included...
@@ -210,13 +218,13 @@ Operation found in block: [BLOCK_HASH] (pass: 3, offset: 0)
 This sequence of operations was run:
   Manager signed operations:
     From: [PUBLIC_KEY_HASH]
-    Fee to the baker: ꜩ0.000104
+    Fee to the baker: ꜩ0.000208
     Expected counter: 15
-    Gas limit: 388
-    Storage limit: 0 bytes
+    Gas limit: 2382
+    Storage limit: 90 bytes
     Balance updates:
-      [PUBLIC_KEY_HASH] ... -ꜩ0.000104
-      payload fees(the block proposer) ....... +ꜩ0.000104
+      [PUBLIC_KEY_HASH] ... -ꜩ0.000208
+      payload fees(the block proposer) ....... +ꜩ0.000208
     Transaction:
       Amount: ꜩ0
       From: [PUBLIC_KEY_HASH]
@@ -226,8 +234,8 @@ This sequence of operations was run:
       Updated storage: 6
       Updated big_maps:
         Copy map(6) to temp(1)
-      Storage size: 56 bytes
-      Consumed gas: 183.689
+      Storage size: 159 bytes
+      Consumed gas: 1175.009
       Internal operations:
         Internal Transaction:
           Amount: ꜩ0
@@ -237,10 +245,14 @@ This sequence of operations was run:
           This transaction was successfully applied
           Updated storage: 7
           Updated big_maps:
-            Copy temp(1) to map(7)
             Clear map(5)
-          Storage size: 38 bytes
-          Consumed gas: 104.085
+            Copy temp(1) to map(7)
+          Storage size: 141 bytes
+          Paid storage size diff: 70 bytes
+          Consumed gas: 1106.425
+          Balance updates:
+            [PUBLIC_KEY_HASH] ... -ꜩ0.00007
+            storage fees ........................... +ꜩ0.00007
 
 The operation has only been included 0 blocks ago.
 We recommend to wait more.
@@ -251,8 +263,8 @@ Test transferring big map from "sender_stored" to "receiver_store_updated"
 
 ./octez-client --wait 0 transfer 0 from bootstrap1 to '[CONTRACT_HASH]' --burn-cap 1 --arg '"[CONTRACT_HASH]"'
 Node is bootstrapped.
-Estimated gas: 292.276 units (will add 100 for safety)
-Estimated storage: no bytes added
+Estimated gas: 2698.532 units (will add 100 for safety)
+Estimated storage: 72 bytes added (will add 20 for safety)
 Operation successfully injected in the node.
 Operation hash is '[OPERATION_HASH]'
 Waiting for the operation to be included...
@@ -260,13 +272,13 @@ Operation found in block: [BLOCK_HASH] (pass: 3, offset: 0)
 This sequence of operations was run:
   Manager signed operations:
     From: [PUBLIC_KEY_HASH]
-    Fee to the baker: ꜩ0.000104
+    Fee to the baker: ꜩ0.000226
     Expected counter: 18
-    Gas limit: 393
-    Storage limit: 0 bytes
+    Gas limit: 2799
+    Storage limit: 92 bytes
     Balance updates:
-      [PUBLIC_KEY_HASH] ... -ꜩ0.000104
-      payload fees(the block proposer) ....... +ꜩ0.000104
+      [PUBLIC_KEY_HASH] ... -ꜩ0.000226
+      payload fees(the block proposer) ....... +ꜩ0.000226
     Transaction:
       Amount: ꜩ0
       From: [PUBLIC_KEY_HASH]
@@ -276,8 +288,8 @@ This sequence of operations was run:
       Updated storage: 9
       Updated big_maps:
         Copy map(9) to temp(1)
-      Storage size: 56 bytes
-      Consumed gas: 183.689
+      Storage size: 159 bytes
+      Consumed gas: 1185.189
       Internal operations:
         Internal Transaction:
           Amount: ꜩ0
@@ -287,12 +299,16 @@ This sequence of operations was run:
           This transaction was successfully applied
           Updated storage: 10
           Updated big_maps:
+            Clear map(8)
             Copy temp(1) to map(10)
             Unset map(10)["d"]
             Set map(10)["c"] to 0x1124
-            Clear map(8)
-          Storage size: 85 bytes
-          Consumed gas: 108.455
+          Storage size: 190 bytes
+          Paid storage size diff: 72 bytes
+          Consumed gas: 1513.341
+          Balance updates:
+            [PUBLIC_KEY_HASH] ... -ꜩ0.000072
+            storage fees ........................... +ꜩ0.000072
 
 The operation has only been included 0 blocks ago.
 We recommend to wait more.
@@ -303,7 +319,7 @@ Test transferring big map from "sender_stored_updated" to "receiver_drop"
 
 ./octez-client --wait 0 transfer 0 from bootstrap1 to '[CONTRACT_HASH]' --burn-cap 1 --arg '"[CONTRACT_HASH]"'
 Node is bootstrapped.
-Estimated gas: 291.616 units (will add 100 for safety)
+Estimated gas: 2686.467 units (will add 100 for safety)
 Estimated storage: no bytes added
 Operation successfully injected in the node.
 Operation hash is '[OPERATION_HASH]'
@@ -312,13 +328,13 @@ Operation found in block: [BLOCK_HASH] (pass: 3, offset: 0)
 This sequence of operations was run:
   Manager signed operations:
     From: [PUBLIC_KEY_HASH]
-    Fee to the baker: ꜩ0.000104
+    Fee to the baker: ꜩ0.000226
     Expected counter: 21
-    Gas limit: 392
+    Gas limit: 2787
     Storage limit: 0 bytes
     Balance updates:
-      [PUBLIC_KEY_HASH] ... -ꜩ0.000104
-      payload fees(the block proposer) ....... +ꜩ0.000104
+      [PUBLIC_KEY_HASH] ... -ꜩ0.000226
+      payload fees(the block proposer) ....... +ꜩ0.000226
     Transaction:
       Amount: ꜩ0
       From: [PUBLIC_KEY_HASH]
@@ -328,10 +344,10 @@ This sequence of operations was run:
       Updated storage: 11
       Updated big_maps:
         Copy map(11) to temp(1)
-        Unset temp(1)["b"]
         Set temp(1)["a"] to 0x0010
-      Storage size: 103 bytes
-      Consumed gas: 188.059
+        Unset temp(1)["b"]
+      Storage size: 276 bytes
+      Consumed gas: 1580.925
       Internal operations:
         Internal Transaction:
           Amount: ꜩ0
@@ -341,7 +357,7 @@ This sequence of operations was run:
           This transaction was successfully applied
           Updated storage: Unit
           Storage size: 34 bytes
-          Consumed gas: 103.425
+          Consumed gas: 1105.540
 
 The operation has only been included 0 blocks ago.
 We recommend to wait more.
@@ -352,8 +368,8 @@ Test transferring big map from "sender_stored_updated" to "receiver_store"
 
 ./octez-client --wait 0 transfer 0 from bootstrap1 to '[CONTRACT_HASH]' --burn-cap 1 --arg '"[CONTRACT_HASH]"'
 Node is bootstrapped.
-Estimated gas: 292.276 units (will add 100 for safety)
-Estimated storage: no bytes added
+Estimated gas: 2688.352 units (will add 100 for safety)
+Estimated storage: 142 bytes added (will add 20 for safety)
 Operation successfully injected in the node.
 Operation hash is '[OPERATION_HASH]'
 Waiting for the operation to be included...
@@ -361,13 +377,13 @@ Operation found in block: [BLOCK_HASH] (pass: 3, offset: 0)
 This sequence of operations was run:
   Manager signed operations:
     From: [PUBLIC_KEY_HASH]
-    Fee to the baker: ꜩ0.000104
+    Fee to the baker: ꜩ0.000226
     Expected counter: 24
-    Gas limit: 393
-    Storage limit: 0 bytes
+    Gas limit: 2789
+    Storage limit: 162 bytes
     Balance updates:
-      [PUBLIC_KEY_HASH] ... -ꜩ0.000104
-      payload fees(the block proposer) ....... +ꜩ0.000104
+      [PUBLIC_KEY_HASH] ... -ꜩ0.000226
+      payload fees(the block proposer) ....... +ꜩ0.000226
     Transaction:
       Amount: ꜩ0
       From: [PUBLIC_KEY_HASH]
@@ -377,10 +393,10 @@ This sequence of operations was run:
       Updated storage: 13
       Updated big_maps:
         Copy map(13) to temp(1)
-        Unset temp(1)["b"]
         Set temp(1)["a"] to 0x0010
-      Storage size: 103 bytes
-      Consumed gas: 188.059
+        Unset temp(1)["b"]
+      Storage size: 276 bytes
+      Consumed gas: 1581.926
       Internal operations:
         Internal Transaction:
           Amount: ꜩ0
@@ -390,10 +406,14 @@ This sequence of operations was run:
           This transaction was successfully applied
           Updated storage: 14
           Updated big_maps:
-            Copy temp(1) to map(14)
             Clear map(12)
-          Storage size: 38 bytes
-          Consumed gas: 104.085
+            Copy temp(1) to map(14)
+          Storage size: 213 bytes
+          Paid storage size diff: 142 bytes
+          Consumed gas: 1106.425
+          Balance updates:
+            [PUBLIC_KEY_HASH] ... -ꜩ0.000142
+            storage fees ........................... +ꜩ0.000142
 
 The operation has only been included 0 blocks ago.
 We recommend to wait more.
@@ -404,8 +424,8 @@ Test transferring big map from "sender_stored_updated" to "receiver_store_update
 
 ./octez-client --wait 0 transfer 0 from bootstrap1 to '[CONTRACT_HASH]' --burn-cap 1 --arg '"[CONTRACT_HASH]"'
 Node is bootstrapped.
-Estimated gas: 296.646 units (will add 100 for safety)
-Estimated storage: no bytes added
+Estimated gas: 3105.448 units (will add 100 for safety)
+Estimated storage: 144 bytes added (will add 20 for safety)
 Operation successfully injected in the node.
 Operation hash is '[OPERATION_HASH]'
 Waiting for the operation to be included...
@@ -413,13 +433,13 @@ Operation found in block: [BLOCK_HASH] (pass: 3, offset: 0)
 This sequence of operations was run:
   Manager signed operations:
     From: [PUBLIC_KEY_HASH]
-    Fee to the baker: ꜩ0.000104
+    Fee to the baker: ꜩ0.000245
     Expected counter: 27
-    Gas limit: 397
-    Storage limit: 0 bytes
+    Gas limit: 3206
+    Storage limit: 164 bytes
     Balance updates:
-      [PUBLIC_KEY_HASH] ... -ꜩ0.000104
-      payload fees(the block proposer) ....... +ꜩ0.000104
+      [PUBLIC_KEY_HASH] ... -ꜩ0.000245
+      payload fees(the block proposer) ....... +ꜩ0.000245
     Transaction:
       Amount: ꜩ0
       From: [PUBLIC_KEY_HASH]
@@ -429,10 +449,10 @@ This sequence of operations was run:
       Updated storage: 16
       Updated big_maps:
         Copy map(16) to temp(1)
-        Unset temp(1)["b"]
         Set temp(1)["a"] to 0x0010
-      Storage size: 103 bytes
-      Consumed gas: 188.059
+        Unset temp(1)["b"]
+      Storage size: 276 bytes
+      Consumed gas: 1592.106
       Internal operations:
         Internal Transaction:
           Amount: ꜩ0
@@ -442,12 +462,16 @@ This sequence of operations was run:
           This transaction was successfully applied
           Updated storage: 17
           Updated big_maps:
+            Clear map(15)
             Copy temp(1) to map(17)
             Unset map(17)["d"]
             Set map(17)["c"] to 0x1124
-            Clear map(15)
-          Storage size: 85 bytes
-          Consumed gas: 108.455
+          Storage size: 262 bytes
+          Paid storage size diff: 144 bytes
+          Consumed gas: 1513.341
+          Balance updates:
+            [PUBLIC_KEY_HASH] ... -ꜩ0.000144
+            storage fees ........................... +ꜩ0.000144
 
 The operation has only been included 0 blocks ago.
 We recommend to wait more.

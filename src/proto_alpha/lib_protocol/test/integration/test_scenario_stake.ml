@@ -41,6 +41,23 @@ let fail_to_stake_with_unfinalizable_unstake_requests ~loc staker ~amount =
         errs)
     (stake staker amount)
 
+let fail_to_stake_amount_too_small ~loc staker ~amount =
+  assert_failure
+    ~expected_error:(fun _ errs ->
+      Error_helpers.check_error_constructor_name
+        ~loc
+        ~expected:
+          (Protocol.Staking_pseudotokens_storage.Stake_amount_too_small
+             Protocol.Tez_repr.zero)
+        errs)
+    (stake staker amount)
+
+let fail_to_finalize_unstake_empty_payer ~loc staker =
+  assert_failure
+    ~expected_error:(fun _ errs ->
+      Error_helpers.expect_empty_implicit_contract ~loc errs)
+    (finalize_unstake staker)
+
 (** Initializes of scenarios with 2 cases:
      - staker = delegate
      - staker != delegate
@@ -535,10 +552,13 @@ let unset_delegate =
   --> unstake "staker" All --> next_cycle --> set_delegate "staker" None
   --> next_cycle
   --> transfer "staker" "dummy" All
-  (* staker has an empty liquid balance, but still has unstaked frozen tokens,
-     so it doesn't get deactivated *)
+  (* The staker now has an empty spendable balance. It still exists, kept by
+     its unstaked frozen tokens, but fee validation is pessimistic and does not
+     count unstake requests, so the staker can no longer finalize its own
+     unstake. Another account can still finalize it for the staker (see
+     docs/alpha/staking.rst). *)
   --> wait_n_cycles_f (unstake_wait ++ 1)
-  --> finalize_unstake "staker"
+  --> fail_to_finalize_unstake_empty_payer ~loc:__LOC__ "staker"
 
 (* Test that external stakers cannot stake when a delegate sets the
    limit of staking over baking to zero, then can stake again when the
@@ -609,7 +629,12 @@ let test_deactivation_after_unstake_all =
     let open Lwt_result_syntax in
     exec_unit (fun (block, state) ->
         let dlgt = State.find_account delegate state in
-        let* deactivated = Context.Delegate.deactivated (B block) dlgt.pkh in
+        (* FIXME-PA *)
+        let* deactivated =
+          Context.Delegate.deactivated
+            (B block)
+            (Protocol.Implicit_account_repr.Forbidden.of_pkh dlgt.pkh)
+        in
         Assert.equal_bool ~loc deactivated expected)
   in
   let check_is_deactivated = check_deactivated_status ~expected:true in
@@ -643,9 +668,10 @@ let test_deactivation_after_unstake_all =
   --> assert_failure
         ~expected_error:(fun (_, state) errs ->
           let delegate = State.find_account "delegate" state in
+          (* FIXME-PA *)
           Error_helpers.expect_no_slots_found_for
             ~loc:__LOC__
-            ~pkh:delegate.pkh
+            ~pkh:(Protocol.Implicit_account_repr.Forbidden.of_pkh delegate.pkh)
             errs)
         (next_block_with_baker "delegate")
   (* The stakers still have stake, and can still stake/unstake *)
@@ -682,9 +708,10 @@ let test_deactivation_after_unstake_all =
   --> assert_failure
         ~expected_error:(fun (_, state) errs ->
           let delegate = State.find_account "delegate" state in
+          (* FIXME-PA *)
           Error_helpers.expect_no_slots_found_for
             ~loc:__LOC__
-            ~pkh:delegate.pkh
+            ~pkh:(Protocol.Implicit_account_repr.Forbidden.of_pkh delegate.pkh)
             errs)
         (next_block_with_baker "delegate")
   --> wait_n_cycles_f (fun (_, state) ->
@@ -693,9 +720,10 @@ let test_deactivation_after_unstake_all =
   --> assert_failure
         ~expected_error:(fun (_, state) errs ->
           let delegate = State.find_account "delegate" state in
+          (* FIXME-PA *)
           Error_helpers.expect_no_slots_found_for
             ~loc:__LOC__
-            ~pkh:delegate.pkh
+            ~pkh:(Protocol.Implicit_account_repr.Forbidden.of_pkh delegate.pkh)
             errs)
         (next_block_with_baker "delegate")
   --> next_cycle
@@ -874,21 +902,14 @@ let test_pseudotokens_roundings =
       `Staked
       (Tez.of_mutez (Int64.add amount 10_000_057_186L))
   in
-  (assert_success ~loc:__LOC__
-  @@ stake "staker" (Amount Tez.one_mutez)
-     (* All computations for stakes are rounded down *)
-     (* Formula : amount_staked * total_pseudotokens / total_staked_tez *)
-     (* 1 * 20_000_000_001 / 20_000_114_375 = 0 pseudotokens issued *)
-     --> check_staker_issued_pseudotokens ~loc:__LOC__ 0L
-     (* Stake formula = total_staked_tez * pseudotokens / total_pseudotokens *)
-     (* Stake before = 20_000_114_375 * 10_000_000_001 / 20_000_000_001 = 10_000_057_188 *)
-     (* Stake after = (20_000_114_375 + 1) * (10_000_000_001 + 0) / (20_000_000_001 + 0) = 10_000_057_188 *)
-     (* Difference = 10_000_057_188 - 10_000_057_188 = 0 *)
-     --> check_staker_staked_tokens_increase ~loc:__LOC__ 0L
-     (* Stake before = 20_000_114_375 * 10_000_000_000 / 20_000_000_001 = 10_000_057_186 *)
-     (* Stake after = (20_000_114_375 + 1) * 10_000_000_000 / (20_000_000_001 + 0) = 10_000_057_187 *)
-     (* Difference = 10_000_057_187 - 10_000_057_186 = 1 *)
-     --> check_other_staker_staked_tokens_increase ~loc:__LOC__ 1L)
+  (* All computations for stakes are rounded down.
+     Formula: amount_staked * total_pseudotokens / total_staked_tez.
+     Here 1 * 20_000_000_001 / 20_000_114_375 = 0 pseudotokens would be issued,
+     so the operation is rejected. *)
+  fail_to_stake_amount_too_small
+    ~loc:__LOC__
+    "staker"
+    ~amount:(Amount Tez.one_mutez)
   --> (assert_success ~loc:__LOC__
       @@ stake "staker" (Amount (Tez.of_mutez 2L))
          (* 2 * 20_000_000_001 / 20_000_114_375 = 1 pseudotoken issued *)
@@ -1025,6 +1046,30 @@ let unstake_all =
   --> stake "staker" (Amount Tez.one_mutez)
   --> unstake "staker" All
 
+(* A delegate with a staker unstakes all its own frozen tez, then bakes with
+   its remaining rights. The frozen part of the rewards goes to the staker,
+   and the delegate only gets its edge over it. The default checks compare
+   the balances with the model after each block. *)
+let rewards_after_baker_unstakes_all =
+  let init_params =
+    {
+      limit_of_staking_over_baking = Q.one;
+      edge_of_baking_over_staking = Q.of_float 0.1;
+    }
+  in
+  init_constants ~reward_per_block:1_000_000L ()
+  --> begin_test ~force_attest_all:true ["delegate"; "bootstrap"]
+  --> set_delegate_params "delegate" init_params
+  --> add_account_with_funds
+        "staker"
+        ~funder:"delegate"
+        (Amount (Tez.of_mutez 2_000_000_000L))
+  --> set_delegate "staker" (Some "delegate")
+  --> wait_delegate_parameters_activation --> stake "staker" Half --> next_cycle
+  --> unstake "delegate" All
+  --> next_block_with_baker "delegate"
+  --> next_block_with_baker "delegate"
+
 let tests =
   tests_of_scenarios
   @@ [
@@ -1048,6 +1093,8 @@ let tests =
        ("Test change delegates", test_change_delegates);
        ("Test pseudotokens roundings", test_pseudotokens_roundings);
        ("Test unstake all", unstake_all);
+       ( "Test rewards after baker unstakes all",
+         rewards_after_baker_unstakes_all );
      ]
 
 let () = register_tests ~__FILE__ ~tags:["protocol"; "scenario"; "stake"] tests

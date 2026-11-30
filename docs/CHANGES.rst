@@ -3,21 +3,155 @@
 Changelog
 '''''''''
 
-Version 25.1
+Version 25.3
 ============
 
 General
 -------
 
-- Fixed a file descriptor leak in the RPC client: the connection of each
-  followed HTTP redirect was never released. This affected every Octez
-  executable issuing RPC calls through an endpoint answering redirects
-  (e.g. behind a reverse proxy).
+- **Security**: Improved the robustness of Base58Check decoding on unexpected
+  inputs. (MR :gl:`!23026`) (MR :gl:`!23031`)
 
-- RPC servers now enable TCP keepalive on accepted connections, so that
-  connections whose peer has disappeared without closing (e.g. behind a
-  NAT or load balancer that drops idle flows) are eventually closed and
-  their resources released, instead of being retained until restart.
+- **Security**: Improved the robustness of the handling of DAL attestations.
+  (MR :gl:`!23029`)
+
+Node
+----
+
+- **Security**, **Breaking change**: Made the validation of smart rollup
+  refutation game operations stricter. Some operations that could previously
+  be included in a block are now rejected for that block and must be injected
+  again in a later one. As a counterpart, several operations on the same
+  refutation game can now be included in the same block. (MR :gl:`!23028`)
+
+- **Security**: A refutation move proving an inbox message must now be
+  accompanied, in the same operation batch, by a ``smart_rollup_add_messages``
+  operation carrying additional data about the inbox level it reads; upgraded
+  smart rollup nodes do this automatically. (MR :gl:`!23032`)
+
+- Added the RPC ``GET /chains/<chain>/blocks/<block>/context/smart_rollups/all/signals``
+  for protocols Ushuaia (025) and Alpha, returning the signals recorded by the
+  protocol, each with the level of the block that recorded it. (MR :gl:`!22838`)
+
+Baker
+-----
+
+- **Security**: Improved the robustness of the baker's (pre)quorum accounting.
+  (MR :gl:`!23027`)
+
+- **Security**: For protocol Ushuaia (025), the baker now waits for a proposal
+  to be applied before (pre)attesting it, from the round set by
+  ``--force-apply-from-round`` (3 by default). (MR :gl:`!23030`)
+
+Smart Rollup node
+-----------------
+
+- **Security**: For protocol Ushuaia (025), refutation moves are now injected
+  together with an additional ``smart_rollup_add_messages`` operation, required
+  by the new validation of refutation proofs. (MR :gl:`!23032`)
+
+Version 25.2
+============
+
+General
+-------
+
+- ``data-encoding``: the binary decoder now bounds its recursion depth,
+  rejecting deeply-nested input with a new ``Too_many_recursive_calls`` decode
+  error instead of recursing on the native OCaml stack. The bound is above the
+  maximum nesting any protocol accepts, so no valid value is affected. (MR
+  :gl:`!22785`)
+
+- **Security**: Harden the validation of staking operations: forbid unstaking
+  operations that would yield no tez (MR :gl:`!22872`), and staking from
+  non-finalizable unstaking requests from delegates. (MR :gl:`!22784`)
+
+- **Security**: Harden the validation of Increase paid storage operation on
+  invalid input. (MR :gl:`!22781`)
+
+- **Security**: Harden refutation operations validation to reject inbox proofs
+  with a mismatched claimed level. (MR :gl:`!22786`)
+
+- **Security**: WASM PVM: make NDS host functions total, preventing a crash of
+  the PVM. (MR :gl:`!22786`)
+
+- **Security**: Harden refutation operation validation to reject illformed proofs.
+  (MR :gl:`!22788`)
+
+- **Security**: Harden refutation operations to reject refutation proofs move
+  played during the dissecting phase on a section whose agreed start state is
+  absent. (MR :gl:`!22787`)
+
+Baker
+-----
+
+- Fixed the baker silently stopping to include DAL attestations after its DAL
+  node restarted or the connection to it was reset or left half-open. The baker
+  now detects a stalled ``/profiles/<pkh>/monitor/attestable_slots`` stream (via
+  a periodic heartbeat) and reconnects on its own, instead of relying on a clean
+  end-of-stream that a reset or half-open connection never delivers. (MR
+  :gl:`!22471`)
+
+- Fixed the baker blocking on its DAL node health check: the periodic health
+  request was awaited while building attestations, so an unresponsive DAL node
+  (e.g. an unreachable or half-open connection) could stall block production and
+  attestation for all of the baker's delegates. The health check now runs
+  asynchronously, off the consensus path, and is bounded by a timeout.
+  (MR :gl:`!22538`)
+
+Data Availability Layer (DAL)
+-----------------------------
+
+DAL node
+~~~~~~~~
+
+- Fixed an issue where the attester branch of the shard reception callback
+  could issue L1 committee RPCs for message levels far beyond the current
+  head. The fetch is now skipped when the committee level exceeds
+  ``head_level + attestation_lag + validation_slack``. Additionally, the
+  application callback in the P2P receive loop is now spawned
+  asynchronously, so a slow callback on one peer connection no longer
+  delays shard ingestion from other peers.
+  (MR :gl:`!22542`)
+
+- The wire encodings for the Gossipsub IHave, IWant, and Prune control
+  messages now enforce upper bounds on the lengths of their list fields
+  (``message_ids`` for IHave/IWant, ``px`` for Prune), consistent with
+  the limits already applied on the send side. (MR :gl:`!22537`)
+
+- The ``/profiles/<pkh>/monitor/attestable_slots`` streaming RPC now emits a
+  periodic heartbeat event (one per level), letting consumers detect a stalled
+  connection during periods with no attestable-slot activity. (MR :gl:`!22471`)
+
+- Bounded the amplification reconstruction queue of the DAL node and stopped it
+  from enqueuing duplicates. This prevents a sustained flow of shards from
+  growing the queue without bound and driving observer/operator nodes out of
+  memory. When the bound is reached, excess amplification requests are dropped
+  and a warning is logged. (MR :gl:`!22169`)
+
+- Fixed a DAL node crash that could occur after a restart with a persisted
+  store: the startup status backfill could leave a slot's status inconsistent
+  with the skip-list store, tearing down the node's daemon (gossipsub, P2P and
+  RPC) while the process stayed alive. (MR :gl:`!22469`)
+
+- Fixed the attester monitoring logs (``attested slot(s) …``) which, with the
+  dynamic attestation lag, could attribute an attestation to the wrong delegate
+  and report slots as attested by a baker that did not attest them.
+  (MR :gl:`!22472`)
+
+- The DAL gossipsub worker now caps the number of distinct topics a remote peer
+  may subscribe to (default 65,536) and the depth of the P2P input queue
+  (default 8,192); excess subscriptions and messages are silently dropped.
+  (MR :gl:`!22611`)
+
+- Added a mutex in the trap store used by the DAL node to avoid potential race
+  conditions when concurrently modifying the store. (MR :gl:`!22558`)
+
+Version 25.1
+============
+
+General
+-------
 
 - **Security** Ensured the cache is rebuilt from the committed context whenever
   the in-memory protocol cache contains stale data computed before a chain
@@ -30,16 +164,39 @@ General
 - **Security** Hardened the validation of the double-baking evidence at the
   shell level against adversarial inputs. (MR :gl:`!22484`)
 
-Node
-----
 
-- **Breaking change** The node ``/metrics`` endpoint is no longer served
-  on the ``--rpc-addr`` (or ``--external-rpc-addr``) listener; querying
-  ``/metrics`` on the RPC port now returns ``404``. Metrics are served
-  only by the dedicated metrics server enabled with ``--metrics-addr``.
-  This aligns the node with the smart rollup and
-  DAL nodes. Setups scraping ``/metrics`` on the RPC port must now run the
-  node with ``--metrics-addr``.
+Version 25.0
+============
+
+General
+-------
+
+- Fixed a file descriptor leak in the RPC client: the connection of each
+  followed HTTP redirect was never released. This affected every Octez
+  executable issuing RPC calls through an endpoint answering redirects
+  (e.g. behind a reverse proxy). (MR :gl:`!22138`)
+
+Data Availability Layer (DAL)
+------------------------------
+
+DAL node
+~~~~~~~~
+
+- Added a ``--skip-shards`` flag to the ``snapshot export`` and ``snapshot
+  import`` commands. When set, shards are neither exported nor imported,
+  producing smaller snapshots for nodes that only need slot data. (MR
+  :gl:`!21937`)
+
+- **Breaking change**: The DAL node RPC server now binds to ``127.0.0.1:10732``
+  by default instead of ``0.0.0.0:10732``. Operators who need to expose the RPC
+  interface publicly must explicitly pass ``--rpc-addr 0.0.0.0:10732``. When
+  bound to a non-loopback address, a warning is emitted and a restrictive ACL is
+  applied (only safe/read-only endpoints are accessible). The ACL can be
+  overridden per-bind-address via the new ``acl`` field in ``config.json``,
+  using the same policy syntax as the L1 node's ``rpc.acl``. (MR :gl:`!21743`)
+
+Version 25.0~rc1
+================
 
 Smart Rollup node
 -----------------
@@ -66,21 +223,6 @@ Smart Rollup node
   ``--reconnection-delay`` exponential backoff, matching the existing behaviour
   for runtime disconnections. A ``reconnected`` notice is emitted once the
   connection is re-established. (MR :gl:`!21854`)
-
-DAL node
---------
-
-- **Breaking change**: The DAL node RPC server now binds to ``127.0.0.1:10732``
-  by default instead of ``0.0.0.0:10732``. Operators who need to expose the RPC
-  interface publicly must explicitly pass ``--rpc-addr 0.0.0.0:10732``. When
-  bound to a non-loopback address, a warning is emitted and a restrictive ACL is
-  applied (only safe/read-only endpoints are accessible). The ACL can be
-  overridden per-bind-address via the new ``acl`` field in ``config.json``,
-  using the same policy syntax as the L1 node's ``rpc.acl``.
-
-- Added a ``--skip-shards`` flag to the ``snapshot export`` and ``snapshot
-  import`` commands. When set, shards are neither exported nor imported,
-  producing smaller snapshots for nodes that only need slot data.
 
 Version 25.0~beta1
 ==================
@@ -280,12 +422,12 @@ DAL node
 
 - Dal node exit with code 1 on configuration file handling error. (MR :gl:`!20584`)
 
-- ``octez-dal-node config init`` now fails if a configuration file exists. new
-  command ``octez-dal-node config reset`` should be used instead. (MR
-  :gl:`!20584`)
+- **Breaking change** ``octez-dal-node config init`` now fails if a configuration
+  file exists. new command ``octez-dal-node config reset`` should be used instead.
+  (MR :gl:`!20584`)
 
-- ``octez-dal-node config update`` now fails if no configuration file exists. (MR
-  :gl:`!20584`)
+- **Breaking change** ``octez-dal-node config update`` now fails if no
+  configuration file exists. (MR :gl:`!20584`)
 
 - The DAL node now refuses to publish a slot during the last ``attestation_lag = 8``
   levels before the migration to protocol U to avoid publishing a slot that cannot

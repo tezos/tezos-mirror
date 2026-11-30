@@ -17,24 +17,13 @@ let patch_kernel ~kernel evm_state =
   let*! kernel =
     if binary then Lwt.return content else Wasm_utils_functor.wat2wasm content
   in
-  let* evm_state =
-    Durable_storage.write
-      (Raw_path "/kernel/boot.wasm")
-      (Bytes.of_string kernel)
-      evm_state
-  in
-  return evm_state
+  Durable_storage.write Kernel_boot_wasm (Bytes.of_string kernel) evm_state
 
 let patch_verbosity ~kernel_verbosity evm_state =
-  let open Lwt_result_syntax in
-  let* storage_version = Durable_storage.storage_version evm_state in
-  let* evm_state =
-    Durable_storage.write
-      (Raw_path (Durable_storage_path.kernel_verbosity ~storage_version))
-      (Bytes.of_string (Events.string_from_kernel_log_level kernel_verbosity))
-      evm_state
-  in
-  return evm_state
+  Durable_storage.write
+    Kernel_verbosity
+    (Events.string_from_kernel_log_level kernel_verbosity)
+    evm_state
 
 let alter_evm_state ~disable_da_fees ~kernel ~kernel_verbosity evm_state =
   let open Lwt_result_syntax in
@@ -127,8 +116,14 @@ let trace_block ~tracer_kind ~disable_da_fees ?kernel ?kernel_verbosity ~number
   end in
   let tracer_config = Tracer_types.default_config in
   let config = {tracer_config with tracer = tracer_kind} in
+  (* Unlike the RPCs, the debug CLI keeps the kernel-faithful trace. *)
   let* output =
-    Tracer.trace_block executor (module Storage) ~block_number:number ~config
+    Tracer.trace_block
+      executor
+      (module Storage)
+      ~drop_reverted_logs:false
+      ~block_number:number
+      ~config
   in
   let json =
     Data_encoding.Json.construct Tracer_types.block_output_encoding output
@@ -161,9 +156,11 @@ let trace_transaction ~tracer_kind ~disable_da_fees ?kernel ?kernel_verbosity
   in
   let tracer_config = Tracer_types.default_config in
   let config = {tracer_config with tracer = tracer_kind} in
+  (* Unlike the RPCs, the debug CLI keeps the kernel-faithful trace. *)
   let* output =
     Tracer.trace_transaction
       executor
+      ~drop_reverted_logs:false
       ~block_number
       ~transaction_hash:tx_hash
       ~config

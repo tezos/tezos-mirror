@@ -5,6 +5,7 @@
 
 use crate::{
     blueprint_storage::{BlockHeader, BlueprintHeader, ChainHeader},
+    configuration::CommonConfig,
     storage,
     transaction::Transaction,
     upgrade,
@@ -12,15 +13,16 @@ use crate::{
 use primitive_types::{H256, U256};
 use rlp::{Encodable, RlpStream};
 use tezos_ethereum::rlp_helpers::{append_timestamp, append_u256_le};
-use tezos_evm_runtime::runtime::IsEvmNode;
+use tezos_ethereum::transaction::TransactionHash;
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
-use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::KeySpace;
 
 pub const UPGRADE_TAG: u8 = 0x01;
 pub const SEQUENCER_UPGRADE_TAG: u8 = 0x02;
 pub const BLUEPRINT_APPLIED_TAG: u8 = 0x03;
 pub const NEW_DELAYED_TRANSACTION_TAG: u8 = 0x04;
 pub const FLUSH_DELAYED_INBOX: u8 = 0x05;
+pub const DROPPED_DELAYED_TRANSACTION: u8 = 0x06;
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum Event<'a> {
@@ -36,6 +38,7 @@ pub enum Event<'a> {
         timestamp: Timestamp,
         level: U256,
     },
+    DroppedDelayedTransaction(TransactionHash),
 }
 
 impl Encodable for Event<'_> {
@@ -71,17 +74,23 @@ impl Encodable for Event<'_> {
                 append_timestamp(stream, *timestamp);
                 stream.append(level);
             }
+            Event::DroppedDelayedTransaction(tx_hash) => {
+                stream.append(&DROPPED_DELAYED_TRANSACTION);
+                stream.begin_list(1);
+                stream.append_iter(*tx_hash);
+            }
         }
     }
 }
 
 impl Event<'_> {
-    pub fn store<Host>(&self, host: &mut Host) -> anyhow::Result<()>
-    where
-        Host: StorageV1 + IsEvmNode,
-    {
-        if !host.is_evm_node() {
-            storage::store_event(host, self)?;
+    pub fn store(
+        &self,
+        base: &mut impl KeySpace,
+        common: &CommonConfig,
+    ) -> anyhow::Result<()> {
+        if !common.evm_node_flag {
+            storage::store_event(base, self)?;
         }
 
         Ok(())

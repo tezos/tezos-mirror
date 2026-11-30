@@ -92,6 +92,19 @@ block_producer_operation_rejected:
          byte sequences. */
       string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
   
+block_producer_pending_pool_sweep_failed:
+  description: failed to clear the pending transaction pool after a block production failure, the sequencer may stall: {error}
+  level: warning
+  section: evm_node.dev
+  json format:
+    { /* block_producer_pending_pool_sweep_failed version 0 */
+      "block_producer_pending_pool_sweep_failed.v0": $unistring }
+    $unistring:
+      /* Universal string representation
+         Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
+         byte sequences. */
+      string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
 block_producer_started:
   description: block producer has been started
   level: notice
@@ -148,6 +161,8 @@ blueprint_application:
           "gas_used": $bignum,
           "block_hash": $unistring,
           "execution_gas": $bignum,
+          "runtime_execution_gas": { "evm": $bignum,
+                                     "michelson": $bignum },
           "process_time": $timespan.system } }
     $bignum:
       /* Big number
@@ -421,6 +436,29 @@ catching_up:
         { "from": integer ∈ [-2^31-1, 2^31],
           "to": integer ∈ [-2^31-1, 2^31] } }
   
+cleared_shadownet_finalized_levels:
+  description: Shadownet: cleared the finalized L1/L2 levels past the healed head {healed_level} from the store, new finalized level is {level}
+  level: warning
+  section: evm_node.dev
+  json format:
+    { /* cleared_shadownet_finalized_levels version 0 */
+      "cleared_shadownet_finalized_levels.v0":
+        { "healed_level": $unistring,
+          "level": $unistring } }
+    $unistring:
+      /* Universal string representation
+         Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
+         byte sequences. */
+      string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
+cleared_shadownet_pending_confirmations:
+  description: Shadownet: cleared the pending confirmations from the store
+  level: warning
+  section: evm_node.dev
+  json format:
+    { /* cleared_shadownet_pending_confirmations version 0 */
+      "cleared_shadownet_pending_confirmations.v0": any }
+  
 compressing_snapshot:
   description: compressing snapshot {filename}
   level: notice
@@ -510,6 +548,19 @@ evm_context_gc_finished:
          byte sequences. */
       string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
   
+evm_context_gc_scheduled:
+  description: history garbage collection scheduled daily at {time_of_day} (UTC)
+  level: notice
+  section: evm_node.dev.evm_context
+  json format:
+    { /* evm_context_gc_scheduled version 0 */
+      "evm_context_gc_scheduled.v0": $unistring }
+    $unistring:
+      /* Universal string representation
+         Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
+         byte sequences. */
+      string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
 evm_context_gc_split:
   description: splitting Irmin context at level {level} ({timestamp})
   level: info
@@ -540,6 +591,14 @@ evm_context_gc_started:
          Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
          byte sequences. */
       string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
+evm_context_gc_time_ignored_in_archive:
+  description: history mode is archive: no garbage collection is performed, the configured GC time of day is discarded
+  level: warning
+  section: evm_node.dev.evm_context
+  json format:
+    { /* evm_context_gc_time_ignored_in_archive version 0 */
+      "evm_context_gc_time_ignored_in_archive.v0": any }
   
 evm_context_gc_waiter_failed:
   description: garbage collector waiter failed with an exception: {exn}
@@ -627,6 +686,18 @@ evm_context_missing_state:
          Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
          byte sequences. */
       string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
+evm_context_observer_applied_finalized_levels:
+  description: observer applied finalized levels up to {level}
+  level: info
+  section: evm_node.dev.evm_context
+  json format:
+    { /* evm_context_observer_applied_finalized_levels version 0 */
+      "evm_context_observer_applied_finalized_levels.v0": $positive_bignum }
+    $positive_bignum:
+      /* Positive big number
+         Decimal representation of a positive big number */
+      string
   
 evm_context_observer_potential_reorg:
   description: potential reorganization happening at level {level}
@@ -738,7 +809,10 @@ evm_context_request_failed:
                                $unistring,
                                /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ] ... ],
                            $timestamp.protocol,
-                           $positive_bignum ] } ... ] }
+                           $positive_bignum ] }
+                  || { /* dropped_delayed_transaction */
+                       "kind": $unistring,
+                       "event": $unistring } ... ] }
             || { /* Apply_blueprint */
                  "request": "apply_blueprint",
                  "events"?:
@@ -764,7 +838,10 @@ evm_context_request_failed:
                                   $unistring,
                                   /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ] ... ],
                               $timestamp.protocol,
-                              $positive_bignum ] } ... ],
+                              $positive_bignum ] }
+                     || { /* dropped_delayed_transaction */
+                          "kind": $unistring,
+                          "event": $unistring } ... ],
                  "timestamp": $timestamp.protocol,
                  "chunks":
                    [ { "value": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
@@ -1073,7 +1150,10 @@ evm_events_new_event:
                      $unistring,
                      /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ] ... ],
                  $timestamp.protocol,
-                 $positive_bignum ] } }
+                 $positive_bignum ] }
+        || { /* dropped_delayed_transaction */
+             "kind": $unistring,
+             "event": $unistring } }
     $Signature.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key (Base58Check-encoded) */
       $unistring
@@ -1209,6 +1289,14 @@ flush_delayed_inbox:
          byte sequences. */
       string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
   
+forced_flush_delayed_inbox_blueprint:
+  description: forcing publication of the blueprint even though it could not be applied
+  level: warning
+  section: evm_node
+  json format:
+    { /* forced_flush_delayed_inbox_blueprint version 0 */
+      "forced_flush_delayed_inbox_blueprint.v0": any }
+  
 gcp_kms_is_ready:
   description: GCP KMS handler for {public_key} is ready
   level: notice
@@ -1234,6 +1322,22 @@ gcp_kms_sign_transient_error:
       "gcp_kms_sign_transient_error.v0":
         { "attempt": integer ∈ [-2^30, 2^30],
           "reason": $unistring } }
+    $unistring:
+      /* Universal string representation
+         Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
+         byte sequences. */
+      string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
+healed_shadownet_sequencer_key:
+  description: Shadownet: sequencer public key healed in the local state, set to {key}
+  level: warning
+  section: evm_node.dev
+  json format:
+    { /* healed_shadownet_sequencer_key version 0 */
+      "healed_shadownet_sequencer_key.v0": $Signature.Public_key }
+    $Signature.Public_key:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key (Base58Check-encoded) */
+      $unistring
     $unistring:
       /* Universal string representation
          Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
@@ -1360,6 +1464,32 @@ is_ready:
           "port": integer ∈ [0, 2^16-1],
           "backend": "dream" | "resto",
           "websockets": boolean } }
+    $unistring:
+      /* Universal string representation
+         Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
+         byte sequences. */
+      string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
+kernel_activation_dry_run:
+  description: dry run activation for kernel {version} successfully applied
+  level: notice
+  section: evm_node.dev
+  json format:
+    { /* kernel_activation_dry_run version 0 */
+      "kernel_activation_dry_run.v0": $unistring }
+    $unistring:
+      /* Universal string representation
+         Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
+         byte sequences. */
+      string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
+kernel_activation_dry_run_failed:
+  description: failed dry run activation for kernel {version}
+  level: error
+  section: evm_node.dev
+  json format:
+    { /* kernel_activation_dry_run_failed version 0 */
+      "kernel_activation_dry_run_failed.v0": $unistring }
     $unistring:
       /* Universal string representation
          Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
@@ -1745,6 +1875,18 @@ private_server_is_ready:
          Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
          byte sequences. */
       string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
+published_flushed_delayed_inbox_blueprint:
+  description: publishing blueprint {number} to flush the delayed inbox
+  level: notice
+  section: evm_node
+  json format:
+    { /* published_flushed_delayed_inbox_blueprint version 0 */
+      "published_flushed_delayed_inbox_blueprint.v0": $bignum }
+    $bignum:
+      /* Big number
+         Decimal representation of a big number */
+      string
   
 received_upgrade:
   description: received an upgrade payload: {payload}
@@ -2197,6 +2339,120 @@ spawn_rpc_is_ready:
   json format:
     { /* spawn_rpc_is_ready version 0 */
       "spawn_rpc_is_ready.v0": any }
+  
+sqlite_compression_migration_done:
+  description: sqlite zstd-compression migration complete in {elapsed}
+  level: notice
+  section: evm_node.dev
+  json format:
+    { /* sqlite_compression_migration_done version 0 */
+      "sqlite_compression_migration_done.v0": $timespan.system }
+    $timespan.system:
+      /* A span of time, as seen by the local computer. */
+      number
+  
+sqlite_compression_migration_resume:
+  description: resuming sqlite zstd-compression migration from previous run
+  level: notice
+  section: evm_node.dev
+  json format:
+    { /* sqlite_compression_migration_resume version 0 */
+      "sqlite_compression_migration_resume.v0": any }
+  
+sqlite_compression_migration_start:
+  description: starting sqlite zstd-compression migration
+  level: notice
+  section: evm_node.dev
+  json format:
+    { /* sqlite_compression_migration_start version 0 */
+      "sqlite_compression_migration_start.v0": any }
+  
+sqlite_compression_migration_table_done:
+  description: finished compressing {table} in {elapsed}
+  level: notice
+  section: evm_node.dev
+  json format:
+    { /* sqlite_compression_migration_table_done version 0 */
+      "sqlite_compression_migration_table_done.v0":
+        { "table": $unistring,
+          "elapsed": $timespan.system } }
+    $timespan.system:
+      /* A span of time, as seen by the local computer. */
+      number
+    $unistring:
+      /* Universal string representation
+         Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
+         byte sequences. */
+      string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
+sqlite_compression_migration_table_progress:
+  description: compressing {table}: {rows_done} rows processed ({percent})
+  level: info
+  section: evm_node.dev
+  json format:
+    { /* sqlite_compression_migration_table_progress version 0 */
+      "sqlite_compression_migration_table_progress.v0":
+        { "table": $unistring,
+          "rows_done": integer ∈ [-2^30, 2^30],
+          "percent": number } }
+    $unistring:
+      /* Universal string representation
+         Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
+         byte sequences. */
+      string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
+sqlite_compression_migration_table_start:
+  description: compressing table {table}
+  level: notice
+  section: evm_node.dev
+  json format:
+    { /* sqlite_compression_migration_table_start version 0 */
+      "sqlite_compression_migration_table_start.v0": $unistring }
+    $unistring:
+      /* Universal string representation
+         Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
+         byte sequences. */
+      string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
+sqlite_compression_migration_vacuum_done:
+  description: VACUUM INTO finished in {elapsed}: {before_bytes} -> {after_bytes} ({reduction})
+  level: notice
+  section: evm_node.dev
+  json format:
+    { /* sqlite_compression_migration_vacuum_done version 0 */
+      "sqlite_compression_migration_vacuum_done.v0":
+        { "elapsed": $timespan.system,
+          "before_bytes": $int64,
+          "after_bytes": $int64,
+          "reduction": number } }
+    $int64:
+      /* 64 bit integers
+         Decimal representation of 64 bit integers */
+      string
+    $timespan.system:
+      /* A span of time, as seen by the local computer. */
+      number
+  
+sqlite_compression_migration_vacuum_failed:
+  description: VACUUM INTO failed after row compression: {error}. Migration state is preserved and will be retried on the next invocation of 'compress store'.
+  level: error
+  section: evm_node.dev
+  json format:
+    { /* sqlite_compression_migration_vacuum_failed version 0 */
+      "sqlite_compression_migration_vacuum_failed.v0": $unistring }
+    $unistring:
+      /* Universal string representation
+         Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
+         byte sequences. */
+      string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
+sqlite_compression_migration_vacuum_start:
+  description: starting VACUUM INTO after compression migration
+  level: notice
+  section: evm_node.dev
+  json format:
+    { /* sqlite_compression_migration_vacuum_start version 0 */
+      "sqlite_compression_migration_vacuum_start.v0": any }
   
 start:
   description: starting the EVM node ({mode})
@@ -2776,7 +3032,10 @@ evm_context_request_failed:
                                $unistring,
                                /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ] ... ],
                            $timestamp.protocol,
-                           $positive_bignum ] } ... ] }
+                           $positive_bignum ] }
+                  || { /* dropped_delayed_transaction */
+                       "kind": $unistring,
+                       "event": $unistring } ... ] }
             || { /* Apply_blueprint */
                  "request": "apply_blueprint",
                  "events"?:
@@ -2802,7 +3061,10 @@ evm_context_request_failed:
                                   $unistring,
                                   /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ] ... ],
                               $timestamp.protocol,
-                              $positive_bignum ] } ... ],
+                              $positive_bignum ] }
+                     || { /* dropped_delayed_transaction */
+                          "kind": $unistring,
+                          "event": $unistring } ... ],
                  "timestamp": $timestamp.protocol,
                  "chunks":
                    [ { "value": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
@@ -2946,6 +3208,19 @@ evm_events_unreadable_event:
         { "index": integer ∈ [-2^30, 2^30],
           "level": integer ∈ [-2^31-1, 2^31] } }
   
+kernel_activation_dry_run_failed:
+  description: failed dry run activation for kernel {version}
+  level: error
+  section: evm_node.dev
+  json format:
+    { /* kernel_activation_dry_run_failed version 0 */
+      "kernel_activation_dry_run_failed.v0": $unistring }
+    $unistring:
+      /* Universal string representation
+         Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
+         byte sequences. */
+      string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
 kernel_log_error:
   description: {msg}
   level: error
@@ -3075,6 +3350,19 @@ rpc_server_error:
   json format:
     { /* rpc_server_error version 0 */
       "rpc_server_error.v0": $unistring }
+    $unistring:
+      /* Universal string representation
+         Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid
+         byte sequences. */
+      string || { "invalid_utf8_string": [ integer ∈ [0, 255] ... ] }
+  
+sqlite_compression_migration_vacuum_failed:
+  description: VACUUM INTO failed after row compression: {error}. Migration state is preserved and will be retried on the next invocation of 'compress store'.
+  level: error
+  section: evm_node.dev
+  json format:
+    { /* sqlite_compression_migration_vacuum_failed version 0 */
+      "sqlite_compression_migration_vacuum_failed.v0": $unistring }
     $unistring:
       /* Universal string representation
          Either a plain UTF8 string, or a sequence of bytes for strings that contain invalid

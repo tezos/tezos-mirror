@@ -13,7 +13,7 @@ use thiserror::Error;
 pub enum CustomPrecompileAbort {
     #[error("Runtime error: {0}")]
     Runtime(RuntimeError),
-    #[error("CRAC block abort: {0}")]
+    #[error("cross-runtime call block abort: {0}")]
     Crac(String),
 }
 
@@ -21,6 +21,9 @@ pub enum CustomPrecompileAbort {
 #[derive(Debug)]
 pub enum CustomPrecompileError {
     Revert(String, Gas),
+    /// Revert with an ABI-encoded payload (e.g. a Solidity custom error
+    /// from a sol! declaration).
+    RevertWithData(Vec<u8>, Gas),
     OutOfGas,
     Abort(CustomPrecompileAbort),
 }

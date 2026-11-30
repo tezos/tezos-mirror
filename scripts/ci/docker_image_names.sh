@@ -3,9 +3,13 @@ set -eu
 
 current_dir=$(cd "$(dirname "${0}")" && pwd)
 
-# Setup Docker names such that they are valid for the target registry.
-# This script write the docker.env file containing the prefix to use
-# while publishing images either on out registry or on dockerhub
+# Compute Octez distribution Docker image names and tags.
+# Writes DOCKER_IMAGE_NAME and DOCKER_IMAGE_TAG to docker.env.
+#
+# This script is ONLY needed by Octez distribution jobs that build/push
+# the end-user Docker images (debug, bare, minimal). It is called by
+# docker_initialize.sh --image-names (for distribution jobs) but NOT by
+# docker_initialize.sh without arguments (for CI/base image jobs).
 
 # Docker constraints on tags:
 # https://docs.docker.com/engine/reference/commandline/tag/
@@ -20,8 +24,6 @@ echo "CI_DOCKER_HUB=${CI_DOCKER_HUB:-}"
 echo "CI_PROJECT_NAME=${CI_PROJECT_NAME}"
 echo "CI_PROJECT_NAMESPACE=${CI_PROJECT_NAMESPACE}"
 echo "IMAGE_ARCH_PREFIX=${IMAGE_ARCH_PREFIX:-}"
-echo "DOCKER_BUILD_TARGET=${DOCKER_BUILD_TARGET:-}"
-echo "RUST_TOOLCHAIN_IMAGE_NAME=${RUST_TOOLCHAIN_IMAGE_NAME:-}"
 echo "CI_COMMIT_REF_PROTECTED=${CI_COMMIT_REF_PROTECTED:-}"
 
 if [ "${CI_DOCKER_HUB:-}" = 'true' ] && [ "${CI_PROJECT_NAMESPACE}" = "tezos" ] && [ -n "${CI_DOCKER_AUTH:-}" ]; then

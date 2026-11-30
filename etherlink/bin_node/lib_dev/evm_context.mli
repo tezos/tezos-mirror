@@ -27,6 +27,8 @@ type head = {
   tezosx_runtimes : Tezosx.runtime list;
 }
 
+val blueprint_version : head -> Sequencer_blueprint.blueprint_version
+
 type error += Cannot_apply_blueprint of {local_state_level : Z.t}
 
 (** [start] creates a new worker to manage a local EVM context where it
@@ -47,7 +49,12 @@ type error += Cannot_apply_blueprint of {local_state_level : Z.t}
     to use [Evm_ro_context] instead.
 
     [snapshot_source] can be provided to automatically fetch and import the
-    snapshot from a URL if the [data_dir] was not initialized before. *)
+    snapshot from a URL if the [data_dir] was not initialized before.
+
+    [preemptive_kernel_download] (false by default) makes the node download in
+    the background the preimages of the kernel upgrade that is pending, if
+    any. It is meant for the daemons the upgrade will eventually be applied by,
+    not for the one-shot commands sharing this function. *)
 val start :
   configuration:Configuration.t ->
   ?kernel_path:Pvm_types.kernel ->
@@ -55,6 +62,7 @@ val start :
   store_perm:Sqlite.perm ->
   ?sequencer_key_source:sequencer_key_source ->
   ?snapshot_source:snapshot_source ->
+  ?preemptive_kernel_download:bool ->
   unit ->
   (init_status * Address.t) tzresult Lwt.t
 
@@ -160,6 +168,7 @@ val patch_kernel :
     [block_number] can be provided to modify another block. *)
 val provision_balance :
   ?block_number:Ethereum_types.quantity ->
+  storage_version:int ->
   Tezosx.address ->
   Ethereum_types.quantity ->
   unit tzresult Lwt.t
@@ -191,14 +200,15 @@ val next_block_info :
 
 (** [execute_single_transaction transaction hash] executes
     a single Ethereum transaction within the current future block state.
-    Returns the execution outcome as [Evm_state.single_tx_receipt].
+    Returns the EVM receipt produced by the transaction, if any (see
+    {!Evm_state.execute_single_transaction}).
     Returns [None] if instant confirmation is disabled.
     Returns an error if called while awaiting block info, as this indicates
     a bug in the caller. *)
 val execute_single_transaction :
   Broadcast.transaction ->
   Ethereum_types.hash ->
-  (L2_types.single_tx_receipt option, tztrace) result Lwt.t
+  (Transaction_receipt.t option, tztrace) result Lwt.t
 
 (** Watcher that gets notified each time a new block is produced. *)
 val head_watcher :

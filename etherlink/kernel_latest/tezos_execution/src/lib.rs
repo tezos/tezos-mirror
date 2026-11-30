@@ -3,66 +3,83 @@
 
 use account_storage::Code;
 use account_storage::Manager;
-use account_storage::TezlinkAccount;
+use account_storage::TezosAccount;
+use enshrined_contracts::charge_internal_receipt_bodies;
+use enshrined_contracts::charge_persisted_error;
 use enshrined_contracts::get_enshrined_contract_entrypoint;
 use enshrined_contracts::CracError;
+use mir::ast::big_map::LazyStorageError;
 use mir::ast::BinWriter;
-use mir::ast::{AddressHash, Entrypoint, OperationInfo, TransferTokens, TypedValue};
+use mir::ast::BorrowedUnparseError;
+use mir::ast::IntoMicheline;
+use mir::ast::Micheline;
+use mir::ast::{
+    AddressHash, Entrypoint, OperationInfo, PublicKeyHash, RcTypedValue, TransferTokens,
+    TypedValue,
+};
+use mir::context::CtxTrait;
+use mir::context::LookupViewError;
 use mir::context::TypecheckingCtx;
 use mir::{
-    ast::{big_map::BigMapId, IntoMicheline, Micheline},
-    context::CtxTrait,
-    gas::Gas,
+    gas::{Gas, OutOfGas},
+    interpreter::{compute_contract_address, ContractInterpretError, InterpretError},
     parser::Parser,
+    serializer::DecodeError,
+    typechecker::{
+        type_props::TypeProperty, AllowForgedLazyStorageId, TcError, TypecheckViews,
+    },
 };
+use mir_ctx::clear_temporary_big_maps;
 use num_bigint::{BigInt, BigUint};
-use num_traits::ops::checked::CheckedMul;
 use num_traits::ops::checked::CheckedSub;
 use num_traits::{ToPrimitive, Zero};
 use primitive_types::U256;
-use std::collections::{BTreeMap, HashMap};
-use std::vec::IntoIter;
-use tezos_crypto_rs::hash::OperationHash;
-use tezos_crypto_rs::{hash::ContractKt1Hash, PublicKeyWithHash};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use tezos_crypto_rs::{
+    hash::{ContractKt1Hash, ContractTz1Hash},
+    PublicKeyWithHash,
+};
 use tezos_data_encoding::types::Narith;
 use tezos_ethereum::wei::michelson_gas_to_mutez;
 use tezos_evm_logging::{log, Level::*};
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_evm_runtime::safe_storage::SafeStorage;
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::PublicKey;
 use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
+use tezos_storage::error::Error as StorageError;
 use tezos_tezlink::lazy_storage_diff::LazyStorageDiffList;
 use tezos_tezlink::operation::{
     ManagerOperationContentConv, ManagerOperationField as _, Operation,
     OriginationContent, Script,
 };
 use tezos_tezlink::operation_result::{
-    produce_skipped_receipt, ApplyOperationError, BacktrackedResult, ContentResult,
-    InternalContentWithMetadata, InternalOperationSum, OperationWithMetadata, Originated,
-    OriginationSuccess, TransferTarget,
+    produce_skipped_receipt, AddressRegistry, BacktrackedResult, ContentResult,
+    InternalContentWithMetadata, InternalOperationSum, OperationKind, OperationResult,
+    OperationWithMetadata, Originated, OriginationSuccess, TransferTarget,
 };
 use tezos_tezlink::{
     operation::{OperationContent, Parameters, RevealContent, TransferContent},
     operation_result::{
-        produce_operation_result, Balance, BalanceTooLow, BalanceUpdate, EventContent,
+        ApplyOperationError, Balance, BalanceTooLow, BalanceUpdate, EventContent,
         EventSuccess, OperationError, OperationResultSum, OriginationError, RevealError,
         RevealSuccess, TransferError, TransferSuccess, UpdateOrigin,
     },
 };
-use tezosx_interfaces::Registry;
+use tezosx_interfaces::Milligas;
+use tezosx_interfaces::{Origin, Registry};
+use tezosx_journal::TemporaryBigMapIdAllocator;
 use tezosx_journal::TezosXJournal;
 
 use crate::account_storage::{
-    StorageSpace, TezosImplicitAccount, TezosOriginatedAccount,
+    OriginatedContractInfo, StorageSpace, TezosImplicitAccount,
 };
-pub use crate::address::OriginationNonce;
-use crate::context::Context;
 use crate::gas::Cost;
 pub use crate::gas::TezlinkOperationGas;
+pub use crate::mir_ctx::address_from_contract;
 use crate::mir_ctx::{
-    clear_temporary_big_maps, convert_big_map_diff, BlockCtx, Ctx, ExecCtx,
-    HasContractAccount, HasHost, HasOperationGas, HasOriginLookup, HasSourcePublicKey,
-    OperationCtx, TcCtx,
+    convert_big_map_diff, BlockCtx, Ctx, ExecCtx, InterpretContext, OperationCtx, TcCtx,
 };
 
 /// Result of applying a single operation within a batch.
@@ -155,45 +172,338 @@ extern crate alloc;
 pub const NULL_PKH: &str = "tz1Ke2h7sDdakHJQh8WX4Z372du1KChsksyU";
 
 pub mod account_storage;
+// Test-only oracle for KT1 derivation: production claims indices from
+// the Michelson journal and derives addresses with
+// `mir::interpreter::compute_contract_address` directly.
+#[cfg(test)]
 mod address;
 pub mod context;
 pub mod enshrined_contracts;
 mod gas;
 pub mod mir_ctx;
+pub mod storage_fees;
 mod validate;
 
-fn reveal<Host, C: Context>(
-    tc_ctx: &mut TcCtx<'_, Host, C>,
-    source_account: &C::ImplicitAccountType,
+/// Where an internal operation entered the current frame's tree.
+enum InternalOpOrigin {
+    /// Operation directly emitted by the current frame.
+    Own {
+        /// Storage cost delegated to the operation.
+        delegated_storage_cost: u64,
+    },
+    /// Operation surfaced by the CRAC drain mechanism.
+    Crac,
+}
+
+/// An internal operation accumulated during the execution of a manager
+/// operation, paired with the origin that produced it within the current
+/// frame's tree.
+struct TaggedInternalOp {
+    op: InternalOperationSum,
+    origin: InternalOpOrigin,
+}
+
+impl TaggedInternalOp {
+    fn own(op: InternalOperationSum, delegated_storage_cost: u64) -> Self {
+        Self {
+            op,
+            origin: InternalOpOrigin::Own {
+                delegated_storage_cost,
+            },
+        }
+    }
+
+    fn from_crac(op: InternalOperationSum) -> Self {
+        Self {
+            op,
+            origin: InternalOpOrigin::Crac,
+        }
+    }
+
+    #[inline]
+    fn is_own(&self) -> bool {
+        matches!(self.origin, InternalOpOrigin::Own { .. })
+    }
+}
+
+/// Whether the last [`InternalOpOrigin::Own`] receipt of `receipts` is
+/// applied (vacuously true when there is none). Paired with the frame's
+/// [`SubtreeStatus`] by every parent verdict. CRAC receipts are ignored: EVM
+/// can catch their failures and let the parent succeed, and an uncaught one
+/// already fails the gateway transfer that made the call.
+fn last_own_receipt_applied(receipts: &[TaggedInternalOp]) -> bool {
+    receipts
+        .iter()
+        .rev()
+        .find(|t| t.is_own())
+        .is_none_or(|t| t.op.is_applied())
+}
+
+/// Drop the origin tags and return the underlying internal operations
+/// in their original order.
+fn untag_internals(tagged: Vec<TaggedInternalOp>) -> Vec<InternalOperationSum> {
+    tagged.into_iter().map(|t| t.op).collect()
+}
+
+/// Build the final [`ContentResult`] for the parent operation,
+/// cascading any exec failure into the internals (mutated in place).
+///
+/// - Parent `Err` → parent becomes `Failed`; every Applied
+///   internal is demoted to `BackTracked`.
+/// - Parent `Ok` but an internal failed → parent demoted to
+///   `BackTracked`; every Applied internal demoted to `BackTracked`.
+/// - Otherwise → parent stays `Applied`; internals untouched.
+fn finalize_statuses<M: OperationKind>(
+    result: Result<M::Success, ApplyOperationError>,
+    internal_operation_results: &mut [TaggedInternalOp],
+    internals: SubtreeStatus,
+) -> ContentResult<M> {
+    match result {
+        Ok(success) => {
+            // Keep the parent Applied if its own internal operations succeeded.
+            // Check `internals` because some failures leave no receipt (L2-1863).
+            // Also check the last Own receipt. Ignore CRAC receipts here:
+            // EVM can catch their failures and let the parent succeed.
+            let all_internal_succeeded = internals.all_applied()
+                && last_own_receipt_applied(internal_operation_results);
+            if all_internal_succeeded {
+                ContentResult::Applied(success)
+            } else {
+                internal_operation_results
+                    .iter_mut()
+                    .for_each(|t| t.op.transform_result_backtrack());
+                ContentResult::BackTracked(BacktrackedResult {
+                    errors: None,
+                    result: success,
+                })
+            }
+        }
+        Err(operation_error) => {
+            internal_operation_results
+                .iter_mut()
+                .for_each(|t| t.op.transform_result_backtrack());
+            ContentResult::Failed(vec![operation_error].into())
+        }
+    }
+}
+
+/// Charge the payer for the storage that `content` and each Own
+/// internal allocated.
+///
+/// Entries tagged [`InternalOpOrigin::Crac`] pass through unchanged
+/// — their storage cost belongs to a foreign-runtime caller.
+///
+/// On a per-entry burn failure, the receipt entries
+/// (clone-then-rebuild) carry the pre-burn internals — no stray
+/// balance_updates survive. Host-side debits applied by `burn_tez`
+/// are rolled back out-of-band by the caller's `SafeStorage`
+/// transaction.
+fn burn_pass<M, A>(
+    tez_accounts: &mut impl KeySpace,
+    payer: &A,
+    storage_limit_remaining: &mut BigUint,
+    content: &mut ContentResult<M>,
+    internal_operation_results: Vec<TaggedInternalOp>,
+) -> (Vec<InternalOperationSum>, Result<(), ApplyOperationError>)
+where
+    M: storage_fees::OperationStorageFees,
+    A: TezosAccount,
+{
+    let parent_outcome = storage_fees::burn_content_storage_fees::<_, M>(
+        tez_accounts,
+        payer,
+        storage_limit_remaining,
+        content,
+    );
+    if parent_outcome.is_err() {
+        return (untag_internals(internal_operation_results), parent_outcome);
+    }
+
+    let burned: Result<Vec<InternalOperationSum>, ApplyOperationError> =
+        internal_operation_results
+            .iter()
+            .map(|tagged_op| {
+                let mut op = tagged_op.op.clone();
+                match &tagged_op.origin {
+                    InternalOpOrigin::Own {
+                        delegated_storage_cost,
+                    } => {
+                        storage_fees::burn_internal_op_storage_fees(
+                            tez_accounts,
+                            payer,
+                            storage_limit_remaining,
+                            &mut op,
+                        )?;
+                        storage_fees::add_delegated_storage_fee_balance_updates(
+                            payer,
+                            &mut op,
+                            *delegated_storage_cost,
+                        )?;
+                    }
+                    InternalOpOrigin::Crac => {}
+                }
+                Ok(op)
+            })
+            .collect();
+
+    match burned {
+        Ok(burned) => (burned, Ok(())),
+        Err(e) => (untag_internals(internal_operation_results), Err(e)),
+    }
+}
+
+/// Build the wire [`OperationResult`] for a manager operation:
+/// cascade statuses, burn storage fees, then assemble the receipt
+/// (never mutated afterwards).
+///
+/// A burn-level failure demotes the parent (and every Applied
+/// internal) to `BackTracked`, with the burn errors attached to
+/// the parent.
+#[allow(clippy::too_many_arguments)]
+fn finalize_and_burn<M, A>(
+    tez_accounts: &mut impl KeySpace,
+    payer: &A,
+    storage_limit: &Narith,
+    balance_updates: Vec<BalanceUpdate>,
+    delegated_storage_cost: u64,
+    top_level_delegated_delta: u64,
+    result: Result<M::Success, ApplyOperationError>,
+    mut internal_operation_results: Vec<TaggedInternalOp>,
+    internals: SubtreeStatus,
+) -> OperationResult<M>
+where
+    M: storage_fees::OperationStorageFees,
+    A: TezosAccount,
+{
+    let mut content =
+        finalize_statuses::<M>(result, &mut internal_operation_results, internals);
+    let mut storage_limit_remaining: BigUint = storage_limit.0.clone();
+    let (mut internals, burn_outcome) = burn_pass(
+        tez_accounts,
+        payer,
+        &mut storage_limit_remaining,
+        &mut content,
+        internal_operation_results,
+    );
+    let burn_outcome = burn_outcome.and_then(|()| {
+        storage_fees::burn_storage_cost(
+            tez_accounts,
+            payer,
+            &mut storage_limit_remaining,
+            delegated_storage_cost,
+        )?;
+        storage_fees::add_delegated_storage_fee_balance_updates_to_content(
+            payer,
+            &mut content,
+            top_level_delegated_delta,
+        )
+    });
+    if let Err(errors) = burn_outcome {
+        log!(Debug, "Storage burn failed: {errors:?}");
+        content.backtrack_if_applied_with_errors(errors.into());
+        internals
+            .iter_mut()
+            .for_each(InternalOperationSum::transform_result_backtrack);
+    }
+    OperationResult {
+        balance_updates,
+        result: content,
+        internal_operation_results: internals,
+    }
+}
+
+/// Cost of a single durable-store write of `payload_bytes`, in
+/// milligas. Public counterpart of [`consume_storage_write_milligas`]
+/// for callers outside `tezos_execution` that maintain their own gas
+/// counter.
+pub fn storage_write_cost_milligas(count: u64, payload_bytes: u64) -> u64 {
+    gas::STORAGE_WRITE_BASE_MILLIGAS
+        .saturating_mul(count)
+        .saturating_add(
+            gas::STORAGE_WRITE_PER_BYTE_MILLIGAS.saturating_mul(payload_bytes),
+        )
+}
+
+/// Charge gas for a sequence of `count` durable-store writes whose
+/// combined payload is `payload_bytes`.
+pub(crate) fn consume_storage_write_milligas(
+    operation_gas: &mut TezlinkOperationGas,
+    count: u64,
+    payload_bytes: u64,
+) -> Result<(), mir::gas::OutOfGas> {
+    let cost = storage_write_cost_milligas(count, payload_bytes);
+    operation_gas.cast_and_consume_milligas(Milligas::new(cost))
+}
+
+/// Cost of a single durable-store read of `payload_bytes`, in
+/// milligas. Public counterpart of [`consume_storage_read_milligas`]
+/// for callers outside `tezos_execution` that maintain their own gas
+/// counter.
+pub fn storage_read_cost_milligas(count: u64, payload_bytes: u64) -> u64 {
+    gas::STORAGE_READ_BASE_MILLIGAS
+        .saturating_mul(count)
+        .saturating_add(gas::STORAGE_READ_PER_BYTE_MILLIGAS.saturating_mul(payload_bytes))
+}
+
+/// Charge gas for a sequence of `count` durable-store reads whose
+/// combined payload is `payload_bytes`.
+pub(crate) fn consume_storage_read_milligas(
+    operation_gas: &mut TezlinkOperationGas,
+    count: u64,
+    payload_bytes: u64,
+) -> Result<(), mir::gas::OutOfGas> {
+    let cost = storage_read_cost_milligas(count, payload_bytes);
+    operation_gas.cast_and_consume_milligas(Milligas::new(cost))
+}
+
+/// Counters are often being read and updated (code size, paid bytes, etc.). When
+/// charging gas for these operations, we use an upper-bound of their size.
+const COUNTER_SIZE: u64 = 32;
+
+fn reveal<Host>(
+    tc_ctx: &mut TcCtx<'_, '_, Host>,
+    source_account: &TezosImplicitAccount,
     public_key: &PublicKey,
 ) -> Result<RevealSuccess, RevealError>
 where
-    Host: StorageV1,
+    Host: KeySpaceLoader + StorageV1,
 {
     log!(Debug, "Applying a reveal operation");
     let manager = source_account
-        .manager(tc_ctx.host)
+        .manager(tc_ctx.rk.tez_accounts())
         .map_err(|_| RevealError::UnretrievableManager)?;
 
     let expected_hash = match manager {
-        Manager::Revealed(pk) => return Err(RevealError::PreviouslyRevealedKey(pk)),
+        Manager::Revealed(_) => {
+            return Err(RevealError::PreviouslyRevealedKey(Contract::Implicit(
+                source_account.pkh().clone(),
+            )))
+        }
         Manager::NotRevealed(pkh) => pkh,
     };
 
     // Ensure that the source of the operation is equal to the retrieved hash.
     if &expected_hash != source_account.pkh() {
-        return Err(RevealError::InconsistentHash(expected_hash));
+        return Err(RevealError::InconsistentHash {
+            public_key: public_key.clone(),
+            expected_hash,
+            source_hash: source_account.pkh().clone(),
+        });
     }
 
     // Check the public key
     let pkh_from_pk = public_key.pk_hash();
     if expected_hash != pkh_from_pk {
-        return Err(RevealError::InconsistentPublicKey(expected_hash));
+        return Err(RevealError::InconsistentPublicKey {
+            public_key: public_key.clone(),
+            expected_hash,
+            computed_hash: pkh_from_pk,
+        });
     }
 
     // Set the public key as the manager
     source_account
-        .set_manager_public_key(tc_ctx.host, public_key)
+        .set_manager_public_key(tc_ctx.rk.tez_accounts_mut(), public_key)
         .map_err(|_| RevealError::FailedToWriteManager)?;
 
     log!(Debug, "Reveal operation succeed");
@@ -214,20 +524,17 @@ fn contract_from_address(address: AddressHash) -> Result<Contract, TransferError
     }
 }
 
-fn transfer_tez<Host>(
-    host: &mut Host,
-    giver_account: &impl TezlinkAccount,
+fn transfer_tez(
+    tez_accounts: &mut impl KeySpace,
+    giver_account: &impl TezosAccount,
     amount: &Narith,
-    receiver_account: &impl TezlinkAccount,
-) -> Result<TransferSuccess, TransferError>
-where
-    Host: StorageV1,
-{
+    receiver_account: &impl TezosAccount,
+) -> Result<TransferSuccess, TransferError> {
     let balance_updates =
         compute_balance_updates(giver_account, receiver_account, amount)
-            .map_err(|_| TransferError::FailedToComputeBalanceUpdate)?;
+            .map_err(|e| TransferError::FailedToComputeBalanceUpdate(e.to_string()))?;
 
-    apply_balance_changes(host, giver_account, receiver_account, &amount.0)?;
+    apply_balance_changes(tez_accounts, giver_account, receiver_account, &amount.0)?;
     Ok(TransferSuccess {
         storage: None,
         lazy_storage_diff: None,
@@ -249,9 +556,9 @@ where
 /// Assumption: this path is enabled from a foreign calling runtime,
 /// and the sender was already debited in that runtime.
 fn credit_destination_without_debiting_sender(
-    host: &mut impl StorageV1,
+    tez_accounts: &mut impl KeySpace,
     amount: &Narith,
-    receiver_account: &impl TezlinkAccount,
+    receiver_account: &impl TezosAccount,
 ) -> Result<TransferSuccess, TransferError> {
     if amount.eq(&0_u64.into()) {
         return Ok(TransferSuccess {
@@ -268,12 +575,12 @@ fn credit_destination_without_debiting_sender(
         });
     }
     let receiver_balance = receiver_account
-        .balance(host)
+        .balance(tez_accounts)
         .map_err(|_| TransferError::FailedToFetchDestinationBalance)?
         .0;
     let new_receiver_balance = (&receiver_balance + &amount.0).into();
     receiver_account
-        .set_balance(host, &new_receiver_balance)
+        .set_balance(tez_accounts, &new_receiver_balance)
         .map_err(|_| TransferError::FailedToUpdateDestinationBalance)?;
     let receiver_delta = BigInt::from_biguint(num_bigint::Sign::Plus, amount.into());
     Ok(TransferSuccess {
@@ -282,9 +589,11 @@ fn credit_destination_without_debiting_sender(
         // TODO: L2-882 design CRAC receipts
         balance_updates: vec![BalanceUpdate {
             balance: Balance::Account(receiver_account.contract()),
-            changes: receiver_delta
-                .try_into()
-                .map_err(|_| TransferError::FailedToComputeBalanceUpdate)?,
+            changes: receiver_delta.try_into().map_err(
+                |e: num_bigint::TryFromBigIntError<num_bigint::BigInt>| {
+                    TransferError::FailedToComputeBalanceUpdate(e.to_string())
+                },
+            )?,
             update_origin: UpdateOrigin::BlockApplication,
         }],
         ticket_receipt: vec![],
@@ -298,12 +607,12 @@ fn credit_destination_without_debiting_sender(
 }
 
 fn burn_tez(
-    host: &mut impl StorageV1,
-    account: &impl TezlinkAccount,
+    tez_accounts: &mut impl KeySpace,
+    account: &impl TezosAccount,
     amount: &num_bigint::BigUint,
 ) -> Result<Narith, TransferError> {
     let balance = account
-        .balance(host)
+        .balance(tez_accounts)
         .map_err(|_| TransferError::FailedToFetchSenderBalance)?;
     let new_balance = match balance.0.checked_sub(amount) {
         None => {
@@ -316,34 +625,360 @@ fn burn_tez(
         Some(new_balance) => new_balance.into(),
     };
     account
-        .set_balance(host, &new_balance)
+        .set_balance(tez_accounts, &new_balance)
         .map_err(|_| TransferError::FailedToApplyBalanceChanges)?;
     Ok(new_balance)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn execute_internal_operations<'a, Host, C: Context>(
-    tc_ctx: &mut TcCtx<'a, Host, C>,
-    operation_ctx: &mut OperationCtx<'a, C::ImplicitAccountType>,
-    registry: &impl Registry,
+/// How a queued internal operation should be turned into a receipt.
+///
+/// The decision is the same for every operation kind, so it is taken
+/// once per operation — before the per-kind `match` — rather than
+/// re-derived inside each arm:
+/// - [`Disposition::Skip`]: a previous internal operation in the same
+///   top-level operation already failed, so this one is not executed
+///   and is reported as `Skipped`.
+/// - [`Disposition::Replay`]: this operation shares its MIR counter
+///   with an already-applied one (a `DUP`ed `operation` value); it is
+///   rejected as an internal-operation replay (matching L1's
+///   `Internal_operation_replay`) instead of being applied again.
+/// - [`Disposition::Apply`]: execute the operation normally.
+#[derive(Clone, Copy)]
+enum Disposition {
+    Skip,
+    Replay,
+    Apply,
+}
+
+/// One suspended batch of sibling internal operations, plus the bookkeeping
+/// needed to finalize the operation that emitted it.
+///
+/// This is the heap-allocated stand-in for what used to be a native stack
+/// frame of [`execute_internal_operations`]. A Michelson call chain (`KT1_a`
+/// calls `KT1_b` calls `KT1_c` ...) used to recurse through
+/// `execute_internal_operations` -> `transfer` -> `execute_internal_operations`,
+/// so its depth grew the wasm shadow stack — a fixed 1 MiB that cannot grow,
+/// and good for only a few hundred levels once the MIR interpreter frames are
+/// counted, while the per-operation gas limit affords well over a thousand.
+/// Nesting now grows this `Vec` on the heap instead, leaving gas as the only
+/// bound — as in L1, where `Apply.apply_internal_operations` loops over a queue
+/// rather than recursing.
+struct InternalOpFrame<'a> {
+    /// Operations still to execute at this nesting level, in emission order.
+    pending: std::vec::IntoIter<OperationInfo<'a>>,
+    /// The contract that emitted `pending`; the `sender` of their receipts.
+    sender: crate::account_storage::TezosOriginatedAccount,
+    /// Set once any sibling at this level has failed; every remaining sibling
+    /// is then reported as `Skipped`.
+    failed: bool,
+}
+
+/// The transfer a nested [`InternalOpFrame`] is the subtree of: its receipt is
+/// built, but whether it reads `Applied`, `BackTracked` or `Failed` depends on
+/// how that subtree ends. Built pre-order, placed post-order by
+/// [`settle_parent_transfer`].
+struct PendingParent {
+    receipt: InternalContentWithMetadata<TransferContent>,
+    /// Where `receipt` goes in `all_internal_receipts`: the length the list had
+    /// when the transfer ran, so the receipt lands ahead of everything its
+    /// subtree contributes and the flat list stays in DFS order.
+    ///
+    /// What DFS order needs is that relative position, not a fixed absolute
+    /// offset — the receipt has to precede its own subtree, nothing more. So
+    /// the load-bearing property is that no insertion lands *before* a live
+    /// parent's `receipt_at`, and every insertion satisfies it:
+    ///
+    /// - an operation's own receipt is appended, at the end of the list;
+    /// - [`splice_reentrant_crac_ops`] splices just after an operation of the
+    ///   innermost frame, itself appended;
+    /// - [`settle_parent_transfer`] inserts at the `receipt_at` of the
+    ///   innermost pending parent, and `receipt_at` never decreases with
+    ///   nesting depth (the list only grows), so that index is at or after
+    ///   every enclosing one.
+    ///
+    /// The last case is routinely an *equality*, not a corner: a linear call
+    /// chain appends nothing on the way down, so every level captures the same
+    /// index — 0 for a chain hanging off the first operation — and settles
+    /// insert there in turn, innermost first. Each ancestor then still lands
+    /// ahead of the whole subtree it is inserting in front of, which is all
+    /// that is required. Anything that inserts further up the list breaks this
+    /// and has to place these receipts differently.
+    receipt_at: usize,
+    /// Storage cost the transfer delegated, dropped if the subtree raises.
+    delegated_storage_cost: u64,
+    /// `(pending, failed, backtracked)` CRAC list lengths, and the number of
+    /// pending alias originations, captured before the subtree ran; see
+    /// [`splice_reentrant_crac_ops`].
+    crac_watermarks: (usize, usize, usize, usize),
+}
+
+/// Drain the re-entrant CRAC ops accumulated while the operation whose receipt
+/// sits at `receipt_at` executed (a gateway leg that re-entered the Michelson
+/// runtime) and splice the synthetic frame in at `receipt_at + 1` — right after
+/// that operation and ahead of its inline children (e.g. the `%on_result`
+/// callback). The leg runs before the callback that consumes its payload, so
+/// the frame must precede it. Empty drain → no-op.
+fn splice_reentrant_crac_ops(
     journal: &mut TezosXJournal,
-    internal_operations: impl Iterator<Item = OperationInfo<'a>>,
-    sender_account: &C::OriginatedAccountType,
+    all_internal_receipts: &mut Vec<TaggedInternalOp>,
+    receipt_at: usize,
+    (pending, failed, backtracked, alias_originations): (usize, usize, usize, usize),
+) {
+    // Aliases the operation materialized itself, e.g. through the gateway's
+    // `%materialize_alias`, come first: they were materialized before
+    // anything the operation emitted ran.
+    let alias_originations = journal
+        .michelson
+        .take_pending_alias_origination_internals_from(alias_originations);
+    let reentrant_ops = crate::enshrined_contracts::drain_reentrant_crac_ops(
+        journal,
+        pending,
+        failed,
+        backtracked,
+    );
+    let frame_at = receipt_at + 1;
+    all_internal_receipts.splice(
+        frame_at..frame_at,
+        alias_originations
+            .into_iter()
+            .chain(reentrant_ops)
+            .map(TaggedInternalOp::from_crac),
+    );
+}
+
+/// Whether anything in an internal-operation subtree failed.
+///
+/// This has to be carried out of the subtree rather than read back off its
+/// receipts, because a receipt list can end on an `Applied` entry even though
+/// the subtree failed: an operation that *raises* contributes no receipt at all
+/// — an unsupported `SET_DELEGATE` and an out-of-gas on the per-operation cost
+/// both do — and it abandons its batch, so no `Skipped` sibling is recorded
+/// after it either. `[EMIT ; SET_DELEGATE]` therefore leaves the applied event
+/// as the last receipt, and reading the tail reports success for a subtree that
+/// failed (L2-1863).
+#[must_use]
+#[derive(Clone, Copy)]
+enum SubtreeStatus {
+    AllApplied,
+    SomeFailed,
+}
+
+impl SubtreeStatus {
+    fn from_failed(failed: bool) -> Self {
+        if failed {
+            Self::SomeFailed
+        } else {
+            Self::AllApplied
+        }
+    }
+
+    fn all_applied(self) -> bool {
+        matches!(self, Self::AllApplied)
+    }
+}
+
+/// How the internal-operation subtree of a [`PendingParent`] ended.
+enum SubtreeEnd {
+    /// Every operation in it was dequeued, carrying the batch's own verdict.
+    Drained(SubtreeStatus),
+    /// Executing it raised, which the recursive version surfaced out of
+    /// `transfer` as `FailedToExecuteInternalOperation`.
+    Raised(ApplyOperationError),
+}
+
+/// Place the receipt of the transfer whose subtree just ended, resolved against
+/// how it ended, and fail `enclosing` — the batch that transfer belongs to — if
+/// it did not stay `Applied`, so its siblings are `Skipped`.
+fn settle_parent_transfer(
+    journal: &mut TezosXJournal,
+    all_internal_receipts: &mut Vec<TaggedInternalOp>,
+    enclosing: &mut InternalOpFrame<'_>,
+    parent: PendingParent,
+    end: SubtreeEnd,
+) {
+    let PendingParent {
+        mut receipt,
+        receipt_at,
+        delegated_storage_cost,
+        crac_watermarks,
+    } = parent;
+    let (applied, delegated_storage_cost) = match end {
+        SubtreeEnd::Drained(status) => {
+            // Both signals are needed. The subtree's own verdict covers what no
+            // receipt records (see [`SubtreeStatus`]); its last own receipt
+            // covers the rest. A re-entrant CRAC receipt spliced at the tail
+            // does not count, as in [`finalize_statuses`]. Read before the
+            // CRAC splice below, exactly where and when the recursive version
+            // read it.
+            let applied = status.all_applied()
+                && all_internal_receipts
+                    .get(receipt_at..)
+                    .is_none_or(last_own_receipt_applied);
+            if !applied {
+                receipt.result.backtrack_if_applied();
+            }
+            (applied, delegated_storage_cost)
+        }
+        SubtreeEnd::Raised(err) => {
+            let err = TransferError::FailedToExecuteInternalOperation(err.to_string());
+            log!(Error, "Internal transfer failed: {err:?}");
+            receipt.result = ContentResult::Failed(ApplyOperationError::from(err).into());
+            // The transfer's own `TransferSuccess` and delegated storage cost
+            // are dropped on this path, exactly as they were when the error
+            // travelled out of `transfer` instead.
+            (false, 0)
+        }
+    };
+    if !applied {
+        enclosing.failed = true;
+    }
+    // Insert the receipt BEFORE the subtree's own so the flat list follows DFS
+    // order: parent op, then its sub-ops. See [`PendingParent::receipt_at`].
+    all_internal_receipts.insert(
+        receipt_at,
+        TaggedInternalOp::own(
+            InternalOperationSum::Transfer(receipt),
+            delegated_storage_cost,
+        ),
+    );
+    splice_reentrant_crac_ops(
+        journal,
+        all_internal_receipts,
+        receipt_at,
+        crac_watermarks,
+    );
+}
+
+/// Execute `internal_operations` and everything they transitively emit,
+/// appending their receipts to `all_internal_receipts` in DFS order.
+///
+/// Iterative by design: `nested` is the explicit DFS worklist that replaces what
+/// used to be native recursion through [`transfer`] — see [`InternalOpFrame`].
+/// Only [`transfer_step`] is reached from here, never [`transfer`], so the cycle
+/// is gone.
+///
+/// Every nested frame is paired with the transfer it is the subtree of, and the
+/// batch handed in by the caller is held apart as `root`, so "the frame below
+/// this one" is always a frame and "the outermost batch" is always the one
+/// without a [`PendingParent`].
+///
+/// Returns whether anything in the whole subtree failed — `root`'s own verdict,
+/// which the caller needs to decide the enclosing operation's status and cannot
+/// rederive from the receipts. See [`SubtreeStatus`].
+#[allow(clippy::too_many_arguments)]
+fn execute_internal_operations<'a, Host>(
+    tc_ctx: &mut TcCtx<'a, '_, Host>,
+    operation_ctx: &mut OperationCtx<'a>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
+    journal: &mut TezosXJournal,
+    internal_operations: Vec<OperationInfo<'a>>,
+    sender_account: &crate::account_storage::TezosOriginatedAccount,
     parser: &'a Parser<'a>,
-    all_internal_receipts: &mut Vec<InternalOperationSum>,
+    all_internal_receipts: &mut Vec<TaggedInternalOp>,
     nonce_counter: &mut u16,
-) -> Result<(), ApplyOperationError>
+) -> Result<SubtreeStatus, ApplyOperationError>
 where
-    Host: StorageV1,
+    Host: KeySpaceLoader + StorageV1,
 {
-    let mut failed = None;
-    for (index, OperationInfo { operation, counter }) in
-        internal_operations.into_iter().enumerate()
-    {
+    let mut root = InternalOpFrame {
+        pending: internal_operations.into_iter(),
+        sender: sender_account.clone(),
+        failed: false,
+    };
+    let mut nested: Vec<(PendingParent, InternalOpFrame<'a>)> = vec![];
+    loop {
+        let frame = nested.last_mut().map_or(&mut root, |(_, frame)| frame);
+        let raised = match execute_pending_operations(
+            tc_ctx,
+            operation_ctx,
+            registry,
+            journal,
+            frame,
+            parser,
+            all_internal_receipts,
+            nonce_counter,
+        ) {
+            // One of the operations emitted a batch of its own: run that first.
+            // The transfer that emitted it is settled when this frame comes
+            // back on top and drains.
+            Ok(Some(child)) => {
+                nested.push(child);
+                continue;
+            }
+            Ok(None) => None,
+            // A block abort is never contained: it aborts everything.
+            Err(err @ ApplyOperationError::BlockAbort(_)) => return Err(err),
+            // Containment, one nesting level at a time, as in the recursive
+            // version: an error abandons the batch it was raised in, the
+            // transfer that emitted that batch is reported as `Failed`, and
+            // *its* siblings carry on (as `Skipped`).
+            Err(err) => Some(err),
+        };
+        let Some((parent, drained)) = nested.pop() else {
+            // `root` ended, so everything has: there is no transfer left to
+            // settle, and nobody here to contain an error raised in it. Its
+            // verdict is the caller's answer.
+            return match raised {
+                None => Ok(SubtreeStatus::from_failed(root.failed)),
+                Some(err) => Err(err),
+            };
+        };
+        let end = match raised {
+            // The batch that just drained is the authority on whether its own
+            // operations failed; its receipts are not.
+            None => SubtreeEnd::Drained(SubtreeStatus::from_failed(drained.failed)),
+            Some(err) => SubtreeEnd::Raised(err),
+        };
+        let enclosing = nested.last_mut().map_or(&mut root, |(_, frame)| frame);
+        settle_parent_transfer(journal, all_internal_receipts, enclosing, parent, end);
+    }
+}
+
+/// Execute the operations still pending in `frame`, appending a receipt per
+/// operation to `all_internal_receipts`, until either the batch drains
+/// (`Ok(None)`) or one of them is a transfer whose callee emitted internal
+/// operations of its own (`Ok(Some(..))`, that transfer and the batch it
+/// emitted).
+///
+/// Returning that batch instead of executing it here is what keeps a Michelson
+/// call chain off the native stack. The transfer's own receipt travels with it
+/// as a [`PendingParent`], to be placed by [`settle_parent_transfer`] once the
+/// returned frame has drained. `frame` keeps its iterator, so a later call
+/// resumes this batch where it left off.
+#[allow(clippy::too_many_arguments)]
+fn execute_pending_operations<'a, Host>(
+    tc_ctx: &mut TcCtx<'a, '_, Host>,
+    operation_ctx: &mut OperationCtx<'a>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
+    journal: &mut TezosXJournal,
+    // The batch to execute: supplies each operation's `sender` and carries the
+    // `failed` short-circuit shared by its siblings.
+    frame: &mut InternalOpFrame<'a>,
+    parser: &'a Parser<'a>,
+    all_internal_receipts: &mut Vec<TaggedInternalOp>,
+    nonce_counter: &mut u16,
+) -> Result<Option<(PendingParent, InternalOpFrame<'a>)>, ApplyOperationError>
+where
+    Host: KeySpaceLoader + StorageV1,
+{
+    for OperationInfo { operation, counter } in frame.pending.by_ref() {
+        // Where this operation's own receipt, appended below, lands.
+        let receipt_at = all_internal_receipts.len();
+        // Watermarks for the CRAC drain. Everything pushed to the three CRAC
+        // lists between here and the drain belongs to this op's own re-entrant
+        // subtree. Splicing it at the parent site keeps DFS order rather than
+        // letting it reach the top-level merge with a smaller seq than its
+        // outer parent (would invert DFS — L2-1300).
+        let crac_watermarks = (
+            journal.michelson.pending_crac_receipts.len(),
+            journal.michelson.failed_crac_receipts.len(),
+            journal.michelson.backtracked_crac_receipts.len(),
+            journal.michelson.pending_alias_origination_count(),
+        );
         tc_ctx
             .operation_gas
             .consume(Cost::manager_operation())
-            .map_err(|_| TransferError::OutOfGas)?;
+            .map_err(TransferError::OutOfGas)?;
         log!(
             Debug,
             "Executing internal operation {operation:?} with counter {counter:?}"
@@ -352,18 +987,28 @@ where
         // assigned at block finalization by renumber_nonces().
         let nonce = *nonce_counter;
         *nonce_counter = nonce_counter.saturating_add(1);
-        let receipts_before = all_internal_receipts.len();
-        // Watermarks for `drain_reentrant_crac_ops`: any CRAC receipt
-        // pushed during this internal operation's execution — to any
-        // of the three lists — is a re-entrant inner CRAC and must
-        // be spliced into the parent op's flat list at this point
-        // rather than reach the top-level merge with a smaller seq
-        // than its outer parent (would invert DFS order — L2-1300).
-        let pending_crac_receipts_before = journal.michelson.pending_crac_receipts.len();
-        let failed_crac_receipts_before = journal.michelson.failed_crac_receipts.len();
-        let backtracked_crac_receipts_before =
-            journal.michelson.backtracked_crac_receipts.len();
-        let internal_receipt = match operation {
+        // Internal-operation replay detection. `operation` is
+        // `Duplicable`, so a contract may `DUP` an `operation` value and
+        // emit both copies. They share the MIR `counter`, the identity
+        // L1 uses to enforce internal-operation linearity. Record each
+        // counter as it is dequeued; a counter already seen within this
+        // top-level operation is a replay, and the duplicated operation
+        // is rejected (matching L1 `Internal_operation_replay`) instead
+        // of being applied a second time under a fresh display nonce.
+        let is_replay = !operation_ctx.applied_counters.insert(counter);
+        // Resolve the disposition once: a prior failure short-circuits
+        // every kind to `Skip`, a replayed counter to `Replay`, and a
+        // replay also fails the enclosing operation. Only `Apply` needs
+        // the per-kind logic below.
+        let disposition = if frame.failed {
+            Disposition::Skip
+        } else if is_replay {
+            frame.failed = true;
+            Disposition::Replay
+        } else {
+            Disposition::Apply
+        };
+        match operation {
             mir::ast::Operation::TransferTokens(TransferTokens {
                 param,
                 destination_address,
@@ -375,8 +1020,24 @@ where
                     },
                 )?);
                 let dest_contract = contract_from_address(destination_address.hash)?;
-                let value = param.into_micheline_optimized_legacy(&parser.arena);
-                let encoded_value = value.encode().map_err(|e| {
+                // Unparsed through the borrowed walk, which reads through the
+                // `Rc` and clones only leaf payloads, charging before it
+                // allocates. Taking the parameter by value here instead would
+                // copy it whenever it is still shared — with the other
+                // occurrences of a `DUP`ed operation, or with the returned
+                // storage — and that copy would land before any unparsing gas
+                // is charged, so the heap would run out before the gas did.
+                //
+                // A transfer parameter is `Passable`, and `operation` is not,
+                // so the walk's refusal of `operation` is unreachable here.
+                let value = param
+                    .clone_into_micheline_optimized_legacy(
+                        &parser.arena,
+                        tc_ctx.gas(),
+                        Some(TypeProperty::Passable),
+                    )
+                    .map_err(TransferError::from)?;
+                let encoded_value = value.encode(tc_ctx.gas())?.map_err(|e| {
                     TransferError::MichelineSerializationError(e.to_string())
                 })?;
                 let content = TransferContent {
@@ -387,62 +1048,96 @@ where
                         value: encoded_value,
                     },
                 };
-                if failed.is_some() {
-                    InternalOperationSum::Transfer(InternalContentWithMetadata {
-                        content,
-                        sender: sender_account.contract(),
-                        nonce,
-                        result: ContentResult::Skipped,
-                    })
-                } else {
-                    let receipt = transfer(
-                        tc_ctx,
-                        operation_ctx,
-                        registry,
-                        journal,
-                        sender_account,
-                        &content.amount,
-                        &content.destination,
-                        &content.parameters.entrypoint,
-                        value,
-                        parser,
-                        all_internal_receipts,
-                        false,
-                        nonce_counter,
-                    );
-                    InternalOperationSum::Transfer(InternalContentWithMetadata {
-                        content,
-                        sender: sender_account.contract(),
-                        nonce,
-                        result: match receipt {
-                            Ok(success) => {
-                                let sub_ops_succeeded = all_internal_receipts
-                                    .get(receipts_before..)
-                                    .and_then(|s| s.last())
-                                    .is_none_or(InternalOperationSum::is_applied);
-                                if sub_ops_succeeded {
-                                    ContentResult::Applied(success.into())
-                                } else {
-                                    failed = Some(index);
-                                    ContentResult::BackTracked(BacktrackedResult {
-                                        errors: None,
-                                        result: success.into(),
-                                    })
-                                }
-                            }
+                let (result, delegated_storage_cost_delta, subtree) = match disposition {
+                    Disposition::Skip => (ContentResult::Skipped, 0, None),
+                    Disposition::Replay => (
+                        ContentResult::Failed(
+                            ApplyOperationError::InternalOperationReplay.into(),
+                        ),
+                        0,
+                        None,
+                    ),
+                    Disposition::Apply => {
+                        // Internal-operation parameters were produced and
+                        // validated by the emitting contract during its own
+                        // execution, so they may legitimately reference
+                        // big_maps it owns.
+                        let allow_forged_lazy_storage_id = AllowForgedLazyStorageId::Yes;
+                        // `transfer_step`, not `transfer`: the callee's own
+                        // internal operations come back to the driver as a
+                        // new frame instead of recursing through here.
+                        let step = transfer_step(
+                            tc_ctx,
+                            operation_ctx,
+                            registry,
+                            journal,
+                            &frame.sender,
+                            &content.amount,
+                            &content.destination,
+                            &content.parameters.entrypoint,
+                            value,
+                            parser,
+                            false,
+                            allow_forged_lazy_storage_id,
+                        );
+                        match step {
+                            Ok(TransferStep {
+                                success,
+                                delegated_storage_cost,
+                                emitted,
+                            }) => (
+                                // Provisional: `settle_parent_transfer` demotes it
+                                // to `BackTracked` should `emitted` end in a
+                                // failure.
+                                ContentResult::Applied(success.into()),
+                                delegated_storage_cost,
+                                emitted,
+                            ),
                             Err(CracError::BlockAbort(msg)) => {
                                 return Err(ApplyOperationError::BlockAbort(msg));
                             }
                             Err(CracError::Operation(err)) => {
-                                failed = Some(index);
+                                frame.failed = true;
                                 log!(Error, "Internal transfer failed: {err:?}");
-                                ContentResult::Failed(
-                                    ApplyOperationError::from(err).into(),
+                                (
+                                    ContentResult::Failed(
+                                        ApplyOperationError::from(err).into(),
+                                    ),
+                                    0,
+                                    None,
                                 )
                             }
+                        }
+                    }
+                };
+                let receipt = InternalContentWithMetadata {
+                    content,
+                    sender: frame.sender.contract(),
+                    nonce,
+                    result,
+                };
+                if let Some((callee, ops)) = subtree {
+                    // Hand the callee's batch back to the driver rather than
+                    // running it here, and let the receipt ride along: where it
+                    // ends up in `all_internal_receipts` is settled with it.
+                    return Ok(Some((
+                        PendingParent {
+                            receipt,
+                            receipt_at,
+                            delegated_storage_cost: delegated_storage_cost_delta,
+                            crac_watermarks,
                         },
-                    })
+                        InternalOpFrame {
+                            pending: ops.into_iter(),
+                            sender: callee,
+                            failed: false,
+                        },
+                    )));
                 }
+                all_internal_receipts.push(TaggedInternalOp::own(
+                    InternalOperationSum::Transfer(receipt),
+                    delegated_storage_cost_delta,
+                ));
             }
             mir::ast::Operation::CreateContract(mir::ast::CreateContract {
                 delegate,
@@ -459,54 +1154,65 @@ where
                     )
                 };
                 let script = Script {
-                    code: micheline_code.encode().map_err(encode_err)?,
+                    code: micheline_code.encode(tc_ctx.gas())?.map_err(encode_err)?,
+                    // Borrowed, so the receipt's copy of the storage costs
+                    // nothing and the origination below still gets the payload
+                    // behind its `Rc`. Taking it by value here would copy it,
+                    // with the original still live.
                     storage: storage
-                        .clone()
-                        .into_micheline_optimized_legacy(&parser.arena)
-                        .encode()
+                        .clone_into_micheline_optimized_legacy(
+                            &parser.arena,
+                            tc_ctx.gas(),
+                            Some(TypeProperty::Storable),
+                        )
+                        .map_err(OriginationError::from)?
+                        .encode(tc_ctx.gas())?
                         .map_err(encode_err)?,
                 };
-                if failed.is_some() {
-                    InternalOperationSum::Origination(InternalContentWithMetadata {
-                        content: OriginationContent {
-                            balance: amount,
-                            delegate,
-                            script,
-                        },
-                        sender: sender_account.contract(),
-                        nonce,
-                        result: ContentResult::Skipped,
-                    })
-                } else {
-                    let receipt = originate_contract(
-                        tc_ctx,
-                        address,
-                        operation_ctx.source,
-                        sender_account,
-                        &amount,
-                        &script.code,
-                        storage,
-                    );
-                    InternalOperationSum::Origination(InternalContentWithMetadata {
-                        content: OriginationContent {
-                            balance: amount,
-                            delegate,
-                            script,
-                        },
-                        sender: sender_account.contract(),
-                        nonce,
-                        result: match receipt {
+                let result = match disposition {
+                    Disposition::Skip => ContentResult::Skipped,
+                    Disposition::Replay => ContentResult::Failed(
+                        ApplyOperationError::InternalOperationReplay.into(),
+                    ),
+                    Disposition::Apply => {
+                        let receipt = originate_contract(
+                            tc_ctx,
+                            address,
+                            &frame.sender,
+                            &amount,
+                            Some(&script.code),
+                            // Shared, not unwrapped: the other occurrences of
+                            // a `DUP`ed operation hold the same payload, so
+                            // `unwrap_or_clone` here would deep-copy it, unmetered
+                            // and before anything charges for it (L2-1836).
+                            storage,
+                            &Origin::Native,
+                        );
+                        match receipt {
                             Ok(success) => ContentResult::Applied(success),
                             Err(err) => {
-                                failed = Some(index);
+                                frame.failed = true;
                                 log!(Error, "Internal origination failed: {err:?}");
                                 ContentResult::Failed(
                                     ApplyOperationError::from(err).into(),
                                 )
                             }
+                        }
+                    }
+                };
+                all_internal_receipts.push(TaggedInternalOp::own(
+                    InternalOperationSum::Origination(InternalContentWithMetadata {
+                        content: OriginationContent {
+                            balance: amount,
+                            delegate,
+                            script,
                         },
-                    })
-                }
+                        sender: frame.sender.contract(),
+                        nonce,
+                        result,
+                    }),
+                    0,
+                ));
             }
             mir::ast::Operation::SetDelegate(set_delegate) => {
                 return Err(ApplyOperationError::UnSupportedSetDelegate(format!(
@@ -527,145 +1233,320 @@ where
                 let emit_err = |e: tezos_data_encoding::enc::BinError| {
                     ApplyOperationError::EmitMichelineSerializationError(e.to_string())
                 };
+                // Borrowed, like the transfer parameter above: an `EMIT`ted
+                // value shared with the stack copy that produced it must not be
+                // copied before the unparser has charged for it.
                 let payload = Some(
                     value
-                        .into_micheline_optimized_legacy(&parser.arena)
-                        .encode()
+                        .clone_into_micheline_optimized_legacy(
+                            &parser.arena,
+                            tc_ctx.gas(),
+                            Some(TypeProperty::Pushable),
+                        )
+                        .map_err(|e| match e {
+                            mir::ast::BorrowedUnparseError::OutOfGas => {
+                                ApplyOperationError::OutOfGas(mir::gas::OutOfGas)
+                            }
+                            mir::ast::BorrowedUnparseError::UnsupportedUnparsing => {
+                                ApplyOperationError::EmitMichelineSerializationError(
+                                    "value carries an operation, which is not pushable"
+                                        .to_string(),
+                                )
+                            }
+                            mir::ast::BorrowedUnparseError::UnsatisfiedProperty(prop) => {
+                                ApplyOperationError::EmitMichelineSerializationError(
+                                    format!(
+                                        "value carries a sub-value that is not {prop}"
+                                    ),
+                                )
+                            }
+                        })?
+                        .encode(tc_ctx.gas())?
                         .map_err(emit_err)?
                         .into(),
                 );
                 let ty = match arg_ty {
                     mir::ast::Or::Left(typ) => typ
-                        .into_micheline_optimized_legacy(&parser.arena)
-                        .encode()
+                        .into_micheline_optimized_legacy(&parser.arena, tc_ctx.gas())?
+                        .encode(tc_ctx.gas())?
                         .map_err(emit_err)?,
-                    mir::ast::Or::Right(mic) => mic.encode().map_err(emit_err)?,
+                    mir::ast::Or::Right(mic) => {
+                        mic.encode(tc_ctx.gas())?.map_err(emit_err)?
+                    }
                 }
                 .into();
-                let result = if failed.is_some() {
-                    ContentResult::Skipped
-                } else {
-                    // Same semantics as OCaml:
-                    // Gas.consumed ~since:ctxt_before_op ~until:ctxt
-                    let consumed_milligas = tc_ctx
-                        .operation_gas
-                        .get_and_reset_milligas_consumed()
-                        .map_err(|_| TransferError::OutOfGas)?;
-                    ContentResult::Applied(EventSuccess { consumed_milligas })
+                let result = match disposition {
+                    Disposition::Skip => ContentResult::Skipped,
+                    Disposition::Replay => ContentResult::Failed(
+                        ApplyOperationError::InternalOperationReplay.into(),
+                    ),
+                    Disposition::Apply => {
+                        // Same semantics as OCaml:
+                        // Gas.consumed ~since:ctxt_before_op ~until:ctxt
+                        let consumed_milligas = tc_ctx
+                            .operation_gas
+                            .get_and_reset_milligas_consumed()
+                            .map_err(TransferError::OutOfGas)?;
+                        ContentResult::Applied(EventSuccess { consumed_milligas })
+                    }
                 };
-                InternalOperationSum::Event(InternalContentWithMetadata {
-                    content: EventContent { tag, payload, ty },
-                    sender: sender_account.contract(),
-                    nonce,
-                    result,
-                })
+                all_internal_receipts.push(TaggedInternalOp::own(
+                    InternalOperationSum::Event(InternalContentWithMetadata {
+                        content: EventContent { tag, payload, ty },
+                        sender: frame.sender.contract(),
+                        nonce,
+                        result,
+                    }),
+                    0,
+                ));
             }
-        };
+        }
         log!(Debug, "Internal operation executed successfully");
-        // Insert the parent receipt BEFORE its children so the flat
-        // list follows DFS order: parent op, then its sub-ops.
-        // `receipts_before` was captured before `transfer()` added the
-        // child receipts, so inserting at that index puts the parent
-        // receipt in the correct position.
-        all_internal_receipts.insert(receipts_before, internal_receipt);
-        // Drain any re-entrant CRAC ops that accumulated during this
-        // operation's execution (e.g. a gateway call that re-entered
-        // Michelson).  Placing the drain here — right after the gateway
-        // receipt — preserves execution order (RFC Example 8).
-        let reentrant_ops = crate::enshrined_contracts::drain_reentrant_crac_ops(
+        splice_reentrant_crac_ops(
             journal,
-            pending_crac_receipts_before,
-            failed_crac_receipts_before,
-            backtracked_crac_receipts_before,
+            all_internal_receipts,
+            receipt_at,
+            crac_watermarks,
         );
-        all_internal_receipts.extend(reentrant_ops);
     }
-    Ok(())
+    Ok(None)
 }
 
-/// Handles manager transfer operations for both implicit and originated contracts but with a MIR context.
+/// The internal operations a transfer's callee emitted, together with that
+/// callee — their `sender`. `None` when no code ran (implicit destination) or
+/// when the transfer was not applied at all, in which case there is no subtree.
+type Subtree<'a> = Option<(
+    crate::account_storage::TezosOriginatedAccount,
+    Vec<OperationInfo<'a>>,
+)>;
+
+/// Outcome of [`transfer_step`]: everything the transfer's own receipt needs,
+/// plus the internal operations its callee emitted, left for the caller to
+/// execute.
+struct TransferStep<'a> {
+    success: TransferSuccess,
+    delegated_storage_cost: u64,
+    emitted: Subtree<'a>,
+}
+
+/// Outcome of [`transfer`]: the transfer's own receipt data, plus the verdict of
+/// the internal-operation subtree it drove — which its caller needs to decide
+/// the enclosing operation's status, see [`SubtreeStatus`].
+struct TransferOutcome {
+    success: TransferSuccess,
+    delegated_storage_cost: u64,
+    subtree: SubtreeStatus,
+}
+
+/// Handles manager transfer operations for both implicit and originated
+/// contracts but with a MIR context, including the internal operations the
+/// callee emits.
 ///
-/// When `skip_sender_debit` is true, only the receiver is credited without
-/// debiting the sender. This is used for cross-runtime calls (e.g. EVM gateway)
-/// where the sender's balance was already debited by the calling runtime.
+/// Only for the outermost transfer of an operation. Internal transfers go
+/// through [`transfer_step`] driven by [`execute_internal_operations`], so
+/// that a Michelson call chain does not recurse on the native stack.
 #[allow(clippy::too_many_arguments)]
-fn transfer<'a, Host, C: Context>(
-    tc_ctx: &mut TcCtx<'a, Host, C>,
-    operation_ctx: &mut OperationCtx<'a, C::ImplicitAccountType>,
-    registry: &impl Registry,
+fn transfer<'a, Host>(
+    tc_ctx: &mut TcCtx<'a, '_, Host>,
+    operation_ctx: &mut OperationCtx<'a>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     journal: &mut TezosXJournal,
-    sender_account: &impl TezlinkAccount,
+    sender_account: &impl TezosAccount,
     amount: &Narith,
     dest_contract: &Contract,
     entrypoint: &Entrypoint,
     param: Micheline<'a>,
     parser: &'a Parser<'a>,
-    all_internal_receipts: &mut Vec<InternalOperationSum>,
+    all_internal_receipts: &mut Vec<TaggedInternalOp>,
     skip_sender_debit: bool,
+    // Whether a forged big_map id (a bare lazy-storage reference) is allowed in
+    // `param`. See [`mir::typechecker::AllowForgedLazyStorageId`].
+    allow_forged_lazy_storage_id: AllowForgedLazyStorageId,
     nonce_counter: &mut u16,
-) -> Result<TransferSuccess, CracError>
+) -> Result<TransferOutcome, CracError>
 where
-    Host: StorageV1,
+    Host: KeySpaceLoader + StorageV1,
+{
+    let pending_crac_receipts_before = journal.michelson.pending_crac_receipts.len();
+    let failed_crac_receipts_before = journal.michelson.failed_crac_receipts.len();
+    let backtracked_crac_receipts_before =
+        journal.michelson.backtracked_crac_receipts.len();
+    let alias_originations_before = journal.michelson.pending_alias_origination_count();
+
+    let step_result = transfer_step(
+        tc_ctx,
+        operation_ctx,
+        registry,
+        journal,
+        sender_account,
+        amount,
+        dest_contract,
+        entrypoint,
+        param,
+        parser,
+        skip_sender_debit,
+        allow_forged_lazy_storage_id,
+    );
+    // Aliases the gateway materialized itself, through `%materialize_alias`,
+    // were materialized before anything it emitted ran: they come first.
+    let alias_originations = journal
+        .michelson
+        .take_pending_alias_origination_internals_from(alias_originations_before);
+    // A direct gateway call may re-enter Michelson even without emitting a
+    // callback. Nest its CRAC frames before callbacks, including on failure.
+    let reentrant_ops = crate::enshrined_contracts::drain_reentrant_crac_ops(
+        journal,
+        pending_crac_receipts_before,
+        failed_crac_receipts_before,
+        backtracked_crac_receipts_before,
+    );
+    all_internal_receipts.extend(
+        alias_originations
+            .into_iter()
+            .chain(reentrant_ops)
+            .map(TaggedInternalOp::from_crac),
+    );
+    let TransferStep {
+        success,
+        delegated_storage_cost,
+        emitted,
+    } = step_result?;
+    let subtree = match emitted {
+        // No emitted operations to execute; CRAC status is combined below.
+        None => SubtreeStatus::AllApplied,
+        Some((callee, internal_operations)) => match execute_internal_operations(
+            tc_ctx,
+            operation_ctx,
+            registry,
+            journal,
+            internal_operations,
+            &callee,
+            parser,
+            all_internal_receipts,
+            nonce_counter,
+        ) {
+            Ok(subtree) => subtree,
+            Err(ApplyOperationError::BlockAbort(msg)) => {
+                return Err(CracError::BlockAbort(msg))
+            }
+            Err(other) => {
+                return Err(CracError::Operation(
+                    TransferError::FailedToExecuteInternalOperation(other.to_string()),
+                ))
+            }
+        },
+    };
+    Ok(TransferOutcome {
+        success,
+        delegated_storage_cost,
+        subtree,
+    })
+}
+
+/// Executes a transfer up to — but not including — the internal operations the
+/// callee emitted, which are returned in [`TransferStep::emitted`] instead.
+///
+/// The split is what makes internal-operation execution iterative: the
+/// transfer's own receipt is fully determined at this point (its
+/// `consumed_milligas` is even reset here, so children's gas is not attributed
+/// to it, matching L1's `Gas.consumed ~since:ctxt_before_op`), so nothing needs
+/// to stay on the native stack while the subtree runs.
+///
+/// When `skip_sender_debit` is true, only the receiver is credited without
+/// debiting the sender. This is used for cross-runtime calls (e.g. EVM gateway)
+/// where the sender's balance was already debited by the calling runtime.
+#[allow(clippy::too_many_arguments)]
+fn transfer_step<'a, Host>(
+    tc_ctx: &mut TcCtx<'a, '_, Host>,
+    operation_ctx: &mut OperationCtx<'a>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
+    journal: &mut TezosXJournal,
+    sender_account: &impl TezosAccount,
+    amount: &Narith,
+    dest_contract: &Contract,
+    entrypoint: &Entrypoint,
+    param: Micheline<'a>,
+    parser: &'a Parser<'a>,
+    skip_sender_debit: bool,
+    // Whether a forged big_map id (a bare lazy-storage reference) is allowed in
+    // `param`. See [`mir::typechecker::AllowForgedLazyStorageId`].
+    allow_forged_lazy_storage_id: AllowForgedLazyStorageId,
+) -> Result<TransferStep<'a>, CracError>
+where
+    Host: KeySpaceLoader + StorageV1,
 {
     match dest_contract {
         Contract::Implicit(pkh) => {
             tc_ctx
                 .operation_gas
                 .consume(Cost::transaction())
-                .map_err(|_| TransferError::OutOfGas)?;
+                .map_err(TransferError::OutOfGas)?;
 
-            if param != Micheline::from(()) || !entrypoint.is_default() {
-                return Err(TransferError::NonSmartContractExecutionCall.into());
+            // Safety coupling: `Operation::touches_only_accounts` (tezos crate)
+            // treats implicit-destination transfers as account-only and lets the
+            // caller narrow the per-operation SafeStorage snapshot to the accounts
+            // root. That relies on this guard rejecting any implicit transfer that
+            // could execute code or touch another root (non-default entrypoint /
+            // non-Unit parameter). Do not relax it without revisiting that
+            // classifier.
+            if !entrypoint.is_default() {
+                return Err(TransferError::NoSuchEntrypoint(entrypoint.clone()).into());
+            }
+            if param != Micheline::from(()) {
+                return Err(TransferError::BadContractParameter(
+                    sender_account.contract(),
+                )
+                .into());
             }
             // Transfers of 0 tez to an implicit contract are rejected.
             if amount.eq(&0_u64.into()) {
-                return Err(TransferError::EmptyImplicitTransfer.into());
+                return Err(
+                    TransferError::EmptyImplicitTransfer(dest_contract.clone()).into()
+                );
             };
 
-            let dest_account = tc_ctx
-                .context
-                .implicit_from_public_key_hash(pkh)
+            let dest_account = context::implicit_from_public_key_hash(pkh)
                 .map_err(|_| TransferError::FailedToFetchDestinationAccount)?;
-            // Allocated is not being used on purpose (see below the comment on the allocated_destination_contract field)
-            let _allocated = dest_account
-                .allocate(tc_ctx.host)
-                .map_err(|_| TransferError::FailedToAllocateDestination)?;
+            let already_allocated =
+                dest_account
+                    .allocate(tc_ctx.rk.tez_accounts_mut())
+                    .map_err(|_| TransferError::FailedToAllocateDestination)?;
             let receipt = if skip_sender_debit {
                 credit_destination_without_debiting_sender(
-                    tc_ctx.host,
+                    tc_ctx.rk.tez_accounts_mut(),
                     amount,
                     &dest_account,
                 )?
             } else {
-                transfer_tez(tc_ctx.host, sender_account, amount, &dest_account)?
+                transfer_tez(
+                    tc_ctx.rk.tez_accounts_mut(),
+                    sender_account,
+                    amount,
+                    &dest_account,
+                )?
             };
-            Ok(TransferSuccess {
-                // This boolean is kept at false on purpose to maintain compatibility with TZKT.
-                // When transferring to a non-existent account, we need to allocate it (I/O to durable storage).
-                // This incurs a cost, and TZKT expects balance updates in the operation receipt representing this cost.
-                // So, as long as we don't have balance updates to represent this cost, we keep this boolean false.
-                allocated_destination_contract: false,
-                consumed_milligas: tc_ctx
-                    .operation_gas
-                    .get_and_reset_milligas_consumed()
-                    .map_err(|_| TransferError::OutOfGas)?,
-                ..receipt
+            Ok(TransferStep {
+                success: TransferSuccess {
+                    allocated_destination_contract: !already_allocated,
+                    consumed_milligas: tc_ctx
+                        .operation_gas
+                        .get_and_reset_milligas_consumed()
+                        .map_err(TransferError::OutOfGas)?,
+                    ..receipt
+                },
+                delegated_storage_cost: 0,
+                // No code runs for an implicit destination, so there is
+                // nothing to emit.
+                emitted: None,
             })
         }
         Contract::Originated(kt1) => {
-            let dest_account = tc_ctx
-                .context
-                .originated_from_kt1(kt1)
+            let dest_account = account_storage::TezosOriginatedAccount::from_kt1(kt1)
                 .map_err(|_| TransferError::FailedToFetchDestinationAccount)?;
-            // Reject transfers to a never-originated KT1 before any state
-            // write. Without this check, `transfer_tez` would create a
-            // balance entry under the bogus contract path and the failure
-            // would only surface at `code()` as RuntimeError::PathNotFound,
-            // wrapped as FailedToFetchContractCode → CracError::BlockAbort
-            // — a user-controllable block-abort handle. Mirrors Tezos's
-            // `Contract.Non_existing_contract`.
+            // Reject a transfer to a never-originated KT1 before any write, as
+            // Tezos does. Otherwise the NotFound error of `code()` aborts the block.
             if !dest_account
-                .exists(tc_ctx.host)
+                .exists(tc_ctx.rk.tez_accounts())
                 .map_err(|_| TransferError::FailedToFetchDestinationAccount)?
             {
                 return Err(TransferError::ContractDoesNotExist(Contract::Originated(
@@ -675,109 +1556,221 @@ where
             }
             let receipt = if skip_sender_debit {
                 credit_destination_without_debiting_sender(
-                    tc_ctx.host,
+                    tc_ctx.rk.tez_accounts_mut(),
                     amount,
                     &dest_account,
                 )?
             } else {
-                transfer_tez(tc_ctx.host, sender_account, amount, &dest_account)?
+                transfer_tez(
+                    tc_ctx.rk.tez_accounts_mut(),
+                    sender_account,
+                    amount,
+                    &dest_account,
+                )?
             };
             let code = dest_account
-                .code(tc_ctx.host)
+                .code(tc_ctx.rk.tez_accounts())
                 .map_err(|_| TransferError::FailedToFetchContractCode)?;
-            let storage = dest_account
-                .storage(tc_ctx.host)
-                .map_err(|_| TransferError::FailedToFetchContractStorage)?;
-            let exec_ctx =
-                ExecCtx::create(tc_ctx.host, sender_account, &dest_account, amount)?;
-            let mut ctx = Ctx {
-                tc_ctx,
-                exec_ctx,
-                operation_ctx,
+            let (code_read_count, code_size) = match &code {
+                Code::Code(code_bytes) => (1, code_bytes.len() as u64),
+                Code::Enshrined(_) => (0, 0),
             };
-            let exec_result = execute_smart_contract(
-                code, storage, entrypoint, param, parser, &mut ctx, registry, journal,
+            consume_storage_read_milligas(
+                tc_ctx.operation_gas,
+                code_read_count,
+                code_size,
+            )
+            .map_err(TransferError::OutOfGas)?;
+            let storage = dest_account
+                .storage(tc_ctx.rk.tez_accounts())
+                .map_err(|_| TransferError::FailedToFetchContractStorage)?;
+            consume_storage_read_milligas(tc_ctx.operation_gas, 1, storage.len() as u64)
+                .map_err(TransferError::OutOfGas)?;
+            let exec_ctx = ExecCtx::create(
+                tc_ctx.rk.tez_accounts_mut(),
+                sender_account,
+                &dest_account,
+                amount,
             )?;
-            let new_storage = exec_result.storage;
-            dest_account
-                .set_storage(ctx.host(), &new_storage)
-                .map_err(|_| TransferError::FailedToUpdateContractStorage)?;
+
+            let delegated_storage_cost_before = operation_ctx.delegated_storage_cost;
+            let (internal_operations, new_storage, address_registry_diff): (
+                Vec<OperationInfo<'a>>,
+                Vec<u8>,
+                Vec<AddressRegistry>,
+            ) = {
+                let mut ctx = Ctx {
+                    tc_ctx: &mut *tc_ctx,
+                    exec_ctx,
+                    operation_ctx: &mut *operation_ctx,
+                    journal: &mut *journal,
+                    registry,
+                    address_registry_diff: Vec::new(),
+                };
+                let (internal_operations, new_storage) = match code {
+                    Code::Code(code_bytes) => {
+                        let (iter, new_storage) = interpret_encoded_script(
+                            &code_bytes,
+                            &storage,
+                            entrypoint,
+                            param,
+                            parser,
+                            &mut ctx,
+                            allow_forged_lazy_storage_id,
+                        )
+                        .map_err(TransferError::from)?;
+                        (iter.collect::<Vec<_>>(), new_storage)
+                    }
+                    Code::Enshrined(contract) => {
+                        let ops = enshrined_contracts::execute_enshrined_contract(
+                            contract, entrypoint, param, &mut ctx,
+                        )?;
+                        (ops, vec![])
+                    }
+                };
+                let address_registry_diff = ctx.address_registry_diff;
+                (internal_operations, new_storage, address_registry_diff)
+            };
+            let delegated_storage_cost =
+                operation_ctx.delegated_storage_cost - delegated_storage_cost_before;
+
+            // `interpret_context` holds this operation's lazy-storage size
+            // delta, accumulated by the `LazyStorage` hooks during execution.
+            // Like `big_map_diff`, it is a per-operation value carried on the
+            // batch-lifetime `TcCtx` and drained at each operation boundary;
+            // the drain also resets it, so every frame (this transfer, and the
+            // origination path) starts empty and no separate reset is needed.
+            // TODO(L2-1481): make this draining structurally safe so a hook
+            // firing without a matching drain cannot be silently mispriced.
+            let lazy_storage_size_diff =
+                tc_ctx.interpret_context.take_lazy_storage_size_diff();
+
+            // Read the contract's current accounting record and compute the
+            // post-update record, folding the storage-size delta and the
+            // lazy-storage delta into `used_bytes`. Then charge gas for the
+            // durable-storage operations this transfer performs — the storage
+            // blob write plus the single read-modify-write of the aggregated
+            // `/info` record, each at the exact number of bytes moved. The
+            // record is only persisted (further below) once its cost has been
+            // charged. Enshrined contracts have synthetic storage that is not
+            // accounted: they read, charge, and write nothing here.
+            let (storage_space, info_to_write) =
+                if enshrined_contracts::is_enshrined(dest_account.kt1()) {
+                    (
+                        StorageSpace {
+                            used_bytes: 0.into(),
+                            allocated_bytes: 0.into(),
+                        },
+                        None,
+                    )
+                } else {
+                    let (prev_info, info_bytes_read) = dest_account
+                        .read_info_with_len(tc_ctx.rk.tez_accounts())
+                        .map_err(|_| TransferError::FailedToUpdateContractStorage)?;
+                    let (new_info, space) = prev_info.with_storage_size(
+                        new_storage.len() as u64,
+                        lazy_storage_size_diff,
+                    );
+                    let info_bytes_written = new_info
+                        .encoded_len()
+                        .map_err(|_| TransferError::FailedToUpdateContractStorage)?;
+
+                    consume_storage_write_milligas(
+                        tc_ctx.operation_gas,
+                        1,
+                        new_storage.len() as u64,
+                    )
+                    .map_err(TransferError::OutOfGas)?;
+                    consume_storage_read_milligas(
+                        tc_ctx.operation_gas,
+                        1,
+                        info_bytes_read,
+                    )
+                    .map_err(TransferError::OutOfGas)?;
+                    consume_storage_write_milligas(
+                        tc_ctx.operation_gas,
+                        1,
+                        info_bytes_written,
+                    )
+                    .map_err(TransferError::OutOfGas)?;
+
+                    (space, Some(new_info))
+                };
 
             // In L1, the receipt of an operation only shows its own gas
             // consumption, i.e. it does not include that of its internal
             // operations.
-            let consumed_milligas = ctx
-                .tc_ctx
+            let consumed_milligas = tc_ctx
                 .operation_gas
                 .get_and_reset_milligas_consumed()
-                .map_err(|_| TransferError::OutOfGas)?;
-            let lazy_storage_diff =
-                convert_big_map_diff(std::mem::take(&mut ctx.tc_ctx.big_map_diff));
+                .map_err(TransferError::OutOfGas)?;
+            let big_map_diff_order = tc_ctx.interpret_context.take_big_map_diff_order();
+            let lazy_storage_diff = convert_big_map_diff(
+                std::mem::take(&mut tc_ctx.big_map_diff),
+                big_map_diff_order,
+            );
 
+            // Persist the storage blob and the accounting record now that
+            // their gas has been charged (no-op for enshrined contracts).
+            if let Some(info) = &info_to_write {
+                dest_account
+                    .write_storage_and_info(
+                        tc_ctx.rk.tez_accounts_mut(),
+                        &new_storage,
+                        info,
+                    )
+                    .map_err(|_| TransferError::FailedToUpdateContractStorage)?;
+            }
             let StorageSpace {
                 used_bytes,
                 allocated_bytes: paid_storage_size_diff,
-            } = dest_account
-                .update_storage_space(ctx.host())
-                .map_err(|_| TransferError::FailedToUpdateContractStorage)?;
+            } = storage_space;
 
-            match execute_internal_operations(
-                ctx.tc_ctx,
-                ctx.operation_ctx,
-                registry,
-                journal,
-                exec_result.internal_operations,
-                &dest_account,
-                parser,
-                all_internal_receipts,
-                nonce_counter,
-            ) {
-                Ok(()) => {}
-                Err(ApplyOperationError::BlockAbort(msg)) => {
-                    return Err(CracError::BlockAbort(msg))
-                }
-                Err(other) => {
-                    return Err(CracError::Operation(
-                        TransferError::FailedToExecuteInternalOperation(
-                            other.to_string(),
-                        ),
-                    ))
-                }
-            }
-            // Append any pre-built internal operations (e.g. from
-            // enshrined gateway contracts).
-            all_internal_receipts.extend(exec_result.prebuilt_receipts);
             log!(Debug, "Transfer operation succeeded");
-            Ok(TransferSuccess {
-                storage: if new_storage.is_empty() {
-                    None
-                } else {
-                    Some(new_storage.into())
+            Ok(TransferStep {
+                success: TransferSuccess {
+                    storage: if new_storage.is_empty() {
+                        None
+                    } else {
+                        Some(new_storage.into())
+                    },
+                    lazy_storage_diff,
+                    consumed_milligas,
+                    storage_size: used_bytes,
+                    paid_storage_size_diff,
+                    address_registry_diff,
+                    ..receipt
                 },
-                lazy_storage_diff,
-                consumed_milligas,
-                storage_size: used_bytes,
-                paid_storage_size_diff,
-                ..receipt
+                delegated_storage_cost,
+                // The operations the callee emitted are deliberately NOT run
+                // here: doing so is what made a Michelson call chain recurse
+                // on the native stack. The caller drives them iteratively —
+                // see `execute_internal_operations`.
+                emitted: Some((dest_account, internal_operations)),
             })
         }
     }
 }
 
-fn get_originated_contract_entrypoint(
-    code: Vec<u8>,
-) -> Option<HashMap<Entrypoint, mir::ast::Type>> {
+/// Typecheck originated-contract `code`, returning its exposed entrypoints
+/// (annotation → type) together with its declared storage type. `None` if
+/// `code` is not a well-formed, typeable script (or gas is exhausted).
+fn typecheck_originated_script(
+    code: &[u8],
+    gas: &mut Gas,
+) -> Option<(HashMap<Entrypoint, mir::ast::Type>, mir::ast::Type)> {
     let parser = Parser::new();
-    let micheline = Micheline::decode_raw(&parser.arena, &code).ok()?;
-    // TODO (Linear issue L2-383): handle gas consumption here.
+    let micheline = Micheline::decode_raw(&parser.arena, code, gas).ok()?.ok()?;
     let typechecked = micheline
         .split_script()
         .ok()?
-        .typecheck_script(&mut Gas::default(), true, false)
+        .typecheck_script(gas, true, false)
         .ok()?;
-    let entrypoints_annotations = typechecked.annotations;
-    // Cast  the entry_points_annotations to the expected type
-    let entrypoints = entrypoints_annotations
+    // `typechecked` is only used afterwards via `.annotations`, so the
+    // (recursive, non-trivial) storage type can be moved out instead of cloned.
+    let storage_ty = typechecked.storage;
+    let entrypoints = typechecked
+        .annotations
         .into_iter()
         .filter_map(|(field_annotation, (_, ty))| {
             mir::ast::Entrypoint::try_from(field_annotation)
@@ -785,46 +1778,472 @@ fn get_originated_contract_entrypoint(
                 .map(|entrypoint| (entrypoint, ty.clone()))
         })
         .collect();
-    Some(entrypoints)
+    Some((entrypoints, storage_ty))
 }
 
-pub fn get_contract_entrypoint<C: Context>(
-    host: &impl StorageV1,
-    context: &C,
+fn get_originated_contract_entrypoint(
+    code: Vec<u8>,
+    gas: &mut Gas,
+) -> Option<HashMap<Entrypoint, mir::ast::Type>> {
+    typecheck_originated_script(&code, gas).map(|(entrypoints, _)| entrypoints)
+}
+
+pub fn get_contract_entrypoint(
+    tez_accounts: &impl KeySpace,
     address: &AddressHash,
+    gas: &mut Gas,
 ) -> Option<HashMap<mir::ast::Entrypoint, mir::ast::Type>> {
     let contract = contract_from_address(address.clone()).ok()?;
-    let contract_account = context.originated_from_contract(&contract).ok()?;
-    let code = contract_account.code(host).ok()?;
+    let contract_account = context::originated_from_contract(&contract).ok()?;
+    let code = contract_account.code(tez_accounts).ok()?;
     match code {
-        Code::Code(code) => get_originated_contract_entrypoint(code),
+        Code::Code(code) => get_originated_contract_entrypoint(code, gas),
         Code::Enshrined(contract) => get_enshrined_contract_entrypoint(contract),
     }
 }
 
+/// Errors returned by [`upgrade_alias_implementation`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum AliasUpgradeError {
+    /// `new_code` is not a well-formed, typeable Michelson script.
+    InvalidScript,
+    /// The currently-installed implementation no longer typechecks. Should
+    /// never happen; indicates a corrupted slot.
+    CurrentImplementationInvalid,
+    /// `new_code` removes (or renames) an entrypoint exposed by the current
+    /// implementation. Downstream Michelson contracts may hardcode entrypoint
+    /// annotations, so an exposed entrypoint may never disappear.
+    EntrypointRemoved(String),
+    /// `new_code` changes the type of an already-exposed entrypoint.
+    EntrypointTypeChanged(String),
+    /// `new_code` changes the contract's storage type. Every alias keeps its
+    /// own storage typed against the shared code; a storage-type change would
+    /// brick every alias at its next execution.
+    StorageTypeChanged,
+    /// Durable-storage failure while reading or writing the slot.
+    Storage(StorageError),
+}
+
+impl From<StorageError> for AliasUpgradeError {
+    fn from(e: StorageError) -> Self {
+        Self::Storage(e)
+    }
+}
+
+/// Atomically upgrade the single shared Michelson alias implementation (see
+/// [`account_storage::write_alias_implementation`]). A single durable-storage
+/// write here changes the behaviour of **every** existing and future alias at
+/// once — O(1) in the number of aliases.
+///
+/// `new_code` must be a typeable Michelson script. To protect downstream
+/// callers, the upgrade enforces two invariants against the current
+/// implementation, when the host holds one that it can read:
+///
+/// - **Entrypoint monotonicity:** every entrypoint exposed today must still be
+///   present, with the same type, in `new_code` (new entrypoints may be added).
+///   This protects callers that hardcode entrypoint annotations.
+/// - **Storage-type invariance:** the storage type must not change. Each alias
+///   keeps its own `/data/storage` typed against the shared code, so a
+///   storage-type change would brick every alias at its next execution.
+///
+/// An absent or unreadable implementation leaves nothing to compare, so the
+/// upgrade writes `new_code` without these two checks.
+///
+/// Note on widening the parameter while keeping the implicit `default`
+/// entrypoint: in Michelson the `default` entrypoint's type is the *whole* root
+/// parameter unless a branch is annotated `%default`. So to add an entrypoint
+/// via an `or` while preserving `default`, the old default branch must be
+/// annotated `%default` in `new_code` — otherwise `default`'s type changes and
+/// the upgrade is (correctly) rejected.
+///
+/// This is the upgrade primitive only.
+// TODO: https://linear.app/tezos/issue/L2-1530
+// Wire this to the Tezos X governance trigger that authorises an upgrade.
+// Until then it has no caller outside tests; the mechanism by which a
+// governance decision reaches the kernel is out of scope for L2-1528. When a
+// metered caller is wired, revisit gas accounting and distinguishing
+// out-of-gas from a genuinely invalid script.
+pub fn upgrade_alias_implementation(
+    tez_accounts: &mut impl KeySpace,
+    new_code: &[u8],
+    gas: &mut Gas,
+) -> Result<(), AliasUpgradeError> {
+    // `new_code` (untrusted) must be a well-formed, typeable script.
+    let (new_entrypoints, new_storage_ty) = typecheck_originated_script(new_code, gas)
+        .ok_or(AliasUpgradeError::InvalidScript)?;
+
+    // Check invariants against the currently-installed implementation. An
+    // absent implementation (not set up yet, or unreadable) means there is
+    // nothing to preserve.
+    if let Some(current_code) = account_storage::read_alias_implementation(tez_accounts) {
+        // The current implementation is already installed and trusted; typecheck
+        // it with a fresh budget (it is small and known-good) so `new_code`'s
+        // gas consumption cannot starve this check and misreport it as corrupt.
+        let (current_entrypoints, current_storage_ty) =
+            typecheck_originated_script(&current_code, &mut Gas::default())
+                .ok_or(AliasUpgradeError::CurrentImplementationInvalid)?;
+
+        if new_storage_ty != current_storage_ty {
+            return Err(AliasUpgradeError::StorageTypeChanged);
+        }
+
+        for (entrypoint, ty) in current_entrypoints.iter() {
+            match new_entrypoints.get(entrypoint) {
+                Some(new_ty) if new_ty == ty => {}
+                Some(_) => {
+                    return Err(AliasUpgradeError::EntrypointTypeChanged(format!(
+                        "{entrypoint}"
+                    )))
+                }
+                None => {
+                    return Err(AliasUpgradeError::EntrypointRemoved(format!(
+                        "{entrypoint}"
+                    )))
+                }
+            }
+        }
+    }
+
+    // One write upgrades every alias.
+    account_storage::write_alias_implementation(tez_accounts, new_code)
+        .map_err(StorageError::from)?;
+    Ok(())
+}
+
+/// Look up the synthetic views declared by an enshrined contract.
+///
+/// Returns `Some(views)` (possibly empty) for enshrined contracts,
+/// `None` for unknown addresses or for originated contracts — the
+/// latter already expose their views inside their on-chain Michelson
+/// code, so off-chain tooling discovers them through `/script`
+/// directly. See
+/// [`crate::mir_ctx::enshrined_synthetic_views`] for the source of
+/// truth.
+pub fn get_enshrined_contract_views(
+    tez_accounts: &impl KeySpace,
+    address: &AddressHash,
+) -> Option<Vec<(&'static str, mir::ast::Type, mir::ast::Type)>> {
+    let contract = contract_from_address(address.clone()).ok()?;
+    let contract_account = context::originated_from_contract(&contract).ok()?;
+    let code = contract_account.code(tez_accounts).ok()?;
+    match code {
+        Code::Code(_) => None,
+        Code::Enshrined(contract) => {
+            Some(crate::mir_ctx::enshrined_synthetic_views(contract))
+        }
+    }
+}
+
+/// Debug-render a MIR error (or value) under the runtime's byte cap: a
+/// `DUP; PAIR` DAG built for `O(K)` gas renders as `2^K` nodes (see
+/// [`mir::bounded_fmt`]), and this backs a free, unauthenticated RPC, so
+/// an uncapped render is an OOM vector.
+fn bounded_render<T: std::fmt::Debug + ?Sized>(value: &T) -> String {
+    mir::bounded_fmt::debug_bounded(
+        value,
+        mir::bounded_fmt::MAX_INTERPRET_ERROR_RENDER_BYTES,
+    )
+}
+
+/// Inputs of [`run_code`]: run an arbitrary Michelson script against the
+/// current state, without originating it. Can be used by the node
+/// to implement RPCs such as `run_script_view`, `run_code`,
+/// `trace_code` and TZIP-4 `run_view`.
+#[derive(Debug)]
+pub struct RunCodeParams {
+    /// Micheline-encoded toplevel script (`parameter` / `storage` / `code`).
+    pub script: Vec<u8>,
+    /// Micheline-encoded initial storage.
+    pub storage: Vec<u8>,
+    /// Micheline-encoded parameter.
+    pub input: Vec<u8>,
+    /// Entrypoint to call.
+    pub entrypoint: Entrypoint,
+    /// Value of `SELF_ADDRESS`, and the account whose balance backs
+    /// `BALANCE` when [`balance`](Self::balance) is absent. Mandatory,
+    /// unlike L1's `opt "self"`: L1 answers an absent `self` by
+    /// originating a 4,000,000-ꜩ dummy in its in-memory simulation
+    /// context, which here would mean minting into durable storage.
+    // TODO: https://linear.app/tezos/issue/L2-1875
+    // The `run_code` RPC lets the caller omit `self`; synthesise the KT1
+    // node-side rather than teaching the kernel to mint.
+    pub self_address: ContractKt1Hash,
+    /// Value of `SENDER`. Defaults to [`payer`](Self::payer) when that is
+    /// given, and to `self_address` otherwise — L1 resolves the pair
+    /// together, see `sender_and_payer` in `proto_alpha/lib_plugin/RPC.ml`.
+    pub sender: Option<AddressHash>,
+    /// Value of `SOURCE`. Defaults to the null implicit account (the
+    /// all-zero `tz1`, L1's `Implicit_account_repr.zero`).
+    pub payer: Option<PublicKeyHash>,
+    /// Value of `AMOUNT`, in mutez.
+    pub amount: u64,
+    /// Value of `BALANCE`, in mutez. Defaults to `self_address`'s own
+    /// balance, which is zero if that account does not exist.
+    pub balance: Option<u64>,
+    /// Gas budget, in milligas.
+    pub milligas: u64,
+    /// Value of `CHAIN_ID`.
+    pub chain_id: tezos_crypto_rs::hash::ChainId,
+    /// Value of `LEVEL`.
+    pub level: tezos_tezlink::enc_wrappers::BlockNumber,
+    /// Value of `NOW`.
+    pub now: tezos_smart_rollup::types::Timestamp,
+}
+
+/// Output of [`run_code`].
+pub struct RunCodeOutput {
+    /// The resulting storage, Micheline-encoded in the optimized-legacy
+    /// representation.
+    pub storage: Vec<u8>,
+}
+
+/// Why a [`run_code`] call did not produce a result.
+#[derive(Debug, thiserror::Error)]
+pub enum RunCodeError {
+    /// The script, storage or parameter is ill-typed, or execution
+    /// failed (`FAILWITH`, out of gas, ...). A user-level error.
+    #[error("{0}")]
+    Execution(String),
+    /// Durable-storage failure. Infrastructure, not a script failure.
+    #[error("{0}")]
+    Host(String),
+}
+
+const GAS_EXHAUSTED: &str = "Gas exhausted";
+
+/// A durable-storage fault is infrastructure, not the caller's script
+/// being wrong. The other `LazyStorageError` variants are the caller's:
+/// gas, a forged id that does not resolve, an ill-typed stored value.
+fn is_host_fault(err: &LazyStorageError) -> bool {
+    matches!(
+        err,
+        LazyStorageError::PathError(_)
+            | LazyStorageError::RuntimeError(_)
+            | LazyStorageError::NomReadError(_)
+            | LazyStorageError::BinWriteError(_)
+    )
+}
+
+impl From<ScriptError<'_>> for RunCodeError {
+    fn from(err: ScriptError) -> Self {
+        match err {
+            ScriptError::OutOfGas(_) => Self::Execution(GAS_EXHAUSTED.to_string()),
+            // Host faults surface from big-map finalization directly, or
+            // nested in `InterpretError`: big-map access and `VIEW` lookup
+            // mid-interpretation.
+            ScriptError::Interpret(e) => match &e {
+                ContractInterpretError::LazyStorageError(err)
+                | ContractInterpretError::InterpretError(
+                    InterpretError::LazyStorageError(err),
+                ) if is_host_fault(err) => Self::Host(bounded_render(&e)),
+                ContractInterpretError::InterpretError(
+                    InterpretError::ViewLookupError(LookupViewError::HostError(_)),
+                ) => Self::Host(bounded_render(&e)),
+                _ => Self::Execution(bounded_render(&e)),
+            },
+            ScriptError::Decode(e) => Self::Execution(bounded_render(&e)),
+            ScriptError::Typecheck(e) => Self::Execution(bounded_render(&e)),
+            ScriptError::Unparse(e) => Self::Execution(match e {
+                // Folded into [ScriptError::OutOfGas] upstream; kept for
+                // exhaustiveness.
+                BorrowedUnparseError::OutOfGas => GAS_EXHAUSTED.to_string(),
+                BorrowedUnparseError::UnsupportedUnparsing => {
+                    "the resulting storage carries an operation, which cannot \
+                     be unparsed"
+                        .to_string()
+                }
+                BorrowedUnparseError::UnsatisfiedProperty(prop) => format!(
+                    "the resulting storage carries a sub-value that is not {prop}"
+                ),
+            }),
+            ScriptError::Encode(e) => Self::Execution(bounded_render(&e)),
+        }
+    }
+}
+
+/// Run a Michelson script against the current state without originating
+/// it, and return its resulting storage. The operations it emits are
+/// discarded.
+///
+/// # Precondition
+///
+/// **Callers must run this against a state they discard.** Interpreting a
+/// script writes through to durable storage — big-map contents and
+/// metadata, the global big-map id counter, the address registry — and a
+/// caller-supplied storage that drops an existing big-map id makes
+/// `interpret` *delete* that big map. Nothing in this crate enforces
+/// this; `tezosx_run_code_fn` does, with a reverted `SafeStorage`.
+pub fn run_code<Host, R>(
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &R,
+    journal: &mut TezosXJournal,
+    params: &RunCodeParams,
+) -> Result<RunCodeOutput, RunCodeError>
+where
+    Host: KeySpaceLoader + StorageV1,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+{
+    // Declared first so it outlives every `Micheline` borrowed from its
+    // arena, including the ones held by `ctx` below.
+    let parser = Parser::new();
+    let arena = &parser.arena;
+
+    fn host_err(e: impl std::fmt::Display) -> RunCodeError {
+        RunCodeError::Host(e.to_string())
+    }
+
+    let account = account_storage::TezosOriginatedAccount::from_kt1(&params.self_address)
+        .map_err(host_err)?;
+
+    let mut operation_gas = TezlinkOperationGas::start_milligas(params.milligas)
+        .map_err(|e| RunCodeError::Execution(e.to_string()))?;
+
+    let balance = match params.balance {
+        Some(balance) => balance,
+        None => account
+            .balance(rk.tez_accounts())
+            .map_err(host_err)?
+            .0
+            .try_into()
+            .map_err(|_| {
+                RunCodeError::Execution("Contract balance overflows u64".to_string())
+            })?,
+    };
+    let balance: i64 = balance
+        .try_into()
+        .map_err(|_| RunCodeError::Execution("Balance overflows i64".to_string()))?;
+    let amount: i64 = params
+        .amount
+        .try_into()
+        .map_err(|_| RunCodeError::Execution("Amount overflows i64".to_string()))?;
+
+    // L1 defaults `SOURCE` to `Implicit_account_repr.zero` — the all-zero
+    // `tz1`, which is what `ContractTz1Hash::default()` yields.
+    let payer_pkh = params
+        .payer
+        .clone()
+        .unwrap_or_else(|| PublicKeyHash::Ed25519(ContractTz1Hash::default()));
+    let payer_account =
+        context::implicit_from_public_key_hash(&payer_pkh).map_err(host_err)?;
+
+    let self_address = AddressHash::Kt1(params.self_address.clone());
+    // L1 resolves `sender` and `payer` together: a `payer` given without a
+    // `sender` becomes the sender too. `SENDER` falls back to `self` only
+    // when neither is given (`sender_and_payer`, `lib_plugin/RPC.ml`).
+    let sender = params.sender.clone().unwrap_or_else(|| {
+        params
+            .payer
+            .clone()
+            .map_or_else(|| self_address.clone(), AddressHash::Implicit)
+    });
+    let contract_account = account.clone();
+
+    let mut counter = 0u128;
+
+    let mut tc_ctx = TcCtx {
+        rk,
+        operation_gas: &mut operation_gas,
+        big_map_diff: BTreeMap::new(),
+        interpret_context: InterpretContext::new(),
+        temporary_big_map_id_allocator: TemporaryBigMapIdAllocator::new(),
+    };
+    let mut operation_ctx = OperationCtx {
+        source: &payer_account,
+        counter: &mut counter,
+        applied_counters: BTreeSet::new(),
+        level: &params.level,
+        now: &params.now,
+        chain_id: &params.chain_id,
+        source_public_key: &[],
+        crac_chain_depth: 0,
+        crac_origin: None,
+        delegated_storage_cost: 0,
+    };
+    let mut ctx = Ctx {
+        tc_ctx: &mut tc_ctx,
+        exec_ctx: ExecCtx {
+            sender,
+            amount,
+            self_address,
+            balance,
+            contract_account,
+        },
+        operation_ctx: &mut operation_ctx,
+        journal,
+        registry,
+        address_registry_diff: Vec::new(),
+    };
+
+    // Wrapped so the temporary big_maps this run allocated are cleared on
+    // the failure paths too, not only on the way out.
+    let result: Result<Vec<u8>, RunCodeError> = (|| {
+        let parameter = Micheline::decode_raw(arena, &params.input, ctx.gas())
+            .map_err(|_: OutOfGas| RunCodeError::Execution(GAS_EXHAUSTED.to_string()))?
+            .map_err(|e| RunCodeError::Execution(bounded_render(&e)))?;
+
+        // Forged big-map ids are allowed, as on L1 (`~internal:true`, and
+        // the storage side has no knob anyway); rejecting them in the
+        // parameter would not contain anything — the storage can name the
+        // same id — and would break legitimate dry runs. Views are not
+        // typechecked either, as on L1, which validates them at
+        // origination and `CREATE_CONTRACT` instead. Both are covered by
+        // this function's precondition.
+        let (_operations, storage) = interpret_encoded_script(
+            &params.script,
+            &params.storage,
+            &params.entrypoint,
+            parameter,
+            &parser,
+            &mut ctx,
+            AllowForgedLazyStorageId::Yes,
+        )
+        .map_err(RunCodeError::from)?;
+        Ok(storage)
+    })();
+
+    // Release the `&mut` borrow on `tc_ctx` before clearing through it.
+    drop(ctx);
+
+    // Clear the temporary range so a second run against the same state
+    // does not restart allocation at -1 and collide. It does *not* make
+    // the run clean — see the precondition.
+    if let Err(err) = clear_temporary_big_maps(
+        tc_ctx.rk.host_mut(),
+        &tc_ctx.temporary_big_map_id_allocator,
+    ) {
+        log!(
+            Error,
+            "Cleaning the temporary big_map in the storage failed: {err}"
+        );
+    }
+
+    Ok(RunCodeOutput { storage: result? })
+}
+
 // Handles manager transfer operations.
 #[allow(clippy::too_many_arguments)]
-fn transfer_external<'a, Host, C: Context>(
-    tc_ctx: &mut TcCtx<'a, Host, C>,
-    operation_ctx: &mut OperationCtx<'a, C::ImplicitAccountType>,
-    registry: &impl Registry,
+fn transfer_external<'a, Host>(
+    tc_ctx: &mut TcCtx<'a, '_, Host>,
+    operation_ctx: &mut OperationCtx<'a>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     journal: &mut TezosXJournal,
     amount: &Narith,
     dest: &Contract,
     parameters: &Parameters,
-    all_internal_receipts: &mut Vec<InternalOperationSum>,
+    all_internal_receipts: &mut Vec<TaggedInternalOp>,
     parser: &'a Parser<'a>,
     nonce_counter: &mut u16,
-) -> Result<TransferTarget, CracError>
+) -> Result<(TransferTarget, u64, SubtreeStatus), CracError>
 where
-    Host: StorageV1,
+    Host: KeySpaceLoader + StorageV1,
 {
     log!(Debug,
         "Applying an external transfer operation from {} to {dest:?} of {amount:?} mutez with parameters {parameters:?}",
         operation_ctx.source.contract()
     );
     let entrypoint = &parameters.entrypoint;
-    let value = Micheline::decode_raw(&parser.arena, &parameters.value)
+    let value = Micheline::decode_raw(&parser.arena, &parameters.value, tc_ctx.gas())
+        .map_err(|oog: OutOfGas| CracError::Operation(oog.into()))?
         .map_err(|e| CracError::Operation(TransferError::from(e)))?;
 
     transfer(
@@ -840,9 +2259,17 @@ where
         parser,
         all_internal_receipts,
         false, // external operations always debit the sender
+        // external operations are not allowed to forge big_map ids
+        AllowForgedLazyStorageId::No,
         nonce_counter,
     )
-    .map(Into::into)
+    .map(
+        |TransferOutcome {
+             success,
+             delegated_storage_cost,
+             subtree,
+         }| (success.into(), delegated_storage_cost, subtree),
+    )
 }
 
 fn gw<E: ToString>(e: E) -> TransferError {
@@ -855,6 +2282,13 @@ fn gw<E: ToString>(e: E) -> TransferError {
 pub struct CrossRuntimeTransferResult {
     pub target: TransferTarget,
     pub internal_receipts: Vec<InternalOperationSum>,
+    /// Standalone storage cost — in mutez — of the internal
+    /// operations the sub-execution emitted directly. Excludes
+    /// operations surfaced from inner CRAC sub-executions (their
+    /// cost is reported upward by those sub-executions through
+    /// their own `X-Tezos-Storage-Cost` header, accumulated on the
+    /// caller frame's [`OperationCtx::delegated_storage_cost`]).
+    pub own_storage_cost: BigUint,
 }
 
 /// Error from [`cross_runtime_transfer`], carrying both the transfer
@@ -864,6 +2298,14 @@ pub struct CrossRuntimeTransferResult {
 pub struct CracTransferError {
     pub error: CracError,
     pub internal_receipts: Vec<InternalOperationSum>,
+    /// `true` when the target's own call succeeded but one of its
+    /// internal operations subsequently failed (a "deep failure").
+    /// In that case the real error is already present as a `Failed`
+    /// entry in `internal_receipts`, so the `alias→target` synthetic
+    /// op should be marked `BackTracked` rather than `Failed`.
+    /// `false` for every other error path (decode/checkpoint errors,
+    /// direct target failure, structural failures).
+    pub deep_failure: bool,
 }
 
 impl From<CracError> for CracTransferError {
@@ -871,6 +2313,7 @@ impl From<CracError> for CracTransferError {
         Self {
             error,
             internal_receipts: vec![],
+            deep_failure: false,
         }
     }
 }
@@ -889,12 +2332,12 @@ impl From<TransferError> for CracTransferError {
 /// (e.g. Michelson `FAILWITH`).
 // TODO: L2-888 replace the low level revert mechanism by more general one
 #[allow(clippy::too_many_arguments)]
-pub fn cross_runtime_transfer<'a, Host, C: Context>(
-    tc_ctx: &mut TcCtx<'a, Host, C>,
-    operation_ctx: &mut OperationCtx<'a, C::ImplicitAccountType>,
-    registry: &impl Registry,
+pub fn cross_runtime_transfer<'a, Host>(
+    tc_ctx: &mut TcCtx<'a, '_, Host>,
+    operation_ctx: &mut OperationCtx<'a>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     journal: &mut TezosXJournal,
-    sender: &impl TezlinkAccount,
+    sender: &impl TezosAccount,
     amount: &Narith,
     dest: &Contract,
     parameters: &Parameters,
@@ -902,16 +2345,19 @@ pub fn cross_runtime_transfer<'a, Host, C: Context>(
     nonce_counter: &mut u16,
 ) -> Result<CrossRuntimeTransferResult, CracTransferError>
 where
-    Host: StorageV1,
+    Host: KeySpaceLoader + StorageV1,
 {
     let entrypoint = &parameters.entrypoint;
-    let value = Micheline::decode_raw(&parser.arena, &parameters.value)
+    let value = Micheline::decode_raw(&parser.arena, &parameters.value, tc_ctx.gas())
+        .map_err(|oog: OutOfGas| CracTransferError::from(TransferError::from(oog)))?
         .map_err(|e| CracTransferError::from(TransferError::from(e)))?;
 
-    let world_state = tc_ctx.context.path();
+    let world_state = tezos_smart_rollup_host::path::OwnedPath::from(
+        &tezos_evm_runtime::runtime_keyspaces::TEZ_ACCOUNTS_ROOT_PATH,
+    );
     let checkpoint_index = journal
         .michelson
-        .checkpoint(tc_ctx.host, &world_state)
+        .checkpoint(tc_ctx.rk.host_mut(), &world_state)
         .map_err(|e| CracTransferError::from(gw(e)))?;
 
     let mut internal_receipts = Vec::new();
@@ -928,39 +2374,75 @@ where
         parser,
         &mut internal_receipts,
         true, // skip_sender_debit: the calling runtime already debited the sender
+        // big maps cannot be sent across runtimes
+        AllowForgedLazyStorageId::No,
         nonce_counter,
     ) {
-        Ok(success) => {
-            // transfer() returns Ok even when internal operations FAILWITH,
-            // because execute_internal_operations records failures only in
-            // receipts. We must inspect the receipts to detect this case,
-            // matching the pattern used by produce_operation_result in the
-            // normal Tezos operation path.
-            let all_internal_succeeded = internal_receipts
-                .last()
-                .is_none_or(InternalOperationSum::is_applied);
+        Ok(TransferOutcome {
+            success, subtree, ..
+        }) => {
+            // transfer() returns Ok even when internal operations failed: the
+            // failure is contained and only reported. `subtree` carries the
+            // verdict of the ops it drove, and the last own receipt catches a
+            // failure no frame saw — the same pair [`finalize_statuses`] uses
+            // in the normal Tezos operation path. Deciding on the receipts
+            // alone would commit the snapshot of a failed sub-execution
+            // (L2-1863). The CRAC frames drained by `transfer` are ignored: a
+            // failure the EVM side caught must not revert this crossing.
+            let all_internal_succeeded =
+                subtree.all_applied() && last_own_receipt_applied(&internal_receipts);
             if all_internal_succeeded {
                 // promote: discard the snapshot, keep changes
                 journal
                     .michelson
-                    .checkpoint_commit(tc_ctx.host, checkpoint_index)
+                    .checkpoint_commit(tc_ctx.rk.host_mut(), checkpoint_index)
                     .map_err(|e| CracTransferError::from(gw(e)))?;
+
+                let target: TransferTarget = success.into();
+                let own_storage_cost =
+                    storage_fees::compute_storage_fees::<TransferContent>(&target)?;
+                let own_storage_cost: BigUint = internal_receipts
+                    .iter()
+                    .filter(|t| t.is_own())
+                    .try_fold(own_storage_cost, |acc, t| {
+                        let fee = storage_fees::compute_internal_op_storage_fees(&t.op)?;
+                        Ok::<BigUint, TransferError>(acc + fee)
+                    })?;
+
                 Ok(CrossRuntimeTransferResult {
-                    target: success.into(),
-                    internal_receipts,
+                    target,
+                    internal_receipts: untag_internals(internal_receipts),
+                    own_storage_cost,
                 })
             } else {
                 // revert: restore the snapshot
                 journal
                     .michelson
-                    .checkpoint_revert(tc_ctx.host, checkpoint_index)
+                    .checkpoint_revert(tc_ctx.rk.host_mut(), checkpoint_index)
                     .map_err(|e| CracTransferError::from(gw(e)))?;
                 internal_receipts
                     .iter_mut()
-                    .for_each(InternalOperationSum::transform_result_backtrack);
+                    .for_each(|t| t.op.transform_result_backtrack());
+                // Meter the persisted error bodies of internal-op failures
+                // before recording the failed CRAC receipt.  Each
+                // `ContentResult::Failed` entry carries the FAILWITH body;
+                // charging here closes the bypass by which an attacker
+                // whose KT1 issues an internal TRANSFER_TOKENS to a
+                // FAILWITHing contract would otherwise route a large body
+                // into the receipt unmetered.  On OOG the oversized body is
+                // replaced with `OutOfGas` while the entry is preserved so
+                // the failed CRAC receipt always carries its internal-op list.
+                let mut internal_receipts = untag_internals(internal_receipts);
+                charge_internal_receipt_bodies(
+                    tc_ctx.operation_gas,
+                    &mut internal_receipts,
+                );
                 // Return the internal receipts so the failed CRAC
-                // receipt can include backtracked/failed/skipped ops
-                // (RFC Example 4).
+                // receipt can include backtracked/failed/skipped ops.
+                // deep_failure=true: the target's own call returned Ok
+                // but one of its internal ops recorded a Failed receipt.
+                // The real error is already present in internal_receipts;
+                // the alias→target synthetic op should be BackTracked.
                 Err(CracTransferError {
                     error: CracError::Operation(
                         TransferError::FailedToExecuteInternalOperation(
@@ -968,90 +2450,178 @@ where
                         ),
                     ),
                     internal_receipts,
+                    deep_failure: true,
                 })
             }
         }
         Err(e) => {
             journal
                 .michelson
-                .checkpoint_revert(tc_ctx.host, checkpoint_index)
+                .checkpoint_revert(tc_ctx.rk.host_mut(), checkpoint_index)
                 .map_err(|e| CracTransferError::from(gw(e)))?;
             internal_receipts
                 .iter_mut()
-                .for_each(InternalOperationSum::transform_result_backtrack);
+                .for_each(|t| t.op.transform_result_backtrack());
+            // Meter the persisted error bodies of any internal-op failures
+            // accumulated before the top-level error, then meter the
+            // top-level error itself.  Only `CracError::Operation` errors
+            // are stored in the BSON sink; `CracError::BlockAbort` aborts
+            // the block so no receipt is produced and no per-byte charge
+            // applies.
+            let mut internal_receipts = untag_internals(internal_receipts);
+            charge_internal_receipt_bodies(tc_ctx.operation_gas, &mut internal_receipts);
+            let metered_error = match e {
+                CracError::Operation(te) => {
+                    charge_persisted_error(tc_ctx.operation_gas, te)
+                }
+                CracError::BlockAbort(_) => e,
+            };
             Err(CracTransferError {
-                error: e,
+                error: metered_error,
                 internal_receipts,
+                deep_failure: false,
             })
         }
     }
 }
 
+/// Maximum size, in bytes, of an originated Michelson script (code + storage).
+/// Mirrors L1's `max_operation_data_length`; bounds `decode_raw` at origination
+/// time (defense-in-depth on top of the per-type cap, L2-1706).
+pub const MICHELSON_MAXIMUM_SCRIPT_SIZE: usize = 32 * 1024;
+
+/// Render a typechecking error, capped at
+/// [`mir::bounded_fmt::MAX_INTERPRET_ERROR_RENDER_BYTES`]. Origination
+/// typechecks attacker-supplied code, which can synthesise a
+/// structurally-shared `Type` DAG whose render is far larger than its node
+/// count; the per-type parse cap does not bound instruction-synthesised
+/// types. Building such a type is gas-bounded (the typechecker's `DUP` walks
+/// the unfolded type in its `Duplicable` check), so the render is `O(gas)`
+/// rather than unbounded, but that ceiling is still large, so the error text
+/// is capped here as on the transfer and view sinks.
+fn bounded_tc_error(e: &mir::typechecker::TcError) -> String {
+    mir::bounded_fmt::display_bounded(
+        e,
+        mir::bounded_fmt::MAX_INTERPRET_ERROR_RENDER_BYTES,
+    )
+}
+
+/// Typechecking failure of an originated script, part `what` of it. Running
+/// out of gas is reported as such, like on L1.
+fn origination_tc_error(what: &str, e: &mir::typechecker::TcError) -> OriginationError {
+    if e.is_out_of_gas() {
+        OriginationError::OutOfGas(mir::gas::OutOfGas)
+    } else {
+        OriginationError::MirTypecheckingError(format!(
+            "{what} : {}",
+            bounded_tc_error(e)
+        ))
+    }
+}
+
 /// This function typechecks both fields of a &Script: the code and the storage.
 /// It returns the typechecked storage.
-fn typecheck_code_and_storage<'a, Host: StorageV1, C: Context>(
-    ctx: &mut TcCtx<'a, Host, C>,
+pub fn typecheck_code_and_storage<'a, Host: KeySpaceLoader + StorageV1>(
+    ctx: &mut TcCtx<'a, '_, Host>,
     parser: &'a Parser<'a>,
     script: &Script,
 ) -> Result<TypedValue<'a>, OriginationError> {
-    let contract_micheline = Micheline::decode_raw(&parser.arena, &script.code)
-        .map_err(|e| OriginationError::MichelineSerializationError(e.to_string()))?;
+    let script_size = script.code.len() + script.storage.len();
+    if script_size > MICHELSON_MAXIMUM_SCRIPT_SIZE {
+        return Err(OriginationError::ScriptTooLarge(format!(
+            "{script_size} bytes exceeds the maximum of {MICHELSON_MAXIMUM_SCRIPT_SIZE}"
+        )));
+    }
+    let contract_micheline =
+        Micheline::decode_raw(&parser.arena, &script.code, ctx.gas())
+            .map_err(OriginationError::from)?
+            .map_err(|e| OriginationError::MichelineSerializationError(e.to_string()))?;
     let allow_lazy_storage_in_storage = true;
     let contract_typechecked = contract_micheline
         .split_script()
-        .map_err(|e| {
-            OriginationError::MirTypecheckingError(format!("Splitting script : {e}"))
-        })?
+        .map_err(|e| origination_tc_error("Splitting script", &e))?
         .typecheck_script(ctx.gas(), allow_lazy_storage_in_storage, true)
-        .map_err(|e| OriginationError::MirTypecheckingError(format!("Script : {e}")))?;
-    let storage_micheline = Micheline::decode_raw(&parser.arena, &script.storage)
-        .map_err(|e| OriginationError::MichelineSerializationError(e.to_string()))?;
+        .map_err(|e| origination_tc_error("Script", &e))?;
+    let storage_micheline =
+        Micheline::decode_raw(&parser.arena, &script.storage, ctx.gas())
+            .map_err(OriginationError::from)?
+            .map_err(|e| OriginationError::MichelineSerializationError(e.to_string()))?;
+    // The initial storage comes from the (external) origination operation, so
+    // it must not reference a `big_map` by a forged id — a contract cannot own
+    // a lazy-storage id before it exists. Internal `CREATE_CONTRACT`
+    // originations do not go through here: they carry an already-typechecked
+    // `TypedValue` storage straight to `originate_contract`, which legitimately
+    // references the emitting contract's big_maps. Mirrors L1's
+    // `allow_forged_lazy_storage_id_in_storage:false` at origination.
     contract_typechecked
-        .typecheck_storage(ctx, &storage_micheline)
-        .map_err(|e| OriginationError::MirTypecheckingError(format!("Storage : {e}")))
+        // Origination: validate storage-value lambda child views (L2-1635).
+        .typecheck_storage_with_views(
+            ctx,
+            &storage_micheline,
+            TypecheckViews::Enabled,
+            AllowForgedLazyStorageId::No,
+        )
+        .map_err(|e| origination_tc_error("Storage", &e))
 }
 
-fn handle_storage_with_big_maps<'a, Host: StorageV1, C: Context>(
-    ctx: &mut TcCtx<'a, Host, C>,
-    mut storage: TypedValue<'a>,
+/// Dump the initial storage's big maps and serialize it.
+///
+/// The storage is only ever read here, so it is taken behind its `Rc`. An
+/// internal `CREATE_CONTRACT` reached through a `DUP`ed operation shares its
+/// storage with the other occurrences, so taking it by value would deep-copy
+/// it — unmetered, and before either the walk or the unparser charges
+/// anything (L2-1836).
+fn handle_storage_with_big_maps<'a, Host: KeySpaceLoader + StorageV1>(
+    ctx: &mut TcCtx<'a, '_, Host>,
+    storage: RcTypedValue<'a>,
 ) -> Result<(Vec<u8>, Option<LazyStorageDiffList>), OriginationError> {
     let parser = Parser::new();
 
-    let mut big_maps = vec![];
-    storage.view_big_maps_mut(&mut big_maps);
-
-    // Dump big_map allocation, starting with empty big_maps
-    mir::ast::big_map::dump_big_map_updates(ctx, &[], &mut big_maps, false)
-        .map_err(|err| OriginationError::MirBigMapAllocation(err.to_string()))?;
+    // Dump big_map allocation, starting with empty big_maps. The walk rebuilds
+    // only the spine down to a big map, and returns `None` — leaving `storage`
+    // untouched and still shared — when there is none.
+    let dumped =
+        mir::ast::big_map::dump_big_map_updates_shared(ctx, &[], &storage, false)
+            .map_err(|err| OriginationError::MirBigMapAllocation(err.to_string()))?;
     // Drain the diff before the fallible encode below: otherwise an
     // encode failure leaves `ctx.big_map_diff` half-populated and the
     // next operation in the same batch inherits stale entries.
-    let lazy_storage_diff = convert_big_map_diff(std::mem::take(&mut ctx.big_map_diff));
-    let storage = storage
-        .into_micheline_optimized_legacy(&parser.arena)
-        .encode()
+    let big_map_diff_order = ctx.interpret_context.take_big_map_diff_order();
+    let lazy_storage_diff =
+        convert_big_map_diff(std::mem::take(&mut ctx.big_map_diff), big_map_diff_order);
+    // Borrowed unparse, for the same reason: it reads through the `Rc` and
+    // clones only leaf payloads, through constructors that charge first.
+    let storage = dumped
+        .as_ref()
+        .unwrap_or(&storage)
+        .clone_into_micheline_optimized_legacy(
+            &parser.arena,
+            ctx.gas(),
+            Some(TypeProperty::Storable),
+        )
+        .map_err(OriginationError::from)?
+        .encode(ctx.gas())?
         .map_err(|e| OriginationError::MichelineSerializationError(e.to_string()))?;
     Ok((storage, lazy_storage_diff))
 }
 
-// Values from src/proto_023_PtSeouLo/lib_parameters/default_parameters.ml.
-const ORIGINATION_SIZE: u64 = 257;
-const COST_PER_BYTES: u64 = 250;
-const ORIGINATION_COST: u64 = ORIGINATION_SIZE * COST_PER_BYTES;
-
-/// Originate a contract deployed by the public key hash given in parameter. For now
-/// the origination is not correctly implemented.
-fn originate_contract<'a, Host, C: Context>(
-    ctx: &mut TcCtx<'a, Host, C>,
+/// Originate a contract: install its code and initial storage, run
+/// the initial-balance transfer from the sender, record the
+/// classification of the new contract under `origin`, and return the
+/// success body that the post-execution burn pass will charge. User-
+/// issued and internal MIR originations pass [`Origin::Native`]; the
+/// alias-forwarder materialization path passes [`Origin::Alias`].
+pub fn originate_contract<'a, Host>(
+    ctx: &mut TcCtx<'a, '_, Host>,
     contract: ContractKt1Hash,
-    source_account: &C::ImplicitAccountType,
-    sender_account: &impl TezlinkAccount,
+    sender_account: &impl TezosAccount,
     initial_balance: &Narith,
-    script_code: &[u8],
-    script_storage: TypedValue<'a>,
+    script_code: Option<&[u8]>,
+    script_storage: RcTypedValue<'a>,
+    origin: &Origin,
 ) -> Result<OriginationSuccess, OriginationError>
 where
-    Host: StorageV1,
+    Host: KeySpaceLoader + StorageV1,
 {
     // If the origination is internal the big map are handled by the first transfer
     // The big_maps vector will be filled only if the origination is "external"
@@ -1059,76 +2629,110 @@ where
     let (new_storage, lazy_storage_diff) =
         handle_storage_with_big_maps(ctx, script_storage)?;
 
+    // Drain the lazy-storage size delta accumulated by the big-map hooks in
+    // `handle_storage_with_big_maps`, on the same footing as the transfer path
+    // (and as `big_map_diff`): every frame drains its per-operation accumulator
+    // so the next one starts empty. The delta is the contribution of the
+    // big-maps present in the initial storage; it is folded into the contract's
+    // initial `used_bytes` by `init` below.
+    // TODO(L2-1481): make this draining structurally safe so a hook firing
+    // without a matching drain cannot be silently mispriced.
+    let lazy_storage_size_diff = ctx.interpret_context.take_lazy_storage_size_diff();
+
     // Set the storage of the contract
-    let smart_contract = ctx
-        .context
-        .originated_from_kt1(&contract)
+    let smart_contract = account_storage::TezosOriginatedAccount::from_kt1(&contract)
         .map_err(|_| OriginationError::FailedToFetchOriginated)?;
+
+    // Charge gas for the durable writes `smart_contract.init` performs: the
+    // code and storage blobs (their own size), plus a single write of the
+    // aggregated `/info` accounting record, charged at the exact number of
+    // bytes written. `init` builds the record from the blob lengths without
+    // reading it back — origination always targets a fresh KT1 — so no read is
+    // charged. The charge precedes the write inside `init`.
+    //
+    // `init` writes the code and storage blobs as two separate durable
+    // writes (`store_write_all` each), so a code-bearing origination is
+    // billed two write bases over the combined blob payload — one base per
+    // physical write, matching the transfer path. A code-less origination
+    // (`script_code = None`, Tezos X alias) writes no `/data/code`, so only
+    // the storage blob is written and a single base is billed.
+    let code_size = script_code.map_or(0, |c| c.len()) as u64;
+    let storage_size = new_storage.len() as u64;
+    let blob_writes = if script_code.is_some() { 2 } else { 1 };
+    let init_payload_bytes = code_size.saturating_add(storage_size);
+    let info_bytes_written = OriginatedContractInfo::for_new_contract(
+        code_size,
+        storage_size,
+        lazy_storage_size_diff.clone(),
+    )
+    .encoded_len()
+    .map_err(|_| OriginationError::CantInitContract)?;
+    consume_storage_write_milligas(ctx.operation_gas, blob_writes, init_payload_bytes)
+        .map_err(OriginationError::OutOfGas)?;
+    consume_storage_write_milligas(ctx.operation_gas, 1, info_bytes_written)
+        .map_err(OriginationError::OutOfGas)?;
 
     let StorageSpace {
         used_bytes: total_size,
         allocated_bytes: paid_storage_size_diff,
     } = smart_contract
-        .init(ctx.host, script_code, &new_storage)
+        .init(
+            ctx.rk.tez_accounts_mut(),
+            script_code,
+            &new_storage,
+            lazy_storage_size_diff,
+        )
         .map_err(|_| OriginationError::CantInitContract)?;
 
     // There's this line in the origination `assert (Compare.Z.(total_size >= Z.zero)) ;`
-    let total_size_unsigned: BigUint = match BigUint::try_from(total_size.0.clone()) {
-        Ok(b) if !b.is_zero() => b,
-        _ => return Err(OriginationError::CantOriginateEmptyContract),
-    };
+    //
+    // A code-less Tezos X alias (`script_code = None`) resolves to the shared
+    // implementation and carries no own code, so its total size is just its
+    // storage — and re-materializing an already-materialized alias sees a zero
+    // storage delta. Neither is an "empty contract" in the sense this guard
+    // rejects, so it only applies to contracts that ship their own code.
+    if script_code.is_some() {
+        match BigUint::try_from(total_size.0.clone()) {
+            Ok(b) if !b.is_zero() => b,
+            _ => return Err(OriginationError::CantOriginateEmptyContract),
+        };
+    }
 
     // Compute the initial_balance setup of the smart contract as a balance update for the origination.
-    let mut balance_updates =
+    let balance_updates =
         compute_balance_updates(sender_account, &smart_contract, initial_balance)
-            .map_err(|_| OriginationError::FailedToComputeBalanceUpdate)?;
+            .map_err(|e| OriginationError::FailedToComputeBalanceUpdate(e.to_string()))?;
 
-    // Balance updates for the impacts of origination on storage space.
-    // storage_fees = total_size * COST_PER_BYTES
-    let storage_fees = total_size_unsigned
-        .checked_mul(&BigUint::from(COST_PER_BYTES))
-        .ok_or(OriginationError::FailedToComputeBalanceUpdate)?;
-    let storage_fees_balance_updates =
-        compute_storage_balance_updates(source_account.contract(), storage_fees.clone())
-            .map_err(|_| OriginationError::FailedToComputeBalanceUpdate)?;
-    balance_updates.extend(storage_fees_balance_updates);
+    // `apply_balance_changes` writes and reads the giver and receiver balances,
+    // two reads and writes each for an amount, so 4 reads and 4 writes in total.
+    consume_storage_write_milligas(ctx.operation_gas, 4, COUNTER_SIZE)
+        .map_err(OriginationError::OutOfGas)?;
+    consume_storage_read_milligas(ctx.operation_gas, 4, COUNTER_SIZE)
+        .map_err(OriginationError::OutOfGas)?;
 
-    // Balance updates for the base origination cost.
-    let origination_fees_balance_updates = compute_storage_balance_updates(
-        source_account.contract(),
-        ORIGINATION_COST.into(),
-    )
-    .map_err(|_| OriginationError::FailedToComputeBalanceUpdate)?;
-    balance_updates.extend(origination_fees_balance_updates);
-
-    // Apply the balance change, accordingly to the balance updates computed
+    // Apply the initial-balance transfer (sender → smart_contract).
     apply_balance_changes(
-        ctx.host,
+        ctx.rk.tez_accounts_mut(),
         sender_account,
         &smart_contract,
         &initial_balance.0,
     )
-    .map_err(|_| OriginationError::FailedToApplyBalanceUpdate)?;
+    .map_err(|err| match err {
+        TransferError::BalanceTooLow(btl) => OriginationError::BalanceTooLow(btl),
+        _ => OriginationError::FailedToApplyBalanceUpdate,
+    })?;
 
-    let _ = burn_tez(ctx.host, source_account, &(ORIGINATION_COST + storage_fees))
-        .map_err(|_| OriginationError::FailedToApplyBalanceUpdate)?;
-
-    // Record the new contract as native. Default trait impl is a
-    // no-op for runtimes without classification storage.
-    ctx.context
-        .record_native_origin(ctx.host, &contract)
+    // Record the classification of the new contract. Origination is the only
+    // writer of the origin path for a freshly created KT1, so write it
+    // unconditionally.
+    smart_contract
+        .set_origin(ctx.rk.tez_accounts_mut(), origin)
         .map_err(|_| OriginationError::CantInitContract)?;
 
     let origination_success = OriginationSuccess {
         balance_updates,
         originated_contracts: vec![Originated { contract }],
-        consumed_milligas: ctx
-            .operation_gas
-            .get_and_reset_milligas_consumed()
-            .map_err(|_| OriginationError::OutOfGas)?,
-        // TODO(L2-1281): `lazy_storage_size` stays at zero — the receipt
-        // undercharges originations with big-maps in their initial
-        // storage (remaining half of L2-325).
+        consumed_milligas: ctx.operation_gas.get_and_reset_milligas_consumed()?,
         storage_size: total_size,
         paid_storage_size_diff,
         lazy_storage_diff,
@@ -1138,8 +2742,8 @@ where
 
 /// Prepares balance updates in the format expected by the Tezos operation.
 fn compute_balance_updates(
-    giver: &impl TezlinkAccount,
-    receiver: &impl TezlinkAccount,
+    giver: &impl TezosAccount,
+    receiver: &impl TezosAccount,
     amount: &Narith,
 ) -> Result<Vec<BalanceUpdate>, num_bigint::TryFromBigIntError<num_bigint::BigInt>> {
     if amount.eq(&0_u64.into()) {
@@ -1164,44 +2768,15 @@ fn compute_balance_updates(
     Ok(vec![giver_update, receiver_update])
 }
 
-/// Prepares balance updates when accounting storage fees in the format expected by the Tezos operation.
-fn compute_storage_balance_updates(
-    source_contract: Contract,
-    fee: BigUint,
-) -> Result<Vec<BalanceUpdate>, num_bigint::TryFromBigIntError<num_bigint::BigInt>> {
-    if fee.eq(&0_u64.into()) {
-        return Ok(vec![]);
-    };
-    let source_delta = BigInt::from_biguint(num_bigint::Sign::Minus, fee.clone());
-    let block_fees = BigInt::from_biguint(num_bigint::Sign::Plus, fee);
-
-    let source_update = BalanceUpdate {
-        balance: Balance::Account(source_contract),
-        changes: source_delta.try_into()?,
-        update_origin: UpdateOrigin::BlockApplication,
-    };
-
-    let block_fees = BalanceUpdate {
-        balance: Balance::StorageFees,
-        changes: block_fees.try_into()?,
-        update_origin: UpdateOrigin::BlockApplication,
-    };
-
-    Ok(vec![source_update, block_fees])
-}
-
 /// Applies balance changes by updating both source and destination accounts.
-fn apply_balance_changes<Host>(
-    host: &mut Host,
-    giver_account: &impl TezlinkAccount,
-    receiver_account: &impl TezlinkAccount,
+fn apply_balance_changes(
+    tez_accounts: &mut impl KeySpace,
+    giver_account: &impl TezosAccount,
+    receiver_account: &impl TezosAccount,
     amount: &num_bigint::BigUint,
-) -> Result<(), TransferError>
-where
-    Host: StorageV1,
-{
+) -> Result<(), TransferError> {
     let giver_balance = giver_account
-        .balance(host)
+        .balance(tez_accounts)
         .map_err(|_| TransferError::FailedToFetchSenderBalance)?;
     let new_giver_balance = match giver_balance.0.checked_sub(amount) {
         None => {
@@ -1214,15 +2789,15 @@ where
         Some(new_source_balance) => new_source_balance.into(),
     };
     giver_account
-        .set_balance(host, &new_giver_balance)
+        .set_balance(tez_accounts, &new_giver_balance)
         .map_err(|_| TransferError::FailedToApplyBalanceChanges)?;
     let receiver_balance = receiver_account
-        .balance(host)
+        .balance(tez_accounts)
         .map_err(|_| TransferError::FailedToFetchDestinationBalance)?
         .0;
     let new_receiver_balance = (&receiver_balance + amount).into();
     receiver_account
-        .set_balance(host, &new_receiver_balance)
+        .set_balance(tez_accounts, &new_receiver_balance)
         .map_err(|_| TransferError::FailedToUpdateDestinationBalance)?;
 
     log!(Debug,
@@ -1232,132 +2807,109 @@ where
     Ok(())
 }
 
-/// Executes the entrypoint logic of an originated smart contract and returns the new storage.
-fn execute_smart_contract_originated<'a>(
-    code: Vec<u8>,
-    storage: Vec<u8>,
+/// Why [interpret_encoded_script] failed, with the MIR error kept
+/// structural so callers can classify it (durable-storage fault vs script
+/// failure) before rendering.
+///
+/// TODO: https://gitlab.com/tezos/tezos/-/issues/8003
+/// migrate [TransferError]'s remaining stringly sinks onto this type.
+#[derive(Debug, thiserror::Error)]
+enum ScriptError<'a> {
+    /// Gas ran out outside interpretation and unparsing, which report
+    /// their own exhaustion through [ScriptError::Interpret] and the
+    /// unparse fold in [interpret_encoded_script].
+    #[error("gas exhausted")]
+    OutOfGas(#[from] OutOfGas),
+    /// The script or storage bytes are not valid Micheline.
+    #[error("script or storage bytes are not valid Micheline")]
+    Decode(#[from] DecodeError),
+    /// No `parameter`/`storage`/`code` toplevel, or ill-typed.
+    #[error("script does not typecheck")]
+    Typecheck(#[from] TcError),
+    /// Execution failed: `FAILWITH`, an ill-typed parameter or storage,
+    /// gas, or a lazy-storage fault.
+    #[error("script execution failed")]
+    Interpret(ContractInterpretError<'a>),
+    /// The resulting storage cannot be unparsed.
+    #[error("resulting storage cannot be unparsed")]
+    Unparse(BorrowedUnparseError),
+    /// The resulting storage cannot be re-encoded.
+    #[error("resulting storage cannot be re-encoded")]
+    Encode(#[from] tezos_data_encoding::enc::BinError),
+}
+
+/// Hand-written: `#[from]` refuses a non-`'static` source
+/// ([Error::source] must be `dyn Error + 'static`).
+impl<'a> From<ContractInterpretError<'a>> for ScriptError<'a> {
+    fn from(e: ContractInterpretError<'a>) -> Self {
+        Self::Interpret(e)
+    }
+}
+
+impl From<ScriptError<'_>> for TransferError {
+    fn from(err: ScriptError) -> Self {
+        match err {
+            ScriptError::OutOfGas(e) => Self::OutOfGas(e),
+            ScriptError::Decode(e) => e.into(),
+            ScriptError::Typecheck(e) => e.into(),
+            ScriptError::Interpret(e) => e.into(),
+            ScriptError::Unparse(e) => e.into(),
+            ScriptError::Encode(e) => Self::MichelineSerializationError(e.to_string()),
+        }
+    }
+}
+
+/// Decode, typecheck and interpret a binary Michelson script against a
+/// binary storage; return the emitted operations and the re-encoded
+/// resulting storage.
+fn interpret_encoded_script<'a>(
+    code: &[u8],
+    storage: &[u8],
     entrypoint: &Entrypoint,
-    value: Micheline<'a>,
+    parameter: Micheline<'a>,
     parser: &'a Parser<'a>,
     ctx: &mut impl CtxTrait<'a>,
-) -> Result<(impl Iterator<Item = OperationInfo<'a>>, Vec<u8>), TransferError> {
+    allow_forged_lazy_storage_id: AllowForgedLazyStorageId,
+) -> Result<(impl Iterator<Item = OperationInfo<'a>>, Vec<u8>), ScriptError<'a>> {
     // Parse and typecheck the contract
-    let contract_micheline = Micheline::decode_raw(&parser.arena, &code)?;
+    let contract_micheline = Micheline::decode_raw(&parser.arena, code, ctx.gas())??;
     let contract_typechecked =
         contract_micheline
             .split_script()?
             .typecheck_script(ctx.gas(), true, false)?;
-    let storage_micheline = Micheline::decode_raw(&parser.arena, &storage)?;
+    let storage_micheline = Micheline::decode_raw(&parser.arena, storage, ctx.gas())??;
 
     // Execute the contract
     let (internal_operations, new_storage) = contract_typechecked.interpret(
         ctx,
         &parser.arena,
-        value,
+        parameter,
         entrypoint,
         &storage_micheline,
+        allow_forged_lazy_storage_id,
     )?;
 
     // Encode the new storage
+    // Unparse through the borrowed walk: the consuming `IntoMicheline`
+    // `unwrap_or_clone`s each child, which deep-copies one that is still shared
+    // (`DUP ; PAIR` leaves `Pair(V, V)` sharing a single allocation) *before*
+    // any gas is charged for it. The borrowed walk reads through the `Rc` and
+    // clones only leaf payloads, through constructors that charge first, so an
+    // oversized storage runs out of gas instead of exhausting the heap
+    // (L2-1840).
     let new_storage = new_storage
-        .into_micheline_optimized_legacy(&parser.arena)
-        .encode()
-        .map_err(|e| TransferError::MichelineSerializationError(e.to_string()))?;
+        .clone_into_micheline_optimized_legacy(
+            &parser.arena,
+            ctx.gas(),
+            Some(TypeProperty::Storable),
+        )
+        .map_err(|e| match e {
+            BorrowedUnparseError::OutOfGas => ScriptError::OutOfGas(OutOfGas),
+            e => ScriptError::Unparse(e),
+        })?
+        .encode(ctx.gas())??;
 
     Ok((internal_operations, new_storage))
-}
-
-/// A type-unifying wrapper for internal operation iterators.
-///
-/// ### Why this exists
-/// `impl Iterator` is an opaque type resolved at compile-time. If a function
-/// needs to return iterators that _could_ have different implementation, because
-/// their type is opaque, then the typechecker refuses.
-///
-/// ### How it works
-/// This enum allows us to unify two distinct iterator types into a single named type
-/// without the overhead of dynamic dispatch (`Box<dyn Iterator>`). The `Box` solution
-/// was tried, but it involved propagating lifetimes in other modules far and wide.
-///
-/// - `Active(I)`: Wraps the complex iterator chain produced by originated contracts.
-/// - `Enshrined(IntoIter)`: Holds a vec of operations returned by enshrined contracts.
-///
-/// The lifetime `'a` is the MIR arena lifetime (see `Parser<'a>` and `TypedValue<'a>`).
-///
-/// The change is very local, as the enum doesn't need to be propagated to the
-/// rest of the code, it's hidden behind an opaque type.
-enum InternalOperationIterator<'a, I> {
-    Active(I),
-    Enshrined(IntoIter<OperationInfo<'a>>),
-}
-
-impl<'a, I> Iterator for InternalOperationIterator<'a, I>
-where
-    I: Iterator<Item = OperationInfo<'a>>,
-{
-    type Item = OperationInfo<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::Active(iter) => iter.next(),
-            Self::Enshrined(iter) => iter.next(),
-        }
-    }
-}
-
-/// Result of executing a smart contract: an iterator of MIR internal
-/// operations, the new storage, and any pre-built receipt-level internal
-/// operations (e.g. CRAC events from enshrined contracts).
-struct ExecutionResult<'a, I: Iterator<Item = OperationInfo<'a>>> {
-    internal_operations: InternalOperationIterator<'a, I>,
-    storage: Vec<u8>,
-    prebuilt_receipts: Vec<InternalOperationSum>,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn execute_smart_contract<'a, Host>(
-    code: account_storage::Code,
-    storage: Vec<u8>,
-    entrypoint: &Entrypoint,
-    value: Micheline<'a>,
-    parser: &'a Parser<'a>,
-    ctx: &mut (impl CtxTrait<'a>
-              + HasHost<Host>
-              + HasContractAccount
-              + HasOperationGas
-              + HasSourcePublicKey
-              + HasOriginLookup),
-    registry: &impl Registry,
-    journal: &mut TezosXJournal,
-) -> Result<ExecutionResult<'a, impl Iterator<Item = OperationInfo<'a>>>, CracError>
-where
-    Host: StorageV1,
-{
-    match code {
-        Code::Code(code) => {
-            // Parse and typecheck the contract
-            let (iter, storage) = execute_smart_contract_originated(
-                code, storage, entrypoint, value, parser, ctx,
-            )?;
-            Ok(ExecutionResult {
-                internal_operations: InternalOperationIterator::Active(iter),
-                storage,
-                prebuilt_receipts: vec![],
-            })
-        }
-        Code::Enshrined(contract) => {
-            let ops = enshrined_contracts::execute_enshrined_contract(
-                contract, entrypoint, value, ctx, registry, journal,
-            )?;
-            Ok(ExecutionResult {
-                internal_operations: InternalOperationIterator::Enshrined(
-                    ops.into_iter(),
-                ),
-                storage: vec![],
-                prebuilt_receipts: vec![],
-            })
-        }
-    }
 }
 
 pub fn get_required_da_fees(
@@ -1374,14 +2926,11 @@ pub fn get_required_da_fees(
     // for now.
     Ok(da_fee_per_byte_mutez.saturating_mul(op_raw_size as u64))
 }
-
 #[allow(clippy::too_many_arguments)]
-pub fn validate_and_apply_operation<Host, C: Context>(
-    host: &mut Host,
-    registry: &impl Registry,
+pub fn validate_and_apply_operation<Host>(
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     journal: &mut TezosXJournal,
-    context: &C,
-    hash: OperationHash,
     operation: Operation,
     block_ctx: &BlockCtx,
     skip_signature_check: bool,
@@ -1390,7 +2939,7 @@ pub fn validate_and_apply_operation<Host, C: Context>(
     safe_roots: &[tezos_smart_rollup_host::path::OwnedPath],
 ) -> Result<Vec<ProcessedOperation>, OperationError>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
     // Sum declared fees (mutez) from all operation contents before
     // `operation` is moved into validation.
@@ -1410,7 +2959,7 @@ where
     };
 
     let mut safe_host = SafeStorage {
-        host,
+        host: rk.host_mut(),
         world_states: safe_roots.to_vec(),
     };
 
@@ -1418,13 +2967,18 @@ where
 
     log!(Debug, "Verifying that the batch is valid");
 
-    let validation_info = match validate::execute_validation(
-        &mut safe_host,
-        context,
-        operation,
-        skip_signature_check,
-        required_fees,
-    ) {
+    // The validation writes the counter and the balance of the source on `safe_host`.
+    // When the batch is invalid, `safe_host.revert()` below drops these writes.
+    let validation = {
+        let mut rk = RuntimeKeyspaces::init(&mut safe_host)?;
+        validate::execute_validation(
+            rk.tez_accounts_mut(),
+            operation,
+            skip_signature_check,
+            required_fees,
+        )
+    };
+    let validation_info = match validation {
         Ok(validation_info) => validation_info,
         Err(validity_err) => {
             log!(Debug, "Reverting the changes because the batch is invalid.");
@@ -1436,26 +2990,42 @@ where
     log!(Debug, "Batch is valid!");
 
     safe_host.promote()?;
-    safe_host.promote_trace()?;
+
+    // Skip trace promotion (and its store_has probe) when the tracer is off:
+    // no trace data was written, so there is nothing to move out of /tmp.
+    if block_ctx.tracing_enabled {
+        safe_host.promote_trace()?;
+    }
+    if block_ctx.http_trace_enabled {
+        safe_host.promote_http_trace()?;
+    }
     safe_host.start()?;
 
     // Each operation uses 0-based nonces; block-sequential nonces are
     // assigned at block finalization by renumber_nonces().
     let mut nonce_counter: u16 = 0;
-    let mut origination_nonce = OriginationNonce::initial(hash);
+    // The origination nonce lives on the journal.
+    // Snapshot the index so the revert branch below can put it back: unlike an EVM-driven frame,
+    // this path never opens a journal frame, so `revert_frame` does not roll it back for us — and a
+    // backtracked batch must not consume indices, since on L1 the nonce dies with the reverted
+    // context.
+    let origination_index_before = journal.michelson.origination_index();
     // We use `mut` here because apply_batch does not handle fee refund,
     // so we append the refund balance updates to processed_ops afterwards.
-    let (mut processed_ops, applied) = apply_batch(
-        &mut safe_host,
-        registry,
-        journal,
-        context,
-        &mut origination_nonce,
-        validation_info,
-        block_ctx,
-        &mut nonce_counter,
-    )
-    .map_err(OperationError::BlockAbort)?;
+    let (mut processed_ops, applied) = {
+        // Loaded under the mirror, so the batch's account writes follow the
+        // promote or revert below.
+        let mut rk = RuntimeKeyspaces::init(&mut safe_host)?;
+        apply_batch(
+            &mut rk,
+            registry,
+            journal,
+            validation_info,
+            block_ctx,
+            &mut nonce_counter,
+        )
+        .map_err(OperationError::BlockAbort)?
+    };
 
     if applied {
         log!(
@@ -1463,7 +3033,12 @@ where
             "Committing the changes because the batch was successfully applied."
         );
         safe_host.promote()?;
-        safe_host.promote_trace()?;
+        if block_ctx.tracing_enabled {
+            safe_host.promote_trace()?;
+        }
+        if block_ctx.http_trace_enabled {
+            safe_host.promote_http_trace()?;
+        }
     } else {
         log!(
             Debug,
@@ -1471,20 +3046,27 @@ where
         );
         log!(Debug, "Processed operations: {processed_ops:#?}");
         safe_host.revert()?;
-        // Clear the in-memory EVM journal: safe_host.revert() only rolls
-        // back Tezos durable storage but cannot affect the in-memory REVM
+        // Clear the in-memory EVM journal: `safe_host.revert()` only rolls
+        // back durable storage and cannot affect the in-memory REVM
         // JournalInner. Without this, commit_evm_journal_from_external()
         // would persist EVM state changes from a backtracked operation.
         journal.evm.clear();
+        // The captured cross-runtime originator now lives on the shared
+        // journal (not `evm`), so drop it here too — a backtracked
+        // operation's originator must not leak into the next one.
+        journal.reset_original_source();
+        // Give the origination-nonce indices back: none of this batch's
+        // originations survived, so none of them may consume an index.
+        journal
+            .michelson
+            .restore_origination_index(origination_index_before);
     }
 
-    // Apply fee refund after all transactional work is done.
-    // This runs outside the SafeStorage transaction (after promote/revert)
-    // so that the refund applies in both cases: applied and failed operations.
-    // Uses safe_host.host directly since the transactional phase is complete.
+    // `apply_fee_refund` writes through `rk` outside `safe_host`, so a failed operation
+    // keeps the refund. A rollback of the storage under `rk` drops the refund too.
     if let Some((config, total_fees)) = fee_refund_config {
         let fee_refund = compute_fee_refund(total_fees, &processed_ops, &config);
-        apply_fee_refund(safe_host.host, context, &mut processed_ops, fee_refund)
+        apply_fee_refund(rk.tez_accounts_mut(), &mut processed_ops, fee_refund)
             .map_err(|e| OperationError::BlockAbort(format!("Fee refund: {e}")))?;
     }
 
@@ -1494,16 +3076,11 @@ where
 /// Credit the source with a fee refund and record balance updates in the receipt.
 ///
 /// Returns Ok(()) with no effect when `fee_refund == 0`.
-fn apply_fee_refund<Host, C>(
-    host: &mut Host,
-    context: &C,
+fn apply_fee_refund(
+    tez_accounts: &mut impl KeySpace,
     processed_operations: &mut [ProcessedOperation],
     fee_refund: u64,
-) -> Result<(), anyhow::Error>
-where
-    Host: StorageV1,
-    C: Context,
-{
+) -> Result<(), anyhow::Error> {
     if fee_refund == 0 {
         return Ok(());
     }
@@ -1520,8 +3097,8 @@ where
     let source_pkh = first_op.operation_with_metadata.content.source()?.clone();
 
     // Credit source account with the refund.
-    let source_account = context.implicit_from_public_key_hash(&source_pkh)?;
-    source_account.add_balance(host, fee_refund)?;
+    let source_account = context::implicit_from_public_key_hash(&source_pkh)?;
+    source_account.add_balance(tez_accounts, fee_refund)?;
 
     log!(
         Debug,
@@ -1548,19 +3125,16 @@ where
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_batch<Host, C: Context>(
-    host: &mut Host,
-    registry: &impl Registry,
+fn apply_batch<Host>(
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     journal: &mut TezosXJournal,
-    context: &C,
-    origination_nonce: &mut OriginationNonce,
-    validation_info: validate::ValidatedBatch<C::ImplicitAccountType>,
+    validation_info: validate::ValidatedBatch,
     block_ctx: &BlockCtx,
     nonce_counter: &mut u16,
 ) -> Result<(Vec<ProcessedOperation>, bool), String>
 where
-    Host: StorageV1,
+    Host: KeySpaceLoader + StorageV1,
 {
     let validate::ValidatedBatch {
         source_account,
@@ -1569,7 +3143,6 @@ where
     } = validation_info;
     let mut first_failure: Option<usize> = None;
     let mut processed_ops = Vec::with_capacity(validated_operations.len());
-    let mut next_temporary_id = BigMapId { value: (-1).into() };
     for (index, validated_operation) in validated_operations.into_iter().enumerate() {
         log!(
             Debug,
@@ -1591,15 +3164,12 @@ where
             }
         } else {
             apply_operation(
-                host,
+                rk,
                 registry,
                 journal,
-                context,
-                origination_nonce,
                 &source_account,
                 &source_public_key,
                 validated_operation,
-                &mut next_temporary_id,
                 block_ctx,
                 nonce_counter,
             )?
@@ -1612,16 +3182,6 @@ where
         }
 
         processed_ops.push(processed);
-    }
-
-    // Clear all the temporaries big_map after the application of the batch
-    let cleared = clear_temporary_big_maps(host, context, &mut next_temporary_id);
-
-    if let Err(lazy_storage_err) = cleared {
-        log!(
-            Error,
-            "Cleaning the temporary big_map in the storage failed: {lazy_storage_err}"
-        )
     }
 
     if let Some(failure_idx) = first_failure {
@@ -1648,41 +3208,54 @@ fn log_on_operation_failure<T, E: std::fmt::Debug>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_operation<Host, C: Context>(
-    host: &mut Host,
-    registry: &impl Registry,
+fn apply_operation<Host>(
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     journal: &mut TezosXJournal,
-    context: &C,
-    origination_nonce: &mut OriginationNonce,
-    source_account: &C::ImplicitAccountType,
+    source_account: &TezosImplicitAccount,
     source_public_key: &[u8],
     validated_operation: validate::ValidatedOperation,
-    next_temporary_id: &mut BigMapId,
     block_ctx: &BlockCtx,
     nonce_counter: &mut u16,
 ) -> Result<ProcessedOperation, String>
 where
-    Host: StorageV1,
+    Host: KeySpaceLoader + StorageV1,
 {
-    let mut internal_operations_receipts = Vec::new();
+    let mut internal_operations_receipts: Vec<TaggedInternalOp> = Vec::new();
     let mut gas = validated_operation.gas;
     let mut tc_ctx = TcCtx {
-        host,
-        context,
+        rk,
         operation_gas: &mut gas,
         big_map_diff: BTreeMap::new(),
-        next_temporary_id,
+        interpret_context: InterpretContext::new(),
+        temporary_big_map_id_allocator: journal
+            .michelson
+            .temporary_big_map_id_allocator(),
     };
     let parser = Parser::new();
-    let mut counter = 0u128;
+    // Block-cumulative internal-operation counter: the block's prior count
+    // (`internal_operations_base`) plus what this batch already produced
+    // (`nonce_counter`). The MIR cap fires at L1's 65,535 limit against this.
+    let mut counter = block_ctx
+        .internal_operations_base
+        .saturating_add(u128::from(*nonce_counter));
+    let storage_limit = &validated_operation.content.storage_limit;
+    let balance_updates = validated_operation.balance_updates;
     let receipt = match &validated_operation.content.operation {
         OperationContent::Reveal(RevealContent { pk, .. }) => {
             let reveal_result = reveal(&mut tc_ctx, source_account, pk);
             log_on_operation_failure("Reveal", &reveal_result);
-            OperationResultSum::Reveal(produce_operation_result(
-                validated_operation.balance_updates,
+            OperationResultSum::Reveal(finalize_and_burn::<RevealContent, _>(
+                tc_ctx.rk.tez_accounts_mut(),
+                source_account,
+                storage_limit,
+                balance_updates,
+                0,
+                0,
                 reveal_result.map_err(Into::into),
                 internal_operations_receipts,
+                // A reveal emits no internal operation.
+                SubtreeStatus::AllApplied,
             ))
         }
         OperationContent::Transfer(TransferContent {
@@ -1693,24 +3266,33 @@ where
             let mut operation_ctx = OperationCtx {
                 source: source_account,
                 counter: &mut counter,
-                origination_nonce,
+                applied_counters: BTreeSet::new(),
                 level: block_ctx.level,
                 now: block_ctx.now,
                 chain_id: block_ctx.chain_id,
                 source_public_key,
+                crac_chain_depth: 0,
+                crac_origin: None,
+                delegated_storage_cost: 0,
             };
-            let transfer_result = transfer_external(
-                &mut tc_ctx,
-                &mut operation_ctx,
-                registry,
-                journal,
-                amount,
-                destination,
-                parameters,
-                &mut internal_operations_receipts,
-                &parser,
-                nonce_counter,
-            );
+            let (transfer_result, top_level_delegated_delta, internals) =
+                match transfer_external(
+                    &mut tc_ctx,
+                    &mut operation_ctx,
+                    registry,
+                    journal,
+                    amount,
+                    destination,
+                    parameters,
+                    &mut internal_operations_receipts,
+                    &parser,
+                    nonce_counter,
+                ) {
+                    Ok((target, delta, internals)) => (Ok(target), delta, internals),
+                    // The verdict is unused on this path: a failed transfer
+                    // backtracks every internal receipt regardless.
+                    Err(e) => (Err(e), 0, SubtreeStatus::AllApplied),
+                };
             let transfer_result = match transfer_result {
                 Ok(v) => Ok(v),
                 Err(CracError::BlockAbort(msg)) => {
@@ -1725,10 +3307,16 @@ where
                     Err(e)
                 }
             };
-            OperationResultSum::Transfer(produce_operation_result(
-                validated_operation.balance_updates,
+            OperationResultSum::Transfer(finalize_and_burn::<TransferContent, _>(
+                tc_ctx.rk.tez_accounts_mut(),
+                source_account,
+                storage_limit,
+                balance_updates,
+                operation_ctx.delegated_storage_cost,
+                top_level_delegated_delta,
                 transfer_result.map_err(Into::into),
                 internal_operations_receipts,
+                internals,
             ))
         }
         OperationContent::Origination(OriginationContent {
@@ -1736,7 +3324,13 @@ where
             delegate: _,
             ref script,
         }) => {
-            let address = origination_nonce.generate_kt1();
+            // Claim from the operation's single origination nonce, held
+            // by the journal, so this top-level `Origination` and any
+            // `CREATE_CONTRACT` reached through a CRAC of the same
+            // operation can never derive the same KT1.
+            let index = journal.michelson.next_origination_index();
+            let address =
+                compute_contract_address(journal.michelson.operation_hash(), index);
             let typechecked_storage =
                 typecheck_code_and_storage(&mut tc_ctx, &parser, script);
             let origination_result = match typechecked_storage {
@@ -1744,21 +3338,29 @@ where
                     &mut tc_ctx,
                     address,
                     source_account,
-                    source_account,
                     balance,
-                    &script.code,
-                    storage,
+                    Some(&script.code),
+                    RcTypedValue::new(storage),
+                    &Origin::Native,
                 ),
                 Err(err) => Err(err),
             };
             log_on_operation_failure("Origination", &origination_result);
-            OperationResultSum::Origination(produce_operation_result(
-                validated_operation.balance_updates,
+            OperationResultSum::Origination(finalize_and_burn::<OriginationContent, _>(
+                tc_ctx.rk.tez_accounts_mut(),
+                source_account,
+                storage_limit,
+                balance_updates,
+                0,
+                0,
                 origination_result.map_err(|e| e.into()),
                 internal_operations_receipts,
+                // An origination emits no internal operation.
+                SubtreeStatus::AllApplied,
             ))
         }
     };
+
     // Read the total gas consumed since the start of the operation, immune
     // to baseline resets performed by per-segment measurements (e.g. via
     // `get_and_reset_milligas_consumed` while attributing gas to internal
@@ -1776,162 +3378,31 @@ where
 
 /// Shared test utilities for gateway testing
 #[cfg(test)]
-#[allow(clippy::type_complexity)]
 pub(crate) mod test_utils {
-    use std::cell::RefCell;
-    use tezos_smart_rollup_host::storage::StorageV1;
-    use tezosx_interfaces::{
-        AliasInfo, CrossRuntimeContext, Registry, RuntimeId, TezosXRuntimeError,
-    };
-    use tezosx_journal::TezosXJournal;
-
-    /// Mock Registry for testing gateway operations.
-    /// Tracks all calls to serve and ensure_alias for verification.
-    pub struct MockRegistry {
-        pub ensure_alias_calls: RefCell<Vec<(AliasInfo, RuntimeId)>>,
-        pub serve_calls: RefCell<Vec<http::Request<Vec<u8>>>>,
-        generated_alias: String,
-    }
-
-    impl MockRegistry {
-        pub fn new(generated_alias: String) -> Self {
-            Self {
-                ensure_alias_calls: RefCell::new(Vec::new()),
-                serve_calls: RefCell::new(Vec::new()),
-                generated_alias,
-            }
-        }
-    }
-
-    impl Registry for MockRegistry {
-        fn ensure_alias<Host>(
-            &self,
-            _host: &mut Host,
-            _journal: &mut TezosXJournal,
-            alias_info: AliasInfo,
-            _native_public_key: Option<&[u8]>,
-            target_runtime: RuntimeId,
-            _context: CrossRuntimeContext,
-            gas_remaining: u64,
-        ) -> Result<(String, u64), TezosXRuntimeError>
-        where
-            Host: StorageV1,
-        {
-            self.ensure_alias_calls
-                .borrow_mut()
-                .push((alias_info, target_runtime));
-            Ok((self.generated_alias.clone(), gas_remaining))
-        }
-
-        fn address_from_string(
-            &self,
-            address_str: &str,
-            _runtime_id: RuntimeId,
-        ) -> Result<Vec<u8>, TezosXRuntimeError> {
-            Ok(address_str.as_bytes().to_vec())
-        }
-
-        fn serve<Host>(
-            &self,
-            _host: &mut Host,
-            _journal: &mut TezosXJournal,
-            request: http::Request<Vec<u8>>,
-        ) -> http::Response<Vec<u8>>
-        where
-            Host: StorageV1,
-        {
-            self.serve_calls.borrow_mut().push(request);
-            http::Response::builder()
-                .status(200)
-                .header(tezosx_interfaces::X_TEZOS_GAS_CONSUMED, "0")
-                .body(vec![])
-                .unwrap()
-        }
-    }
-
-    /// Mock Registry that returns a configurable HTTP status code from serve().
-    /// Used to test error handling when the target runtime returns non-success
-    /// responses.
-    pub struct MockRegistryWithStatus {
-        pub serve_calls: RefCell<Vec<http::Request<Vec<u8>>>>,
-        generated_alias: String,
-        status_code: u16,
-        response_body: Vec<u8>,
-    }
-
-    impl MockRegistryWithStatus {
-        pub fn new(
-            generated_alias: String,
-            status_code: u16,
-            response_body: Vec<u8>,
-        ) -> Self {
-            Self {
-                serve_calls: RefCell::new(Vec::new()),
-                generated_alias,
-                status_code,
-                response_body,
-            }
-        }
-    }
-
-    impl Registry for MockRegistryWithStatus {
-        fn ensure_alias<Host>(
-            &self,
-            _host: &mut Host,
-            _journal: &mut TezosXJournal,
-            _alias_info: AliasInfo,
-            _native_public_key: Option<&[u8]>,
-            _target_runtime: RuntimeId,
-            _context: CrossRuntimeContext,
-            gas_remaining: u64,
-        ) -> Result<(String, u64), TezosXRuntimeError>
-        where
-            Host: StorageV1,
-        {
-            Ok((self.generated_alias.clone(), gas_remaining))
-        }
-
-        fn address_from_string(
-            &self,
-            address_str: &str,
-            _runtime_id: RuntimeId,
-        ) -> Result<Vec<u8>, TezosXRuntimeError> {
-            Ok(address_str.as_bytes().to_vec())
-        }
-
-        fn serve<Host>(
-            &self,
-            _host: &mut Host,
-            _journal: &mut TezosXJournal,
-            request: http::Request<Vec<u8>>,
-        ) -> http::Response<Vec<u8>>
-        where
-            Host: StorageV1,
-        {
-            self.serve_calls.borrow_mut().push(request);
-            http::Response::builder()
-                .status(self.status_code)
-                .body(self.response_body.clone())
-                .unwrap()
-        }
-    }
+    pub use tezosx_interfaces::testing::MockRegistry;
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::account_storage::{
-        Code, TezlinkImplicitAccount, TezosImplicitAccount, TezosOriginatedAccount,
-    };
-    use crate::context::Context;
+    use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezosx_journal::TezosXHashes;
+
+    use tezos_smart_rollup_keyspace::extensions::KeySpaceExtBin;
+    use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
+
+    use crate::account_storage::TezosImplicitAccount;
+    use crate::account_storage::{self, Code};
+    use crate::context;
     use crate::{
-        account_storage::TezlinkOriginatedAccount, address::OriginationNonce,
-        mir_ctx::BlockCtx,
+        account_storage::TezosOriginatedAccount, address::OriginationNonce,
+        mir_ctx::clear_temporary_big_maps, mir_ctx::BlockCtx,
     };
     use mir::ast::big_map::BigMapId;
     use mir::ast::{Address, Entrypoint, IntoMicheline, Micheline, Type, TypedValue};
     use mir::context::TypecheckingCtx;
+    use mir::gas::{self, Gas};
     use mir::parser::Parser;
-    use mir::typechecker::typecheck_value;
+    use mir::typechecker::{typecheck_value, AllowForgedLazyStorageId};
     use num_traits::ops::checked::CheckedSub;
     use num_traits::ToPrimitive;
     use pretty_assertions::assert_eq;
@@ -1942,7 +3413,7 @@ mod tests {
     };
     use tezos_data_encoding::enc::BinWriter;
     use tezos_data_encoding::types::{Narith, Zarith};
-    use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, RuntimeKeyspaces};
     use tezos_protocol::contract::Contract;
     use tezos_smart_rollup::types::{PublicKey, PublicKeyHash};
     use tezos_smart_rollup_host::storage::StorageV1;
@@ -1962,71 +3433,315 @@ mod tests {
             TransferError, TransferSuccess, TransferTarget, UpdateOrigin, ValidityError,
         },
     };
+    use tezosx_interfaces::RuntimeId;
     use tezosx_journal::TezosXJournal;
     use typed_arena::Arena;
 
+    use crate::enshrined_contracts::{CracError, PERSISTED_ERROR_PER_BYTE_MILLIGAS};
     use crate::gas::TezlinkOperationGas;
-    use crate::ORIGINATION_COST;
+    use crate::make_default_ctx;
+    use crate::storage_fees::{COST_PER_BYTES, ORIGINATION_SIZE};
+    use crate::storage_read_cost_milligas;
     use crate::{
-        account_storage::{Manager, TezlinkAccount},
-        context, validate_and_apply_operation, FeeRefundConfig, OperationError,
-        ProcessedOperation,
+        account_storage::{Manager, TezosAccount},
+        burn_pass, cross_runtime_transfer, validate_and_apply_operation,
+        CracTransferError, FeeRefundConfig, OperationError, ProcessedOperation,
+        TaggedInternalOp,
     };
-    use tezos_smart_rollup_host::path::{OwnedPath, RefPath};
+    use tezos_smart_rollup::types::Timestamp;
+    use tezos_smart_rollup_host::path::OwnedPath;
+    use tezos_tezlink::enc_wrappers::BlockNumber;
 
-    /// Test-only SafeStorage roots matching the `TezlinkContext::init_context`
-    /// root path, so the inner SafeStorage wrap inside
-    /// `validate_and_apply_operation` covers the test account subtree.
+    /// Journal seeded with `hash`, so the operation's origination nonce
+    /// derives the same child KT1s the production path would. Tests that
+    /// do not assert on originated addresses use
+    /// [`TezosXJournal::mock`], whose seed is the zero hash.
+    fn journal_with_operation_hash(hash: OperationHash) -> TezosXJournal {
+        TezosXJournal::new(
+            tezosx_journal::CracId::mock(RuntimeId::Ethereum),
+            TezosXHashes::from_michelson_operation(hash),
+            tezos_ethereum::block::BlockConstants::dummy(),
+        )
+    }
+
+    /// A host with the `/evm/eth_accounts` root seeded, so the mirror
+    /// [`validate_and_apply_operation`] opens can copy it.
+    fn test_host() -> MockKernelHost {
+        let mut host = MockKernelHost::default();
+        host.store_write_all(
+            &tezos_evm_runtime::runtime_keyspaces::ETH_ACCOUNTS_ROOT_PATH,
+            b"seed",
+        )
+        .unwrap();
+        host
+    }
+
+    /// Test-only SafeStorage root matching the production Michelson accounts
+    /// root, used to build the account/big-map paths in tests.
+    fn test_root() -> OwnedPath {
+        OwnedPath::from(&tezos_evm_runtime::runtime_keyspaces::TEZ_ACCOUNTS_ROOT_PATH)
+    }
+
+    /// Pins [`run_code`](crate::run_code)'s step-constant semantics where
+    /// they differ from the applied path — a drift there is invisible
+    /// until an RPC consumer notices the wrong answer.
+    mod run_code {
+        use super::test_host;
+        use crate::gas::TezlinkOperationGas;
+        use crate::{run_code, RunCodeError, RunCodeParams};
+        use mir::ast::{AddressHash, Entrypoint, Micheline};
+        use mir::gas::Gas;
+        use mir::parser::Parser;
+        use tezos_crypto_rs::hash::{ChainId, ContractKt1Hash, HashTrait};
+        use tezos_evm_runtime::runtime_keyspaces::{
+            MockRuntimeKeyspaces, RuntimeKeyspaces,
+        };
+        use tezos_evm_runtime::safe_storage::SafeStorage;
+        use tezos_smart_rollup::types::Timestamp;
+        use tezos_tezlink::enc_wrappers::BlockNumber;
+        use tezosx_interfaces::testing::NotWiredRegistry;
+        use tezosx_interfaces::RuntimeId;
+        use tezosx_journal::TezosXJournal;
+
+        const KT1: &str = "KT1BRd2ka5q2cPRdXALtXD1QZ38CPam2j1ye";
+        const KT1_SENDER: &str = "KT1Lc9a9E7vqt6XYtkUbrErDGLQ55HztXV5N";
+        const TZ1: &str = "tz1Nw5nr152qddEjKT2dKBH8XcBMDAg72iLw";
+        /// L1's `Implicit_account_repr.zero`, the default `SOURCE`.
+        const TZ1_NULL: &str = "tz1Ke2h7sDdakHJQh8WX4Z372du1KChsksyU";
+
+        fn encode(micheline: Micheline<'_>) -> Vec<u8> {
+            micheline
+                .encode(&mut Gas::default())
+                .expect("encoding fits the default gas budget")
+                .expect("the value is encodable")
+        }
+
+        /// `balance` is given explicitly so the run does not depend on any
+        /// account existing in the mock host.
+        fn params(
+            script: Vec<u8>,
+            storage: Vec<u8>,
+            input: Vec<u8>,
+            sender: Option<AddressHash>,
+            payer: Option<mir::ast::PublicKeyHash>,
+        ) -> RunCodeParams {
+            RunCodeParams {
+                script,
+                storage,
+                input,
+                entrypoint: Entrypoint::default(),
+                self_address: ContractKt1Hash::from_b58check(KT1).expect("valid KT1"),
+                sender,
+                payer,
+                amount: 0,
+                balance: Some(0),
+                milligas: TezlinkOperationGas::MAX_LIMIT,
+                chain_id: ChainId::from([0u8; 4]),
+                level: BlockNumber { block_number: 1 },
+                now: Timestamp::from(0i64),
+            }
+        }
+
+        fn run(params: &RunCodeParams) -> Result<Vec<u8>, RunCodeError> {
+            let mut host = test_host();
+            let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+            run_code(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                params,
+            )
+            .map(|output| output.storage)
+        }
+
+        /// An unoriginated `storage + 1` script with storage `41` and a
+        /// `Unit` parameter, encoded.
+        fn incr_fixture<'a>(parser: &'a Parser<'a>) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+            let script = encode(
+                parser
+                    .parse_top_level(
+                        "parameter unit; storage nat; \
+                         code { CDR; PUSH nat 1; ADD; NIL operation; PAIR }",
+                    )
+                    .expect("the script parses"),
+            );
+            let storage = encode(parser.parse("41").expect("the storage parses"));
+            let input = encode(parser.parse("Unit").expect("the parameter parses"));
+            (script, storage, input)
+        }
+
+        /// The baseline: a script that was never originated runs against
+        /// caller-supplied storage, and the storage it returns comes back.
+        #[test]
+        fn returns_the_resulting_storage() {
+            let parser = Parser::new();
+            let (script, storage, input) = incr_fixture(&parser);
+
+            let result =
+                run(&params(script, storage, input, None, None)).expect("it runs");
+
+            assert_eq!(result, encode(parser.parse("42").expect("parses")));
+        }
+
+        /// `tezosx_run_code_fn` runs this inside a [`SafeStorage`]
+        /// transaction it always reverts: reads must resolve through the
+        /// snapshot, and the state must come back untouched.
+        #[test]
+        fn runs_and_reverts_inside_a_safe_storage_transaction() {
+            use tezos_evm_runtime::safe_storage::TMP_PATH;
+            use tezos_smart_rollup_host::path::{OwnedPath, RefPath};
+            use tezos_smart_rollup_host::storage::StorageV1;
+
+            let parser = Parser::new();
+            let (script, storage, input) = incr_fixture(&parser);
+
+            let mut host = test_host();
+            let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+            let probe = RefPath::assert_from(b"/tez/tez_accounts/probe");
+            rk.host_mut()
+                .store_write_all(&probe, b"before")
+                .expect("the probe is written");
+
+            {
+                let mut safe_host = SafeStorage {
+                    host: rk.host_mut(),
+                    world_states: vec![OwnedPath::from(
+                        tezos_evm_runtime::runtime_keyspaces::TEZ_ACCOUNTS_ROOT_PATH,
+                    )],
+                };
+                safe_host.start().expect("the snapshot is taken");
+                let mut inner_rk = RuntimeKeyspaces::init(&mut safe_host).unwrap();
+                run_code(
+                    &mut inner_rk,
+                    &NotWiredRegistry,
+                    &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                    &params(script, storage, input, None, None),
+                )
+                .expect("it runs");
+                drop(inner_rk);
+                safe_host.revert().expect("the snapshot is dropped");
+            }
+
+            assert_eq!(
+                rk.host_mut()
+                    .store_read_all(&probe)
+                    .expect("the probe survives"),
+                b"before"
+            );
+            assert!(
+                rk.host_mut()
+                    .store_has(&TMP_PATH)
+                    .expect("/tmp is readable")
+                    .is_none(),
+                "the reverted snapshot should leave no `/tmp` behind"
+            );
+        }
+
+        /// L1 resolves `sender` and `payer` together: a `payer` given
+        /// without a `sender` is the sender too, and `SENDER` falls back to
+        /// `self` only when neither is given. Defaulting it to `self`
+        /// unconditionally — as this entrypoint first did — stores `False`.
+        #[test]
+        fn sender_falls_back_to_payer() {
+            let parser = Parser::new();
+            // `parse_top_level` borrows the source for as long as the
+            // parser, so a `format!` temporary would not live long enough.
+            let source = format!(
+                "parameter unit; storage bool; \
+                 code {{ DROP; SENDER; PUSH address \"{TZ1}\"; \
+                 COMPARE; EQ; NIL operation; PAIR }}"
+            );
+            let script =
+                encode(parser.parse_top_level(&source).expect("the script parses"));
+            let storage = encode(parser.parse("False").expect("the storage parses"));
+            let input = encode(parser.parse("Unit").expect("the parameter parses"));
+
+            let payer = match AddressHash::try_from(TZ1).expect("valid tz1") {
+                AddressHash::Implicit(pkh) => pkh,
+                other => panic!("expected an implicit account, got {other:?}"),
+            };
+
+            let result =
+                run(&params(script, storage, input, None, Some(payer))).expect("it runs");
+
+            assert_eq!(
+                result,
+                encode(parser.parse("True").expect("parses")),
+                "`SENDER` should be the payer, not `self`"
+            );
+        }
+
+        /// The other half of the pair: a `sender` given without a `payer`
+        /// is used verbatim and leaves `SOURCE` on its own default.
+        #[test]
+        fn sender_without_payer_keeps_the_null_source() {
+            let parser = Parser::new();
+            let source = format!(
+                "parameter unit; storage bool; \
+                 code {{ DROP; \
+                 SENDER; PUSH address \"{KT1_SENDER}\"; COMPARE; EQ; \
+                 SOURCE; PUSH address \"{TZ1_NULL}\"; COMPARE; EQ; \
+                 AND; NIL operation; PAIR }}"
+            );
+            let script =
+                encode(parser.parse_top_level(&source).expect("the script parses"));
+            let storage = encode(parser.parse("False").expect("the storage parses"));
+            let input = encode(parser.parse("Unit").expect("the parameter parses"));
+
+            let sender = AddressHash::try_from(KT1_SENDER).expect("valid KT1");
+
+            let result = run(&params(script, storage, input, Some(sender), None))
+                .expect("it runs");
+
+            assert_eq!(
+                result,
+                encode(parser.parse("True").expect("parses")),
+                "`SENDER` should be the given address and `SOURCE` the null tz1"
+            );
+        }
+
+        /// A `FAILWITH` is the caller's script failing, not the host
+        /// failing. The node keys on that distinction: the host kind is a
+        /// transient error clients may retry, this one is permanent.
+        #[test]
+        fn failwith_is_an_execution_error() {
+            let parser = Parser::new();
+            let script = encode(
+                parser
+                    .parse_top_level(
+                        "parameter unit; storage unit; \
+                         code { DROP; PUSH string \"boom\"; FAILWITH }",
+                    )
+                    .expect("the script parses"),
+            );
+            let storage = encode(parser.parse("Unit").expect("the storage parses"));
+            let input = encode(parser.parse("Unit").expect("the parameter parses"));
+
+            let err = run(&params(script, storage, input, None, None))
+                .expect_err("the script fails");
+
+            assert!(
+                matches!(err, RunCodeError::Execution(_)),
+                "a FAILWITH is not a host failure: {err:?}"
+            );
+            assert!(
+                err.to_string().contains("boom"),
+                "the failure value should survive into the message: {err}"
+            );
+        }
+    }
+
+    /// The roots production narrows an accounts-only operation to: the
+    /// Michelson accounts root and the EVM accounts keyspace root.
     fn test_safe_roots() -> Vec<OwnedPath> {
-        vec![OwnedPath::from(&RefPath::assert_from(b"/tez/tez_accounts"))]
+        vec![
+            test_root(),
+            OwnedPath::from(tezos_evm_runtime::runtime_keyspaces::ETH_ACCOUNTS_ROOT_PATH),
+        ]
     }
     use crate::{get_required_da_fees, TcCtx};
-    use crate::{make_default_ctx, COST_PER_BYTES};
     use primitive_types::U256;
-    use tezosx_interfaces::{
-        AliasInfo, CrossRuntimeContext, Registry, RuntimeId, TezosXRuntimeError,
-    };
-
-    // Mock Registry for tests that don't need cross-runtime functionality
-    struct MockRegistry;
-
-    impl Registry for MockRegistry {
-        fn ensure_alias<Host>(
-            &self,
-            _host: &mut Host,
-            _journal: &mut TezosXJournal,
-            _alias_info: AliasInfo,
-            _native_public_key: Option<&[u8]>,
-            target_runtime: RuntimeId,
-            _context: CrossRuntimeContext,
-            _gas_remaining: u64,
-        ) -> Result<(String, u64), TezosXRuntimeError>
-        where
-            Host: StorageV1,
-        {
-            Err(TezosXRuntimeError::RuntimeNotFound(target_runtime))
-        }
-
-        fn address_from_string(
-            &self,
-            _address_str: &str,
-            runtime_id: RuntimeId,
-        ) -> Result<Vec<u8>, TezosXRuntimeError> {
-            Err(TezosXRuntimeError::RuntimeNotFound(runtime_id))
-        }
-
-        fn serve<Host>(
-            &self,
-            _host: &mut Host,
-            _journal: &mut TezosXJournal,
-            _request: http::Request<Vec<u8>>,
-        ) -> http::Response<Vec<u8>>
-        where
-            Host: StorageV1,
-        {
-            unimplemented!("not needed for this test")
-        }
-    }
+    use tezosx_interfaces::testing::NotWiredRegistry;
 
     macro_rules! block_ctx {
         () => {
@@ -2034,6 +3749,9 @@ mod tests {
                 level: &0u32.into(),
                 now: &0i64.into(),
                 chain_id: &HashTrait::try_from_bytes(&[0, 0, 0, 0]).unwrap(),
+                internal_operations_base: 0,
+                tracing_enabled: false,
+                http_trace_enabled: false,
             }
         };
     }
@@ -2105,6 +3823,263 @@ mod tests {
             PUSH string "This contract always fails";
             FAILWITH
         }"#;
+
+    // Contract whose storage is `pair (big_map string string) unit`.
+    // Used by big-map origination billing tests.
+    static BIG_MAP_UNIT_SCRIPT: &str = r#"
+        parameter unit;
+        storage (pair (big_map string string) unit);
+        code {
+            CDR;
+            NIL operation;
+            PAIR
+        }"#;
+
+    /// The entrypoints RPC (`get_contract_entrypoint`) goes through
+    /// `code()`, so a code-less alias transparently exposes the entrypoints of
+    /// the shared implementation — here the `default : unit` of `UNIT_SCRIPT`.
+    #[test]
+    fn alias_entrypoints_resolve_via_shared_implementation() {
+        use crate::account_storage::write_alias_implementation;
+        use crate::get_contract_entrypoint;
+        use mir::ast::{AddressHash, Entrypoint, Type};
+        use tezosx_interfaces::{AliasInfo, Origin, RuntimeId};
+
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let parser = mir::parser::Parser::new();
+
+        // Seed the shared implementation with a real Michelson script.
+        let code = parser
+            .parse_top_level(UNIT_SCRIPT)
+            .unwrap()
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        write_alias_implementation(rk.tez_accounts_mut(), &code).unwrap();
+
+        // A code-less KT1 classified as an alias.
+        let kt1 = ContractKt1Hash::from_b58check(CONTRACT_1).unwrap();
+        let account = account_storage::TezosOriginatedAccount::from_kt1(&kt1).unwrap();
+        let origin = Origin::Alias(AliasInfo {
+            runtime: RuntimeId::Ethereum,
+            native_address: "0xabc".to_string(),
+        });
+        account.set_origin(rk.tez_accounts_mut(), &origin).unwrap();
+
+        let entrypoints = get_contract_entrypoint(
+            rk.tez_accounts(),
+            &AddressHash::Kt1(kt1),
+            &mut Gas::default(),
+        )
+        .expect("alias entrypoints resolve to the shared implementation");
+        assert_eq!(entrypoints.get(&Entrypoint::default()), Some(&Type::Unit));
+    }
+
+    use crate::{upgrade_alias_implementation, AliasUpgradeError};
+
+    /// Encode a Michelson script source into the Micheline bytes the alias
+    /// implementation slot holds.
+    fn encode_script(src: &str) -> Vec<u8> {
+        mir::parser::Parser::new()
+            .parse_top_level(src)
+            .unwrap()
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap()
+    }
+
+    // `default : unit`.
+    const UPGRADE_BASE_SCRIPT: &str =
+        "parameter unit; storage unit; code { CDR; NIL operation; PAIR }";
+    // `default : unit` plus an added `foo : string` — a valid superset.
+    const UPGRADE_SUPERSET_SCRIPT: &str = "parameter (or (unit %default) (string \
+         %foo)); storage unit; code { CDR; NIL operation; PAIR }";
+
+    #[test]
+    fn upgrade_accepts_entrypoint_superset() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        account_storage::write_alias_implementation(
+            rk.tez_accounts_mut(),
+            &encode_script(UPGRADE_BASE_SCRIPT),
+        )
+        .unwrap();
+
+        let superset = encode_script(UPGRADE_SUPERSET_SCRIPT);
+        upgrade_alias_implementation(
+            rk.tez_accounts_mut(),
+            &superset,
+            &mut Gas::default(),
+        )
+        .expect("adding an entrypoint while keeping `default` must be accepted");
+        assert_eq!(
+            account_storage::read_alias_implementation(rk.tez_accounts()),
+            Some(superset)
+        );
+    }
+
+    #[test]
+    fn upgrade_rejects_dropped_entrypoint() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        // Start from the superset (default + foo)...
+        account_storage::write_alias_implementation(
+            rk.tez_accounts_mut(),
+            &encode_script(UPGRADE_SUPERSET_SCRIPT),
+        )
+        .unwrap();
+
+        // ...then try to drop `foo` by going back to the bare default script.
+        let dropped = encode_script(UPGRADE_BASE_SCRIPT);
+        let err = upgrade_alias_implementation(
+            rk.tez_accounts_mut(),
+            &dropped,
+            &mut Gas::default(),
+        )
+        .expect_err("dropping an exposed entrypoint must be rejected");
+        assert!(matches!(err, AliasUpgradeError::EntrypointRemoved(_)));
+        // The slot is left untouched.
+        assert_eq!(
+            account_storage::read_alias_implementation(rk.tez_accounts()),
+            Some(encode_script(UPGRADE_SUPERSET_SCRIPT))
+        );
+    }
+
+    #[test]
+    fn upgrade_rejects_entrypoint_type_change() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        account_storage::write_alias_implementation(
+            rk.tez_accounts_mut(),
+            &encode_script(UPGRADE_BASE_SCRIPT),
+        )
+        .unwrap();
+
+        // `default : string` changes the type of the existing `default` entrypoint.
+        let retyped = encode_script(
+            "parameter string; storage unit; code { CDR; NIL operation; PAIR }",
+        );
+        let err = upgrade_alias_implementation(
+            rk.tez_accounts_mut(),
+            &retyped,
+            &mut Gas::default(),
+        )
+        .expect_err("changing an entrypoint's type must be rejected");
+        assert!(matches!(err, AliasUpgradeError::EntrypointTypeChanged(_)));
+    }
+
+    #[test]
+    fn upgrade_rejects_storage_type_change() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        // Base storage is `string` (like the forwarder).
+        account_storage::write_alias_implementation(
+            rk.tez_accounts_mut(),
+            &encode_script(UPGRADE_SUPERSET_SCRIPT),
+        )
+        .unwrap();
+
+        // Same entrypoints, but `storage nat` — would brick every alias (whose
+        // stored storage is a `string`) at execution.
+        let retyped_storage = encode_script(
+            "parameter (or (unit %default) (string %foo)); storage nat; code { CDR; \
+             NIL operation; PAIR }",
+        );
+        let err = upgrade_alias_implementation(
+            rk.tez_accounts_mut(),
+            &retyped_storage,
+            &mut Gas::default(),
+        )
+        .expect_err("changing the storage type must be rejected");
+        assert!(matches!(err, AliasUpgradeError::StorageTypeChanged));
+    }
+
+    #[test]
+    fn upgrade_rejects_widening_without_default_annotation() {
+        // Documents the `%default` requirement: widening the parameter via an
+        // `or` *without* annotating the old branch `%default` changes the
+        // implicit `default` entrypoint's type (it becomes the whole `or`), so
+        // the upgrade is correctly rejected. The safe path is to annotate
+        // `(unit %default)` — exercised by `upgrade_accepts_entrypoint_superset`.
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        account_storage::write_alias_implementation(
+            rk.tez_accounts_mut(),
+            &encode_script(UPGRADE_BASE_SCRIPT),
+        )
+        .unwrap();
+
+        let widened_no_default = encode_script(
+            "parameter (or (unit %a) (string %b)); storage unit; code { CDR; NIL \
+             operation; PAIR }",
+        );
+        let err = upgrade_alias_implementation(
+            rk.tez_accounts_mut(),
+            &widened_no_default,
+            &mut Gas::default(),
+        )
+        .expect_err("widening without %default changes `default`'s type");
+        assert!(matches!(err, AliasUpgradeError::EntrypointTypeChanged(_)));
+    }
+
+    #[test]
+    fn upgrade_rejects_invalid_script() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        account_storage::write_alias_implementation(
+            rk.tez_accounts_mut(),
+            &encode_script(UPGRADE_BASE_SCRIPT),
+        )
+        .unwrap();
+
+        let err = upgrade_alias_implementation(
+            rk.tez_accounts_mut(),
+            b"not a michelson script",
+            &mut Gas::default(),
+        )
+        .expect_err("a non-typeable script must be rejected");
+        assert!(matches!(err, AliasUpgradeError::InvalidScript));
+        // The core safety property: the slot is left untouched on rejection.
+        assert_eq!(
+            account_storage::read_alias_implementation(rk.tez_accounts()),
+            Some(encode_script(UPGRADE_BASE_SCRIPT))
+        );
+    }
+
+    #[test]
+    fn upgrade_rejects_corrupt_current_implementation() {
+        // A non-typeable slot means the current implementation is corrupt.
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        account_storage::write_alias_implementation(rk.tez_accounts_mut(), b"garbage")
+            .unwrap();
+
+        let err = upgrade_alias_implementation(
+            rk.tez_accounts_mut(),
+            &encode_script(UPGRADE_BASE_SCRIPT),
+            &mut Gas::default(),
+        )
+        .expect_err("a corrupt current implementation must be rejected");
+        assert!(matches!(
+            err,
+            AliasUpgradeError::CurrentImplementationInvalid
+        ));
+    }
+
+    #[test]
+    fn upgrade_into_empty_slot_is_accepted() {
+        // No current implementation: nothing to preserve.
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let code = encode_script(UPGRADE_BASE_SCRIPT);
+        upgrade_alias_implementation(rk.tez_accounts_mut(), &code, &mut Gas::default())
+            .expect("seeding an empty slot has no monotonicity constraint");
+        assert_eq!(
+            account_storage::read_alias_implementation(rk.tez_accounts()),
+            Some(code)
+        );
+    }
 
     static SCRIPT_EMITING_INTERNAL_TRANSFER: &str = r#"
         parameter (list address);
@@ -2296,56 +4271,50 @@ mod tests {
 
     // This function setups an account that will pass the validity checks
     fn init_account(
-        host: &mut impl StorageV1,
+        tez_accounts: &mut impl KeySpace,
         src: &PublicKeyHash,
         amount: u64,
-    ) -> TezlinkImplicitAccount {
-        // Setting the account in TezlinkImplicitAccount
+    ) -> TezosImplicitAccount {
+        // Setting the account in TezosImplicitAccount
         let contract = Contract::from_b58check(&src.to_b58check())
             .expect("Contract b58 conversion should have succeed");
 
-        let context = context::TezlinkContext::init_context();
-
-        let account = context
-            .implicit_from_contract(&contract)
+        let account = context::implicit_from_contract(&contract)
             .expect("Account creation should have succeed");
 
         // Allocate the account
         account
-            .allocate(host)
+            .allocate(tez_accounts)
             .expect("Account allocation should have succeed");
 
         // Setting the balance to pass the validity check
         account
-            .set_balance(host, &amount.into())
+            .set_balance(tez_accounts, &amount.into())
             .expect("Set balance should have succeed");
 
         account
     }
 
-    fn reveal_account(host: &mut impl StorageV1, source: &Bootstrap) {
-        let context = context::TezlinkContext::init_context();
-        let account = context
-            .implicit_from_public_key_hash(&source.pkh)
+    fn reveal_account(tez_accounts: &mut impl KeySpace, source: &Bootstrap) {
+        let account = context::implicit_from_public_key_hash(&source.pkh)
             .expect("Account creation should have succeed");
-        account.set_manager_public_key(host, &source.pk).unwrap()
+        account
+            .set_manager_public_key(tez_accounts, &source.pk)
+            .unwrap()
     }
 
     // This function sets up an account that will pass the validity checks
-    fn init_contract(
-        host: &mut impl StorageV1,
+    fn init_contract<Host: StorageV1 + KeySpaceLoader>(
+        rk: &mut RuntimeKeyspaces<Host>,
         src: &ContractKt1Hash,
         script: &str,
         storage_micheline: &Micheline,
         balance: &Narith,
-    ) -> TezlinkOriginatedAccount {
-        // Setting the account in TezlinkImplicitAccount
+    ) -> TezosOriginatedAccount {
+        // Setting the account in TezosImplicitAccount
         let contract = Contract::Originated(src.clone());
 
-        let context = context::TezlinkContext::init_context();
-
-        let account = context
-            .originated_from_contract(&contract)
+        let account = context::originated_from_contract(&contract)
             .expect("Account creation should have succeeded");
 
         let parser = mir::parser::Parser::new();
@@ -2353,14 +4322,23 @@ mod tests {
 
         account
             .init(
-                host,
-                &script_micheline.encode().unwrap(),
-                &storage_micheline.encode().unwrap(),
+                rk.tez_accounts_mut(),
+                Some(
+                    &script_micheline
+                        .encode(&mut Gas::default())
+                        .unwrap()
+                        .unwrap(),
+                ),
+                &storage_micheline
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
+                0.into(),
             )
             .expect("Account initialisation should have succeeded");
 
         account
-            .set_balance(host, balance)
+            .set_balance(rk.tez_accounts_mut(), balance)
             .expect("Set balance should have succeeded");
 
         account
@@ -2385,7 +4363,8 @@ mod tests {
     // This should fail as an EmptyImplicitContract
     #[test]
     fn apply_operation_empty_account() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let source = bootstrap1();
 
@@ -2393,16 +4372,14 @@ mod tests {
         // to avoid getting an error when initializing the safe_storage
         let other = bootstrap2();
 
-        let src_account = init_account(&mut host, &other.pkh, 50);
+        let src_account = init_account(rk.tez_accounts_mut(), &other.pkh, 50);
 
         let operation = make_reveal_operation(15, 1, 1000, 5, source);
 
         let result = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation,
             &block_ctx!(),
             false,
@@ -2415,7 +4392,7 @@ mod tests {
             OperationError::Validation(ValidityError::EmptyImplicitContract);
 
         assert_eq!(
-            src_account.counter(&host).unwrap(),
+            src_account.counter(rk.tez_accounts()).unwrap(),
             0.into(),
             "Counter should not have been incremented"
         );
@@ -2426,21 +4403,20 @@ mod tests {
     // Test that increasing the fees makes the operation fails
     #[test]
     fn apply_operation_cant_pay_fees() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let source = bootstrap1();
 
-        let src_account = init_account(&mut host, &source.pkh, 50);
+        let src_account = init_account(rk.tez_accounts_mut(), &source.pkh, 50);
 
         // Fees are too high for source's balance
         let operation = make_reveal_operation(100, 1, 1000, 5, source);
 
         let result = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation,
             &block_ctx!(),
             false,
@@ -2453,7 +4429,7 @@ mod tests {
             OperationError::Validation(ValidityError::CantPayFees(100_u64.into()));
 
         assert_eq!(
-            src_account.counter(&host).unwrap(),
+            src_account.counter(rk.tez_accounts()).unwrap(),
             0.into(),
             "Counter should not have been incremented"
         );
@@ -2464,21 +4440,20 @@ mod tests {
     // Test that a wrong counter should make the operation fails
     #[test]
     fn apply_operation_invalid_counter() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let source = bootstrap1();
 
-        let src_account = init_account(&mut host, &source.pkh, 50);
+        let src_account = init_account(rk.tez_accounts_mut(), &source.pkh, 50);
 
         // Counter is incoherent for source's counter
         let operation = make_reveal_operation(15, 15, 1000, 5, source);
 
         let result = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation,
             &block_ctx!(),
             false,
@@ -2494,7 +4469,7 @@ mod tests {
             }));
 
         assert_eq!(
-            src_account.counter(&host).unwrap(),
+            src_account.counter(rk.tez_accounts()).unwrap(),
             0.into(),
             "Counter should not have been incremented"
         );
@@ -2506,11 +4481,12 @@ mod tests {
     // Test a reveal operation on an already revealed account
     #[test]
     fn apply_reveal_operation_on_already_revealed_account() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let source = bootstrap1();
 
-        let account = init_account(&mut host, &source.pkh, 50);
+        let account = init_account(rk.tez_accounts_mut(), &source.pkh, 50);
 
         // Setting the manager key of this account to its public_key, this account
         // will be considered as revealed and the reveal operation should fail
@@ -2520,17 +4496,15 @@ mod tests {
         .expect("Public key creation should have succeed");
 
         account
-            .set_manager_public_key(&mut host, &pk)
+            .set_manager_public_key(rk.tez_accounts_mut(), &pk)
             .expect("Setting manager field should have succeed");
 
         // Applying the operation
         let operation = make_reveal_operation(15, 1, 1000, 5, source.clone());
         let processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation.clone(),
             &block_ctx!(),
             false,
@@ -2549,7 +4523,7 @@ mod tests {
             receipt: OperationResultSum::Reveal(OperationResult {
                 balance_updates: vec![
                     BalanceUpdate {
-                        balance: Balance::Account(Contract::Implicit(source.pkh)),
+                        balance: Balance::Account(Contract::Implicit(source.pkh.clone())),
                         changes: -15,
                         update_origin: UpdateOrigin::BlockApplication,
                     },
@@ -2560,14 +4534,18 @@ mod tests {
                     },
                 ],
                 result: ContentResult::Failed(
-                    vec![RevealError::PreviouslyRevealedKey(pk).into()].into(),
+                    vec![RevealError::PreviouslyRevealedKey(Contract::Implicit(
+                        source.pkh,
+                    ))
+                    .into()]
+                    .into(),
                 ),
                 internal_operation_results: vec![],
             }),
         }];
 
         assert_eq!(
-            account.counter(&host).unwrap(),
+            account.counter(rk.tez_accounts()).unwrap(),
             1.into(),
             "Counter should have been incremented"
         );
@@ -2575,33 +4553,45 @@ mod tests {
         assert_eq!(receipt, expected_receipt);
     }
 
-    // Test an invalid reveal operation where the manager is inconsistent for source
-    // (where source is different of the manager field)
+    // The live RLP `TezosImplicitAccount` derives an unrevealed account's
+    // manager from the account's own public-key hash (it stores only a
+    // *revealed* public key, never a separate manager pkh). It therefore
+    // cannot represent the standalone layout's "inconsistent manager" state:
+    // `set_manager_pk_hash_internal` is a no-op, so `force_set_manager_public_key_hash`
+    // leaves the manager consistent and the reveal succeeds. This pins that
+    // invariant (the `InconsistentHash` branch of `reveal` is unreachable for
+    // the live account) rather than the standalone-only failure path.
     #[test]
-    fn apply_reveal_operation_with_an_inconsistent_manager() {
-        let mut host = MockKernelHost::default();
+    fn reveal_manager_is_always_consistent_on_live_account() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let source = bootstrap1();
 
-        let account = init_account(&mut host, &source.pkh, 50);
+        let account = init_account(rk.tez_accounts_mut(), &source.pkh, 50);
 
-        // Set the an inconsistent manager with the source
+        // Attempting to plant an inconsistent manager pkh is a no-op on the
+        // live account: the manager stays `NotRevealed(source.pkh)`.
         let inconsistent_pkh =
             PublicKeyHash::from_b58check("tz1UEQcU7M43yUECMpKGJcxCVwHRaP819qhN")
                 .expect("PublicKeyHash b58 conversion should have succeed");
 
         account
-            .force_set_manager_public_key_hash(&mut host, &inconsistent_pkh)
+            .force_set_manager_public_key_hash(rk.tez_accounts_mut(), &inconsistent_pkh)
             .expect("Setting manager field should have succeed");
+
+        assert_eq!(
+            account.manager(rk.tez_accounts()).unwrap(),
+            Manager::NotRevealed(source.pkh.clone()),
+            "live account manager is derived from its own pkh, stays consistent"
+        );
 
         let operation = make_reveal_operation(15, 1, 1000, 5, source.clone());
 
         let processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation.clone(),
             &block_ctx!(),
             false,
@@ -2619,7 +4609,7 @@ mod tests {
             receipt: OperationResultSum::Reveal(OperationResult {
                 balance_updates: vec![
                     BalanceUpdate {
-                        balance: Balance::Account(Contract::Implicit(source.pkh)),
+                        balance: Balance::Account(Contract::Implicit(source.pkh.clone())),
                         changes: -15,
                         update_origin: UpdateOrigin::BlockApplication,
                     },
@@ -2629,16 +4619,21 @@ mod tests {
                         update_origin: UpdateOrigin::BlockApplication,
                     },
                 ],
-                result: ContentResult::Failed(
-                    vec![RevealError::InconsistentHash(inconsistent_pkh).into()].into(),
-                ),
+                result: ContentResult::Applied(RevealSuccess {
+                    consumed_milligas: 148496_u64.into(),
+                }),
                 internal_operation_results: vec![],
             }),
         }];
 
         assert_eq!(receipt, expected_receipt);
         assert_eq!(
-            account.counter(&host).unwrap(),
+            account.manager(rk.tez_accounts()).unwrap(),
+            Manager::Revealed(source.pk),
+            "reveal records the source's public key as the manager"
+        );
+        assert_eq!(
+            account.counter(rk.tez_accounts()).unwrap(),
             1.into(),
             "Counter should have been incremented"
         );
@@ -2647,7 +4642,8 @@ mod tests {
     // Test an invalid operation where the provided public key is inconsistent for the source
     #[test]
     fn apply_reveal_operation_with_an_inconsistent_public_key() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         // Wrong public key for source
         let pk = PublicKey::from_b58check(
@@ -2658,16 +4654,14 @@ mod tests {
         let source = Bootstrap { pk, ..bootstrap1() };
 
         // Even if we don't use it we need to init the account
-        let account = init_account(&mut host, &source.pkh, 50);
+        let account = init_account(rk.tez_accounts_mut(), &source.pkh, 50);
 
         let operation = make_reveal_operation(15, 1, 1000, 5, source.clone());
 
         let result = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation,
             &block_ctx!(),
             false,
@@ -2676,10 +4670,14 @@ mod tests {
             &test_safe_roots(),
         );
 
-        let expected_error = OperationError::Validation(ValidityError::InvalidSignature);
+        // The mismatch between the payload key and the source is caught in
+        // `get_revealed_key` during validation, before the signature check.
+        let expected_error = OperationError::Validation(
+            ValidityError::InconsistentPublicKey(bootstrap1().pkh),
+        );
 
         assert_eq!(
-            account.counter(&host).unwrap(),
+            account.counter(rk.tez_accounts()).unwrap(),
             0.into(),
             "Counter should not have been incremented"
         );
@@ -2687,17 +4685,89 @@ mod tests {
         assert_eq!(result, Err(expected_error));
     }
 
+    // A permissionless attacker must not be able to charge a victim's
+    // fee/counter by submitting a Reveal-first batch whose source is the victim
+    // but whose payload key (and signature) are the attacker's own. Regression
+    // test for L2-1796: the mismatch is rejected during validation, before any
+    // fee is debited or counter promoted.
+    #[test]
+    fn validate_reveal_with_attacker_key_does_not_charge_source() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+
+        let victim = bootstrap1();
+        let attacker = bootstrap2();
+
+        let account = init_account(rk.tez_accounts_mut(), &victim.pkh, 50);
+
+        // source = victim, but the Reveal payload key is the attacker's, and the
+        // whole batch is signed by the attacker (so the signature check against
+        // that payload key would otherwise pass).
+        let branch = TezBlock::genesis_block_hash();
+        let content = vec![ManagerOperation {
+            source: victim.pkh.clone(),
+            fee: 15_u64.into(),
+            counter: 1_u64.into(),
+            operation: OperationContent::Reveal(RevealContent {
+                pk: attacker.pk.clone(),
+                proof: None,
+            }),
+            gas_limit: 1000_u64.into(),
+            storage_limit: 5_u64.into(),
+        }
+        .into_manager_operation_content()];
+        let signature = sign_operation(&attacker.sk, &branch, &content).unwrap();
+        let operation = Operation {
+            branch,
+            content,
+            signature,
+        };
+
+        let result = validate_and_apply_operation(
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
+            operation,
+            &block_ctx!(),
+            false,
+            None,
+            None,
+            &test_safe_roots(),
+        );
+
+        assert_eq!(
+            result,
+            Err(OperationError::Validation(
+                ValidityError::InconsistentPublicKey(victim.pkh.clone())
+            )),
+            "attacker-signed reveal must be rejected during validation"
+        );
+
+        // The victim's fee must not be charged and its counter must not move.
+        assert_eq!(
+            account.balance(rk.tez_accounts()).unwrap(),
+            50_u64.into(),
+            "Victim balance must not be debited"
+        );
+        assert_eq!(
+            account.counter(rk.tez_accounts()).unwrap(),
+            0.into(),
+            "Victim counter must not be incremented"
+        );
+    }
+
     // Test a valid reveal operation, the manager should go from NotRevealed to Revealed
     #[test]
     fn apply_reveal_operation() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let source = bootstrap1();
 
-        let account = init_account(&mut host, &source.pkh, 50);
+        let account = init_account(rk.tez_accounts_mut(), &source.pkh, 50);
 
         let manager = account
-            .manager(&host)
+            .manager(rk.tez_accounts())
             .expect("Read manager should have succeed");
 
         assert_eq!(manager, Manager::NotRevealed(source.pkh.clone()));
@@ -2710,11 +4780,9 @@ mod tests {
         let operation = make_reveal_operation(15, 1, 1000, 5, source.clone());
 
         let processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation.clone(),
             &block_ctx!(),
             false,
@@ -2743,7 +4811,7 @@ mod tests {
                     },
                 ],
                 result: ContentResult::Applied(RevealSuccess {
-                    consumed_milligas: 168913_u64.into(),
+                    consumed_milligas: 148496_u64.into(),
                 }),
                 internal_operation_results: vec![],
             }),
@@ -2752,13 +4820,13 @@ mod tests {
         assert_eq!(receipt, expected_receipt);
 
         let manager = account
-            .manager(&host)
+            .manager(rk.tez_accounts())
             .expect("Read manager should have succeed");
 
         assert_eq!(manager, Manager::Revealed(pk));
 
         assert_eq!(
-            account.counter(&host).unwrap(),
+            account.counter(rk.tez_accounts()).unwrap(),
             1.into(),
             "Counter should have been incremented"
         );
@@ -2767,17 +4835,18 @@ mod tests {
     // Test an invalid transfer operation, source has not enough balance to fulfill the Transfer
     #[test]
     fn apply_transfer_with_not_enough_balance() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let source = bootstrap1();
 
         let dest = bootstrap2();
 
         // Setup accounts with 50 mutez in their balance
-        let source_account = init_account(&mut host, &source.pkh, 50);
-        reveal_account(&mut host, &source);
+        let source_account = init_account(rk.tez_accounts_mut(), &source.pkh, 50);
+        reveal_account(rk.tez_accounts_mut(), &source);
 
-        let destination_account = init_account(&mut host, &dest.pkh, 50);
+        let destination_account = init_account(rk.tez_accounts_mut(), &dest.pkh, 50);
 
         let operation = make_transfer_operation(
             15,
@@ -2791,11 +4860,9 @@ mod tests {
         );
 
         let processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation.clone(),
             &block_ctx!(),
             false,
@@ -2839,11 +4906,17 @@ mod tests {
         assert_eq!(receipt, expected_receipt);
 
         // Verify that source only paid the fees and the destination balance is unchanged
-        assert_eq!(source_account.balance(&host).unwrap(), 35.into());
-        assert_eq!(destination_account.balance(&host).unwrap(), 50_u64.into());
+        assert_eq!(
+            source_account.balance(rk.tez_accounts()).unwrap(),
+            35.into()
+        );
+        assert_eq!(
+            destination_account.balance(rk.tez_accounts()).unwrap(),
+            50_u64.into()
+        );
 
         assert_eq!(
-            source_account.counter(&host).unwrap(),
+            source_account.counter(rk.tez_accounts()).unwrap(),
             1.into(),
             "Counter should have been incremented"
         );
@@ -2852,17 +4925,18 @@ mod tests {
     // Bootstrap 1 successfully transfer 30 mutez to Bootstrap 2
     #[test]
     fn apply_successful_transfer() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let src = bootstrap1();
 
         let dst = bootstrap2();
 
         // Setup accounts with 50 mutez in their balance and reveal the source
-        let source = init_account(&mut host, &src.pkh, 50);
-        reveal_account(&mut host, &src);
+        let source = init_account(rk.tez_accounts_mut(), &src.pkh, 50);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
-        let destination = init_account(&mut host, &dst.pkh, 50);
+        let destination = init_account(rk.tez_accounts_mut(), &dst.pkh, 50);
 
         let operation = make_transfer_operation(
             15,
@@ -2876,11 +4950,9 @@ mod tests {
         );
 
         let processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation.clone(),
             &block_ctx!(),
             false,
@@ -2908,7 +4980,7 @@ mod tests {
                         update_origin: UpdateOrigin::BlockApplication,
                     },
                 ],
-                result: ContentResult::Applied(TransferTarget::ToContrat(
+                result: ContentResult::Applied(TransferTarget::ToContract(
                     TransferSuccess {
                         storage: None,
                         lazy_storage_diff: None,
@@ -2926,7 +4998,7 @@ mod tests {
                         ],
                         ticket_receipt: vec![],
                         originated_contracts: vec![],
-                        consumed_milligas: 2168615_u64.into(),
+                        consumed_milligas: 2148527_u64.into(),
                         storage_size: 0_u64.into(),
                         paid_storage_size_diff: 0_u64.into(),
                         allocated_destination_contract: false,
@@ -2939,12 +5011,15 @@ mod tests {
         assert_eq!(receipt, expected_receipt);
 
         // Verify that source and destination balances changed
-        assert_eq!(source.balance(&host).unwrap(), 5_u64.into());
-        assert_eq!(destination.balance(&host).unwrap(), 80_u64.into());
+        assert_eq!(source.balance(rk.tez_accounts()).unwrap(), 5_u64.into());
+        assert_eq!(
+            destination.balance(rk.tez_accounts()).unwrap(),
+            80_u64.into()
+        );
 
         // Verify that the source's counter has been incremented
         assert_eq!(
-            source.counter(&host).unwrap(),
+            source.counter(rk.tez_accounts()).unwrap(),
             1.into(),
             "Counter should have been incremented"
         );
@@ -2953,15 +5028,16 @@ mod tests {
     // Bootstrap 1 successfully transfers 30 mutez to itself
     #[test]
     fn apply_successful_self_transfer() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let src = bootstrap1();
 
         let dest = src.clone();
 
         // Setup account with 50 mutez in its balance
-        let source = init_account(&mut host, &src.pkh, 50);
-        reveal_account(&mut host, &src);
+        let source = init_account(rk.tez_accounts_mut(), &src.pkh, 50);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
         let operation = make_transfer_operation(
             15,
@@ -2975,11 +5051,9 @@ mod tests {
         );
 
         let processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation.clone(),
             &block_ctx!(),
             false,
@@ -3007,7 +5081,7 @@ mod tests {
                         update_origin: UpdateOrigin::BlockApplication,
                     },
                 ],
-                result: ContentResult::Applied(TransferTarget::ToContrat(
+                result: ContentResult::Applied(TransferTarget::ToContract(
                     TransferSuccess {
                         storage: None,
                         lazy_storage_diff: None,
@@ -3025,7 +5099,7 @@ mod tests {
                         ],
                         ticket_receipt: vec![],
                         originated_contracts: vec![],
-                        consumed_milligas: 2168615_u64.into(),
+                        consumed_milligas: 2148527_u64.into(),
                         storage_size: 0_u64.into(),
                         paid_storage_size_diff: 0_u64.into(),
                         allocated_destination_contract: false,
@@ -3037,13 +5111,13 @@ mod tests {
         }];
 
         // Verify that balance was only debited for fees
-        assert_eq!(source.balance(&host).unwrap(), 35_u64.into());
+        assert_eq!(source.balance(rk.tez_accounts()).unwrap(), 35_u64.into());
 
         assert_eq!(receipt, expected_receipt);
 
         // Verify that the source's counter has been incremented
         assert_eq!(
-            source.counter(&host).unwrap(),
+            source.counter(rk.tez_accounts()).unwrap(),
             1.into(),
             "Counter should have been incremented"
         );
@@ -3051,16 +5125,16 @@ mod tests {
 
     #[test]
     fn apply_transfer_to_originated_faucet_with_success_receipt() {
-        let mut host = MockKernelHost::default();
-        let context = context::TezlinkContext::init_context();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let (requester_balance, faucet_balance, fees) = (50, 1000, 15);
         let src = bootstrap1();
         let desthash =
             ContractKt1Hash::from_base58_check("KT1RJ6PbjHpwc3M5rw5s2Nbmefwbuwbdxton")
                 .expect("ContractKt1Hash b58 conversion should have succeeded");
         // Setup accounts with 50 mutez in their balance
-        let requester = init_account(&mut host, &src.pkh, 50);
-        reveal_account(&mut host, &src);
+        let requester = init_account(rk.tez_accounts_mut(), &src.pkh, 50);
+        reveal_account(rk.tez_accounts_mut(), &src);
         let (code, storage) = (
             r#"
                         parameter (mutez %fund);
@@ -3082,7 +5156,7 @@ mod tests {
             "#,
             &Micheline::from(()),
         );
-        let faucet = init_contract(&mut host, &desthash, code, storage, &1000.into());
+        let faucet = init_contract(&mut rk, &desthash, code, storage, &1000.into());
         let requested_amount = 100;
         let operation = make_transfer_operation(
             fees,
@@ -3095,15 +5169,16 @@ mod tests {
             Parameters {
                 entrypoint: Entrypoint::try_from("fund")
                     .expect("Entrypoint should be valid"),
-                value: Micheline::from(requested_amount as i128).encode().unwrap(),
+                value: Micheline::from(requested_amount as i128)
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         );
         let res = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context,
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation.clone(),
             &block_ctx!(),
             false,
@@ -3133,14 +5208,20 @@ mod tests {
                             update_origin: UpdateOrigin::BlockApplication,
                         },
                     ],
-                    result: ContentResult::Applied(TransferTarget::ToContrat(
+                    result: ContentResult::Applied(TransferTarget::ToContract(
                         TransferSuccess {
-                            storage: Some(storage.encode().unwrap().into()),
+                            storage: Some(
+                                storage
+                                    .encode(&mut Gas::default())
+                                    .unwrap()
+                                    .unwrap()
+                                    .into()
+                            ),
                             lazy_storage_diff: None,
                             balance_updates: vec![],
                             ticket_receipt: vec![],
                             originated_contracts: vec![],
-                            consumed_milligas: 176061_u64.into(),
+                            consumed_milligas: 1159854_u64.into(),
                             storage_size: 69_u64.into(), // code (67) + unit (2)
                             paid_storage_size_diff: 0_u64.into(), // unit unchanged
                             allocated_destination_contract: false,
@@ -3154,12 +5235,15 @@ mod tests {
                                 destination: Contract::Implicit(src.pkh.clone()),
                                 parameters: Parameters {
                                     entrypoint: Entrypoint::default(),
-                                    value: Micheline::from(()).encode().unwrap(),
+                                    value: Micheline::from(())
+                                        .encode(&mut Gas::default())
+                                        .unwrap()
+                                        .unwrap(),
                                 },
                             },
                             sender: Contract::Originated(desthash.clone()),
                             nonce: 0,
-                            result: ContentResult::Applied(TransferTarget::ToContrat(
+                            result: ContentResult::Applied(TransferTarget::ToContract(
                                 TransferSuccess {
                                     storage: None,
                                     lazy_storage_diff: None,
@@ -3181,7 +5265,7 @@ mod tests {
                                     ],
                                     ticket_receipt: vec![],
                                     originated_contracts: vec![],
-                                    consumed_milligas: 2_100_000_u64.into(),
+                                    consumed_milligas: 2_100_250_u64.into(),
                                     storage_size: 0_u64.into(),
                                     paid_storage_size_diff: 0_u64.into(),
                                     allocated_destination_contract: false,
@@ -3194,16 +5278,16 @@ mod tests {
             }
         );
         assert_eq!(
-            faucet.balance(&host).unwrap(),
+            faucet.balance(rk.tez_accounts()).unwrap(),
             (faucet_balance - requested_amount).into()
         );
         assert_eq!(
-            requester.balance(&host).unwrap(),
+            requester.balance(rk.tez_accounts()).unwrap(),
             (requester_balance + requested_amount - fees).into()
         ); // The faucet should have transferred 100 mutez to the source
 
         assert_eq!(
-            requester.counter(&host).unwrap(),
+            requester.counter(rk.tez_accounts()).unwrap(),
             1.into(),
             "Counter should have been incremented"
         );
@@ -3220,7 +5304,8 @@ mod tests {
     /// any unknown KT1 would be a user-controllable block-abort handle.
     #[test]
     fn apply_transfer_to_nonexistent_originated_contract() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let src = bootstrap1();
         // Never-originated KT1: no `init_contract` call, no code blob, no
         // balance entry exists at this path.
@@ -3228,8 +5313,8 @@ mod tests {
             ContractKt1Hash::from_base58_check("KT1RJ6PbjHpwc3M5rw5s2Nbmefwbuwbdxton")
                 .expect("ContractKt1Hash b58 conversion should have succeeded");
 
-        let requester = init_account(&mut host, &src.pkh, 50);
-        reveal_account(&mut host, &src);
+        let requester = init_account(rk.tez_accounts_mut(), &src.pkh, 50);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
         let operation = make_transfer_operation(
             15,
@@ -3243,11 +5328,9 @@ mod tests {
         );
 
         let processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation.clone(),
             &block_ctx!(),
             false,
@@ -3281,22 +5364,23 @@ mod tests {
         // No balance entry should have been written under the bogus
         // contract path. The guard runs before `transfer_tez`, so the
         // never-originated KT1 must remain absent from durable storage.
-        let context = context::TezlinkContext::init_context();
-        let dest_account = context
-            .originated_from_kt1(&desthash)
-            .expect("originated_from_kt1 should have succeeded");
-        let balance_path = context::account::balance_path(&dest_account)
-            .expect("balance_path should have succeeded");
-        assert_eq!(
-            host.store_has(&balance_path).unwrap(),
-            None,
+        assert!(
+            !rk.tez_accounts().contains(
+                &context::contracts::account_key(&Contract::Originated(desthash.clone()))
+                    .unwrap()
+                    .concat(&context::contracts::BALANCE)
+                    .unwrap()
+            ),
             "no balance entry should exist for a never-originated KT1"
         );
 
         // Source paid the manager fee but not the transfer amount.
-        assert_eq!(requester.balance(&host).unwrap(), (50_u64 - 15).into());
         assert_eq!(
-            requester.counter(&host).unwrap(),
+            requester.balance(rk.tez_accounts()).unwrap(),
+            (50_u64 - 15).into()
+        );
+        assert_eq!(
+            requester.counter(rk.tez_accounts()).unwrap(),
             1.into(),
             "Counter should have been incremented"
         );
@@ -3304,7 +5388,8 @@ mod tests {
 
     #[test]
     fn apply_transfer_with_execution() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let src = bootstrap1();
 
@@ -3313,16 +5398,21 @@ mod tests {
 
         let initial_storage = Micheline::from("initial");
 
-        let source = init_account(&mut host, &src.pkh, 50);
-        reveal_account(&mut host, &src);
+        // Source funded with 54 mutez: 15 fee + 30 transfer + 4
+        // storage burn (4 × COST_PER_BYTES) + 5 remaining balance.
+        let source = init_account(rk.tez_accounts_mut(), &src.pkh, 54);
+        reveal_account(rk.tez_accounts_mut(), &src);
         let destination =
-            init_contract(&mut host, &dest, SCRIPT, &initial_storage, &50_u64.into());
+            init_contract(&mut rk, &dest, SCRIPT, &initial_storage, &50_u64.into());
 
-        let storage_value = Micheline::from("Hello world").encode().unwrap();
+        let storage_value = Micheline::from("Hello world")
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
         let operation = make_transfer_operation(
             15,
             1,
-            1040,
+            21040,
             5,
             src.clone(),
             30_u64.into(),
@@ -3334,11 +5424,9 @@ mod tests {
         );
 
         let processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation.clone(),
             &block_ctx!(),
             false,
@@ -3368,13 +5456,28 @@ mod tests {
                         update_origin: UpdateOrigin::BlockApplication,
                     },
                 ],
-                result: ContentResult::Applied(TransferTarget::ToContrat(
+                result: ContentResult::Applied(TransferTarget::ToContract(
                     TransferSuccess {
                         storage: storage.map(Into::into),
                         lazy_storage_diff: None,
                         balance_updates: vec![
                             BalanceUpdate {
-                                balance: Balance::Account(Contract::Implicit(src.pkh)),
+                                balance: Balance::Account(Contract::Implicit(
+                                    src.pkh.clone(),
+                                )),
+                                changes: -(4 * COST_PER_BYTES as i64),
+                                update_origin: UpdateOrigin::BlockApplication,
+                            },
+                            BalanceUpdate {
+                                balance: Balance::StorageFees,
+                                changes: (4 * COST_PER_BYTES as i64),
+                                update_origin: UpdateOrigin::BlockApplication,
+                            },
+                            // Transfer payload (sender → destination).
+                            BalanceUpdate {
+                                balance: Balance::Account(Contract::Implicit(
+                                    src.pkh.clone(),
+                                )),
                                 changes: -30,
                                 update_origin: UpdateOrigin::BlockApplication,
                             },
@@ -3388,7 +5491,7 @@ mod tests {
                         ],
                         ticket_receipt: vec![],
                         originated_contracts: vec![],
-                        consumed_milligas: 171923_u64.into(),
+                        consumed_milligas: 1153868_u64.into(),
                         storage_size: 44_u64.into(), // code (33) + "Hello world" (11)
                         paid_storage_size_diff: 4_u64.into(), // "Hello world" (11) − "initial" (7)
                         allocated_destination_contract: false,
@@ -3399,21 +5502,24 @@ mod tests {
             }),
         }];
 
-        // Verify that source and destination balances changed
-        // 30 for transfer + 15 for fees, 5 should be left
-        assert_eq!(source.balance(&host).unwrap(), 5_u64.into());
-        assert_eq!(destination.balance(&host).unwrap(), 80_u64.into());
+        // Verify that source and destination balances changed:
+        // 54 - 15 fee - 30 transfer - 4 burn (4 × COST_PER_BYTES) = 5.
+        assert_eq!(source.balance(rk.tez_accounts()).unwrap(), 5_u64.into());
+        assert_eq!(
+            destination.balance(rk.tez_accounts()).unwrap(),
+            80_u64.into()
+        );
 
         assert_eq!(receipt, expected_receipt);
 
         assert_eq!(
-            source.counter(&host).unwrap(),
+            source.counter(rk.tez_accounts()).unwrap(),
             1.into(),
             "Counter should have been incremented"
         );
 
         assert_eq!(
-            destination.storage(&host).unwrap(),
+            destination.storage(rk.tez_accounts()).unwrap(),
             storage_value,
             "Storage has not been updated"
         )
@@ -3425,24 +5531,30 @@ mod tests {
     /// `set_storage` during execution.
     #[test]
     fn apply_transfer_bumps_paid_bytes_after_storage_growth() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let src = bootstrap1();
         let dest = ContractKt1Hash::from_base58_check(CONTRACT_1)
             .expect("ContractKt1Hash b58 conversion should have succeeded");
 
         let initial_storage = Micheline::from("initial");
-        init_account(&mut host, &src.pkh, 50);
-        reveal_account(&mut host, &src);
+        // Source funded with 1050 mutez: 15 fee + 30 transfer + 1000
+        // storage burn (4 × COST_PER_BYTES) + 5 remaining balance.
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1050);
+        reveal_account(rk.tez_accounts_mut(), &src);
         let destination =
-            init_contract(&mut host, &dest, SCRIPT, &initial_storage, &50_u64.into());
+            init_contract(&mut rk, &dest, SCRIPT, &initial_storage, &50_u64.into());
 
-        let storage_value = Micheline::from("Hello world").encode().unwrap();
+        let storage_value = Micheline::from("Hello world")
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
         let new_storage_size = storage_value.len() as u64;
         let operation = make_transfer_operation(
             15,
             1,
-            1040,
+            21040,
             5,
             src.clone(),
             30_u64.into(),
@@ -3454,11 +5566,9 @@ mod tests {
         );
 
         let _ = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation,
             &block_ctx!(),
             false,
@@ -3474,16 +5584,377 @@ mod tests {
         // is `code_size + |encoded("Hello world")|`. Read `code_size`
         // from durable storage — the invariant under test is exactly
         // `used == code_size + storage_size`.
-        let code_size = destination.code_size(&host).unwrap();
+        let code_size = destination.code_size(rk.tez_accounts()).unwrap();
         let expected_used = Zarith(code_size.0 + new_storage_size);
 
-        assert_eq!(destination.used_bytes(&host).unwrap(), expected_used);
-        assert_eq!(destination.paid_bytes(&host).unwrap(), expected_used);
+        assert_eq!(
+            destination.used_bytes(rk.tez_accounts()).unwrap(),
+            expected_used
+        );
+        assert_eq!(
+            destination.paid_bytes(rk.tez_accounts()).unwrap(),
+            expected_used
+        );
+    }
+
+    #[test]
+    fn apply_transfer_burn_failure_backtracks_with_error() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        let dest = ContractKt1Hash::from_base58_check(CONTRACT_1)
+            .expect("ContractKt1Hash b58 conversion should have succeeded");
+
+        let initial_storage = Micheline::from("initial");
+        // Fund the source with 48 mutez: 15 fee + 30 transfer + 3
+        // left.  The storage burn (4 × COST_PER_BYTES = 4 mutez)
+        // does not fit; the operation must Backtrack.
+        let source = init_account(rk.tez_accounts_mut(), &src.pkh, 48);
+        reveal_account(rk.tez_accounts_mut(), &src);
+        let destination = init_contract(
+            &mut rk,
+            &dest,
+            SCRIPT,
+            &initial_storage.clone(),
+            &50_u64.into(),
+        );
+
+        let storage_value = Micheline::from("Hello world")
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let operation = make_transfer_operation(
+            15,
+            1,
+            21040,
+            5,
+            src.clone(),
+            30_u64.into(),
+            Contract::Originated(dest),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::default(),
+                value: storage_value.clone(),
+            },
+        );
+
+        let processed = validate_and_apply_operation(
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
+            operation.clone(),
+            &block_ctx!(),
+            false,
+            None,
+            None,
+            &test_safe_roots(),
+        )
+        .expect("kernel error not expected — burn failure routes through Backtracked");
+        let receipts = ProcessedOperation::into_receipts(processed);
+
+        let expected_receipts = vec![OperationWithMetadata {
+            content: operation.content[0].clone(),
+            receipt: OperationResultSum::Transfer(OperationResult {
+                balance_updates: vec![
+                    BalanceUpdate {
+                        balance: Balance::Account(Contract::Implicit(src.pkh.clone())),
+                        changes: -15,
+                        update_origin: UpdateOrigin::BlockApplication,
+                    },
+                    BalanceUpdate {
+                        balance: Balance::BlockFees,
+                        changes: 15,
+                        update_origin: UpdateOrigin::BlockApplication,
+                    },
+                ],
+                result: ContentResult::BackTracked(BacktrackedResult {
+                    errors: Some(ApplyOperationErrors {
+                        errors: vec![ApplyOperationError::CannotPayStorageFee(
+                            BalanceTooLow {
+                                contract: source.contract(),
+                                balance: 3_u64.into(), // 48 - 15 fee - 30 transfer
+                                amount: (4 * COST_PER_BYTES).into(), // 4
+                            },
+                        )],
+                    }),
+                    result: TransferTarget::ToContract(TransferSuccess {
+                        storage: Some(storage_value.into()),
+                        lazy_storage_diff: None,
+                        balance_updates: vec![
+                            BalanceUpdate {
+                                balance: Balance::Account(Contract::Implicit(
+                                    src.pkh.clone(),
+                                )),
+                                changes: -30,
+                                update_origin: UpdateOrigin::BlockApplication,
+                            },
+                            BalanceUpdate {
+                                balance: Balance::Account(
+                                    Contract::from_b58check(CONTRACT_1).unwrap(),
+                                ),
+                                changes: 30,
+                                update_origin: UpdateOrigin::BlockApplication,
+                            },
+                        ],
+                        ticket_receipt: vec![],
+                        originated_contracts: vec![],
+                        consumed_milligas: 1153868_u64.into(),
+                        storage_size: 44_u64.into(), // code (33) + "Hello world" (11)
+                        paid_storage_size_diff: 4_u64.into(), // "Hello world" (11) − "initial" (7)
+                        allocated_destination_contract: false,
+                        address_registry_diff: vec![],
+                    }),
+                }),
+                internal_operation_results: vec![],
+            }),
+        }];
+
+        assert_eq!(receipts, expected_receipts);
+
+        // SafeStorage rollback: source paid the fee but neither the
+        // transfer amount nor the burn. Destination storage untouched.
+        assert_eq!(
+            source.balance(rk.tez_accounts()).unwrap(),
+            (48_u64 - 15).into()
+        );
+        assert_eq!(
+            destination.storage(rk.tez_accounts()).unwrap(),
+            initial_storage
+                .encode(&mut Gas::default())
+                .unwrap()
+                .unwrap(),
+            "destination storage must roll back to pre-op value",
+        );
+    }
+
+    #[test]
+    fn apply_transfer_to_unallocated_implicit_burns_slot() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        let dest = bootstrap2();
+        // Source funded for: 15 fee + 30 transfer + 257 slot burn
+        // (ORIGINATION_SIZE × COST_PER_BYTES) + 5 mutez change.
+        let source = init_account(rk.tez_accounts_mut(), &src.pkh, 307);
+        reveal_account(rk.tez_accounts_mut(), &src);
+        // Note: dest is NOT pre-allocated (no init_account call).
+
+        let operation = make_transfer_operation(
+            15,
+            1,
+            21010,
+            300,
+            src.clone(),
+            30_u64.into(),
+            Contract::Implicit(dest.pkh.clone()),
+            Parameters::default(),
+        );
+
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation.clone(),
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect("validate_and_apply_operation should not return a kernel error"),
+        );
+
+        let expected_receipts = vec![OperationWithMetadata {
+            content: operation.content[0].clone(),
+            receipt: OperationResultSum::Transfer(OperationResult {
+                balance_updates: vec![
+                    BalanceUpdate {
+                        balance: Balance::Account(Contract::Implicit(src.pkh.clone())),
+                        changes: -15,
+                        update_origin: UpdateOrigin::BlockApplication,
+                    },
+                    BalanceUpdate {
+                        balance: Balance::BlockFees,
+                        changes: 15,
+                        update_origin: UpdateOrigin::BlockApplication,
+                    },
+                ],
+                result: ContentResult::Applied(TransferTarget::ToContract(
+                    TransferSuccess {
+                        storage: None,
+                        lazy_storage_diff: None,
+                        balance_updates: vec![
+                            // Transfer pair (source → dest implicit)
+                            BalanceUpdate {
+                                balance: Balance::Account(Contract::Implicit(
+                                    src.pkh.clone(),
+                                )),
+                                changes: -30,
+                                update_origin: UpdateOrigin::BlockApplication,
+                            },
+                            BalanceUpdate {
+                                balance: Balance::Account(Contract::Implicit(
+                                    dest.pkh.clone(),
+                                )),
+                                changes: 30,
+                                update_origin: UpdateOrigin::BlockApplication,
+                            },
+                            // Slot burn pair (ORIGINATION_SIZE × COST_PER_BYTES = 257)
+                            BalanceUpdate {
+                                balance: Balance::Account(Contract::Implicit(
+                                    src.pkh.clone(),
+                                )),
+                                changes: -257,
+                                update_origin: UpdateOrigin::BlockApplication,
+                            },
+                            BalanceUpdate {
+                                balance: Balance::StorageFees,
+                                changes: 257,
+                                update_origin: UpdateOrigin::BlockApplication,
+                            },
+                        ],
+                        ticket_receipt: vec![],
+                        originated_contracts: vec![],
+                        consumed_milligas: 2_148_528_u64.into(),
+                        storage_size: 0_u64.into(),
+                        paid_storage_size_diff: 0_u64.into(),
+                        allocated_destination_contract: true,
+                        address_registry_diff: vec![],
+                    },
+                )),
+                internal_operation_results: vec![],
+            }),
+        }];
+
+        assert_eq!(receipts, expected_receipts);
+
+        let dest_account =
+            context::implicit_from_public_key_hash(&dest.pkh).expect("dest account");
+        assert_eq!(
+            dest_account.balance(rk.tez_accounts()).unwrap(),
+            30_u64.into()
+        );
+        // Source: 307 - 15 fee - 30 transfer - 257 slot burn = 5.
+        assert_eq!(source.balance(rk.tez_accounts()).unwrap(), 5_u64.into());
+    }
+
+    #[test]
+    fn apply_transfer_to_unallocated_implicit_cannot_pay_slot() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        let dest = bootstrap2();
+        // 50 mutez covers fee (15) + transfer (30) but NOT the slot
+        // burn (257).
+        let source = init_account(rk.tez_accounts_mut(), &src.pkh, 50);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let operation = make_transfer_operation(
+            15,
+            1,
+            21010,
+            300,
+            src.clone(),
+            30_u64.into(),
+            Contract::Implicit(dest.pkh.clone()),
+            Parameters::default(),
+        );
+
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation.clone(),
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect("validate_and_apply_operation should not return a kernel error"),
+        );
+
+        let expected_receipts = vec![OperationWithMetadata {
+            content: operation.content[0].clone(),
+            receipt: OperationResultSum::Transfer(OperationResult {
+                balance_updates: vec![
+                    BalanceUpdate {
+                        balance: Balance::Account(Contract::Implicit(src.pkh.clone())),
+                        changes: -15,
+                        update_origin: UpdateOrigin::BlockApplication,
+                    },
+                    BalanceUpdate {
+                        balance: Balance::BlockFees,
+                        changes: 15,
+                        update_origin: UpdateOrigin::BlockApplication,
+                    },
+                ],
+                result: ContentResult::BackTracked(BacktrackedResult {
+                    errors: Some(ApplyOperationErrors {
+                        errors: vec![ApplyOperationError::CannotPayStorageFee(
+                            BalanceTooLow {
+                                contract: Contract::Implicit(src.pkh.clone()),
+                                // 50 - 15 fee - 30 transfer = 5
+                                balance: 5_u64.into(),
+                                // ORIGINATION_SIZE × COST_PER_BYTES
+                                amount: 257_u64.into(),
+                            },
+                        )],
+                    }),
+                    result: TransferTarget::ToContract(TransferSuccess {
+                        storage: None,
+                        lazy_storage_diff: None,
+                        balance_updates: vec![
+                            // Transfer pair (source → fresh implicit dest).
+                            BalanceUpdate {
+                                balance: Balance::Account(Contract::Implicit(
+                                    src.pkh.clone(),
+                                )),
+                                changes: -30,
+                                update_origin: UpdateOrigin::BlockApplication,
+                            },
+                            BalanceUpdate {
+                                balance: Balance::Account(Contract::Implicit(
+                                    dest.pkh.clone(),
+                                )),
+                                changes: 30,
+                                update_origin: UpdateOrigin::BlockApplication,
+                            },
+                        ],
+                        ticket_receipt: vec![],
+                        originated_contracts: vec![],
+                        consumed_milligas: 2_148_528_u64.into(),
+                        storage_size: 0_u64.into(),
+                        paid_storage_size_diff: 0_u64.into(),
+                        allocated_destination_contract: true,
+                        address_registry_diff: vec![],
+                    }),
+                }),
+                internal_operation_results: vec![],
+            }),
+        }];
+
+        assert_eq!(receipts, expected_receipts);
+
+        // SafeStorage rolled back the allocation: the destination
+        // account is gone again, and the source paid only the fee.
+        assert_eq!(
+            source.balance(rk.tez_accounts()).unwrap(),
+            (50_u64 - 15).into()
+        );
+        let dest_account =
+            context::implicit_from_public_key_hash(&dest.pkh).expect("dest account");
+        assert!(
+            !dest_account.allocated(rk.tez_accounts()).unwrap(),
+            "implicit allocation must be rolled back"
+        );
     }
 
     #[test]
     fn apply_transfer_with_failed_execution() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let src = bootstrap1();
 
@@ -3492,11 +5963,11 @@ mod tests {
 
         let initial_storage = Micheline::from(());
 
-        let source = init_account(&mut host, &src.pkh, 50);
-        reveal_account(&mut host, &src);
+        let source = init_account(rk.tez_accounts_mut(), &src.pkh, 50);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
         let destination = init_contract(
-            &mut host,
+            &mut rk,
             &dest,
             FAILING_SCRIPT,
             &initial_storage,
@@ -3513,16 +5984,17 @@ mod tests {
             Contract::Originated(dest),
             Parameters {
                 entrypoint: mir::ast::Entrypoint::default(),
-                value: Micheline::from(()).encode().unwrap(),
+                value: Micheline::from(())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         );
 
         let processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation.clone(),
             &block_ctx!(),
             false,
@@ -3561,34 +6033,41 @@ mod tests {
 
         // Verify that source and destination balances changed
         // Transfer should be free as it got reverted + 15 for fees, 5 should be left
-        assert_eq!(source.balance(&host).unwrap(), 35_u64.into());
-        assert_eq!(destination.balance(&host).unwrap(), 50_u64.into());
+        assert_eq!(source.balance(rk.tez_accounts()).unwrap(), 35_u64.into());
+        assert_eq!(
+            destination.balance(rk.tez_accounts()).unwrap(),
+            50_u64.into()
+        );
 
         assert_eq!(receipt, expected_receipt);
 
         assert_eq!(
-            source.counter(&host).unwrap(),
+            source.counter(rk.tez_accounts()).unwrap(),
             1.into(),
             "Counter should have been incremented"
         );
 
         assert_eq!(
-            destination.storage(&host).unwrap(),
-            initial_storage.encode().unwrap(),
+            destination.storage(rk.tez_accounts()).unwrap(),
+            initial_storage
+                .encode(&mut Gas::default())
+                .unwrap()
+                .unwrap(),
             "Storage should not have been updated"
         )
     }
 
     #[test]
     fn apply_transfer_with_argument_to_implicit_fails() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let src = bootstrap1();
 
         let dest = bootstrap2();
 
-        init_account(&mut host, &src.pkh, 50);
-        reveal_account(&mut host, &src);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 50);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
         let operation = make_transfer_operation(
             15,
@@ -3600,16 +6079,17 @@ mod tests {
             Contract::Implicit(dest.pkh),
             Parameters {
                 entrypoint: mir::ast::Entrypoint::default(),
-                value: Micheline::from(0).encode().unwrap(),
+                value: Micheline::from(0)
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         );
 
         let processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation.clone(),
             &block_ctx!(),
             false,
@@ -3627,7 +6107,7 @@ mod tests {
             receipt: OperationResultSum::Transfer(OperationResult {
                 balance_updates: vec![
                     BalanceUpdate {
-                        balance: Balance::Account(Contract::Implicit(src.pkh)),
+                        balance: Balance::Account(Contract::Implicit(src.pkh.clone())),
                         changes: -15,
                         update_origin: UpdateOrigin::BlockApplication,
                     },
@@ -3639,7 +6119,7 @@ mod tests {
                 ],
                 result: ContentResult::Failed(
                     vec![ApplyOperationError::Transfer(
-                        TransferError::NonSmartContractExecutionCall,
+                        TransferError::BadContractParameter(Contract::Implicit(src.pkh)),
                     )]
                     .into(),
                 ),
@@ -3652,14 +6132,15 @@ mod tests {
 
     #[test]
     fn apply_transfer_with_non_default_entrypoint_to_implicit_fails() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let src = bootstrap1();
 
         let dest = bootstrap2();
 
-        init_account(&mut host, &src.pkh, 50);
-        reveal_account(&mut host, &src);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 50);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
         let operation = make_transfer_operation(
             15,
@@ -3672,16 +6153,17 @@ mod tests {
             Parameters {
                 entrypoint: mir::ast::Entrypoint::try_from("non_default")
                     .expect("Entrypoint should be valid"),
-                value: Micheline::from(()).encode().unwrap(),
+                value: Micheline::from(())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         );
 
         let processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation.clone(),
             &block_ctx!(),
             false,
@@ -3711,7 +6193,10 @@ mod tests {
                 ],
                 result: ContentResult::Failed(
                     vec![ApplyOperationError::Transfer(
-                        TransferError::NonSmartContractExecutionCall,
+                        TransferError::NoSuchEntrypoint(
+                            mir::ast::Entrypoint::try_from("non_default")
+                                .expect("Entrypoint should be valid"),
+                        ),
                     )]
                     .into(),
                 ),
@@ -3724,15 +6209,15 @@ mod tests {
 
     #[test]
     fn apply_three_valid_operations() {
-        let mut host = MockKernelHost::default();
-        let ctx = context::TezlinkContext::init_context();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let src = bootstrap1();
         let dest = bootstrap2();
 
         // src & dest each credited with 50ꜩ
-        let src_acc = init_account(&mut host, &src.pkh, 50);
-        let dest_acc = init_account(&mut host, &dest.pkh, 50);
+        let src_acc = init_account(rk.tez_accounts_mut(), &src.pkh, 50);
+        let dest_acc = init_account(rk.tez_accounts_mut(), &dest.pkh, 50);
 
         // op‑1: reveal
         let reveal_content = OperationContent::Reveal(RevealContent {
@@ -3740,7 +6225,7 @@ mod tests {
             proof: None,
         });
 
-        println!("Balance: {:?}", src_acc.balance(&host).unwrap());
+        println!("Balance: {:?}", src_acc.balance(rk.tez_accounts()).unwrap());
 
         // op‑2: transfer 10ꜩ to dest
         let transfer_content_1 = OperationContent::Transfer(TransferContent {
@@ -3767,11 +6252,9 @@ mod tests {
 
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &ctx,
-                OperationHash::default(),
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 batch.clone(),
                 &block_ctx!(),
                 false,
@@ -3801,7 +6284,7 @@ mod tests {
                         },
                     ],
                     result: ContentResult::Applied(RevealSuccess {
-                        consumed_milligas: 172391_u64.into(),
+                        consumed_milligas: 148612_u64.into(),
                     }),
                     internal_operation_results: vec![],
                 }),
@@ -3820,7 +6303,7 @@ mod tests {
                             update_origin: UpdateOrigin::BlockApplication,
                         },
                     ],
-                    result: ContentResult::Applied(TransferTarget::ToContrat(
+                    result: ContentResult::Applied(TransferTarget::ToContract(
                         TransferSuccess {
                             storage: None,
                             lazy_storage_diff: None,
@@ -3842,7 +6325,7 @@ mod tests {
                             ],
                             ticket_receipt: vec![],
                             originated_contracts: vec![],
-                            consumed_milligas: 2100000_u64.into(),
+                            consumed_milligas: 2100040_u64.into(),
                             storage_size: 0_u64.into(),
                             paid_storage_size_diff: 0_u64.into(),
                             allocated_destination_contract: false,
@@ -3866,7 +6349,7 @@ mod tests {
                             update_origin: UpdateOrigin::BlockApplication,
                         },
                     ],
-                    result: ContentResult::Applied(TransferTarget::ToContrat(
+                    result: ContentResult::Applied(TransferTarget::ToContract(
                         TransferSuccess {
                             storage: None,
                             lazy_storage_diff: None,
@@ -3888,7 +6371,7 @@ mod tests {
                             ],
                             ticket_receipt: vec![],
                             originated_contracts: vec![],
-                            consumed_milligas: 2100000_u64.into(),
+                            consumed_milligas: 2100040_u64.into(),
                             storage_size: 0_u64.into(),
                             paid_storage_size_diff: 0_u64.into(),
                             allocated_destination_contract: false,
@@ -3905,18 +6388,18 @@ mod tests {
         // counter updated, balances moved
         // initial_balance: 50 tez, fee amount: (3*5)tez, transfer amount: (10 + 20)tez
         assert_eq!(
-            src_acc.balance(&host).unwrap(),
+            src_acc.balance(rk.tez_accounts()).unwrap(),
             5u64.into(),
             "Source account should have 5ꜩ left after fees and transfers."
         );
         assert_eq!(
-            dest_acc.balance(&host).unwrap(),
+            dest_acc.balance(rk.tez_accounts()).unwrap(),
             80u64.into(),
             "Destination account should have 80ꜩ after transfers."
         );
 
         assert_eq!(
-            src_acc.counter(&host).unwrap(),
+            src_acc.counter(rk.tez_accounts()).unwrap(),
             3.into(),
             "Counter should have been incremented three times."
         );
@@ -3924,15 +6407,15 @@ mod tests {
 
     #[test]
     fn apply_valid_then_invalid_operation_is_atomic() {
-        let mut host = MockKernelHost::default();
-        let ctx = context::TezlinkContext::init_context();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let src = bootstrap1();
         let dest = bootstrap2();
 
         // src & dest each credited with 50ꜩ
-        let src_acc = init_account(&mut host, &src.pkh, 50);
-        let _dst_acc = init_account(&mut host, &dest.pkh, 50);
+        let src_acc = init_account(rk.tez_accounts_mut(), &src.pkh, 50);
+        let _dst_acc = init_account(rk.tez_accounts_mut(), &dest.pkh, 50);
 
         // op‑1: reveal
         let reveal_content = OperationContent::Reveal(RevealContent {
@@ -3957,11 +6440,9 @@ mod tests {
         );
 
         let receipts = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &ctx,
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             batch,
             &block_ctx!(),
             false,
@@ -3976,23 +6457,23 @@ mod tests {
         assert_eq!(receipts, Err(expected_error));
 
         assert_eq!(
-            ctx.implicit_from_public_key_hash(&src.pkh)
+            context::implicit_from_public_key_hash(&src.pkh)
                 .unwrap()
-                .balance(&host)
+                .balance(rk.tez_accounts())
                 .unwrap(),
             50u64.into()
         );
 
         assert_eq!(
-            ctx.implicit_from_public_key_hash(&src.pkh)
+            context::implicit_from_public_key_hash(&src.pkh)
                 .unwrap()
-                .manager(&host)
+                .manager(rk.tez_accounts())
                 .unwrap(),
             Manager::NotRevealed(src.pkh.clone())
         );
 
         assert_eq!(
-            src_acc.counter(&host).unwrap(),
+            src_acc.counter(rk.tez_accounts()).unwrap(),
             0.into(),
             "Counter should not have been incremented."
         );
@@ -4000,23 +6481,28 @@ mod tests {
 
     #[test]
     fn apply_smart_contract_failure_reverts_batch() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let src = bootstrap1();
-        let src_acc = init_account(&mut host, &src.pkh, 50);
+        // Funded for: 3 fees of 10 (= 30) + 2 transfer amounts of 1
+        // (= 2) + storage burn for the second op (4 × COST_PER_BYTES = 1000) +
+        // 18 mutez change. The batch reverts via FAILWITH; only the
+        // fees survive, so final balance is 1050 - 30 = 1020.
+        let src_acc = init_account(rk.tez_accounts_mut(), &src.pkh, 1050);
 
         let fail_dest = ContractKt1Hash::from_base58_check(CONTRACT_1).unwrap();
         let succ_dest = ContractKt1Hash::from_base58_check(CONTRACT_2).unwrap();
 
         init_contract(
-            &mut host,
+            &mut rk,
             &fail_dest,
             FAILING_SCRIPT,
             &Micheline::from(()),
             &0_u64.into(),
         );
         let succ_account = init_contract(
-            &mut host,
+            &mut rk,
             &succ_dest,
             SCRIPT,
             &Micheline::from("initial"),
@@ -4033,7 +6519,10 @@ mod tests {
             destination: Contract::Originated(succ_dest.clone()),
             parameters: Parameters {
                 entrypoint: mir::ast::Entrypoint::default(),
-                value: Micheline::from("Hello world").encode().unwrap(),
+                value: Micheline::from("Hello world")
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         });
 
@@ -4042,7 +6531,10 @@ mod tests {
             destination: Contract::Originated(fail_dest.clone()),
             parameters: Parameters {
                 entrypoint: mir::ast::Entrypoint::default(),
-                value: Micheline::from(()).encode().unwrap(),
+                value: Micheline::from(())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         });
 
@@ -4050,18 +6542,16 @@ mod tests {
             10_u64,
             1,
             21010,
-            0,
+            100,
             src.clone(),
             vec![reveal_content, succ_transfer, fail_transfer],
         );
 
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &context::TezlinkContext::init_context(),
-                OperationHash::default(),
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 batch,
                 &block_ctx!(),
                 false,
@@ -4109,41 +6599,43 @@ mod tests {
 
         // Storage must have reverted
         assert!(
-            succ_account.storage(&host).unwrap()
-                == Micheline::from("initial").encode().unwrap(),
+            succ_account.storage(rk.tez_accounts()).unwrap()
+                == Micheline::from("initial")
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
         );
 
         assert_eq!(
-            src_acc.counter(&host).unwrap(),
+            src_acc.counter(rk.tez_accounts()).unwrap(),
             3.into(),
             "Counter should have been incremented three times."
         );
 
-        // Initial balance: 50 tez, paid in fees: (3*10)tez, transfer reverted
+        // Initial balance: 1050 tez, paid in fees: (3*10) tez,
+        // transfer + storage burn reverted via SafeStorage.
         assert_eq!(
-            src_acc.balance(&host).unwrap(),
-            20.into(),
+            src_acc.balance(rk.tez_accounts()).unwrap(),
+            1020.into(),
             "Fees should have been paid for failed operation"
         );
     }
 
     #[test]
     fn origination_of_a_smart_contract() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let src = bootstrap1();
-        init_account(&mut host, &src.pkh, 1000000_u64);
-        reveal_account(&mut host, &src);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1000000_u64);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
-        let context = context::TezlinkContext::init_context();
-
-        let src_account = context
-            .implicit_from_public_key_hash(&src.pkh)
+        let src_account = context::implicit_from_public_key_hash(&src.pkh)
             .expect("Should have succeeded to create an account");
 
         // Retrieve initial balance for the end of the test
         let initial_balance = src_account
-            .balance(&host)
+            .balance(rk.tez_accounts())
             .expect("Should have found a balance");
 
         let fee = 15u64;
@@ -4164,8 +6656,8 @@ mod tests {
         let operation = make_origination_operation(
             fee,
             1,
-            1040,
-            5,
+            5000,
+            500,
             src.clone(),
             smart_contract_balance,
             Script {
@@ -4178,11 +6670,9 @@ mod tests {
             ((code.len() as u64) + (storage.len() as u64)) * COST_PER_BYTES;
 
         let processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context,
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation.clone(),
             &block_ctx!(),
             false,
@@ -4215,6 +6705,33 @@ mod tests {
                 ],
                 result: ContentResult::Applied(OriginationSuccess {
                     balance_updates: vec![
+                        // Variable burn pair (storage_bus): 38 × COST_PER_BYTES.
+                        BalanceUpdate {
+                            balance: Balance::Account(Contract::Implicit(
+                                src.pkh.clone(),
+                            )),
+                            changes: -38,
+                            update_origin: UpdateOrigin::BlockApplication,
+                        },
+                        BalanceUpdate {
+                            balance: Balance::StorageFees,
+                            changes: 38,
+                            update_origin: UpdateOrigin::BlockApplication,
+                        },
+                        // Slot burn pair (origination_bus): ORIGINATION_SIZE × COST_PER_BYTES.
+                        BalanceUpdate {
+                            balance: Balance::Account(Contract::Implicit(
+                                src.pkh.clone(),
+                            )),
+                            changes: -257,
+                            update_origin: UpdateOrigin::BlockApplication,
+                        },
+                        BalanceUpdate {
+                            balance: Balance::StorageFees,
+                            changes: 257,
+                            update_origin: UpdateOrigin::BlockApplication,
+                        },
+                        // Prior: initial-balance transfer (sender → contract).
                         BalanceUpdate {
                             balance: Balance::Account(Contract::Implicit(
                                 src.pkh.clone(),
@@ -4229,35 +6746,11 @@ mod tests {
                             changes: 30,
                             update_origin: UpdateOrigin::BlockApplication,
                         },
-                        BalanceUpdate {
-                            balance: Balance::Account(Contract::Implicit(
-                                src.pkh.clone(),
-                            )),
-                            changes: -9500,
-                            update_origin: UpdateOrigin::BlockApplication,
-                        },
-                        BalanceUpdate {
-                            balance: Balance::StorageFees,
-                            changes: 9500,
-                            update_origin: UpdateOrigin::BlockApplication,
-                        },
-                        BalanceUpdate {
-                            balance: Balance::Account(Contract::Implicit(
-                                src.pkh.clone(),
-                            )),
-                            changes: -64250,
-                            update_origin: UpdateOrigin::BlockApplication,
-                        },
-                        BalanceUpdate {
-                            balance: Balance::StorageFees,
-                            changes: 64250,
-                            update_origin: UpdateOrigin::BlockApplication,
-                        },
                     ],
                     originated_contracts: vec![Originated {
                         contract: expected_kt1.clone(),
                     }],
-                    consumed_milligas: 171777u64.into(),
+                    consumed_milligas: 2_352_668_u64.into(),
                     storage_size: 38u64.into(),
                     paid_storage_size_diff: 38u64.into(),
                     lazy_storage_diff: None,
@@ -4272,7 +6765,7 @@ mod tests {
 
         // Balance of the source
         let current_balance = src_account
-            .balance(&host)
+            .balance(rk.tez_accounts())
             .expect("Should have found a balance for the source");
 
         let expected_balance = initial_balance
@@ -4281,7 +6774,7 @@ mod tests {
             .expect("Should have been able to debit the fees")
             .checked_sub(&smart_contract_balance.into())
             .expect("Should have been able to debit the smart contract balance")
-            .checked_sub(&ORIGINATION_COST.into())
+            .checked_sub(&(ORIGINATION_SIZE * COST_PER_BYTES).into())
             .expect("Should have been able to debit the origination cost")
             .checked_sub(&origination_storage_fee.into())
             .expect("Should have been able to debit the storage fees");
@@ -4291,13 +6784,13 @@ mod tests {
             "Source current balance doesn't match the expected one"
         );
 
-        let smart_contract_account = context
-            .originated_from_contract(&Contract::Originated(expected_kt1))
-            .expect("Should have been able to create an account from the KT1");
+        let smart_contract_account =
+            context::originated_from_contract(&Contract::Originated(expected_kt1))
+                .expect("Should have been able to create an account from the KT1");
 
         // Balance of the smart contract
         let current_kt1_balance = smart_contract_account
-            .balance(&host)
+            .balance(rk.tez_accounts())
             .expect("Should have found a balance for the smart contract");
 
         assert_eq!(
@@ -4308,7 +6801,7 @@ mod tests {
 
         // Verify code and storage
         let smart_contract_code = smart_contract_account
-            .code(&host)
+            .code(rk.tez_accounts())
             .expect("Should have found a code for the KT1");
         assert_eq!(
             smart_contract_code,
@@ -4316,7 +6809,7 @@ mod tests {
             "Current code for smart contract is not the same as the one originated"
         );
         let smart_contract_storage = smart_contract_account
-            .storage(&host)
+            .storage(rk.tez_accounts())
             .expect("Should have found a code for the KT1");
         assert_eq!(
             smart_contract_storage, storage,
@@ -4324,19 +6817,241 @@ mod tests {
         );
     }
 
+    /// Grows its storage, then emits `[EMIT ; SET_DELEGATE]` — an applied
+    /// operation followed by one the kernel does not support. Executing the
+    /// `SET_DELEGATE` raises without producing any receipt, leaving the applied
+    /// event as the last entry of the receipt list.
+    static EMIT_THEN_SET_DELEGATE_SCRIPT: &str = r#"
+        parameter unit;
+        storage bytes;
+        code {
+            DROP;
+            PUSH bytes 0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef;
+            UNIT;
+            EMIT %tick unit;
+            NONE key_hash;
+            SET_DELEGATE;
+            NIL operation;
+            SWAP;
+            CONS;
+            SWAP;
+            CONS;
+            PAIR }"#;
+
+    /// L2-1863: an internal operation that raises produces no receipt and
+    /// abandons its batch, so no `Skipped` sibling is recorded after it either.
+    /// A sibling applied *before* it is then the last receipt, and deriving the
+    /// enclosing operation's status from that tail reported `Applied` for an
+    /// operation whose subtree failed — committing the callee's storage write
+    /// under a `Failed` receipt, with its storage burn escaped.
+    ///
+    /// The status now comes from the verdict carried out of the subtree, so the
+    /// top-level operation backtracks and the write is rolled back.
+    #[test]
+    fn test_internal_op_raise_after_applied_sibling_backtracks_top_level() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        // Fans out a single transfer to the contract below.
+        let emitter_hash = ContractKt1Hash::from_base58_check(CONTRACT_1)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        init_contract(
+            &mut rk,
+            &emitter_hash,
+            SCRIPT_EMITING_INTERNAL_TRANSFER,
+            &Micheline::from(()),
+            &1_000_u64.into(),
+        );
+        let raising_hash = ContractKt1Hash::from_base58_check(CONTRACT_2)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        let initial_storage = Micheline::Bytes(vec![]);
+        let raising_account = init_contract(
+            &mut rk,
+            &raising_hash,
+            EMIT_THEN_SET_DELEGATE_SCRIPT,
+            &initial_storage,
+            &1_000_u64.into(),
+        );
+
+        let addrs: Vec<Micheline> = vec![Micheline::Bytes(
+            Contract::Originated(raising_hash.clone())
+                .to_bytes()
+                .unwrap(),
+        )];
+        let operation = make_transfer_operation(
+            10,
+            1,
+            100_000,
+            // Enough storage limit to pay for the callee's growth, so that a
+            // backtrack here can only come from the internal failure.
+            1_000,
+            src.clone(),
+            0_u64.into(),
+            Contract::Originated(emitter_hash),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::default(),
+                value: Micheline::Seq(&addrs)
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
+            },
+        );
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "validate_and_apply_operation should not have failed with a kernel error",
+            ),
+        );
+
+        let internal = match &receipts[0].receipt {
+            OperationResultSum::Transfer(OperationResult {
+                result: ContentResult::BackTracked(_),
+                internal_operation_results,
+                ..
+            }) => internal_operation_results,
+            other => panic!(
+                "The top-level transfer must backtrack: its subtree failed, even \
+                 though the last internal receipt is applied. Got {other:?}"
+            ),
+        };
+        assert_eq!(
+            internal.len(),
+            2,
+            "Expected the transfer to the callee and its event, got {internal:?}"
+        );
+        // The transfer whose subtree raised.
+        assert!(
+            matches!(
+                &internal[0],
+                InternalOperationSum::Transfer(InternalContentWithMetadata {
+                    result: ContentResult::Failed(_),
+                    ..
+                })
+            ),
+            "Expected the transfer to the callee to be Failed, got {:?}",
+            internal[0]
+        );
+        // The applied sibling that used to be read as the subtree's verdict: it
+        // is demoted with the rest of the operation instead.
+        assert!(
+            matches!(
+                &internal[1],
+                InternalOperationSum::Event(InternalContentWithMetadata {
+                    result: ContentResult::BackTracked(_),
+                    ..
+                })
+            ),
+            "Expected the event emitted before the raise to be BackTracked, got {:?}",
+            internal[1]
+        );
+        // The state effect the `Applied` status used to commit: the callee's
+        // storage write is rolled back with the rest of the operation.
+        assert_eq!(
+            raising_account.storage(rk.tez_accounts()).unwrap(),
+            initial_storage
+                .encode(&mut Gas::default())
+                .unwrap()
+                .unwrap(),
+            "The callee's storage write must be rolled back, not committed under \
+             a failed receipt"
+        );
+    }
+
+    // Claiming index 0 first (as a CRAC-reached `CREATE_CONTRACT` would),
+    // a native origination must continue at index 1 rather than restart
+    // its own nonce at 0 and collide.
+    #[test]
+    fn test_native_origination_claims_from_journal_nonce() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 50000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let code =
+            hex::decode("02000000170500036805010368050202000000080316053d036d0342")
+                .unwrap();
+        let storage = hex::decode("010000000568656c6c6f").unwrap();
+        let operation = make_origination_operation(
+            15,
+            1,
+            5000,
+            500,
+            src.clone(),
+            30,
+            Script { code, storage },
+        );
+        let op_hash = operation.hash().unwrap();
+
+        let mut journal = journal_with_operation_hash(op_hash.clone());
+        assert_eq!(journal.michelson.next_origination_index(), 0);
+
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut journal,
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "validate_and_apply_operation should not have failed with a kernel error",
+            ),
+        );
+
+        let expected_kt1 = mir::interpreter::compute_contract_address(&op_hash, 1);
+        match &receipts[0].receipt {
+            OperationResultSum::Origination(OperationResult {
+                result: ContentResult::Applied(success),
+                ..
+            }) => assert_eq!(
+                success.originated_contracts,
+                vec![Originated {
+                    contract: expected_kt1
+                }],
+                "The native origination must claim index 1, after the CRAC-claimed 0"
+            ),
+            other => panic!("Expected an applied origination, got {other:?}"),
+        }
+        assert_eq!(
+            journal.michelson.origination_index(),
+            2,
+            "The claimed index must be visible to the operation's next claimant"
+        );
+    }
+
     #[test]
     fn test_internal_receipts_failure_backtrack_all() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let src = bootstrap1();
 
         // Initialize accounts with higher balances for the test
-        init_account(&mut host, &src.pkh, 100);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 100);
 
         // Create a script that emits internal operations to multiple targets
         let contract_chapo_hash = ContractKt1Hash::from_base58_check(CONTRACT_1)
             .expect("ContractKt1Hash b58 conversion should have succeed");
         init_contract(
-            &mut host,
+            &mut rk,
             &contract_chapo_hash,
             SCRIPT_EMITING_INTERNAL_TRANSFER,
             &Micheline::from(()),
@@ -4347,7 +7062,7 @@ mod tests {
         let internal_fail_contract_hash = ContractKt1Hash::from_base58_check(CONTRACT_2)
             .expect("ContractKt1Hash b58 conversion should have succeed");
         init_contract(
-            &mut host,
+            &mut rk,
             &internal_fail_contract_hash,
             FAILING_SCRIPT,
             &Micheline::from(()),
@@ -4359,7 +7074,7 @@ mod tests {
             ContractKt1Hash::from_base58_check(CONTRACT_3)
                 .expect("ContractKt1Hash b58 conversion should have succeed");
         init_contract(
-            &mut host,
+            &mut rk,
             &internal_success_contract_hash,
             UNIT_SCRIPT,
             &Micheline::from(()),
@@ -4398,19 +7113,16 @@ mod tests {
                     destination: Contract::Originated(contract_chapo_hash),
                     parameters: Parameters {
                         entrypoint: mir::ast::Entrypoint::default(),
-                        value: param_value.encode().unwrap(),
+                        value: param_value.encode(&mut Gas::default()).unwrap().unwrap(),
                     },
                 }),
             ],
         );
-        let context = context::TezlinkContext::init_context();
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &context,
-                OperationHash::default(),
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 operation,
                 &block_ctx!(),
                 false,
@@ -4469,8 +7181,9 @@ mod tests {
                     ContentResult::BackTracked(BacktrackedResult {
                         errors: None,
                         result:
-                            TransferTarget::ToContrat(TransferSuccess {
-                                balance_updates, ..
+                            TransferTarget::ToContract(TransferSuccess {
+                                balance_updates,
+                                ..
                             }),
                     }),
                 ..
@@ -4529,6 +7242,1002 @@ mod tests {
         }
     }
 
+    /// On parameter `n : nat`, emits one internal `TRANSFER_TOKENS` back to
+    /// `SELF` with `n - 1`, stopping at `0`: a top-level call with `n` unfolds
+    /// into a chain of `n` internal transfers.
+    static SELF_RECURSIVE_TRANSFER_SCRIPT: &str = r#"
+        parameter nat;
+        storage unit;
+        code {
+            CAR;
+            DUP;
+            INT;
+            EQ;
+            IF { DROP; UNIT; NIL operation; PAIR }
+               { PUSH nat 1;
+                 SWAP;
+                 SUB;
+                 ABS;
+                 SELF;
+                 PUSH mutez 0;
+                 DIG 2;
+                 TRANSFER_TOKENS;
+                 NIL operation;
+                 SWAP;
+                 CONS;
+                 UNIT;
+                 SWAP;
+                 PAIR } }"#;
+
+    /// A deep self-transfer chain applies through the iterative worklist,
+    /// yielding a flat DFS list of one applied internal transfer per level.
+    #[test]
+    fn test_deep_internal_transfer_recursion_applies() {
+        const DEPTH: usize = 400;
+
+        // Run on a deliberately small stack — 1 MiB, the size of the wasm
+        // shadow stack the fast executor overflowed at ~150 levels before
+        // internal-operation processing became iterative (L2-1860). The heap
+        // worklist completes at DEPTH on it; reverting to the `transfer` ⇄
+        // `execute_internal_operations` recursion overflows it. Note a stack
+        // overflow aborts the process ("stack overflow, aborting"), it does not
+        // unwind, so that regression shows up as a hard abort of this test
+        // binary rather than a failure reported through `join` below.
+        // `stack_size` overrides the runner's RUST_MIN_STACK.
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let mut host = test_host();
+                let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+                let src = bootstrap1();
+                init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+                reveal_account(rk.tez_accounts_mut(), &src);
+
+                let contract_hash = ContractKt1Hash::from_base58_check(CONTRACT_1)
+                    .expect("ContractKt1Hash b58 conversion should have succeed");
+                init_contract(
+                    &mut rk,
+                    &contract_hash,
+                    SELF_RECURSIVE_TRANSFER_SCRIPT,
+                    &Micheline::from(()),
+                    &0_u64.into(),
+                );
+
+                let operation = make_transfer_operation(
+                    10,
+                    1,
+                    660_000,
+                    0,
+                    src.clone(),
+                    0_u64.into(),
+                    Contract::Originated(contract_hash.clone()),
+                    Parameters {
+                        entrypoint: mir::ast::Entrypoint::default(),
+                        value: Micheline::from(DEPTH as i128)
+                            .encode(&mut Gas::default())
+                            .unwrap()
+                            .unwrap(),
+                    },
+                );
+                let receipts = ProcessedOperation::into_receipts(
+                    validate_and_apply_operation(
+                        &mut rk,
+                        &NotWiredRegistry,
+                        &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                        operation,
+                        &block_ctx!(),
+                        false,
+                        None,
+                        None,
+                        &test_safe_roots(),
+                    )
+                    .expect(
+                        "validate_and_apply_operation should not have failed with a kernel error",
+                    ),
+                );
+
+                assert_eq!(
+                    receipts.len(),
+                    1,
+                    "There should be a single top-level receipt"
+                );
+                let internal_operation_results = match &receipts[0].receipt {
+                    OperationResultSum::Transfer(OperationResult {
+                        result: ContentResult::Applied(_),
+                        internal_operation_results,
+                        ..
+                    }) => internal_operation_results.clone(),
+                    other => panic!(
+                        "Top-level operation should be an applied transfer but is {other:?}"
+                    ),
+                };
+                assert_eq!(
+                    internal_operation_results.len(),
+                    DEPTH,
+                    "The chain of {DEPTH} self-transfers should yield {DEPTH} internal receipts"
+                );
+                for (i, internal) in internal_operation_results.iter().enumerate() {
+                    match internal {
+                        InternalOperationSum::Transfer(InternalContentWithMetadata {
+                            content: TransferContent { destination, .. },
+                            result: ContentResult::Applied(_),
+                            ..
+                        }) => assert_eq!(
+                            destination,
+                            &Contract::Originated(contract_hash.clone()),
+                            "Internal transfer #{i} should target the recursing contract"
+                        ),
+                        other => panic!(
+                            "Internal operation #{i} should be an applied transfer but is {other:?}"
+                        ),
+                    }
+                }
+            })
+            .expect("failed to spawn the bounded-stack worker")
+            .join()
+            .expect("the deep internal-transfer recursion assertions failed");
+    }
+
+    /// Negative case: depth is bounded by gas, not the stack. Too little gas to
+    /// run the whole chain backtracks the top-level operation (failure
+    /// contained, no kernel error) instead of overflowing.
+    #[test]
+    fn test_deep_internal_transfer_recursion_bounded_by_gas() {
+        const DEPTH: usize = 200;
+
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let contract_hash = ContractKt1Hash::from_base58_check(CONTRACT_1)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        init_contract(
+            &mut rk,
+            &contract_hash,
+            SELF_RECURSIVE_TRANSFER_SCRIPT,
+            &Micheline::from(()),
+            &0_u64.into(),
+        );
+
+        // Enough gas to start the chain but far too little to reach depth 200.
+        let operation = make_transfer_operation(
+            10,
+            1,
+            30_000,
+            0,
+            src.clone(),
+            0_u64.into(),
+            Contract::Originated(contract_hash.clone()),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::default(),
+                value: Micheline::from(DEPTH as i128)
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
+            },
+        );
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "validate_and_apply_operation should not have failed with a kernel error",
+            ),
+        );
+
+        assert_eq!(
+            receipts.len(),
+            1,
+            "There should be a single top-level receipt"
+        );
+        let internal = match &receipts[0].receipt {
+            OperationResultSum::Transfer(OperationResult {
+                result: ContentResult::BackTracked(_),
+                internal_operation_results,
+                ..
+            }) => internal_operation_results,
+            other => {
+                panic!("Expected the top-level transfer to backtrack, got {other:?}")
+            }
+        };
+        // The chain must get partway before running out of gas — not die at the
+        // first level for some unrelated reason, nor complete all DEPTH levels.
+        assert!(
+            !internal.is_empty() && internal.len() < DEPTH,
+            "Expected the chain to stop mid-way (0 < len < {DEPTH}), got {}",
+            internal.len()
+        );
+        // The deepest transfer reached is the one that ran out of gas.
+        match internal.last() {
+            Some(InternalOperationSum::Transfer(InternalContentWithMetadata {
+                result: ContentResult::Failed(ApplyOperationErrors { errors }),
+                ..
+            })) => assert!(
+                errors.iter().any(|e| matches!(
+                    e,
+                    ApplyOperationError::Transfer(TransferError::OutOfGas(_))
+                )),
+                "Expected the deepest internal transfer to fail out of gas, got \
+                 {errors:?}"
+            ),
+            other => panic!(
+                "Expected the deepest internal transfer to have failed, got {other:?}"
+            ),
+        }
+    }
+
+    /// Emits one internal `SET_DELEGATE`, which the kernel does not support:
+    /// executing it raises `UnSupportedSetDelegate` rather than producing a
+    /// receipt.
+    static SET_DELEGATE_SCRIPT: &str = r#"
+        parameter unit;
+        storage unit;
+        code {
+            DROP;
+            NONE key_hash;
+            SET_DELEGATE;
+            NIL operation;
+            SWAP;
+            CONS;
+            UNIT;
+            SWAP;
+            PAIR }"#;
+
+    /// On parameter `n : nat`, emits one internal `TRANSFER_TOKENS` back to
+    /// `SELF` with `n - 1`, and `FAILWITH`s at `0`: a call with `n` unfolds
+    /// into a chain of `n` internal transfers whose deepest one fails.
+    static SELF_RECURSIVE_FAILING_SCRIPT: &str = r#"
+        parameter nat;
+        storage unit;
+        code {
+            CAR;
+            DUP;
+            INT;
+            EQ;
+            IF { DROP; PUSH string "bottom of the chain"; FAILWITH }
+               { PUSH nat 1;
+                 SWAP;
+                 SUB;
+                 ABS;
+                 SELF;
+                 PUSH mutez 0;
+                 DIG 2;
+                 TRANSFER_TOKENS;
+                 NIL operation;
+                 SWAP;
+                 CONS;
+                 UNIT;
+                 SWAP;
+                 PAIR } }"#;
+
+    /// Injects a chain of `DEPTH` self-transfers into whatever contract its
+    /// storage points at, on a `unit` call.
+    static CHAIN_STARTER_SCRIPT: &str = r#"
+        parameter unit;
+        storage address;
+        code {
+            CDR;
+            DUP;
+            CONTRACT nat;
+            IF_NONE { PUSH string "Invalid contract address"; FAILWITH } {};
+            PUSH mutez 0;
+            PUSH nat 4;
+            TRANSFER_TOKENS;
+            NIL operation;
+            SWAP;
+            CONS;
+            PAIR }"#;
+
+    /// An error raised while executing a *nested* batch — here an unsupported
+    /// internal `SET_DELEGATE` emitted at depth 2 — is contained: it fails the
+    /// transfer that emitted that batch, whose receipt reads `Failed
+    /// (FailedToExecuteInternalOperation …)` and carries neither its own
+    /// success payload nor its delegated storage cost, and skips that
+    /// transfer's remaining siblings. This is the only path that resolves a
+    /// pending parent from a raise rather than from a drained subtree.
+    #[test]
+    fn test_internal_op_error_fails_the_emitting_transfer() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        // Fans out to [set-delegate emitter, benign contract].
+        let emitter_hash = ContractKt1Hash::from_base58_check(CONTRACT_1)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        init_contract(
+            &mut rk,
+            &emitter_hash,
+            SCRIPT_EMITING_INTERNAL_TRANSFER,
+            &Micheline::from(()),
+            &1_000_u64.into(),
+        );
+        let set_delegate_hash = ContractKt1Hash::from_base58_check(CONTRACT_2)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        init_contract(
+            &mut rk,
+            &set_delegate_hash,
+            SET_DELEGATE_SCRIPT,
+            &Micheline::from(()),
+            &1_000_u64.into(),
+        );
+        let sibling_hash = ContractKt1Hash::from_base58_check(CONTRACT_3)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        init_contract(
+            &mut rk,
+            &sibling_hash,
+            UNIT_SCRIPT,
+            &Micheline::from(()),
+            &1_000_u64.into(),
+        );
+
+        let addrs: Vec<Micheline> = vec![
+            Micheline::Bytes(
+                Contract::Originated(set_delegate_hash.clone())
+                    .to_bytes()
+                    .unwrap(),
+            ),
+            Micheline::Bytes(
+                Contract::Originated(sibling_hash.clone())
+                    .to_bytes()
+                    .unwrap(),
+            ),
+        ];
+        let operation = make_transfer_operation(
+            10,
+            1,
+            100_000,
+            0,
+            src.clone(),
+            0_u64.into(),
+            Contract::Originated(emitter_hash),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::default(),
+                value: Micheline::Seq(&addrs)
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
+            },
+        );
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "validate_and_apply_operation should not have failed with a kernel error",
+            ),
+        );
+
+        let internal = match &receipts[0].receipt {
+            OperationResultSum::Transfer(OperationResult {
+                result: ContentResult::BackTracked(_),
+                internal_operation_results,
+                ..
+            }) => internal_operation_results,
+            other => panic!(
+                "Expected the top-level transfer to backtrack on the contained \
+                 error, got {other:?}"
+            ),
+        };
+        // The unsupported SET_DELEGATE itself gets no receipt — the error
+        // replaces the receipt of the transfer that emitted it.
+        assert_eq!(
+            internal.len(),
+            2,
+            "Expected the two transfers the caller emitted and nothing for the \
+             SET_DELEGATE, got {internal:?}"
+        );
+        match &internal[0] {
+            InternalOperationSum::Transfer(InternalContentWithMetadata {
+                content: TransferContent { destination, .. },
+                result: ContentResult::Failed(ApplyOperationErrors { errors }),
+                ..
+            }) => {
+                assert_eq!(
+                    destination,
+                    &Contract::Originated(set_delegate_hash),
+                    "The failed transfer should be the one to the emitter"
+                );
+                match errors.as_slice() {
+                    [ApplyOperationError::Transfer(
+                        TransferError::FailedToExecuteInternalOperation(msg),
+                    )] => assert!(
+                        msg.contains("Set delegate operation is unsupported"),
+                        "The emitting transfer should report the error its \
+                         subtree raised, got {msg}"
+                    ),
+                    other => panic!(
+                        "Expected a single FailedToExecuteInternalOperation, got \
+                         {other:?}"
+                    ),
+                }
+            }
+            other => panic!(
+                "Expected the transfer whose subtree raised to be Failed, got \
+                 {other:?}"
+            ),
+        }
+        // Its siblings are skipped: the raise failed the enclosing batch, not
+        // just the transfer itself.
+        match &internal[1] {
+            InternalOperationSum::Transfer(InternalContentWithMetadata {
+                content: TransferContent { destination, .. },
+                result: ContentResult::Skipped,
+                ..
+            }) => assert_eq!(
+                destination,
+                &Contract::Originated(sibling_hash),
+                "The skipped transfer should be the sibling"
+            ),
+            other => panic!("Expected the sibling transfer to be Skipped, got {other:?}"),
+        }
+    }
+
+    /// A failure at the bottom of a nested chain settles every level above it:
+    /// each transfer whose subtree ends non-applied is `BackTracked`, and the
+    /// failure crosses each nesting boundary so the siblings of every one of
+    /// them are `Skipped`. `Skipped` is the discriminating assertion here: the
+    /// top-level backtrack sweeps `Applied` internals to `BackTracked`
+    /// regardless, but leaves `Skipped` alone.
+    #[test]
+    fn test_internal_op_failure_settles_every_enclosing_level() {
+        // The chain the starter injects, from its `PUSH nat 4`: self-calls with
+        // 4, 3, 2, 1 and 0, the last of which FAILWITHs. Counting the transfer
+        // to the starter itself, the failure sits CHAIN + 1 levels below the
+        // top-level operation.
+        const CHAIN: usize = 5;
+
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let emitter_hash = ContractKt1Hash::from_base58_check(CONTRACT_1)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        init_contract(
+            &mut rk,
+            &emitter_hash,
+            SCRIPT_EMITING_INTERNAL_TRANSFER,
+            &Micheline::from(()),
+            &1_000_u64.into(),
+        );
+        let recursive_hash = ContractKt1Hash::from_base58_check(CONTRACT_3)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        init_contract(
+            &mut rk,
+            &recursive_hash,
+            SELF_RECURSIVE_FAILING_SCRIPT,
+            &Micheline::from(()),
+            &1_000_u64.into(),
+        );
+        // Takes the `unit` call the emitter makes and turns it into a `nat`
+        // call on the recursing contract.
+        let starter_hash = ContractKt1Hash::from_base58_check(CONTRACT_2)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        init_contract(
+            &mut rk,
+            &starter_hash,
+            CHAIN_STARTER_SCRIPT,
+            &Micheline::Bytes(
+                Contract::Originated(recursive_hash.clone())
+                    .to_bytes()
+                    .unwrap(),
+            ),
+            &1_000_u64.into(),
+        );
+
+        // Fan out to [chain starter, an implicit account]. The second transfer
+        // never runs; it is there to be skipped.
+        let addrs: Vec<Micheline> = vec![
+            Micheline::Bytes(
+                Contract::Originated(starter_hash.clone())
+                    .to_bytes()
+                    .unwrap(),
+            ),
+            Micheline::Bytes(Contract::Implicit(src.pkh.clone()).to_bytes().unwrap()),
+        ];
+        let operation = make_transfer_operation(
+            10,
+            1,
+            200_000,
+            0,
+            src.clone(),
+            0_u64.into(),
+            Contract::Originated(emitter_hash),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::default(),
+                value: Micheline::Seq(&addrs)
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
+            },
+        );
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "validate_and_apply_operation should not have failed with a kernel error",
+            ),
+        );
+
+        let internal = match &receipts[0].receipt {
+            OperationResultSum::Transfer(OperationResult {
+                result: ContentResult::BackTracked(_),
+                internal_operation_results,
+                ..
+            }) => internal_operation_results,
+            other => {
+                panic!("Expected the top-level transfer to backtrack, got {other:?}")
+            }
+        };
+        // In DFS order: the transfer to the starter, the CHAIN transfers it
+        // injected, then the skipped sibling.
+        assert_eq!(
+            internal.len(),
+            CHAIN + 2,
+            "Expected the starter, its {CHAIN}-transfer chain and the sibling, \
+             got {internal:?}"
+        );
+        // Every level above the failure backtracks...
+        for (i, op) in internal[..CHAIN].iter().enumerate() {
+            assert!(
+                matches!(
+                    op,
+                    InternalOperationSum::Transfer(InternalContentWithMetadata {
+                        result: ContentResult::BackTracked(_),
+                        ..
+                    })
+                ),
+                "Internal transfer #{i} encloses the failure and should be \
+                 BackTracked, got {op:?}"
+            );
+        }
+        // ... the deepest call is the one that actually failed ...
+        match &internal[CHAIN] {
+            InternalOperationSum::Transfer(InternalContentWithMetadata {
+                content: TransferContent { destination, .. },
+                result: ContentResult::Failed(_),
+                ..
+            }) => assert_eq!(
+                destination,
+                &Contract::Originated(recursive_hash),
+                "The failing transfer should be the deepest self-call"
+            ),
+            other => panic!("Expected the deepest transfer to be Failed, got {other:?}"),
+        }
+        // ... and the failure reached the outermost batch, CHAIN + 1 levels
+        // up, where it skipped the sibling of the transfer that started it.
+        assert!(
+            matches!(
+                &internal[CHAIN + 1],
+                InternalOperationSum::Transfer(InternalContentWithMetadata {
+                    content: TransferContent {
+                        destination: Contract::Implicit(_),
+                        ..
+                    },
+                    result: ContentResult::Skipped,
+                    ..
+                })
+            ),
+            "The sibling of the chain starter should be Skipped, got {:?}",
+            internal[CHAIN + 1]
+        );
+    }
+
+    /// L2-1637: a contract `DUP`s an `operation` value and emits both
+    /// copies. `operation` is `Duplicable`, so this typechecks, but the
+    /// two copies share one MIR counter — the identity L1 uses to
+    /// enforce internal-operation linearity. The kernel must reject the
+    /// second copy as an internal-operation replay instead of applying
+    /// it a second time under a fresh display nonce; otherwise the
+    /// carried side effect (here a plain transfer, but equally a
+    /// ticket-carrying transfer) would run twice while L1 backtracks.
+    #[test]
+    fn test_internal_transfer_replay_is_rejected() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 100000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        // Parent: build one internal transfer, DUP the resulting
+        // `operation`, and emit both copies in the returned list.
+        static DUP_TRANSFER_SCRIPT: &str = r#"
+            parameter address;
+            storage unit;
+            code {
+                CAR;
+                CONTRACT unit;
+                IF_NONE { PUSH string "Invalid contract address"; FAILWITH } {};
+                PUSH mutez 0;
+                PUSH unit Unit;
+                TRANSFER_TOKENS;
+                DUP;
+                NIL operation;
+                SWAP; CONS;
+                SWAP; CONS;
+                PUSH unit Unit;
+                SWAP;
+                PAIR
+            }"#;
+
+        let parent_hash = ContractKt1Hash::from_base58_check(CONTRACT_1)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        init_contract(
+            &mut rk,
+            &parent_hash,
+            DUP_TRANSFER_SCRIPT,
+            &Micheline::from(()),
+            &100_u64.into(),
+        );
+
+        let receiver_hash = ContractKt1Hash::from_base58_check(CONTRACT_2)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        init_contract(
+            &mut rk,
+            &receiver_hash,
+            UNIT_SCRIPT,
+            &Micheline::from(()),
+            &100_u64.into(),
+        );
+
+        let receiver_address =
+            Micheline::Bytes(Contract::Originated(receiver_hash).to_bytes().unwrap());
+
+        let operation = make_transfer_operation(
+            10,
+            1,
+            30000,
+            0,
+            src.clone(),
+            0.into(),
+            Contract::Originated(parent_hash),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::default(),
+                value: receiver_address
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
+            },
+        );
+
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "validate_and_apply_operation should not have failed with a kernel error",
+            ),
+        );
+
+        assert_eq!(receipts.len(), 1, "There should be one transfer receipt");
+        assert!(
+            matches!(
+                &receipts[0].receipt,
+                OperationResultSum::Transfer(OperationResult {
+                    result: ContentResult::BackTracked(_),
+                    ..
+                })
+            ),
+            "The duplicated internal operation must make the whole operation backtrack, but receipt is {:?}",
+            receipts[0].receipt
+        );
+
+        let internal_receipts = get_internal_receipts(&receipts[0].receipt);
+        assert_eq!(
+            internal_receipts.len(),
+            2,
+            "Both copies of the duplicated operation must appear in the receipt"
+        );
+        // The first copy applied, then was demoted to BackTracked when
+        // the operation failed on the replay.
+        assert!(
+            matches!(
+                &internal_receipts[0],
+                InternalOperationSum::Transfer(InternalContentWithMetadata {
+                    result: ContentResult::BackTracked(_),
+                    ..
+                })
+            ),
+            "First copy should be BackTracked but is {:?}",
+            internal_receipts[0]
+        );
+        // The second copy is rejected as an internal-operation replay.
+        match &internal_receipts[1] {
+            InternalOperationSum::Transfer(InternalContentWithMetadata {
+                result: ContentResult::Failed(errors),
+                ..
+            }) => assert_eq!(
+                errors.errors,
+                vec![ApplyOperationError::InternalOperationReplay],
+                "Second copy must be rejected as an internal-operation replay"
+            ),
+            other => {
+                panic!("Second copy should be a Failed transfer but is {other:?}")
+            }
+        }
+    }
+
+    /// L2-1637, origination variant: a contract `DUP`s an internal
+    /// `CREATE_CONTRACT` `operation` and emits both copies. Both carry
+    /// the same MIR counter (and the same pre-computed KT1), so the
+    /// second must be rejected as a replay rather than originating the
+    /// same contract twice.
+    #[test]
+    fn test_internal_origination_replay_is_rejected() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 100000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        // Parent: one internal origination, DUP the `operation`, emit
+        // both copies; store the (single) child address.
+        static DUP_ORIGINATION_SCRIPT: &str = r#"
+            parameter unit;
+            storage (option address);
+            code {
+                DROP;
+                UNIT;
+                PUSH mutez 0;
+                NONE key_hash;
+                CREATE_CONTRACT { parameter unit; storage unit; code { CDR; NIL operation; PAIR } };
+                DIP { SOME };
+                DUP;
+                NIL operation;
+                SWAP; CONS;
+                SWAP; CONS;
+                PAIR
+            }"#;
+
+        let parent_hash = ContractKt1Hash::from_base58_check(CONTRACT_1)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        init_contract(
+            &mut rk,
+            &parent_hash,
+            DUP_ORIGINATION_SCRIPT,
+            &Micheline::prim0(mir::lexer::Prim::None, &mut Gas::default()).unwrap(),
+            &1000000_u64.into(),
+        );
+
+        let operation = make_transfer_operation(
+            10,
+            1,
+            50000,
+            10000,
+            src.clone(),
+            0.into(),
+            Contract::Originated(parent_hash),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::default(),
+                value: Micheline::from(())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
+            },
+        );
+
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "validate_and_apply_operation should not have failed with a kernel error",
+            ),
+        );
+
+        assert_eq!(receipts.len(), 1, "There should be one transfer receipt");
+        assert!(
+            matches!(
+                &receipts[0].receipt,
+                OperationResultSum::Transfer(OperationResult {
+                    result: ContentResult::BackTracked(_),
+                    ..
+                })
+            ),
+            "The duplicated internal origination must make the whole operation backtrack, but receipt is {:?}",
+            receipts[0].receipt
+        );
+
+        let internal_receipts = get_internal_receipts(&receipts[0].receipt);
+        assert_eq!(
+            internal_receipts.len(),
+            2,
+            "Both copies of the duplicated origination must appear in the receipt"
+        );
+        assert!(
+            matches!(
+                &internal_receipts[0],
+                InternalOperationSum::Origination(InternalContentWithMetadata {
+                    result: ContentResult::BackTracked(_),
+                    ..
+                })
+            ),
+            "First copy should be BackTracked but is {:?}",
+            internal_receipts[0]
+        );
+        match &internal_receipts[1] {
+            InternalOperationSum::Origination(InternalContentWithMetadata {
+                result: ContentResult::Failed(errors),
+                ..
+            }) => assert_eq!(
+                errors.errors,
+                vec![ApplyOperationError::InternalOperationReplay],
+                "Second copy must be rejected as an internal-operation replay"
+            ),
+            other => {
+                panic!("Second copy should be a Failed origination but is {other:?}")
+            }
+        }
+    }
+
+    /// L2-1637, event variant: a contract `DUP`s an internal `EMIT`
+    /// `operation` and returns both copies. They share one MIR counter,
+    /// so the second must be rejected as a replay rather than emitting
+    /// the same event twice — exercising the `Emit` arm's replay path.
+    #[test]
+    fn test_internal_emit_replay_is_rejected() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 100000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        // Parent: build one internal EMIT operation, DUP the resulting
+        // `operation`, and return both copies in the operation list.
+        static DUP_EMIT_SCRIPT: &str = r#"
+            parameter unit;
+            storage unit;
+            code {
+                DROP;
+                PUSH nat 42;
+                EMIT %foo nat;
+                DUP;
+                NIL operation;
+                SWAP; CONS;
+                SWAP; CONS;
+                PUSH unit Unit;
+                SWAP;
+                PAIR
+            }"#;
+
+        let parent_hash = ContractKt1Hash::from_base58_check(CONTRACT_1)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        init_contract(
+            &mut rk,
+            &parent_hash,
+            DUP_EMIT_SCRIPT,
+            &Micheline::from(()),
+            &100_u64.into(),
+        );
+
+        let operation = make_transfer_operation(
+            10,
+            1,
+            30000,
+            0,
+            src.clone(),
+            0.into(),
+            Contract::Originated(parent_hash),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::default(),
+                value: Micheline::from(())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
+            },
+        );
+
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "validate_and_apply_operation should not have failed with a kernel error",
+            ),
+        );
+
+        assert_eq!(receipts.len(), 1, "There should be one transfer receipt");
+        assert!(
+            matches!(
+                &receipts[0].receipt,
+                OperationResultSum::Transfer(OperationResult {
+                    result: ContentResult::BackTracked(_),
+                    ..
+                })
+            ),
+            "The duplicated internal event must make the whole operation backtrack, but receipt is {:?}",
+            receipts[0].receipt
+        );
+
+        let internal_receipts = get_internal_receipts(&receipts[0].receipt);
+        assert_eq!(
+            internal_receipts.len(),
+            2,
+            "Both copies of the duplicated event must appear in the receipt"
+        );
+        // The first copy applied, then was demoted to BackTracked when
+        // the operation failed on the replay.
+        assert!(
+            matches!(
+                &internal_receipts[0],
+                InternalOperationSum::Event(InternalContentWithMetadata {
+                    result: ContentResult::BackTracked(_),
+                    ..
+                })
+            ),
+            "First copy should be BackTracked but is {:?}",
+            internal_receipts[0]
+        );
+        // The second copy is rejected as an internal-operation replay.
+        match &internal_receipts[1] {
+            InternalOperationSum::Event(InternalContentWithMetadata {
+                result: ContentResult::Failed(errors),
+                ..
+            }) => assert_eq!(
+                errors.errors,
+                vec![ApplyOperationError::InternalOperationReplay],
+                "Second copy must be rejected as an internal-operation replay"
+            ),
+            other => {
+                panic!("Second copy should be a Failed event but is {other:?}")
+            }
+        }
+    }
+
     #[test]
     fn test_smart_contract_amount_instruction() {
         // Write AMOUNT in the storage
@@ -4542,10 +8251,11 @@ mod tests {
                 PAIR
             }
         ";
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let src = bootstrap1();
-        init_account(&mut host, &src.pkh, 50);
-        reveal_account(&mut host, &src);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 50);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
         let contract_hash = ContractKt1Hash::from_base58_check(CONTRACT_3)
             .expect("ContractKt1Hash b58 conversion should have succeed");
@@ -4553,7 +8263,7 @@ mod tests {
         let initial_amount = 0;
         let transfer_amount = 30;
         let src_contract = init_contract(
-            &mut host,
+            &mut rk,
             &contract_hash,
             SCRIPT,
             &Micheline::from(initial_amount),
@@ -4570,16 +8280,17 @@ mod tests {
             Contract::Originated(contract_hash.clone()),
             Parameters {
                 entrypoint: mir::ast::Entrypoint::default(),
-                value: Micheline::from(()).encode().unwrap(),
+                value: Micheline::from(())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         );
 
         let _processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            operation.hash().unwrap(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut journal_with_operation_hash(operation.hash().unwrap()),
             operation,
             &block_ctx!(),
             false,
@@ -4592,9 +8303,10 @@ mod tests {
         );
 
         assert_eq!(
-            src_contract.storage(&host).unwrap(),
+            src_contract.storage(rk.tez_accounts()).unwrap(),
             Micheline::from(i128::from(transfer_amount))
-                .encode()
+                .encode(&mut Gas::default())
+                .unwrap()
                 .unwrap(),
             "Storage should contain the amount sent"
         );
@@ -4613,10 +8325,13 @@ mod tests {
                 PAIR
             }
         ";
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let src = bootstrap1();
-        init_account(&mut host, &src.pkh, 50);
-        reveal_account(&mut host, &src);
+        // Fund source for fee + transfer + storage burn for
+        // recording the contract balance into its storage.
+        init_account(rk.tez_accounts_mut(), &src.pkh, 5_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
         let contract_hash = ContractKt1Hash::from_base58_check(CONTRACT_3)
             .expect("ContractKt1Hash b58 conversion should have succeed");
@@ -4624,7 +8339,7 @@ mod tests {
         let transfer_amount = 30;
         let initial_balance = 200;
         let src_contract = init_contract(
-            &mut host,
+            &mut rk,
             &contract_hash,
             SCRIPT,
             &Micheline::from(0),
@@ -4640,16 +8355,17 @@ mod tests {
             Contract::Originated(contract_hash.clone()),
             Parameters {
                 entrypoint: mir::ast::Entrypoint::default(),
-                value: Micheline::from(()).encode().unwrap(),
+                value: Micheline::from(())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         );
 
         let _processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            operation.hash().unwrap(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut journal_with_operation_hash(operation.hash().unwrap()),
             operation,
             &block_ctx!(),
             false,
@@ -4662,9 +8378,10 @@ mod tests {
         );
 
         assert_eq!(
-            src_contract.storage(&host).unwrap(),
+            src_contract.storage(rk.tez_accounts()).unwrap(),
             Micheline::from(i128::from(initial_balance + transfer_amount))
-                .encode()
+                .encode(&mut Gas::default())
+                .unwrap()
                 .unwrap(),
             "Storage should contain the balance of the contract"
         );
@@ -4683,10 +8400,11 @@ mod tests {
                 PAIR
             }
         ";
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let src = bootstrap1();
-        init_account(&mut host, &src.pkh, 50);
-        reveal_account(&mut host, &src);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 50);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
         let contract_hash = ContractKt1Hash::from_base58_check(CONTRACT_3)
             .expect("ContractKt1Hash b58 conversion should have succeed");
@@ -4697,7 +8415,7 @@ mod tests {
                 .unwrap(),
         );
         let src_contract = init_contract(
-            &mut host,
+            &mut rk,
             &contract_hash,
             SCRIPT_ADDR,
             &micheline_address,
@@ -4714,16 +8432,17 @@ mod tests {
             Contract::Originated(contract_hash.clone()),
             Parameters {
                 entrypoint: mir::ast::Entrypoint::default(),
-                value: Micheline::from(()).encode().unwrap(),
+                value: Micheline::from(())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         );
 
         let _processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            operation.hash().unwrap(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut journal_with_operation_hash(operation.hash().unwrap()),
             operation,
             &block_ctx!(),
             false,
@@ -4736,8 +8455,11 @@ mod tests {
         );
 
         assert_eq!(
-            src_contract.storage(&host).unwrap(),
-            micheline_address.encode().unwrap(),
+            src_contract.storage(rk.tez_accounts()).unwrap(),
+            micheline_address
+                .encode(&mut Gas::default())
+                .unwrap()
+                .unwrap(),
             "Storage should contain the self address of the contract"
         );
     }
@@ -4755,15 +8477,161 @@ mod tests {
     }
 
     #[test]
+    fn test_apply_origination_slot_burn_failure_backtracks() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+
+        // 283 = 15 fee + 30 initial balance + 38 variable burn
+        // (code 28 bytes + storage 10 bytes = 38 bytes × COST_PER_BYTES)
+        // + 200 leftover, insufficient for the 257 slot burn that follows.
+        let funded = 283_u64;
+        init_account(rk.tez_accounts_mut(), &src.pkh, funded);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let fee = 15u64;
+        let smart_contract_balance = 30u64;
+        /*
+        octez-client convert script "
+                  parameter string;
+                  storage string;
+                  code { CAR; NIL operation; PAIR }
+                " from Michelson to binary
+         */
+        let code =
+            hex::decode("02000000170500036805010368050202000000080316053d036d0342")
+                .unwrap();
+
+        // octez-client -E https://rpc.tzkt.io/mainnet convert data  '"hello"' from Michelson to binary
+        let storage = hex::decode("010000000568656c6c6f").unwrap();
+        let operation = make_origination_operation(
+            fee,
+            1,
+            5000,
+            500,
+            src.clone(),
+            smart_contract_balance,
+            Script { code, storage },
+        );
+
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation.clone(),
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "kernel error not expected — burn failure routes through Backtracked",
+            ),
+        );
+
+        let mut origination_nonce = OriginationNonce::default();
+        let expected_kt1 = origination_nonce.generate_kt1();
+
+        let expected_receipts = vec![OperationWithMetadata {
+            content: operation.content[0].clone(),
+            receipt: OperationResultSum::Origination(OperationResult {
+                balance_updates: vec![
+                    BalanceUpdate {
+                        balance: Balance::Account(Contract::Implicit(src.pkh.clone())),
+                        changes: -(fee as i64),
+                        update_origin: UpdateOrigin::BlockApplication,
+                    },
+                    BalanceUpdate {
+                        balance: Balance::BlockFees,
+                        changes: fee as i64,
+                        update_origin: UpdateOrigin::BlockApplication,
+                    },
+                ],
+                result: ContentResult::BackTracked(BacktrackedResult {
+                    errors: Some(ApplyOperationErrors {
+                        errors: vec![ApplyOperationError::CannotPayStorageFee(
+                            BalanceTooLow {
+                                contract: Contract::Implicit(src.pkh.clone()),
+                                // 283 - 15 fee - 30 transfer - 38 variable burn = 200
+                                balance: 200_u64.into(),
+                                // ORIGINATION_SIZE × COST_PER_BYTES
+                                amount: 257_u64.into(),
+                            },
+                        )],
+                    }),
+                    result: OriginationSuccess {
+                        balance_updates: vec![
+                            BalanceUpdate {
+                                balance: Balance::Account(Contract::Implicit(
+                                    src.pkh.clone(),
+                                )),
+                                changes: -(smart_contract_balance as i64),
+                                update_origin: UpdateOrigin::BlockApplication,
+                            },
+                            BalanceUpdate {
+                                balance: Balance::Account(Contract::Originated(
+                                    expected_kt1.clone(),
+                                )),
+                                changes: smart_contract_balance as i64,
+                                update_origin: UpdateOrigin::BlockApplication,
+                            },
+                        ],
+                        originated_contracts: vec![Originated {
+                            contract: expected_kt1.clone(),
+                        }],
+                        consumed_milligas: 2_352_668_u64.into(),
+                        storage_size: 38_u64.into(),
+                        paid_storage_size_diff: 38_u64.into(),
+                        lazy_storage_diff: None,
+                    },
+                }),
+                internal_operation_results: vec![],
+            }),
+        }];
+
+        assert_eq!(receipts, expected_receipts);
+
+        // Source paid only the fee; SafeStorage rolled back the
+        // initial-balance transfer, the variable burn, and the
+        // pre-burn smart-contract setup.
+        let src_account =
+            context::implicit_from_public_key_hash(&src.pkh).expect("source account");
+        assert_eq!(
+            src_account.balance(rk.tez_accounts()).unwrap(),
+            (funded - fee).into()
+        );
+
+        // SafeStorage rolled back the origination: the smart contract is
+        // nowhere to be found in durable storage.
+        let originated_account =
+            account_storage::TezosOriginatedAccount::from_kt1(&expected_kt1)
+                .expect("originated account handle");
+        assert!(
+            !originated_account.exists(rk.tez_accounts()).unwrap(),
+            "originated contract must be rolled back"
+        );
+
+        // Initial-balance transfer rolled back too.
+        assert_eq!(
+            originated_account.balance(rk.tez_accounts()).unwrap(),
+            0_u64.into(),
+            "originated contract balance must be 0 (initial transfer rolled back)"
+        );
+    }
+
+    #[test]
     fn test_internal_origination_of_a_smart_contract() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let parser = mir::parser::Parser::new();
         let src = bootstrap1();
         let init_src_balance = 100000;
         let expected_init_contract_balance = 1000000;
-        init_account(&mut host, &src.pkh, 100000);
-        reveal_account(&mut host, &src);
-        let context = context::TezlinkContext::init_context();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 100000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+        let mut gas = Gas::default();
 
         let originated_code = "CDR;
                         NIL operation;
@@ -4779,10 +8647,10 @@ mod tests {
         let contract_chapo_hash = ContractKt1Hash::from_base58_check(CONTRACT_1)
             .expect("ContractKt1Hash b58 conversion should have succeed");
         init_contract(
-            &mut host,
+            &mut rk,
             &contract_chapo_hash,
             &init_script,
-            &Micheline::prim0(mir::lexer::Prim::None),
+            &Micheline::prim0(mir::lexer::Prim::None, &mut gas).unwrap(),
             &1000000_u64.into(),
         );
 
@@ -4790,24 +8658,25 @@ mod tests {
             10,
             1,
             22100,
-            0,
+            500,
             src.clone(),
             vec![OperationContent::Transfer(TransferContent {
                 amount: 1000.into(),
                 destination: Contract::Originated(contract_chapo_hash.clone()),
                 parameters: Parameters {
                     entrypoint: mir::ast::Entrypoint::default(),
-                    value: Micheline::from(()).encode().unwrap(),
+                    value: Micheline::from(())
+                        .encode(&mut Gas::default())
+                        .unwrap()
+                        .unwrap(),
                 },
             })],
         );
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &context,
-                OperationHash::default(),
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 operation.clone(),
                 &block_ctx!(),
                 false,
@@ -4852,12 +8721,42 @@ mod tests {
                     balance: 1000.into(),
                     delegate: None,
                     script: Script {
-                        code: parsed_script.encode().unwrap(),
-                        storage: Micheline::from(()).encode().unwrap(),
+                        code: parsed_script.encode(&mut Gas::default()).unwrap().unwrap(),
+                        storage: Micheline::from(())
+                            .encode(&mut Gas::default())
+                            .unwrap()
+                            .unwrap(),
                     },
                 },
                 result: ContentResult::Applied(OriginationSuccess {
                     balance_updates: vec![
+                        // Variable burn pair (storage_bus): 30 × COST_PER_BYTES.
+                        BalanceUpdate {
+                            balance: Balance::Account(Contract::Implicit(
+                                src.pkh.clone()
+                            )),
+                            changes: -30,
+                            update_origin: UpdateOrigin::BlockApplication,
+                        },
+                        BalanceUpdate {
+                            balance: Balance::StorageFees,
+                            changes: 30,
+                            update_origin: UpdateOrigin::BlockApplication,
+                        },
+                        // Slot burn pair (origination_bus): ORIGINATION_SIZE × COST_PER_BYTES.
+                        BalanceUpdate {
+                            balance: Balance::Account(Contract::Implicit(
+                                src.pkh.clone()
+                            )),
+                            changes: -257,
+                            update_origin: UpdateOrigin::BlockApplication,
+                        },
+                        BalanceUpdate {
+                            balance: Balance::StorageFees,
+                            changes: 257,
+                            update_origin: UpdateOrigin::BlockApplication,
+                        },
+                        // Prior: initial-balance transfer (parent → child).
                         BalanceUpdate {
                             balance: Balance::Account(Contract::Originated(
                                 contract_chapo_hash.clone()
@@ -4872,35 +8771,11 @@ mod tests {
                             changes: 1000,
                             update_origin: UpdateOrigin::BlockApplication,
                         },
-                        BalanceUpdate {
-                            balance: Balance::Account(Contract::Implicit(
-                                src.pkh.clone()
-                            )),
-                            changes: -7500,
-                            update_origin: UpdateOrigin::BlockApplication,
-                        },
-                        BalanceUpdate {
-                            balance: Balance::StorageFees,
-                            changes: 7500,
-                            update_origin: UpdateOrigin::BlockApplication,
-                        },
-                        BalanceUpdate {
-                            balance: Balance::Account(Contract::Implicit(
-                                src.pkh.clone()
-                            )),
-                            changes: -64250,
-                            update_origin: UpdateOrigin::BlockApplication,
-                        },
-                        BalanceUpdate {
-                            balance: Balance::StorageFees,
-                            changes: 64250,
-                            update_origin: UpdateOrigin::BlockApplication,
-                        },
                     ],
                     originated_contracts: vec![Originated {
                         contract: expected_address.clone(),
                     }],
-                    consumed_milligas: 100000_u64.into(),
+                    consumed_milligas: 2_302_423_u64.into(),
                     storage_size: 30_u64.into(),
                     paid_storage_size_diff: 30_u64.into(),
                     lazy_storage_diff: None,
@@ -4912,34 +8787,248 @@ mod tests {
         );
 
         // Check Balances of everything is correct
-        let src_account = context
-            .implicit_from_public_key_hash(&src.pkh)
+        let src_account = context::implicit_from_public_key_hash(&src.pkh)
             .expect("Should have succeeded to create an account");
-        let init_contract_account = context
-            .originated_from_contract(&Contract::Originated(contract_chapo_hash))
-            .expect("Should have succeeded to create an account");
-        let originated_account = context
-            .originated_from_contract(&Contract::Originated(expected_address))
-            .expect("Should have succeeded to create an account");
+        let init_contract_account =
+            context::originated_from_contract(&Contract::Originated(contract_chapo_hash))
+                .expect("Should have succeeded to create an account");
+        let originated_account =
+            context::originated_from_contract(&Contract::Originated(expected_address))
+                .expect("Should have succeeded to create an account");
         let expected_src_balance = init_src_balance
             - 10 // fee for the operation
-            - 7500 // origination cost paid by the contract
-            - 64250 // storage cost paid by the source
+            - 30 // origination cost paid by the contract (30 bytes × COST_PER_BYTES)
+            - 257 // storage cost paid by the source (ORIGINATION_SIZE × COST_PER_BYTES)
+            - 27 // post-execution storage burn for the transfer-to-chapo
+                 // (paid_storage_size_diff = 27 bytes × COST_PER_BYTES)
             - 1000; // amount sent to the originated contract
         assert_eq!(
-            src_account.balance(&host).unwrap(),
+            src_account.balance(rk.tez_accounts()).unwrap(),
             expected_src_balance.into(),
             "Source balance should be correct"
         );
         assert_eq!(
-            init_contract_account.balance(&host).unwrap(),
+            init_contract_account.balance(rk.tez_accounts()).unwrap(),
             expected_init_contract_balance.into(),
             "Init contract balance should be correct"
         );
         assert_eq!(
-            originated_account.balance(&host).unwrap(),
+            originated_account.balance(rk.tez_accounts()).unwrap(),
             1000u64.into(),
             "Originated contract balance should be correct"
+        );
+    }
+
+    #[test]
+    fn internal_operation_cap_is_block_cumulative() {
+        // L2-1644: the 65535 internal-operation cap (L1's
+        // Too_many_internal_operations) is cumulative across the block,
+        // threaded via BlockCtx::internal_operations_base. An operation whose
+        // internal op would allocate nonce 65535 fails IN ISOLATION (the block
+        // is not aborted), like L1 backtracking the offending operation.
+        let run = |base: u128| {
+            let mut host = test_host();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let src = bootstrap1();
+            init_account(rk.tez_accounts_mut(), &src.pkh, 100000);
+            reveal_account(rk.tez_accounts_mut(), &src);
+            let mut gas = Gas::default();
+            let originated_script =
+                make_create_contract_block("unit", "unit", "CDR; NIL operation; PAIR;");
+            let init_script =
+                make_script_emitting_internal_origination(&originated_script);
+            let contract_hash = ContractKt1Hash::from_base58_check(CONTRACT_1).unwrap();
+            init_contract(
+                &mut rk,
+                &contract_hash,
+                &init_script,
+                &Micheline::prim0(mir::lexer::Prim::None, &mut gas).unwrap(),
+                &1000000_u64.into(),
+            );
+            let operation = make_operation(
+                10,
+                1,
+                22100,
+                500,
+                src.clone(),
+                vec![OperationContent::Transfer(TransferContent {
+                    amount: 1000.into(),
+                    destination: Contract::Originated(contract_hash),
+                    parameters: Parameters {
+                        entrypoint: mir::ast::Entrypoint::default(),
+                        value: Micheline::from(())
+                            .encode(&mut Gas::default())
+                            .unwrap()
+                            .unwrap(),
+                    },
+                })],
+            );
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &BlockCtx {
+                    level: &0u32.into(),
+                    now: &0i64.into(),
+                    chain_id: &HashTrait::try_from_bytes(&[0, 0, 0, 0]).unwrap(),
+                    internal_operations_base: base,
+                    tracing_enabled: false,
+                    http_trace_enabled: false,
+                },
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+        };
+        let applied = |result| {
+            matches!(
+                &ProcessedOperation::into_receipts(result)[0].receipt,
+                OperationResultSum::Transfer(OperationResult {
+                    result: ContentResult::Applied(_),
+                    ..
+                })
+            )
+        };
+        // Just below the cap: the internal origination takes nonce 65534 and
+        // is applied.
+        assert!(applied(run(65_534).expect("no kernel error")));
+        // At the cap: producing the internal op would allocate nonce 65535, so
+        // the operation fails in isolation and the block is not aborted.
+        assert!(!applied(run(65_535).expect("block must not abort")));
+    }
+
+    /// Regression for L2-1642: the KT1 returned by CREATE_CONTRACT, stored
+    /// in `originated_contracts`, and written to durable storage must be
+    /// derived from origination index 0 for the first origination of an
+    /// operation, matching Tezos L1 (use-then-increment). The pre-fix kernel
+    /// incremented before deriving, producing the first KT1 from index 1,
+    /// which disagreed with the L1-canonical address computed from the
+    /// (renumbered) receipt nonce. For a single internal origination the
+    /// per-operation local nonce is 0, which is exactly what `renumber_nonces`
+    /// (kernel/src/apply.rs) assigns at block finalization for the first
+    /// internal op, so this also pins the post-renumber value.
+    #[test]
+    fn test_create_contract_kt1_uses_l1_canonical_index_zero() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 100000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+        let mut gas = Gas::default();
+
+        // A contract whose code performs exactly one CREATE_CONTRACT.
+        let originated_code = "CDR; NIL operation; PAIR;";
+        let originated_script =
+            make_create_contract_block("unit", "unit", originated_code);
+        let init_script = make_script_emitting_internal_origination(&originated_script);
+
+        let contract_chapo_hash = ContractKt1Hash::from_base58_check(CONTRACT_1)
+            .expect("ContractKt1Hash b58 conversion should have succeed");
+        init_contract(
+            &mut rk,
+            &contract_chapo_hash,
+            &init_script,
+            &Micheline::prim0(mir::lexer::Prim::None, &mut gas).unwrap(),
+            &1000000_u64.into(),
+        );
+
+        // Operation hash of the call that triggers the internal CREATE_CONTRACT.
+        let op_hash = OperationHash::default();
+
+        let operation = make_operation(
+            10,
+            1,
+            22100,
+            500,
+            src.clone(),
+            vec![OperationContent::Transfer(TransferContent {
+                amount: 1000.into(),
+                destination: Contract::Originated(contract_chapo_hash),
+                parameters: Parameters {
+                    entrypoint: mir::ast::Entrypoint::default(),
+                    value: Micheline::from(())
+                        .encode(&mut Gas::default())
+                        .unwrap()
+                        .unwrap(),
+                },
+            })],
+        );
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut journal_with_operation_hash(op_hash.clone()),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "validate_and_apply_operation should not have failed with a kernel error",
+            ),
+        );
+
+        let internal_receipts = get_internal_receipts(&receipts[0].receipt);
+        assert_eq!(
+            internal_receipts.len(),
+            1,
+            "There should be exactly one internal origination"
+        );
+
+        let (originated_kt1, nonce) = match &internal_receipts[0] {
+            InternalOperationSum::Origination(InternalContentWithMetadata {
+                result:
+                    ContentResult::Applied(OriginationSuccess {
+                        originated_contracts,
+                        ..
+                    }),
+                nonce,
+                ..
+            }) => {
+                assert_eq!(
+                    originated_contracts.len(),
+                    1,
+                    "There should be exactly one originated contract"
+                );
+                (originated_contracts[0].contract.clone(), *nonce)
+            }
+            other => panic!("Expected an Applied internal origination, got {other:?}"),
+        };
+
+        // The internal origination is the first (and only) internal op: its
+        // local nonce is 0, and renumber_nonces preserves 0 for the first
+        // internal op of the first operation in a block.
+        assert_eq!(nonce, 0, "First internal-operation nonce must be 0");
+
+        // L1-canonical: derived from index 0 (== the receipt nonce), not the
+        // pre-fix index 1 (L2-1642).
+        let l1_canonical = mir::interpreter::compute_contract_address(&op_hash, 0);
+        let pre_fix_buggy = mir::interpreter::compute_contract_address(&op_hash, 1);
+        assert_eq!(
+            originated_kt1, l1_canonical,
+            "Originated KT1 must use the L1-canonical index 0"
+        );
+        assert_eq!(
+            originated_kt1,
+            mir::interpreter::compute_contract_address(&op_hash, nonce as u32),
+            "Originated KT1 must agree with the (renumbered) receipt nonce"
+        );
+        assert_ne!(
+            originated_kt1, pre_fix_buggy,
+            "Originated KT1 must NOT use the pre-fix index 1 (L2-1642)"
+        );
+
+        // The contract is actually stored at the L1-canonical KT1.
+        let originated_account =
+            account_storage::TezosOriginatedAccount::from_kt1(&l1_canonical)
+                .expect("originated account handle");
+        assert!(
+            originated_account.exists(rk.tez_accounts()).unwrap(),
+            "Contract must be stored at the L1-canonical KT1"
         );
     }
 
@@ -4950,12 +9039,13 @@ mod tests {
     /// up.
     #[test]
     fn test_internal_originations_generated_addresses() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut gas = Gas::default();
         let parser = mir::parser::Parser::new();
         let src = bootstrap1();
-        init_account(&mut host, &src.pkh, 1000000);
-        reveal_account(&mut host, &src);
-        let context = context::TezlinkContext::init_context();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1000000);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
         let originated_code = "CDR;
                         NIL operation;
@@ -4982,10 +9072,10 @@ mod tests {
         let contract_chapo_hash = ContractKt1Hash::from_base58_check(CONTRACT_1)
             .expect("ContractKt1Hash b58 conversion should have succeed");
         init_contract(
-            &mut host,
+            &mut rk,
             &contract_chapo_hash,
             &init_script,
-            &Micheline::prim0(mir::lexer::Prim::None),
+            &Micheline::prim0(mir::lexer::Prim::None, &mut gas).unwrap(),
             &0.into(),
         );
 
@@ -4993,24 +9083,25 @@ mod tests {
             10,
             1,
             22300,
-            0,
+            2000,
             src.clone(),
             vec![OperationContent::Transfer(TransferContent {
                 amount: 0.into(),
                 destination: Contract::Originated(contract_chapo_hash.clone()),
                 parameters: Parameters {
                     entrypoint: mir::ast::Entrypoint::default(),
-                    value: Micheline::from(()).encode().unwrap(),
+                    value: Micheline::from(())
+                        .encode(&mut Gas::default())
+                        .unwrap()
+                        .unwrap(),
                 },
             })],
         );
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &context,
-                OperationHash::default(),
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 operation.clone(),
                 &block_ctx!(),
                 false,
@@ -5060,41 +9151,49 @@ mod tests {
                     balance: 0.into(),
                     delegate: None,
                     script: Script {
-                        code: parsed_script_3.encode().unwrap(),
-                        storage: Micheline::from(vec![]).encode().unwrap(),
+                        code: parsed_script_3
+                            .encode(&mut Gas::default())
+                            .unwrap()
+                            .unwrap(),
+                        storage: Micheline::from(vec![])
+                            .encode(&mut Gas::default())
+                            .unwrap()
+                            .unwrap(),
                     },
                 },
                 result: ContentResult::Applied(OriginationSuccess {
                     balance_updates: vec![
+                        // Variable burn pair: 33 × COST_PER_BYTES.
                         BalanceUpdate {
                             balance: Balance::Account(Contract::Implicit(
                                 src.pkh.clone()
                             )),
-                            changes: -8250,
+                            changes: -33,
                             update_origin: UpdateOrigin::BlockApplication,
                         },
                         BalanceUpdate {
                             balance: Balance::StorageFees,
-                            changes: 8250,
+                            changes: 33,
                             update_origin: UpdateOrigin::BlockApplication,
                         },
+                        // Slot burn pair: ORIGINATION_SIZE × COST_PER_BYTES.
                         BalanceUpdate {
                             balance: Balance::Account(Contract::Implicit(
                                 src.pkh.clone()
                             )),
-                            changes: -64250,
+                            changes: -257,
                             update_origin: UpdateOrigin::BlockApplication,
                         },
                         BalanceUpdate {
                             balance: Balance::StorageFees,
-                            changes: 64250,
+                            changes: 257,
                             update_origin: UpdateOrigin::BlockApplication,
                         },
                     ],
                     originated_contracts: vec![Originated {
                         contract: expected_address_3,
                     },],
-                    consumed_milligas: 100000_u64.into(),
+                    consumed_milligas: 2_302_435_u64.into(),
                     storage_size: 33_u64.into(),
                     paid_storage_size_diff: 33_u64.into(),
                     lazy_storage_diff: None,
@@ -5112,43 +9211,49 @@ mod tests {
                     balance: 0.into(),
                     delegate: None,
                     script: Script {
-                        code: parsed_script_2.encode().unwrap(),
+                        code: parsed_script_2
+                            .encode(&mut Gas::default())
+                            .unwrap()
+                            .unwrap(),
                         storage: Micheline::from(num_bigint::BigUint::from(1u32))
-                            .encode()
+                            .encode(&mut Gas::default())
+                            .unwrap()
                             .unwrap(),
                     },
                 },
                 result: ContentResult::Applied(OriginationSuccess {
                     balance_updates: vec![
+                        // Variable burn pair: 30 × COST_PER_BYTES.
                         BalanceUpdate {
                             balance: Balance::Account(Contract::Implicit(
                                 src.pkh.clone()
                             )),
-                            changes: -7500,
+                            changes: -30,
                             update_origin: UpdateOrigin::BlockApplication,
                         },
                         BalanceUpdate {
                             balance: Balance::StorageFees,
-                            changes: 7500,
+                            changes: 30,
                             update_origin: UpdateOrigin::BlockApplication,
                         },
+                        // Slot burn pair: ORIGINATION_SIZE × COST_PER_BYTES.
                         BalanceUpdate {
                             balance: Balance::Account(Contract::Implicit(
                                 src.pkh.clone()
                             )),
-                            changes: -64250,
+                            changes: -257,
                             update_origin: UpdateOrigin::BlockApplication,
                         },
                         BalanceUpdate {
                             balance: Balance::StorageFees,
-                            changes: 64250,
+                            changes: 257,
                             update_origin: UpdateOrigin::BlockApplication,
                         },
                     ],
                     originated_contracts: vec![Originated {
                         contract: expected_address_2,
                     }],
-                    consumed_milligas: 100000_u64.into(),
+                    consumed_milligas: 2_302_523_u64.into(),
                     storage_size: 30_u64.into(),
                     paid_storage_size_diff: 30_u64.into(),
                     lazy_storage_diff: None,
@@ -5169,14 +9274,14 @@ mod tests {
 
     #[test]
     fn test_try_apply_three_origination_batch() {
-        let mut host = MockKernelHost::default();
-        let ctx = context::TezlinkContext::init_context();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let parser = mir::parser::Parser::new();
 
         let src = bootstrap1();
 
         // src & dest each credited with 400000ꜩ
-        let src_acc = init_account(&mut host, &src.pkh, 400000);
+        let src_acc = init_account(rk.tez_accounts_mut(), &src.pkh, 400000);
 
         // op‑1: reveal
         let reveal_content = OperationContent::Reveal(RevealContent {
@@ -5184,7 +9289,7 @@ mod tests {
             proof: None,
         });
 
-        println!("Balance: {:?}", src_acc.balance(&host).unwrap());
+        println!("Balance: {:?}", src_acc.balance(rk.tez_accounts()).unwrap());
 
         // op‑2 orgination: create a contract with 15ꜩ balance successfully
         let origination_content_1 = OperationContent::Origination(OriginationContent {
@@ -5194,9 +9299,13 @@ mod tests {
                 code: parser
                     .parse_top_level(UNIT_SCRIPT)
                     .unwrap()
-                    .encode()
+                    .encode(&mut Gas::default())
+                    .unwrap()
                     .unwrap(),
-                storage: Micheline::from(()).encode().unwrap(),
+                storage: Micheline::from(())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         });
 
@@ -5208,9 +9317,13 @@ mod tests {
                 code: parser
                     .parse_top_level(UNIT_SCRIPT)
                     .unwrap()
-                    .encode()
+                    .encode(&mut Gas::default())
+                    .unwrap()
                     .unwrap(),
-                storage: Micheline::from(()).encode().unwrap(),
+                storage: Micheline::from(())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         });
 
@@ -5222,9 +9335,13 @@ mod tests {
                 code: parser
                     .parse_top_level(UNIT_SCRIPT)
                     .unwrap()
-                    .encode()
+                    .encode(&mut Gas::default())
+                    .unwrap()
                     .unwrap(),
-                storage: Micheline::from(()).encode().unwrap(),
+                storage: Micheline::from(())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         });
 
@@ -5239,7 +9356,7 @@ mod tests {
             5,
             1,
             21040,
-            0,
+            10_000,
             src.clone(),
             vec![
                 reveal_content,
@@ -5252,11 +9369,9 @@ mod tests {
 
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &ctx,
-                OperationHash::default(),
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 batch.clone(),
                 &block_ctx!(),
                 false,
@@ -5289,7 +9404,7 @@ mod tests {
                         },
                     ],
                     result: ContentResult::BackTracked(backtrack_result(RevealSuccess {
-                        consumed_milligas: 177493_u64.into(),
+                        consumed_milligas: 148786_u64.into(),
                     })),
                     internal_operation_results: vec![],
                 }),
@@ -5311,6 +9426,32 @@ mod tests {
                     result: ContentResult::BackTracked(backtrack_result(
                         OriginationSuccess {
                             balance_updates: vec![
+                                // Variable burn pair: 30 × COST_PER_BYTES.
+                                BalanceUpdate {
+                                    balance: Balance::Account(Contract::Implicit(
+                                        src.pkh.clone(),
+                                    )),
+                                    changes: -30,
+                                    update_origin: UpdateOrigin::BlockApplication,
+                                },
+                                BalanceUpdate {
+                                    balance: Balance::StorageFees,
+                                    changes: 30,
+                                    update_origin: UpdateOrigin::BlockApplication,
+                                },
+                                // Slot burn pair: ORIGINATION_SIZE × COST_PER_BYTES.
+                                BalanceUpdate {
+                                    balance: Balance::Account(Contract::Implicit(
+                                        src.pkh.clone(),
+                                    )),
+                                    changes: -257,
+                                    update_origin: UpdateOrigin::BlockApplication,
+                                },
+                                BalanceUpdate {
+                                    balance: Balance::StorageFees,
+                                    changes: 257,
+                                    update_origin: UpdateOrigin::BlockApplication,
+                                },
                                 BalanceUpdate {
                                     balance: Balance::Account(Contract::Implicit(
                                         src.pkh.clone(),
@@ -5325,35 +9466,11 @@ mod tests {
                                     changes: 15,
                                     update_origin: UpdateOrigin::BlockApplication,
                                 },
-                                BalanceUpdate {
-                                    balance: Balance::Account(Contract::Implicit(
-                                        src.pkh.clone(),
-                                    )),
-                                    changes: -7500,
-                                    update_origin: UpdateOrigin::BlockApplication,
-                                },
-                                BalanceUpdate {
-                                    balance: Balance::StorageFees,
-                                    changes: 7500,
-                                    update_origin: UpdateOrigin::BlockApplication,
-                                },
-                                BalanceUpdate {
-                                    balance: Balance::Account(Contract::Implicit(
-                                        src.pkh.clone(),
-                                    )),
-                                    changes: -64250,
-                                    update_origin: UpdateOrigin::BlockApplication,
-                                },
-                                BalanceUpdate {
-                                    balance: Balance::StorageFees,
-                                    changes: 64250,
-                                    update_origin: UpdateOrigin::BlockApplication,
-                                },
                             ],
                             originated_contracts: vec![Originated {
                                 contract: expected_kt1_1.clone(),
                             }],
-                            consumed_milligas: 102400_u64.into(),
+                            consumed_milligas: 2_303_798_u64.into(),
                             storage_size: 30.into(),
                             paid_storage_size_diff: 30.into(),
                             lazy_storage_diff: None,
@@ -5379,6 +9496,32 @@ mod tests {
                     result: ContentResult::BackTracked(backtrack_result(
                         OriginationSuccess {
                             balance_updates: vec![
+                                // Variable burn pair: 30 × COST_PER_BYTES.
+                                BalanceUpdate {
+                                    balance: Balance::Account(Contract::Implicit(
+                                        src.pkh.clone(),
+                                    )),
+                                    changes: -30,
+                                    update_origin: UpdateOrigin::BlockApplication,
+                                },
+                                BalanceUpdate {
+                                    balance: Balance::StorageFees,
+                                    changes: 30,
+                                    update_origin: UpdateOrigin::BlockApplication,
+                                },
+                                // Slot burn pair: ORIGINATION_SIZE × COST_PER_BYTES.
+                                BalanceUpdate {
+                                    balance: Balance::Account(Contract::Implicit(
+                                        src.pkh.clone(),
+                                    )),
+                                    changes: -257,
+                                    update_origin: UpdateOrigin::BlockApplication,
+                                },
+                                BalanceUpdate {
+                                    balance: Balance::StorageFees,
+                                    changes: 257,
+                                    update_origin: UpdateOrigin::BlockApplication,
+                                },
                                 BalanceUpdate {
                                     balance: Balance::Account(Contract::Implicit(
                                         src.pkh.clone(),
@@ -5393,35 +9536,11 @@ mod tests {
                                     changes: 20,
                                     update_origin: UpdateOrigin::BlockApplication,
                                 },
-                                BalanceUpdate {
-                                    balance: Balance::Account(Contract::Implicit(
-                                        src.pkh.clone(),
-                                    )),
-                                    changes: -7500,
-                                    update_origin: UpdateOrigin::BlockApplication,
-                                },
-                                BalanceUpdate {
-                                    balance: Balance::StorageFees,
-                                    changes: 7500,
-                                    update_origin: UpdateOrigin::BlockApplication,
-                                },
-                                BalanceUpdate {
-                                    balance: Balance::Account(Contract::Implicit(
-                                        src.pkh.clone(),
-                                    )),
-                                    changes: -64250,
-                                    update_origin: UpdateOrigin::BlockApplication,
-                                },
-                                BalanceUpdate {
-                                    balance: Balance::StorageFees,
-                                    changes: 64250,
-                                    update_origin: UpdateOrigin::BlockApplication,
-                                },
                             ],
                             originated_contracts: vec![Originated {
                                 contract: expected_kt1_2.clone(),
                             }],
-                            consumed_milligas: 102400u64.into(),
+                            consumed_milligas: 2_303_798_u64.into(),
                             storage_size: 30.into(),
                             paid_storage_size_diff: 30.into(),
                             lazy_storage_diff: None,
@@ -5446,7 +9565,11 @@ mod tests {
                     ],
                     result: ContentResult::Failed(
                         ApplyOperationError::Origination(
-                            OriginationError::FailedToApplyBalanceUpdate,
+                            OriginationError::BalanceTooLow(BalanceTooLow {
+                                contract: Contract::Implicit(src.pkh.clone()),
+                                balance: 399_366_u64.into(),
+                                amount: 999_999_u64.into(),
+                            }),
                         )
                         .into(),
                     ),
@@ -5478,14 +9601,14 @@ mod tests {
         );
         // Check the balances
         assert_eq!(
-            src_acc.balance(&host).unwrap(),
+            src_acc.balance(rk.tez_accounts()).unwrap(),
             399975.into(),
             "Source account balance should be 399980ꜩ after the operations"
         );
 
         // Check the counters
         assert_eq!(
-            src_acc.counter(&host).unwrap(),
+            src_acc.counter(rk.tez_accounts()).unwrap(),
             5.into(),
             "Source account counter should be 4 after the operations"
         );
@@ -5493,11 +9616,12 @@ mod tests {
         // Check the originated contracts
         let expected_contracts = [expected_kt1_1, expected_kt1_2];
         for (i, expected_kt1) in expected_contracts.iter().enumerate() {
-            let account = ctx
-                .originated_from_contract(&Contract::Originated(expected_kt1.clone()))
-                .unwrap();
+            let account = context::originated_from_contract(&Contract::Originated(
+                expected_kt1.clone(),
+            ))
+            .unwrap();
             assert!(
-                account.code(&host).is_err(),
+                account.code(rk.tez_accounts()).is_err(),
                 "Account {i} for KT1{expected_kt1} should not exist"
             );
         }
@@ -5505,22 +9629,26 @@ mod tests {
 
     #[test]
     fn test_origination_contract_typecheck_storage() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let src = bootstrap1();
 
-        init_account(&mut host, &src.pkh, 50000);
-        reveal_account(&mut host, &src);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 50000);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
-        let context = context::TezlinkContext::init_context();
         let balance = 10.into();
 
         let code = mir::parser::Parser::new()
             .parse_top_level(UNIT_SCRIPT)
             .expect("Should have succeeded to parse the script")
-            .encode()
+            .encode(&mut Gas::default())
+            .unwrap()
             .unwrap();
-        let storage = Micheline::from(42).encode().unwrap();
+        let storage = Micheline::from(42)
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
         let origination_content = OriginationContent {
             balance,
             delegate: None,
@@ -5536,11 +9664,9 @@ mod tests {
         );
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &context,
-                OperationHash::default(),
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 operation,
                 &block_ctx!(),
                 false,
@@ -5568,21 +9694,164 @@ mod tests {
         ), "Expected Failed Origination operation result with MirTypecheckingError, got {:?}", receipts[0]);
     }
 
+    // L2-1706: an oversized script is rejected at origination with
+    // `ScriptTooLarge`. The gate runs before decoding, so raw bytes suffice.
+    #[test]
+    fn test_origination_script_too_large() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+
+        let src = bootstrap1();
+
+        init_account(rk.tez_accounts_mut(), &src.pkh, 50000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let code = vec![1u8; crate::MICHELSON_MAXIMUM_SCRIPT_SIZE + 1];
+        let storage = vec![];
+        let origination_content = OriginationContent {
+            balance: 10.into(),
+            delegate: None,
+            script: Script { code, storage },
+        };
+        let operation = make_operation(
+            10,
+            1,
+            1000,
+            0,
+            src.clone(),
+            vec![OperationContent::Origination(origination_content)],
+        );
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "validate_and_apply_operation should not have failed with a kernel error",
+            ),
+        );
+
+        assert_eq!(receipts.len(), 1, "There should be one receipt");
+        assert!(
+            matches!(
+                &receipts[0].receipt,
+                OperationResultSum::Origination(OperationResult {
+                result: ContentResult::Failed(ApplyOperationErrors { errors }),
+                ..
+                }) if errors.len() == 1 && matches!(
+                &errors[0],
+                ApplyOperationError::Origination(
+                    OriginationError::ScriptTooLarge(_)
+                )
+                )
+            ),
+            "Expected Failed Origination operation result with ScriptTooLarge, got {:?}",
+            receipts[0]
+        );
+    }
+
+    // L2-1706 regression: a deeply nested `or` parameter type exceeds the
+    // type-size cap while staying under the script-size cap (~8 kB), so it is
+    // rejected with `MirTypecheckingError` (`TypeTooLarge`) instead of OOM.
+    #[test]
+    fn test_origination_deeply_nested_or_parameter_rejected() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+
+        let src = bootstrap1();
+
+        init_account(rk.tez_accounts_mut(), &src.pkh, 50000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        // 1001 `or` levels => 2003 type nodes > 2001 cap, but only ~8 kB.
+        let mut param = String::from("unit");
+        for _ in 0..1001 {
+            param = format!("(or unit {param})");
+        }
+        let script_str = format!(
+            "parameter {param}; storage unit; code {{ CDR; NIL operation; PAIR }}"
+        );
+        let code = mir::parser::Parser::new()
+            .parse_top_level(&script_str)
+            .expect("Should have parsed the deeply nested script")
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        assert!(
+            code.len() < crate::MICHELSON_MAXIMUM_SCRIPT_SIZE,
+            "script must stay under the byte cap to exercise the type-size cap",
+        );
+        let storage = Micheline::from(0)
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let origination_content = OriginationContent {
+            balance: 10.into(),
+            delegate: None,
+            script: Script { code, storage },
+        };
+        let operation = make_operation(
+            10,
+            1,
+            100000,
+            0,
+            src.clone(),
+            vec![OperationContent::Origination(origination_content)],
+        );
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "validate_and_apply_operation should not have failed with a kernel error",
+            ),
+        );
+
+        assert_eq!(receipts.len(), 1, "There should be one receipt");
+        assert!(matches!(
+            &receipts[0].receipt,
+            OperationResultSum::Origination(OperationResult {
+            result: ContentResult::Failed(ApplyOperationErrors { errors }),
+            ..
+            }) if errors.len() == 1 && matches!(
+            &errors[0],
+            ApplyOperationError::Origination(
+                OriginationError::MirTypecheckingError(msg)
+            ) if msg.contains("type too large")
+            )
+        ), "Expected Failed Origination with MirTypecheckingError(type too large), got {:?}", receipts[0]);
+    }
+
     #[test]
     // Tests that empty transfers (external or internal) to implicit accounts
     // fail, and empty transfers (external or internal) to smart contracts
     // succeed.
     fn test_empty_transfers() {
-        let mut host = MockKernelHost::default();
-        let context = context::TezlinkContext::init_context();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let src = bootstrap1();
         let dst = bootstrap2();
         let kt1_addr =
             ContractKt1Hash::from_base58_check("KT1RJ6PbjHpwc3M5rw5s2Nbmefwbuwbdxton")
                 .expect("ContractKt1Hash b58 conversion should have succeeded");
         // Setup accounts with 50 mutez in their balance
-        init_account(&mut host, &src.pkh, 1000);
-        reveal_account(&mut host, &src);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1000);
+        reveal_account(rk.tez_accounts_mut(), &src);
         let (code, storage) = (
             r#"
                         parameter (or (unit %default) (address %call));
@@ -5603,7 +9872,7 @@ mod tests {
             "#,
             &Micheline::from(()),
         );
-        init_contract(&mut host, &kt1_addr, code, storage, &0.into());
+        init_contract(&mut rk, &kt1_addr, code, storage, &0.into());
 
         // An empty external transfer to an implicit account fails.
         let operation = make_transfer_operation(
@@ -5613,16 +9882,14 @@ mod tests {
             5,
             src.clone(),
             0.into(),
-            Contract::Implicit(dst.pkh),
+            Contract::Implicit(dst.pkh.clone()),
             Parameters::default(),
         );
         let receipts1 = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &context,
-                OperationHash::default(),
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 operation,
                 &block_ctx!(),
                 false,
@@ -5644,8 +9911,8 @@ mod tests {
             }) if errors.len() == 1 && matches!(
                 &errors[0],
                 ApplyOperationError::Transfer(
-                    TransferError::EmptyImplicitTransfer
-                )
+                    TransferError::EmptyImplicitTransfer(contract)
+                ) if *contract == Contract::Implicit(dst.pkh.clone())
             )
         ), "Expected Failed Transfer operation result with EmptyImplicitTransfer, got {:?}", receipts1[0]);
 
@@ -5653,7 +9920,7 @@ mod tests {
         let operation = make_transfer_operation(
             15,
             2,
-            1110,
+            21110,
             5,
             src.clone(),
             0.into(),
@@ -5661,16 +9928,17 @@ mod tests {
             Parameters {
                 entrypoint: Entrypoint::try_from("default")
                     .expect("Entrypoint should be valid"),
-                value: Micheline::from(()).encode().unwrap(),
+                value: Micheline::from(())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         );
         let receipts2 = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &context,
-                OperationHash::default(),
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 operation,
                 &block_ctx!(),
                 false,
@@ -5688,7 +9956,7 @@ mod tests {
             matches!(
                 &receipts2[0].receipt,
                 OperationResultSum::Transfer(OperationResult {
-                    result: ContentResult::Applied(TransferTarget::ToContrat(
+                    result: ContentResult::Applied(TransferTarget::ToContract(
                         TransferSuccess { .. }
                     )),
                     ..
@@ -5711,17 +9979,16 @@ mod tests {
                 entrypoint: Entrypoint::try_from("call")
                     .expect("Entrypoint should be valid"),
                 value: Micheline::from(src.clone().pkh.to_b58check())
-                    .encode()
+                    .encode(&mut Gas::default())
+                    .unwrap()
                     .unwrap(),
             },
         );
         let receipts3 = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &context,
-                OperationHash::default(),
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 operation,
                 &block_ctx!(),
                 false,
@@ -5739,7 +10006,7 @@ mod tests {
             matches!(
                 &receipts3[0].receipt,
                 OperationResultSum::Transfer(OperationResult {
-                    result: ContentResult::BackTracked(BacktrackedResult { result: TransferTarget::ToContrat(TransferSuccess { .. }), .. }),
+                    result: ContentResult::BackTracked(BacktrackedResult { result: TransferTarget::ToContract(TransferSuccess { .. }), .. }),
                     internal_operation_results,
                     ..
                 }) if internal_operation_results.len() == 1 && matches!(
@@ -5748,8 +10015,8 @@ mod tests {
                         if errors.len() == 1 && matches!(
                             &errors[0],
                             ApplyOperationError::Transfer(
-                                TransferError::EmptyImplicitTransfer
-                            )
+                                TransferError::EmptyImplicitTransfer(contract)
+                            ) if *contract == Contract::Implicit(src.pkh.clone())
                         )
                 )
             ),
@@ -5761,7 +10028,7 @@ mod tests {
         let operation = make_transfer_operation(
             15,
             4,
-            3000,
+            4000,
             5,
             src,
             0.into(),
@@ -5769,16 +10036,17 @@ mod tests {
             Parameters {
                 entrypoint: Entrypoint::try_from("call")
                     .expect("Entrypoint should be valid"),
-                value: Micheline::from(kt1_addr.to_b58check()).encode().unwrap(),
+                value: Micheline::from(kt1_addr.to_b58check())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         );
         let receipts4 = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &context,
-                OperationHash::default(),
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 operation,
                 &block_ctx!(),
                 false,
@@ -5796,12 +10064,12 @@ mod tests {
             matches!(
                 &receipts4[0].receipt,
                 OperationResultSum::Transfer(OperationResult {
-                    result: ContentResult::Applied(TransferTarget::ToContrat(TransferSuccess{ .. })),
+                    result: ContentResult::Applied(TransferTarget::ToContract(TransferSuccess{ .. })),
                     internal_operation_results,
                     ..
                 }) if internal_operation_results.len() == 1 && matches!(
                     &internal_operation_results[0],
-                    InternalOperationSum::Transfer(InternalContentWithMetadata {result: ContentResult::Applied(TransferTarget::ToContrat(TransferSuccess{ .. })), ..})
+                    InternalOperationSum::Transfer(InternalContentWithMetadata {result: ContentResult::Applied(TransferTarget::ToContract(TransferSuccess{ .. })), ..})
                 )
             ),
             "Expected Successful Transfer operation result, got {:?}",
@@ -5811,8 +10079,9 @@ mod tests {
 
     #[test]
     fn test_view_instruction() {
-        let mut host = MockKernelHost::default();
-        let context = context::TezlinkContext::init_context();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut gas = Gas::default();
         let src = bootstrap1();
         let mut orignation_nonce = OriginationNonce::initial(OperationHash::default());
         let view_addr = orignation_nonce.generate_kt1();
@@ -5820,8 +10089,8 @@ mod tests {
 
         let arena = Arena::new();
 
-        init_account(&mut host, &src.pkh, 1000);
-        reveal_account(&mut host, &src);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1000);
+        reveal_account(rk.tez_accounts_mut(), &src);
         let (code_view, storage_view) = (
             r#"
                 parameter unit ;
@@ -5831,13 +10100,14 @@ mod tests {
             "#,
             &Micheline::from(5),
         );
-        init_contract(&mut host, &view_addr, code_view, storage_view, &0.into());
+        init_contract(&mut rk, &view_addr, code_view, storage_view, &0.into());
 
         let mich_addr = TypedValue::Address(Address {
             hash: mir::ast::AddressHash::Kt1(view_addr),
             entrypoint: Entrypoint::default(),
         })
-        .into_micheline_optimized_legacy(&arena);
+        .into_micheline_optimized_legacy(&arena, &mut gas)
+        .unwrap();
 
         let (code_caller, storage_caller) = (
             r#"
@@ -5854,7 +10124,7 @@ mod tests {
         );
 
         init_contract(
-            &mut host,
+            &mut rk,
             &caller_addr,
             code_caller,
             storage_caller,
@@ -5874,11 +10144,9 @@ mod tests {
 
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &context,
-                OperationHash::default(),
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 operation,
                 &block_ctx!(),
                 false,
@@ -5896,7 +10164,7 @@ mod tests {
             matches!(
                 &receipts[0].receipt,
                 OperationResultSum::Transfer(OperationResult {
-                    result: ContentResult::Applied(TransferTarget::ToContrat(
+                    result: ContentResult::Applied(TransferTarget::ToContract(
                         TransferSuccess { .. }
                     )),
                     ..
@@ -5909,8 +10177,9 @@ mod tests {
 
     #[test]
     fn test_view_balance() {
-        let mut host = MockKernelHost::default();
-        let context = context::TezlinkContext::init_context();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut gas = Gas::default();
         let src = bootstrap1();
         let mut orignation_nonce = OriginationNonce::initial(OperationHash::default());
         let view_addr = orignation_nonce.generate_kt1();
@@ -5918,13 +10187,13 @@ mod tests {
 
         let arena = Arena::new();
 
-        init_account(&mut host, &src.pkh, 1000);
-        reveal_account(&mut host, &src);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1000);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
         // Contract with a view that returns its BALANCE
         let view_balance = 500;
         init_contract(
-            &mut host,
+            &mut rk,
             &view_addr,
             r#"
                 parameter unit ;
@@ -5940,11 +10209,12 @@ mod tests {
             hash: mir::ast::AddressHash::Kt1(view_addr),
             entrypoint: Entrypoint::default(),
         })
-        .into_micheline_optimized_legacy(&arena);
+        .into_micheline_optimized_legacy(&arena, &mut gas)
+        .unwrap();
 
         // Caller invokes the view and asserts the result equals 500
         init_contract(
-            &mut host,
+            &mut rk,
             &caller_addr,
             r#"
                 parameter unit ;
@@ -5973,11 +10243,9 @@ mod tests {
 
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &context,
-                OperationHash::default(),
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 operation,
                 &block_ctx!(),
                 false,
@@ -5995,7 +10263,7 @@ mod tests {
             matches!(
                 &receipts[0].receipt,
                 OperationResultSum::Transfer(OperationResult {
-                    result: ContentResult::Applied(TransferTarget::ToContrat(
+                    result: ContentResult::Applied(TransferTarget::ToContract(
                         TransferSuccess { .. }
                     )),
                     ..
@@ -6013,8 +10281,8 @@ mod tests {
             .unwrap_or_else(|_| panic!("Contract source code not found for {file}"))
     }
 
-    fn big_map_was_removed<Host: StorageV1, C: Context>(
-        ctx: &mut TcCtx<'_, Host, C>,
+    fn big_map_was_removed<Host: KeySpaceLoader + StorageV1>(
+        ctx: &mut TcCtx<'_, '_, Host>,
         id: BigMapId,
     ) {
         let types = ctx
@@ -6024,13 +10292,13 @@ mod tests {
     }
 
     struct BigMapTransfer {
-        sender: TezlinkOriginatedAccount,
-        receiver: TezlinkOriginatedAccount,
+        sender: TezosOriginatedAccount,
+        receiver: TezosOriginatedAccount,
         receipts: Vec<OperationWithMetadata>,
     }
 
-    fn transfer_big_map<Host, C: Context>(
-        ctx: &mut TcCtx<'_, Host, C>,
+    fn transfer_big_map<Host>(
+        ctx: &mut TcCtx<'_, '_, Host>,
         tz1: &Bootstrap,
         script_sender: &str,
         init_sender: &str,
@@ -6038,19 +10306,19 @@ mod tests {
         init_receiver: &str,
     ) -> BigMapTransfer
     where
-        Host: StorageV1,
+        Host: KeySpaceLoader + StorageV1,
     {
         let sender_addr = ContractKt1Hash::from_base58_check(CONTRACT_1)
             .expect("ContractKt1Hash b58 conversion should have succeeded");
         let receiver_addr = ContractKt1Hash::from_base58_check(CONTRACT_2)
             .expect("ContractKt1Hash b58 conversion should have succeeded");
-        init_account(ctx.host, &tz1.pkh, 1000);
-        reveal_account(ctx.host, tz1);
+        init_account(ctx.rk.tez_accounts_mut(), &tz1.pkh, 10_000_000);
+        reveal_account(ctx.rk.tez_accounts_mut(), tz1);
 
         let parser = Parser::new();
 
         let sender_contract = init_contract(
-            ctx.host,
+            ctx.rk,
             &sender_addr,
             script_sender,
             &parser
@@ -6060,7 +10328,7 @@ mod tests {
         );
 
         let receiver_contract = init_contract(
-            ctx.host,
+            ctx.rk,
             &receiver_addr,
             script_receiver,
             &parser
@@ -6073,23 +10341,25 @@ mod tests {
             15,
             1,
             21040,
-            5,
+            60_000,
             tz1.clone(),
             10.into(),
             Contract::Originated(sender_addr.clone()),
             Parameters {
                 entrypoint: Entrypoint::default(),
-                value: Micheline::from(CONTRACT_2).encode().unwrap(),
+                value: Micheline::from(CONTRACT_2)
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         );
 
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                ctx.host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                ctx.context,
-                OperationHash::default(),
+                &mut *ctx.rk,
+                &NotWiredRegistry,
+                &mut journal,
                 operation,
                 &block_ctx!(),
                 false,
@@ -6101,6 +10371,11 @@ mod tests {
                 "validate_and_apply_operation should not have failed with a kernel error",
             ),
         );
+        clear_temporary_big_maps(
+            ctx.rk.host_mut(),
+            &journal.michelson.temporary_big_map_id_allocator(),
+        )
+        .expect("clearing the temporary big maps should not have failed");
 
         BigMapTransfer {
             sender: sender_contract,
@@ -6117,9 +10392,9 @@ mod tests {
         expected_sender_big_map: Option<BTreeMap<TypedValue<'a>, TypedValue<'a>>>,
         expected_receiver_big_map: Option<BTreeMap<TypedValue<'a>, TypedValue<'a>>>,
     ) {
-        let mut host = MockKernelHost::default();
-        let context = context::TezlinkContext::init_context();
-        make_default_ctx!(ctx, &mut host, &context);
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        make_default_ctx!(ctx, rk);
         let tz1 = bootstrap1();
 
         let result = transfer_big_map(
@@ -6142,16 +10417,23 @@ mod tests {
         let receiver_contract = result.receiver;
 
         if let Some(expected_sender_big_map) = expected_sender_big_map {
-            let storage = sender_contract.storage(ctx.host).unwrap();
-            let mich_storage = Micheline::decode_raw(&parser.arena, &storage)
-                .expect("Coudln't decode storage.");
-            let big_map_id = typecheck_value(&mich_storage, &mut ctx, &Type::Int)
-                .expect("Storage has unexpected type");
-            match big_map_id {
+            let storage = sender_contract.storage(ctx.rk.tez_accounts()).unwrap();
+            let mich_storage =
+                Micheline::decode_raw(&parser.arena, &storage, &mut Gas::default())
+                    .unwrap()
+                    .expect("Coudln't decode storage.");
+            let big_map_id = typecheck_value(
+                &mich_storage,
+                &mut ctx,
+                &Type::Int,
+                AllowForgedLazyStorageId::No,
+            )
+            .expect("Storage has unexpected type");
+            match &big_map_id {
                 TypedValue::Int(id) => crate::mir_ctx::tests::assert_big_map_eq(
                     &mut ctx,
                     &parser.arena,
-                    &id.into(),
+                    &id.clone().into(),
                     Type::String,
                     Type::Bytes,
                     expected_sender_big_map,
@@ -6161,9 +10443,11 @@ mod tests {
         }
 
         if let Some(expected_receiver_big_map) = expected_receiver_big_map {
-            let storage = receiver_contract.storage(ctx.host).unwrap();
-            let mich_storage = Micheline::decode_raw(&parser.arena, &storage)
-                .expect("Coudln't decode storage.");
+            let storage = receiver_contract.storage(ctx.rk.tez_accounts()).unwrap();
+            let mich_storage =
+                Micheline::decode_raw(&parser.arena, &storage, &mut Gas::default())
+                    .unwrap()
+                    .expect("Coudln't decode storage.");
             match mich_storage {
                 Micheline::Int(id) => crate::mir_ctx::tests::assert_big_map_eq(
                     &mut ctx,
@@ -6352,9 +10636,9 @@ mod tests {
 
     #[test]
     fn big_map_transfer_with_creation() {
-        let mut host = MockKernelHost::default();
-        let context = context::TezlinkContext::init_context();
-        make_default_ctx!(ctx, &mut host, &context);
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        make_default_ctx!(ctx, rk);
         let tz1 = bootstrap1();
 
         let originator_addr = ContractKt1Hash::from_base58_check(CONTRACT_1)
@@ -6362,12 +10646,12 @@ mod tests {
 
         let script_originator = read_script("originator.tz");
 
-        init_account(ctx.host, &tz1.pkh, 100_000_000);
-        reveal_account(ctx.host, &tz1);
+        init_account(ctx.rk.tez_accounts_mut(), &tz1.pkh, 100_000_000);
+        reveal_account(ctx.rk.tez_accounts_mut(), &tz1);
         let parser = Parser::new();
 
         let originator_contract = init_contract(
-            ctx.host,
+            ctx.rk,
             &originator_addr,
             &script_originator,
             &parser
@@ -6380,7 +10664,7 @@ mod tests {
             0,
             1,
             21040,
-            5,
+            10_000,
             tz1.clone(),
             0.into(),
             Contract::Originated(originator_addr),
@@ -6389,11 +10673,9 @@ mod tests {
 
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                ctx.host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &context,
-                OperationHash::default(),
+                &mut *ctx.rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 operation,
                 &block_ctx!(),
                 false,
@@ -6439,41 +10721,46 @@ mod tests {
         let Originated {
             contract: created_addr_0,
         } = &contracts[0];
-        let created_acount_0 = ctx
-            .context
-            .originated_from_kt1(created_addr_0)
-            .expect("Failed to retrieve generated account");
+        let created_acount_0 =
+            account_storage::TezosOriginatedAccount::from_kt1(created_addr_0)
+                .expect("Failed to retrieve generated account");
 
         let Originated {
             contract: created_addr_1,
         } = &contracts[1];
-        let created_acount_1 = ctx
-            .context
-            .originated_from_kt1(created_addr_1)
-            .expect("Failed to retrieve generated account");
+        let created_acount_1 =
+            account_storage::TezosOriginatedAccount::from_kt1(created_addr_1)
+                .expect("Failed to retrieve generated account");
 
         let Originated {
             contract: created_addr_2,
         } = &contracts[2];
-        let created_acount_2 = ctx
-            .context
-            .originated_from_kt1(created_addr_2)
-            .expect("Failed to retrieve generated account");
+        let created_acount_2 =
+            account_storage::TezosOriginatedAccount::from_kt1(created_addr_2)
+                .expect("Failed to retrieve generated account");
 
         let storage_originator = originator_contract
-            .storage(ctx.host)
+            .storage(ctx.rk.tez_accounts())
             .expect("Failed to fetch storage for originator");
-        let mich_storage_originator =
-            Micheline::decode_raw(&parser.arena, &storage_originator)
-                .expect("Couldn't decode storage.");
-        let big_map_id_originator =
-            typecheck_value(&mich_storage_originator, &mut ctx, &Type::Int)
-                .expect("Storage has unexpected type");
-        match big_map_id_originator {
+        let mich_storage_originator = Micheline::decode_raw(
+            &parser.arena,
+            &storage_originator,
+            &mut Gas::default(),
+        )
+        .unwrap()
+        .expect("Couldn't decode storage.");
+        let big_map_id_originator = typecheck_value(
+            &mich_storage_originator,
+            &mut ctx,
+            &Type::Int,
+            AllowForgedLazyStorageId::No,
+        )
+        .expect("Storage has unexpected type");
+        match &big_map_id_originator {
             TypedValue::Int(id) => crate::mir_ctx::tests::assert_big_map_eq(
                 &mut ctx,
                 &parser.arena,
-                &id.into(),
+                &id.clone().into(),
                 Type::String,
                 Type::Bytes,
                 BTreeMap::from([
@@ -6487,17 +10774,24 @@ mod tests {
         println!("Originator OK");
 
         let storage_0 = created_acount_0
-            .storage(ctx.host)
+            .storage(ctx.rk.tez_accounts())
             .expect("Failed to fetch storage for created account #0");
-        let mich_storage_0 = Micheline::decode_raw(&parser.arena, &storage_0)
-            .expect("Couldn't decode storage.");
-        let big_map_id_0 = typecheck_value(&mich_storage_0, &mut ctx, &Type::Int)
-            .expect("Storage has unexpected type");
-        match big_map_id_0 {
+        let mich_storage_0 =
+            Micheline::decode_raw(&parser.arena, &storage_0, &mut Gas::default())
+                .unwrap()
+                .expect("Couldn't decode storage.");
+        let big_map_id_0 = typecheck_value(
+            &mich_storage_0,
+            &mut ctx,
+            &Type::Int,
+            AllowForgedLazyStorageId::No,
+        )
+        .expect("Storage has unexpected type");
+        match &big_map_id_0 {
             TypedValue::Int(id) => crate::mir_ctx::tests::assert_big_map_eq(
                 &mut ctx,
                 &parser.arena,
-                &id.into(),
+                &id.clone().into(),
                 Type::String,
                 Type::Bytes,
                 BTreeMap::from([(
@@ -6511,17 +10805,24 @@ mod tests {
         println!("Created_0 OK");
 
         let storage_1 = created_acount_1
-            .storage(ctx.host)
+            .storage(ctx.rk.tez_accounts())
             .expect("Failed to fetch storage for created account #1");
-        let mich_storage_1 = Micheline::decode_raw(&parser.arena, &storage_1)
-            .expect("Coudln't decode storage.");
-        let big_map_id_1 = typecheck_value(&mich_storage_1, &mut ctx, &Type::Int)
-            .expect("Storage has unexpected type");
-        match big_map_id_1 {
+        let mich_storage_1 =
+            Micheline::decode_raw(&parser.arena, &storage_1, &mut Gas::default())
+                .unwrap()
+                .expect("Coudln't decode storage.");
+        let big_map_id_1 = typecheck_value(
+            &mich_storage_1,
+            &mut ctx,
+            &Type::Int,
+            AllowForgedLazyStorageId::No,
+        )
+        .expect("Storage has unexpected type");
+        match &big_map_id_1 {
             TypedValue::Int(id) => crate::mir_ctx::tests::assert_big_map_eq(
                 &mut ctx,
                 &parser.arena,
-                &id.into(),
+                &id.clone().into(),
                 Type::String,
                 Type::Bytes,
                 BTreeMap::from([
@@ -6535,17 +10836,24 @@ mod tests {
         println!("Created_1 OK");
 
         let storage_2 = created_acount_2
-            .storage(ctx.host)
+            .storage(ctx.rk.tez_accounts())
             .expect("Failed to fetch storage for created account #2");
-        let mich_storage_2 = Micheline::decode_raw(&parser.arena, &storage_2)
-            .expect("Coudln't decode storage.");
-        let big_map_id_2 = typecheck_value(&mich_storage_2, &mut ctx, &Type::Int)
-            .expect("Storage has unexpected type");
-        match big_map_id_2 {
+        let mich_storage_2 =
+            Micheline::decode_raw(&parser.arena, &storage_2, &mut Gas::default())
+                .unwrap()
+                .expect("Coudln't decode storage.");
+        let big_map_id_2 = typecheck_value(
+            &mich_storage_2,
+            &mut ctx,
+            &Type::Int,
+            AllowForgedLazyStorageId::No,
+        )
+        .expect("Storage has unexpected type");
+        match &big_map_id_2 {
             TypedValue::Int(id) => crate::mir_ctx::tests::assert_big_map_eq(
                 &mut ctx,
                 &parser.arena,
-                &id.into(),
+                &id.clone().into(),
                 Type::String,
                 Type::Bytes,
                 BTreeMap::from([
@@ -6562,11 +10870,239 @@ mod tests {
         println!("Created_2 OK");
     }
 
+    // Regression test for the forged-`big_map`-id vulnerability: an external
+    // operation must not be able to reference another contract's `big_map` by
+    // passing its bare id as a parameter. Before the fix, a writer contract
+    // could overwrite a victim's `big_map` this way (and a reader could read
+    // it). The parameter is now rejected and the victim's storage is left
+    // untouched. Mirrors L1's `allow_forged_lazy_storage_id:false` gate on
+    // operation parameters.
+    #[test]
+    fn forged_big_map_id_in_external_parameter_is_rejected() {
+        use mir::ast::big_map::LazyStorage;
+
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        make_default_ctx!(ctx, rk);
+
+        let tz1 = bootstrap1();
+        init_account(ctx.rk.tez_accounts_mut(), &tz1.pkh, 10_000_000);
+        reveal_account(ctx.rk.tez_accounts_mut(), &tz1);
+
+        // Victim: a contract owning a `big_map nat string` initialised with
+        // `0 -> "genesis-42"`. We allocate the big_map directly in the lazy
+        // storage (as origination would) and point the victim's storage at
+        // its bare id.
+        let victim_id = ctx
+            .big_map_new(&Type::Nat, &Type::String, false)
+            .expect("big_map allocation should succeed");
+        ctx.big_map_update(
+            &victim_id,
+            TypedValue::nat(0),
+            Some(TypedValue::String("genesis-42".into())),
+        )
+        .expect("big_map update should succeed");
+
+        let victim_addr = ContractKt1Hash::from_base58_check(CONTRACT_1)
+            .expect("ContractKt1Hash b58 conversion should have succeeded");
+        let _victim = init_contract(
+            ctx.rk,
+            &victim_addr,
+            "parameter unit ; storage (big_map nat string) ; \
+             code { CDR ; NIL operation ; PAIR }",
+            &Micheline::Int(victim_id.value.0.clone()),
+            &0.into(),
+        );
+
+        // Attacker: a writer taking a `big_map nat string` parameter, writing
+        // "Hacked-by-mi" at key 0 and storing it.
+        let parser = Parser::new();
+        let writer_addr = ContractKt1Hash::from_base58_check(CONTRACT_2)
+            .expect("ContractKt1Hash b58 conversion should have succeeded");
+        let _writer = init_contract(
+            ctx.rk,
+            &writer_addr,
+            "parameter (big_map nat string) ; storage (big_map nat string) ; \
+             code { CAR ; PUSH string \"Hacked-by-mi\" ; SOME ; PUSH nat 0 ; \
+             UPDATE ; NIL operation ; PAIR }",
+            &parser.parse("{}").expect("Failed to parse writer storage"),
+            &0.into(),
+        );
+
+        // Forge the victim's `big_map` id as the writer's parameter.
+        let forged_param = Micheline::Int(victim_id.value.0.clone());
+        let operation = make_transfer_operation(
+            15,
+            1,
+            21040,
+            60_000,
+            tz1.clone(),
+            10.into(),
+            Contract::Originated(writer_addr.clone()),
+            Parameters {
+                entrypoint: Entrypoint::default(),
+                value: forged_param.encode(&mut Gas::default()).unwrap().unwrap(),
+            },
+        );
+
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut *ctx.rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "validate_and_apply_operation should not have failed with a kernel error",
+            ),
+        );
+
+        // The forged-id parameter must be rejected: the operation is not
+        // applied.
+        assert!(
+            receipts.iter().all(|r| !r.receipt.is_applied()),
+            "forged big_map id parameter should have been rejected, got: {receipts:?}"
+        );
+
+        // And the victim's `big_map` must be left untouched.
+        crate::mir_ctx::tests::assert_big_map_eq(
+            &mut ctx,
+            &Arena::new(),
+            &victim_id,
+            Type::Nat,
+            Type::String,
+            BTreeMap::from([(
+                TypedValue::nat(0),
+                TypedValue::String("genesis-42".into()),
+            )]),
+        );
+    }
+
+    // Regression test for the origination variant of the forged-`big_map`-id
+    // vulnerability: a contract's initial storage supplied in an external
+    // origination must not reference another contract's `big_map` by a forged
+    // id. Doing so would let the freshly-originated contract usurp a big_map it
+    // does not own and read or overwrite it through its own entrypoints. The
+    // origination is now rejected. Mirrors L1's
+    // `allow_forged_lazy_storage_id_in_storage:false` at origination.
+    #[test]
+    fn forged_big_map_id_in_origination_storage_is_rejected() {
+        use mir::ast::big_map::LazyStorage;
+
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        make_default_ctx!(ctx, rk);
+
+        let tz1 = bootstrap1();
+        init_account(ctx.rk.tez_accounts_mut(), &tz1.pkh, 10_000_000);
+        reveal_account(ctx.rk.tez_accounts_mut(), &tz1);
+
+        // Victim big_map { 0 -> "genesis-42" } owned by an existing contract.
+        let victim_id = ctx
+            .big_map_new(&Type::Nat, &Type::String, false)
+            .expect("big_map allocation should succeed");
+        ctx.big_map_update(
+            &victim_id,
+            TypedValue::nat(0),
+            Some(TypedValue::String("genesis-42".into())),
+        )
+        .expect("big_map update should succeed");
+        let victim_addr = ContractKt1Hash::from_base58_check(CONTRACT_1)
+            .expect("ContractKt1Hash b58 conversion should have succeeded");
+        let _victim = init_contract(
+            ctx.rk,
+            &victim_addr,
+            "parameter unit ; storage (big_map nat string) ; \
+             code { CDR ; NIL operation ; PAIR }",
+            &Micheline::Int(victim_id.value.0.clone()),
+            &0.into(),
+        );
+
+        // Originate a contract whose initial storage is the victim's forged
+        // big_map id.
+        let parser = Parser::new();
+        let code = parser
+            .parse_top_level(
+                "parameter unit ; storage (big_map nat string) ; code { CDR ; \
+                 NIL operation ; PAIR }",
+            )
+            .expect("Failed to parse origination code")
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let storage = parser
+            .parse(&format!("{victim_id}"))
+            .expect("Failed to parse origination storage")
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let operation = make_origination_operation(
+            15,
+            1,
+            21040,
+            60_000,
+            tz1.clone(),
+            0,
+            Script { code, storage },
+        );
+
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut *ctx.rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect(
+                "validate_and_apply_operation should not have failed with a kernel error",
+            ),
+        );
+
+        // The origination must be rejected.
+        assert!(
+            receipts.iter().all(|r| !r.receipt.is_applied()),
+            "forged big_map id in origination storage should have been \
+             rejected, got: {receipts:?}"
+        );
+
+        // And the failure must carry the storage typecheck error, i.e. the
+        // forged big_map id is what got it refused (not some unrelated error).
+        let rendered = format!("{receipts:?}");
+        assert!(
+            rendered.contains("unexpected forged lazy storage id"),
+            "origination failure should carry the storage typecheck error, \
+             got: {rendered}"
+        );
+
+        // And the victim's big_map must be left untouched.
+        crate::mir_ctx::tests::assert_big_map_eq(
+            &mut ctx,
+            &Arena::new(),
+            &victim_id,
+            Type::Nat,
+            Type::String,
+            BTreeMap::from([(
+                TypedValue::nat(0),
+                TypedValue::String("genesis-42".into()),
+            )]),
+        );
+    }
+
     #[test]
     fn verify_temp_big_map_content_is_cleaned() {
-        let mut host = MockKernelHost::default();
-        let context = context::TezlinkContext::init_context();
-        make_default_ctx!(ctx, &mut host, &context);
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        make_default_ctx!(ctx, rk);
         let tz1 = bootstrap1();
         let parser = Parser::new();
 
@@ -6600,12 +11136,18 @@ mod tests {
 
         // Checks that the storage of the receiver is true
         let storage = receiver
-            .storage(ctx.host)
+            .storage(ctx.rk.tez_accounts())
             .expect("Get storage should succeed");
-        let storage = Micheline::decode_raw(&parser.arena, &storage)
+        let storage = Micheline::decode_raw(&parser.arena, &storage, &mut Gas::default())
+            .unwrap()
             .expect("Micheline should be decodable");
-        let typed_storage = typecheck_value(&storage, &mut ctx, &Type::Bool)
-            .expect("Typecheck value should succeed");
+        let typed_storage = typecheck_value(
+            &storage,
+            &mut ctx,
+            &Type::Bool,
+            AllowForgedLazyStorageId::No,
+        )
+        .expect("Typecheck value should succeed");
         assert_eq!(typed_storage, TypedValue::Bool(true));
 
         // We redeploy a second contract sender, that will send a different big_map
@@ -6614,7 +11156,7 @@ mod tests {
             ContractKt1Hash::from_base58_check(CONTRACT_3).unwrap();
 
         let _ = init_contract(
-            ctx.host,
+            ctx.rk,
             &second_sender_contract,
             &script_sender,
             &parser
@@ -6627,14 +11169,15 @@ mod tests {
             0,
             2,
             21040,
-            5,
+            60_000,
             tz1.clone(),
             0.into(),
             Contract::Originated(second_sender_contract),
             Parameters {
                 entrypoint: Entrypoint::default(),
                 value: Micheline::from(receiver.kt1().to_base58_check())
-                    .encode()
+                    .encode(&mut Gas::default())
+                    .unwrap()
                     .unwrap(),
             },
         );
@@ -6643,11 +11186,9 @@ mod tests {
         // as the big_map passed in argument doesn't have the key "d"
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                ctx.host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                ctx.context,
-                OperationHash::default(),
+                &mut *ctx.rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 operation,
                 &block_ctx!(),
                 false,
@@ -6666,20 +11207,44 @@ mod tests {
 
         // Checks that the storage of the receiver contract is 'False'
         let storage = receiver
-            .storage(ctx.host)
+            .storage(ctx.rk.tez_accounts())
             .expect("Get storage should succeed");
-        let storage = Micheline::decode_raw(&parser.arena, &storage)
+        let storage = Micheline::decode_raw(&parser.arena, &storage, &mut Gas::default())
+            .unwrap()
             .expect("Micheline should be decodable");
-        let typed_storage = typecheck_value(&storage, &mut ctx, &Type::Bool)
-            .expect("Typecheck value should succeed");
+        let typed_storage = typecheck_value(
+            &storage,
+            &mut ctx,
+            &Type::Bool,
+            AllowForgedLazyStorageId::No,
+        )
+        .expect("Typecheck value should succeed");
         assert_eq!(typed_storage, TypedValue::Bool(false));
+    }
+
+    /// Build the gateway's generic %call argument for a plain value
+    /// transfer: `Pair "http://ethereum/<dest>" (Pair {} (Pair 0x (Pair 1 None)))`
+    /// (POST, no headers, empty body, no callback).
+    fn gateway_call_transfer_param<'a>(
+        arena: &'a Arena<Micheline<'a>>,
+        eth_destination: &str,
+    ) -> Micheline<'a> {
+        use crate::enshrined_contracts::tests::build_http_call_micheline;
+        build_http_call_micheline(
+            arena,
+            &format!("http://ethereum/{eth_destination}"),
+            &[],
+            &[],
+            1,
+        )
     }
 
     /// Test a successful transfer from a tz1 address to an Ethereum address via the gateway.
     /// This tests the happy path: source has enough balance, gateway executes, bridge succeeds.
     #[test]
     fn apply_transfer_to_gateway_happy_path() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let src = bootstrap1();
 
@@ -6689,13 +11254,15 @@ mod tests {
                 .expect("Gateway KT1 address should be valid");
 
         // Set up source with enough balance (100 mutez: 15 for fees + 50 for transfer + some extra)
-        let source_account = init_account(&mut host, &src.pkh, 100);
-        reveal_account(&mut host, &src);
+        let source_account = init_account(rk.tez_accounts_mut(), &src.pkh, 100);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
-        // Create Micheline parameters: just the destination Ethereum address
+        // Create Micheline parameters for the generic %call entrypoint:
+        // a POST to the destination Ethereum address with an empty body.
         // The amount is taken from the operation's amount field via ctx.amount()
         let eth_destination = "0x1234567890123456789012345678901234567890";
-        let params_micheline = Micheline::String(eth_destination.to_string());
+        let arena = Arena::new();
+        let params_micheline = gateway_call_transfer_param(&arena, eth_destination);
 
         let operation = make_transfer_operation(
             15,      // fee
@@ -6706,19 +11273,24 @@ mod tests {
             50_u64.into(), // amount to transfer
             Contract::Originated(gateway_kt1.clone()),
             Parameters {
-                entrypoint: Entrypoint::default(),
-                value: params_micheline.encode().unwrap(),
+                entrypoint: Entrypoint::try_from("call").unwrap(),
+                value: params_micheline
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             },
         );
 
         let registry = crate::test_utils::MockRegistry::new("KT1_mock_alias".to_string());
-        let mut journal = TezosXJournal::new(tezosx_journal::CracId::new(1, 0));
+        let mut journal = TezosXJournal::new(
+            tezosx_journal::CracId::new(1, 0),
+            TezosXHashes::zero(),
+            tezos_ethereum::block::BlockConstants::dummy(),
+        );
         let processed = validate_and_apply_operation(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
             operation,
             &block_ctx!(),
             false,
@@ -6748,7 +11320,7 @@ mod tests {
         // Verify that source balance decreased by fee (15) + transfer amount (50)
         // Initial: 100, Final: 100 - 15 - 50 = 35
         assert_eq!(
-            source_account.balance(&host).unwrap(),
+            source_account.balance(rk.tez_accounts()).unwrap(),
             35_u64.into(),
             "Source balance should have decreased by fee + transfer amount"
         );
@@ -6758,12 +11330,11 @@ mod tests {
         assert_eq!(serve_calls.len(), 1, "Serve should have been called once");
 
         // Verify that the gateway balance is 0 (funds were forwarded, not locked)
-        let context = context::TezlinkContext::init_context();
-        let gateway_account = context
-            .originated_from_kt1(&gateway_kt1)
-            .expect("Gateway account should exist");
+        let gateway_account =
+            account_storage::TezosOriginatedAccount::from_kt1(&gateway_kt1)
+                .expect("Gateway account should exist");
         assert_eq!(
-            gateway_account.balance(&host).unwrap(),
+            gateway_account.balance(rk.tez_accounts()).unwrap(),
             0_u64.into(),
             "Gateway balance should be 0 after successful serve call"
         );
@@ -6773,12 +11344,13 @@ mod tests {
     // DA fee check entirely, so zero-fee operations are accepted.
     #[test]
     fn da_fee_delayed_inbox_zero_fees_accepted() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let source = bootstrap1();
         let dest = bootstrap2();
-        let _src_account = init_account(&mut host, &source.pkh, 1_000_000);
-        let _dst_account = init_account(&mut host, &dest.pkh, 0);
-        reveal_account(&mut host, &source);
+        let _src_account = init_account(rk.tez_accounts_mut(), &source.pkh, 1_000_000);
+        let _dst_account = init_account(rk.tez_accounts_mut(), &dest.pkh, 0);
+        reveal_account(rk.tez_accounts_mut(), &source);
 
         // Transfer with fee = 0 mutez.
         let operation = make_transfer_operation(
@@ -6794,11 +11366,9 @@ mod tests {
 
         // None = delayed inbox: DA fee check is skipped.
         let result = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation,
             &block_ctx!(),
             false,
@@ -6816,11 +11386,12 @@ mod tests {
     // DA fee enforcement: batch with reveal + transfer whose combined fee covers DA cost.
     #[test]
     fn da_fee_batch_sufficient_fees_accepted() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let source = bootstrap1();
         let dest = bootstrap2();
-        let src_account = init_account(&mut host, &source.pkh, 1_000_000);
-        let dst_account = init_account(&mut host, &dest.pkh, 0);
+        let src_account = init_account(rk.tez_accounts_mut(), &source.pkh, 1_000_000);
+        let dst_account = init_account(rk.tez_accounts_mut(), &dest.pkh, 0);
 
         let reveal_content = OperationContent::Reveal(RevealContent {
             pk: source.pk.clone(),
@@ -6848,11 +11419,9 @@ mod tests {
         let required_da_fees =
             get_required_da_fees(&batch, da_fee_per_byte_mutez).unwrap();
         let result = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             batch,
             &block_ctx!(),
             false,
@@ -6865,12 +11434,12 @@ mod tests {
 
         // Initial: 1_000_000, fee: 10_000 per op × 2 ops = 20_000, transfer: 10
         assert_eq!(
-            src_account.balance(&host).unwrap(),
+            src_account.balance(rk.tez_accounts()).unwrap(),
             979_990_u64.into(),
             "Source balance should be 1_000_000 - 20_000 (fees) - 10 (amount)"
         );
         assert_eq!(
-            dst_account.balance(&host).unwrap(),
+            dst_account.balance(rk.tez_accounts()).unwrap(),
             10_u64.into(),
             "Destination should have received 10 mutez"
         );
@@ -6879,12 +11448,13 @@ mod tests {
     // DA fee enforcement: operation with sufficient fees is accepted.
     #[test]
     fn da_fee_sufficient_fees_accepted() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let source = bootstrap1();
         let dest = bootstrap2();
-        let src_account = init_account(&mut host, &source.pkh, 1_000_000);
-        let dst_account = init_account(&mut host, &dest.pkh, 0);
-        reveal_account(&mut host, &source);
+        let src_account = init_account(rk.tez_accounts_mut(), &source.pkh, 1_000_000);
+        let dst_account = init_account(rk.tez_accounts_mut(), &dest.pkh, 0);
+        reveal_account(rk.tez_accounts_mut(), &source);
 
         // Transfer with fee = 10_000 mutez, well above DA cost for any reasonable op size.
         let operation = make_transfer_operation(
@@ -6903,11 +11473,9 @@ mod tests {
         let required_da_fees =
             get_required_da_fees(&operation, da_fee_per_byte_mutez).unwrap();
         let result = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation,
             &block_ctx!(),
             false,
@@ -6923,12 +11491,12 @@ mod tests {
 
         // Initial: 1_000_000, fee: 10_000, transfer: 10
         assert_eq!(
-            src_account.balance(&host).unwrap(),
+            src_account.balance(rk.tez_accounts()).unwrap(),
             989_990_u64.into(),
             "Source balance should be 1_000_000 - 10_000 (fee) - 10 (amount)"
         );
         assert_eq!(
-            dst_account.balance(&host).unwrap(),
+            dst_account.balance(rk.tez_accounts()).unwrap(),
             10_u64.into(),
             "Destination should have received 10 mutez"
         );
@@ -6937,10 +11505,11 @@ mod tests {
     // DA fee enforcement: operation fees below DA cost are rejected.
     #[test]
     fn da_fee_insufficient_fees_rejected() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let source = bootstrap1();
-        let _src_account = init_account(&mut host, &source.pkh, 1_000_000);
-        reveal_account(&mut host, &source);
+        let _src_account = init_account(rk.tez_accounts_mut(), &source.pkh, 1_000_000);
+        reveal_account(rk.tez_accounts_mut(), &source);
 
         // Transfer with fee = 1 mutez, well below DA cost.
         let operation = make_transfer_operation(
@@ -6959,11 +11528,9 @@ mod tests {
         let required_da_fees =
             get_required_da_fees(&operation, da_fee_per_byte_mutez).unwrap();
         let result = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation,
             &block_ctx!(),
             false,
@@ -6978,21 +11545,24 @@ mod tests {
         );
     }
 
-    /// Calling the gateway with the default entrypoint (plain tez transfer to
-    /// an EVM address) produces an Applied receipt whose storage field is None.
+    /// Calling the gateway with the generic %call entrypoint (plain tez
+    /// transfer to an EVM address) produces an Applied receipt whose storage
+    /// field is None.
     ///
     /// Enshrined contracts always return empty storage bytes; the receipt must
     /// encode this as absent storage rather than Some([]).
     #[test]
     fn gateway_tez_transfer_receipt_storage_is_none() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let src = bootstrap1();
         let gateway_kt1 =
             ContractKt1Hash::from_base58_check("KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw")
                 .expect("Gateway KT1 address should be valid");
-        init_account(&mut host, &src.pkh, 100);
-        reveal_account(&mut host, &src);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 100);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
+        let arena = Arena::new();
         let operation = make_transfer_operation(
             15,
             1,
@@ -7002,24 +11572,28 @@ mod tests {
             50_u64.into(),
             Contract::Originated(gateway_kt1),
             Parameters {
-                entrypoint: Entrypoint::default(),
-                value: Micheline::String(
-                    "0x1111111111111111111111111111111111111111".to_string(),
+                entrypoint: Entrypoint::try_from("call").unwrap(),
+                value: gateway_call_transfer_param(
+                    &arena,
+                    "0x1111111111111111111111111111111111111111",
                 )
-                .encode()
+                .encode(&mut Gas::default())
+                .unwrap()
                 .unwrap(),
             },
         );
 
         let registry = crate::test_utils::MockRegistry::new("KT1_mock_alias".to_string());
-        let mut journal = TezosXJournal::new(tezosx_journal::CracId::new(1, 0));
+        let mut journal = TezosXJournal::new(
+            tezosx_journal::CracId::new(1, 0),
+            TezosXHashes::zero(),
+            tezos_ethereum::block::BlockConstants::dummy(),
+        );
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
+                &mut rk,
                 &registry,
                 &mut journal,
-                &context::TezlinkContext::init_context(),
-                OperationHash::default(),
                 operation,
                 &block_ctx!(),
                 false,
@@ -7035,7 +11609,7 @@ mod tests {
             matches!(
                 &receipts[0].receipt,
                 OperationResultSum::Transfer(OperationResult {
-                    result: ContentResult::Applied(TransferTarget::ToContrat(
+                    result: ContentResult::Applied(TransferTarget::ToContract(
                         TransferSuccess { storage: None, .. }
                     )),
                     ..
@@ -7050,13 +11624,15 @@ mod tests {
     /// value) produces an Applied receipt whose storage field is None.
     #[test]
     fn gateway_contract_call_receipt_storage_is_none() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut gas = Gas::default();
         let src = bootstrap1();
         let gateway_kt1 =
             ContractKt1Hash::from_base58_check("KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw")
                 .expect("Gateway KT1 address should be valid");
-        init_account(&mut host, &src.pkh, 100);
-        reveal_account(&mut host, &src);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 100);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
         // Encode Pair(dest, Pair(method_sig, abi_params)) for the call entrypoint
         let arena = Arena::new();
@@ -7072,10 +11648,16 @@ mod tests {
                     &arena,
                     mir::lexer::Prim::Pair,
                     Micheline::Bytes(vec![0u8; 32]),
-                    Micheline::prim0(mir::lexer::Prim::None),
-                ),
-            ),
-        );
+                    Micheline::prim0(mir::lexer::Prim::None, &mut gas).unwrap(),
+                    &mut gas,
+                )
+                .unwrap(),
+                &mut gas,
+            )
+            .unwrap(),
+            &mut gas,
+        )
+        .unwrap();
 
         let operation = make_transfer_operation(
             15,
@@ -7087,19 +11669,21 @@ mod tests {
             Contract::Originated(gateway_kt1),
             Parameters {
                 entrypoint: Entrypoint::try_from("call_evm").unwrap(),
-                value: call_value.encode().unwrap(),
+                value: call_value.encode(&mut Gas::default()).unwrap().unwrap(),
             },
         );
 
         let registry = crate::test_utils::MockRegistry::new("KT1_mock_alias".to_string());
-        let mut journal = TezosXJournal::new(tezosx_journal::CracId::new(1, 0));
+        let mut journal = TezosXJournal::new(
+            tezosx_journal::CracId::new(1, 0),
+            TezosXHashes::zero(),
+            tezos_ethereum::block::BlockConstants::dummy(),
+        );
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
+                &mut rk,
                 &registry,
                 &mut journal,
-                &context::TezlinkContext::init_context(),
-                OperationHash::default(),
                 operation,
                 &block_ctx!(),
                 false,
@@ -7115,7 +11699,7 @@ mod tests {
             matches!(
                 &receipts[0].receipt,
                 OperationResultSum::Transfer(OperationResult {
-                    result: ContentResult::Applied(TransferTarget::ToContrat(
+                    result: ContentResult::Applied(TransferTarget::ToContract(
                         TransferSuccess { storage: None, .. }
                     )),
                     ..
@@ -7131,56 +11715,17 @@ mod tests {
     /// produce an Applied result with a spurious storage field.
     #[test]
     fn gateway_evm_revert_yields_failed_receipt() {
-        struct RevertRegistry;
-
-        impl Registry for RevertRegistry {
-            fn ensure_alias<Host>(
-                &self,
-                _host: &mut Host,
-                _journal: &mut TezosXJournal,
-                _alias_info: AliasInfo,
-                _native_public_key: Option<&[u8]>,
-                _target_runtime: RuntimeId,
-                _context: CrossRuntimeContext,
-                gas_remaining: u64,
-            ) -> Result<(String, u64), TezosXRuntimeError>
-            where
-                Host: StorageV1,
-            {
-                Ok(("KT1_mock_revert".to_string(), gas_remaining))
-            }
-
-            fn address_from_string(
-                &self,
-                address_str: &str,
-                _runtime_id: RuntimeId,
-            ) -> Result<Vec<u8>, TezosXRuntimeError> {
-                Ok(address_str.as_bytes().to_vec())
-            }
-
-            fn serve<Host>(
-                &self,
-                _host: &mut Host,
-                _journal: &mut TezosXJournal,
-                _request: http::Request<Vec<u8>>,
-            ) -> http::Response<Vec<u8>>
-            where
-                Host: StorageV1,
-            {
-                http::Response::builder()
-                    .status(http::StatusCode::BAD_REQUEST)
-                    .body(b"reverted".to_vec())
-                    .unwrap()
-            }
-        }
-
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let src = bootstrap1();
         let gateway_kt1 =
             ContractKt1Hash::from_base58_check("KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw")
                 .expect("Gateway KT1 address should be valid");
-        init_account(&mut host, &src.pkh, 100);
-        reveal_account(&mut host, &src);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 100);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let registry = crate::test_utils::MockRegistry::new("KT1_mock_revert")
+            .with_serve_response(400, b"reverted".to_vec());
 
         let operation = make_transfer_operation(
             15,
@@ -7195,19 +11740,18 @@ mod tests {
                 value: Micheline::String(
                     "0x3333333333333333333333333333333333333333".to_string(),
                 )
-                .encode()
+                .encode(&mut Gas::default())
+                .unwrap()
                 .unwrap(),
             },
         );
 
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let receipts = ProcessedOperation::into_receipts(
             validate_and_apply_operation(
-                &mut host,
-                &RevertRegistry,
+                &mut rk,
+                &registry,
                 &mut journal,
-                &context::TezlinkContext::init_context(),
-                OperationHash::default(),
                 operation,
                 &block_ctx!(),
                 false,
@@ -7232,6 +11776,591 @@ mod tests {
         );
     }
 
+    // --- Caught CRAC failures ---
+
+    /// Calls `run()` on an EVM contract through the gateway's `%call_evm`,
+    /// without a callback: that call is its only, hence its last, internal
+    /// operation.
+    const GATEWAY_FORWARDER_SCRIPT: &str = r#"
+        parameter unit;
+        storage unit;
+        code {
+            DROP;
+            PUSH address "KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw";
+            CONTRACT %call_evm (pair string (pair string (pair bytes (option (contract bytes)))));
+            IF_NONE { PUSH string "No gateway"; FAILWITH } {};
+            PUSH mutez 1;
+            NONE (contract bytes);
+            PUSH bytes 0x;
+            PAIR;
+            PUSH string "run()";
+            PAIR;
+            PUSH string "0x3333333333333333333333333333333333333333";
+            PAIR;
+            TRANSFER_TOKENS;
+            NIL operation;
+            SWAP;
+            CONS;
+            UNIT;
+            SWAP;
+            PAIR
+        }"#;
+
+    /// The receipt of a nested crossing whose Michelson target failed, as
+    /// the target runtime records it: a single failed transfer.
+    fn failed_crac_receipt() -> tezos_tezlink::block::AppliedOperation {
+        use tezos_crypto_rs::hash::{BlockHash, OperationHash, UnknownSignature};
+        use tezos_tezlink::operation_result::{
+            OperationBatchWithMetadata, OperationDataAndMetadata,
+        };
+        let failed = || {
+            ContentResult::Failed(
+                ApplyOperationError::from(
+                    TransferError::FailedToExecuteInternalOperation(
+                        "nested crossing failed".into(),
+                    ),
+                )
+                .into(),
+            )
+        };
+        let target =
+            Contract::Originated(ContractKt1Hash::from_base58_check(CONTRACT_3).unwrap());
+        let failed_transfer =
+            InternalOperationSum::Transfer(InternalContentWithMetadata {
+                sender: Contract::Implicit(bootstrap1().pkh),
+                nonce: 0,
+                content: TransferContent {
+                    amount: 0_u64.into(),
+                    destination: target.clone(),
+                    parameters: Parameters::default(),
+                },
+                result: failed(),
+            });
+        tezos_tezlink::block::AppliedOperation {
+            hash: OperationHash::default(),
+            branch: BlockHash::default(),
+            op_and_receipt: OperationDataAndMetadata::OperationWithMetadata(
+                OperationBatchWithMetadata {
+                    operations: vec![OperationWithMetadata {
+                        content: ManagerOperationContent::Transaction(ManagerOperation {
+                            source: bootstrap1().pkh,
+                            fee: 0_u64.into(),
+                            counter: 0_u64.into(),
+                            gas_limit: 0_u64.into(),
+                            storage_limit: 0_u64.into(),
+                            operation: TransferContent {
+                                amount: 0_u64.into(),
+                                destination: target,
+                                parameters: Parameters::default(),
+                            },
+                        }),
+                        receipt: OperationResultSum::Transfer(OperationResult {
+                            balance_updates: vec![],
+                            result: failed(),
+                            internal_operation_results: vec![failed_transfer],
+                        }),
+                    }],
+                    signature: UnknownSignature::try_from([0u8; 64].as_slice()).unwrap(),
+                },
+            ),
+        }
+    }
+
+    /// A registry whose EVM leg returns successfully after catching the
+    /// failure of a nested crossing, whose failed receipt it leaves on the
+    /// journal.
+    fn registry_catching_a_nested_failure() -> crate::test_utils::MockRegistry {
+        crate::test_utils::MockRegistry::new("KT1_mock_alias").with_serve_journal_hook(
+            |journal| {
+                journal
+                    .michelson
+                    .push_failed_crac_receipt(failed_crac_receipt())
+            },
+        )
+    }
+
+    fn is_failed_transfer(op: &InternalOperationSum) -> bool {
+        matches!(
+            op,
+            InternalOperationSum::Transfer(InternalContentWithMetadata {
+                result: ContentResult::Failed(_),
+                ..
+            })
+        )
+    }
+
+    /// Apply `src → emitter → forwarder → gateway`, with the forwarder
+    /// running [`GATEWAY_FORWARDER_SCRIPT`].
+    fn apply_through_gateway_forwarder(
+        registry: &crate::test_utils::MockRegistry,
+    ) -> Vec<OperationWithMetadata> {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+        let emitter = ContractKt1Hash::from_base58_check(CONTRACT_1).unwrap();
+        init_contract(
+            &mut rk,
+            &emitter,
+            SCRIPT_EMITING_INTERNAL_TRANSFER,
+            &Micheline::from(()),
+            &1_000_u64.into(),
+        );
+        let forwarder = ContractKt1Hash::from_base58_check(CONTRACT_2).unwrap();
+        init_contract(
+            &mut rk,
+            &forwarder,
+            GATEWAY_FORWARDER_SCRIPT,
+            &Micheline::from(()),
+            &1_000_u64.into(),
+        );
+        let callees: Vec<Micheline> = vec![Micheline::Bytes(
+            Contract::Originated(forwarder).to_bytes().unwrap(),
+        )];
+        let operation = make_transfer_operation(
+            10,
+            1,
+            100_000,
+            1_000,
+            src,
+            0_u64.into(),
+            Contract::Originated(emitter),
+            Parameters {
+                entrypoint: Entrypoint::default(),
+                value: Micheline::Seq(&callees)
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
+            },
+        );
+        let mut journal = TezosXJournal::new(
+            tezosx_journal::CracId::new(1, 0),
+            TezosXHashes::zero(),
+            tezos_ethereum::block::BlockConstants::dummy(),
+        );
+        ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                registry,
+                &mut journal,
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect("validate_and_apply_operation should not fail"),
+        )
+    }
+
+    /// In `src → emitter → forwarder → gateway`, the EVM leg catches
+    /// the failure of a nested crossing. Its failed receipt is spliced right
+    /// after `forwarder → gateway`, at the tail of `emitter → forwarder`'s
+    /// subtree. That tail used to be read as the subtree failing, which
+    /// backtracked the whole operation; it now stays applied.
+    #[test]
+    fn caught_crac_failure_at_the_tail_of_a_subtree_keeps_the_operation_applied() {
+        let receipts =
+            apply_through_gateway_forwarder(&registry_catching_a_nested_failure());
+
+        assert_eq!(receipts.len(), 1);
+        let internals = match &receipts[0].receipt {
+            OperationResultSum::Transfer(OperationResult {
+                result: ContentResult::Applied(_),
+                internal_operation_results,
+                ..
+            }) => internal_operation_results,
+            other => panic!("The operation must stay applied, got {other:?}"),
+        };
+        assert_eq!(
+            internals.len(),
+            3,
+            "Expected emitter → forwarder, forwarder → gateway and the caught \
+             failure, got {internals:?}"
+        );
+        assert!(
+            internals[..2].iter().all(InternalOperationSum::is_applied),
+            "The own internal operations must stay applied, got {internals:?}"
+        );
+        assert!(
+            is_failed_transfer(&internals[2]),
+            "The caught failure must keep its failed receipt, got {:?}",
+            internals[2]
+        );
+    }
+
+    /// Run `cross_runtime_transfer` from an implicit account to `dest`.
+    fn run_cross_runtime_transfer(
+        registry: &crate::test_utils::MockRegistry,
+        dest: &Contract,
+        parameters: &Parameters,
+    ) -> Result<crate::CrossRuntimeTransferResult, CracTransferError> {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        let sender_account = init_account(rk.tez_accounts_mut(), &src.pkh, 100_000);
+
+        let parser = Parser::new();
+        let mut operation_gas = TezlinkOperationGas::start_milligas(10_000_000)
+            .expect("milligas within limit");
+        let mut tc_ctx = TcCtx {
+            rk: &mut rk,
+            operation_gas: &mut operation_gas,
+            big_map_diff: std::collections::BTreeMap::new(),
+            interpret_context: crate::mir_ctx::InterpretContext::new(),
+            temporary_big_map_id_allocator:
+                tezosx_journal::TemporaryBigMapIdAllocator::new(),
+        };
+        let mut counter = 0u128;
+        let level = BlockNumber { block_number: 0 };
+        let now = Timestamp::from(0);
+        let chain_id = tezos_crypto_rs::hash::ChainId::from([0, 0, 0, 0]);
+        let mut operation_ctx = crate::mir_ctx::OperationCtx {
+            source: &sender_account,
+            counter: &mut counter,
+            level: &level,
+            now: &now,
+            chain_id: &chain_id,
+            source_public_key: &[],
+            crac_chain_depth: 0,
+            crac_origin: None,
+            delegated_storage_cost: 0,
+            applied_counters: std::collections::BTreeSet::new(),
+        };
+        let mut journal = TezosXJournal::new(
+            tezosx_journal::CracId::new(1, 0),
+            TezosXHashes::zero(),
+            tezos_ethereum::block::BlockConstants::dummy(),
+        );
+        let mut nonce_counter: u16 = 0;
+        cross_runtime_transfer(
+            &mut tc_ctx,
+            &mut operation_ctx,
+            registry,
+            &mut journal,
+            &sender_account,
+            &Narith::from(1u64),
+            dest,
+            parameters,
+            &parser,
+            &mut nonce_counter,
+        )
+    }
+
+    /// A crossing that targets the gateway itself, whose EVM leg catches the
+    /// failure of a nested crossing. `transfer` drains the
+    /// failed receipt into the crossing's receipts, where it is the only one,
+    /// and used to make `cross_runtime_transfer` revert the crossing.
+    #[test]
+    fn caught_crac_failure_through_the_gateway_keeps_the_crossing() {
+        let gateway = Contract::Originated(
+            ContractKt1Hash::from_base58_check("KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw")
+                .unwrap(),
+        );
+        let arena = Arena::new();
+        let mut gas = Gas::default();
+        let call_evm = Micheline::prim2(
+            &arena,
+            mir::lexer::Prim::Pair,
+            Micheline::String("0x3333333333333333333333333333333333333333".to_string()),
+            Micheline::prim2(
+                &arena,
+                mir::lexer::Prim::Pair,
+                Micheline::String("run()".to_string()),
+                Micheline::prim2(
+                    &arena,
+                    mir::lexer::Prim::Pair,
+                    Micheline::Bytes(vec![]),
+                    Micheline::prim0(mir::lexer::Prim::None, &mut gas).unwrap(),
+                    &mut gas,
+                )
+                .unwrap(),
+                &mut gas,
+            )
+            .unwrap(),
+            &mut gas,
+        )
+        .unwrap();
+        let parameters = Parameters {
+            entrypoint: Entrypoint::try_from("call_evm").unwrap(),
+            value: call_evm.encode(&mut Gas::default()).unwrap().unwrap(),
+        };
+        let result = run_cross_runtime_transfer(
+            &registry_catching_a_nested_failure(),
+            &gateway,
+            &parameters,
+        )
+        .unwrap_or_else(|e| panic!("The crossing must succeed, got {:?}", e.error));
+
+        let receipts = &result.internal_receipts;
+        assert_eq!(
+            receipts.len(),
+            1,
+            "Expected the caught failure only, got {receipts:?}"
+        );
+        assert!(
+            is_failed_transfer(&receipts[0]),
+            "The caught failure must keep its failed receipt, got {:?}",
+            receipts[0]
+        );
+    }
+
+    // --- %materialize_alias ---
+
+    /// A registry that materializes aliases like the Michelson runtime does,
+    /// as far as the caller can see: under a world-state snapshot, parking
+    /// the alias origination on the journal. Everything else is the mock's.
+    struct AliasMaterializingRegistry(crate::test_utils::MockRegistry);
+
+    /// The internal operation the registry above parks on the journal, an
+    /// applied one as an alias origination is.
+    fn parked_alias_origination() -> InternalOperationSum {
+        InternalOperationSum::Event(InternalContentWithMetadata {
+            sender: Contract::Originated(
+                ContractKt1Hash::from_base58_check(
+                    "KT1RJ6PbjHpwc3M5rw5s2Nbmefwbuwbdxton",
+                )
+                .unwrap(),
+            ),
+            nonce: 0,
+            content: tezos_tezlink::operation_result::EventContent {
+                ty: mir::serializer::MichelineExpr(vec![]),
+                tag: None,
+                payload: None,
+            },
+            result: ContentResult::Applied(
+                tezos_tezlink::operation_result::EventSuccess {
+                    consumed_milligas: 0u64.into(),
+                },
+            ),
+        })
+    }
+
+    impl tezosx_interfaces::Registry for AliasMaterializingRegistry {
+        type Journal = TezosXJournal;
+
+        #[allow(clippy::too_many_arguments)]
+        fn ensure_alias<Host>(
+            &self,
+            rk: &mut RuntimeKeyspaces<'_, Host>,
+            journal: &mut TezosXJournal,
+            alias_info: tezosx_interfaces::AliasInfo,
+            native_public_key: Option<&[u8]>,
+            target_runtime: RuntimeId,
+            context: tezosx_interfaces::CrossRuntimeContext,
+            gas_remaining: tezosx_interfaces::Gas,
+        ) -> Result<
+            (String, tezosx_interfaces::AliasResolution),
+            tezosx_interfaces::TezosXRuntimeError,
+        >
+        where
+            Host: StorageV1 + KeySpaceLoader,
+        {
+            journal
+                .michelson
+                .checkpoint(
+                    rk.host_mut(),
+                    &OwnedPath::from(
+                        &tezos_evm_runtime::runtime_keyspaces::TEZ_ACCOUNTS_ROOT_PATH,
+                    ),
+                )
+                .unwrap();
+            journal
+                .michelson
+                .push_pending_alias_origination_internal(parked_alias_origination());
+            self.0.ensure_alias(
+                rk,
+                journal,
+                alias_info,
+                native_public_key,
+                target_runtime,
+                context,
+                gas_remaining,
+            )
+        }
+
+        fn alias_exists<Host>(
+            &self,
+            rk: &mut RuntimeKeyspaces<'_, Host>,
+            journal: &mut TezosXJournal,
+            target_runtime: RuntimeId,
+            alias: &str,
+        ) -> Result<bool, tezosx_interfaces::TezosXRuntimeError>
+        where
+            Host: StorageV1 + KeySpaceLoader,
+        {
+            self.0.alias_exists(rk, journal, target_runtime, alias)
+        }
+
+        fn compute_alias(
+            &self,
+            alias_info: &tezosx_interfaces::AliasInfo,
+        ) -> Result<String, tezosx_interfaces::TezosXRuntimeError> {
+            self.0.compute_alias(alias_info)
+        }
+
+        fn address_from_string(
+            &self,
+            address_str: &str,
+            runtime_id: RuntimeId,
+        ) -> Result<Vec<u8>, tezosx_interfaces::TezosXRuntimeError> {
+            self.0.address_from_string(address_str, runtime_id)
+        }
+
+        fn public_key_from_string(
+            &self,
+            public_key: &str,
+            runtime_id: RuntimeId,
+        ) -> Result<Vec<u8>, tezosx_interfaces::TezosXRuntimeError> {
+            self.0.public_key_from_string(public_key, runtime_id)
+        }
+
+        fn read_origin<Host>(
+            &self,
+            rk: &RuntimeKeyspaces<'_, Host>,
+            addr_runtime: RuntimeId,
+            addr: &str,
+            budget: tezosx_interfaces::Gas,
+        ) -> Result<
+            (tezosx_interfaces::Classification, tezosx_interfaces::Gas),
+            tezosx_interfaces::TezosXRuntimeError,
+        >
+        where
+            Host: StorageV1 + KeySpaceLoader,
+        {
+            self.0.read_origin(rk, addr_runtime, addr, budget)
+        }
+
+        fn check_is_native_address<Host>(
+            &self,
+            rk: &RuntimeKeyspaces<'_, Host>,
+            addr_runtime: RuntimeId,
+            address: &str,
+            public_key: Option<&str>,
+            budget: &mut tezosx_interfaces::Gas,
+        ) -> Result<(), tezosx_interfaces::TezosXRuntimeError>
+        where
+            Host: StorageV1 + KeySpaceLoader,
+        {
+            self.0
+                .check_is_native_address(rk, addr_runtime, address, public_key, budget)
+        }
+
+        fn serve<Host>(
+            &self,
+            rk: &mut RuntimeKeyspaces<'_, Host>,
+            journal: &mut TezosXJournal,
+            request: http::Request<Vec<u8>>,
+        ) -> http::Response<Vec<u8>>
+        where
+            Host: StorageV1 + KeySpaceLoader,
+        {
+            self.0.serve(rk, journal, request)
+        }
+    }
+
+    /// An alias materialized by a Michelson operation lands in that
+    /// operation's receipt, right after the gateway call, ahead of the
+    /// `%alias_materialized` event, and leaves no snapshot behind.
+    #[test]
+    fn materialize_alias_from_an_operation_fills_its_receipt() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 100);
+        reveal_account(rk.tez_accounts_mut(), &src);
+        let gateway_kt1 =
+            ContractKt1Hash::from_base58_check("KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw")
+                .unwrap();
+        let arena = Arena::new();
+        let mut gas = Gas::default();
+        let params = Micheline::prim2(
+            &arena,
+            mir::lexer::Prim::Pair,
+            "ethereum".to_string().into(),
+            Micheline::prim2(
+                &arena,
+                mir::lexer::Prim::Pair,
+                "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
+                    .to_string()
+                    .into(),
+                Micheline::prim0(mir::lexer::Prim::None, &mut gas).unwrap(),
+                &mut gas,
+            )
+            .unwrap(),
+            &mut gas,
+        )
+        .unwrap();
+        let operation = make_transfer_operation(
+            15,
+            1,
+            100_000,
+            100,
+            src.clone(),
+            0_u64.into(),
+            Contract::Originated(gateway_kt1),
+            Parameters {
+                entrypoint: Entrypoint::try_from("materialize_alias").unwrap(),
+                value: params.encode(&mut Gas::default()).unwrap().unwrap(),
+            },
+        );
+        let registry = AliasMaterializingRegistry(crate::test_utils::MockRegistry::new(
+            "KT1RJ6PbjHpwc3M5rw5s2Nbmefwbuwbdxton",
+        ));
+        let mut journal = TezosXJournal::new(
+            tezosx_journal::CracId::new(1, 0),
+            TezosXHashes::zero(),
+            tezos_ethereum::block::BlockConstants::dummy(),
+        );
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &registry,
+                &mut journal,
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .unwrap(),
+        );
+
+        let [receipt] = receipts.as_slice() else {
+            panic!("expected one receipt, got {receipts:?}");
+        };
+        let OperationResultSum::Transfer(OperationResult {
+            result: ContentResult::Applied(_),
+            internal_operation_results,
+            ..
+        }) = &receipt.receipt
+        else {
+            panic!("expected an applied transfer, got {:?}", receipt.receipt);
+        };
+        let [origination, InternalOperationSum::Event(event)] =
+            internal_operation_results.as_slice()
+        else {
+            panic!("expected the alias origination then the event, got {internal_operation_results:?}");
+        };
+        assert_eq!(*origination, parked_alias_origination());
+        assert_eq!(
+            event.content.tag.as_ref().map(|tag| tag.to_string()),
+            Some(crate::enshrined_contracts::ALIAS_MATERIALIZED_EVENT_TAG.to_string())
+        );
+        assert!(journal
+            .michelson
+            .take_pending_alias_origination_internals()
+            .is_empty());
+        assert_eq!(journal.michelson.snapshot_count(), 0);
+        // Where the journal keeps the first snapshot of the accounts.
+        let snapshot =
+            tezos_smart_rollup_host::path::RefPath::assert_from(b"/0/tez/tez_accounts");
+        assert_eq!(rk.host().store_has(&snapshot).unwrap(), None);
+    }
+
     // --- Tezos alias forwarder tests ---
 
     /// Test that sending funds to a Tezos alias KT1 triggers the forwarding
@@ -7239,22 +12368,35 @@ mod tests {
     /// which routes funds cross-runtime via registry.serve().
     #[test]
     fn tezos_alias_forwarder_forwards_on_transfer() {
-        let mut host = MockKernelHost::default();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let evm_address = "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
 
-        // Deploy the forwarder contract in the TezlinkContext path
+        // Deploy the forwarder contract under the Michelson accounts root
         // (which is where validate_and_apply_operation reads from)
         let forwarder_script = r#"
             parameter unit ;
             storage string ;
             code { CDR ;
                    DUP ;
+                   PUSH string "http://ethereum/" ;
+                   CONCAT ;
+                   NONE (contract bytes) ;
+                   PUSH nat 1 ;
+                   PAIR ;
+                   PUSH bytes 0x ;
+                   PAIR ;
+                   NIL (pair string string) ;
+                   PAIR ;
+                   SWAP ;
+                   PAIR ;
                    PUSH address "KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw" ;
-                   CONTRACT string ;
+                   CONTRACT %call (pair string (pair (list (pair string string)) (pair bytes (pair nat (option (contract bytes)))))) ;
                    IF_NONE { PUSH string "gateway" ; FAILWITH } {} ;
+                   SWAP ;
                    BALANCE ;
-                   DIG 2 ;
+                   SWAP ;
                    TRANSFER_TOKENS ;
                    NIL operation ;
                    SWAP ;
@@ -7269,7 +12411,7 @@ mod tests {
 
         let storage_micheline = Micheline::String(evm_address.to_string());
         let _alias_account = init_contract(
-            &mut host,
+            &mut rk,
             &alias_kt1,
             forwarder_script,
             &storage_micheline,
@@ -7280,8 +12422,8 @@ mod tests {
 
         // Set up a source account with funds
         let src = bootstrap1();
-        let _src_account = init_account(&mut host, &src.pkh, 1_000_000);
-        reveal_account(&mut host, &src);
+        let _src_account = init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
         // Transfer 50 mutez to the alias KT1
         let transfer_amount = 50_u64;
@@ -7299,11 +12441,9 @@ mod tests {
         // Use MockRegistry that tracks serve calls
         let registry = crate::test_utils::MockRegistry::new("KT1_mock_alias".to_string());
         let processed = validate_and_apply_operation(
-            &mut host,
+            &mut rk,
             &registry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation,
             &block_ctx!(),
             false,
@@ -7347,15 +12487,14 @@ mod tests {
         );
 
         // Verify the gateway balance is 0 (funds were forwarded, not locked)
-        let tezlink_ctx = context::TezlinkContext::init_context();
         let gateway_kt1 =
             ContractKt1Hash::from_base58_check("KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw")
                 .unwrap();
-        let gateway_account = tezlink_ctx
-            .originated_from_kt1(&gateway_kt1)
-            .expect("Gateway account should exist");
+        let gateway_account =
+            account_storage::TezosOriginatedAccount::from_kt1(&gateway_kt1)
+                .expect("Gateway account should exist");
         assert_eq!(
-            gateway_account.balance(&host).unwrap(),
+            gateway_account.balance(rk.tez_accounts()).unwrap(),
             0_u64.into(),
             "Gateway balance should be 0 after forwarding"
         );
@@ -7379,16 +12518,16 @@ mod tests {
     /// 5. **Skipped**: batch where first op fails → second op Skipped, 0 gas
     #[test]
     fn gas_tracking_with_internal_operations() {
-        let mut host = MockKernelHost::default();
-        let ctx = context::TezlinkContext::init_context();
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let src = bootstrap1();
-        init_account(&mut host, &src.pkh, 100_000);
-        reveal_account(&mut host, &src);
+        init_account(rk.tez_accounts_mut(), &src.pkh, 100_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
 
         // Chapo contract: emits internal transfers to each address in param
         let chapo = ContractKt1Hash::from_base58_check(CONTRACT_1).unwrap();
         init_contract(
-            &mut host,
+            &mut rk,
             &chapo,
             SCRIPT_EMITING_INTERNAL_TRANSFER,
             &Micheline::from(()),
@@ -7398,7 +12537,7 @@ mod tests {
         // OK target: accepts unit, does nothing
         let ok_target = ContractKt1Hash::from_base58_check(CONTRACT_2).unwrap();
         init_contract(
-            &mut host,
+            &mut rk,
             &ok_target,
             UNIT_SCRIPT,
             &Micheline::from(()),
@@ -7408,7 +12547,7 @@ mod tests {
         // Fail target: always FAILWITHs
         let fail_target = ContractKt1Hash::from_base58_check(CONTRACT_3).unwrap();
         init_contract(
-            &mut host,
+            &mut rk,
             &fail_target,
             FAILING_SCRIPT,
             &Micheline::from(()),
@@ -7430,14 +12569,13 @@ mod tests {
         // and gas limit. Reads the counter from durable storage each time
         // so it stays in sync even if an operation is rejected during
         // validation.
-        let run = |host: &mut MockKernelHost,
+        let run = |rk: &mut MockRuntimeKeyspaces<'_>,
                    content: Vec<OperationContent>,
                    gas_limit: u64|
          -> Vec<ProcessedOperation> {
-            let counter = ctx
-                .implicit_from_public_key_hash(&src.pkh)
+            let counter = context::implicit_from_public_key_hash(&src.pkh)
                 .unwrap()
-                .counter(host)
+                .counter(rk.tez_accounts())
                 .unwrap()
                 .0
                 .to_u64()
@@ -7445,11 +12583,9 @@ mod tests {
                 + 1;
             let op = make_operation(5, counter, gas_limit, 0, src.clone(), content);
             validate_and_apply_operation(
-                host,
-                &MockRegistry,
-                &mut TezosXJournal::default(),
-                &ctx,
-                OperationHash::default(),
+                rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 op,
                 &block_ctx!(),
                 false,
@@ -7467,7 +12603,10 @@ mod tests {
                 destination: Contract::Originated(target.clone()),
                 parameters: Parameters {
                     entrypoint: mir::ast::Entrypoint::default(),
-                    value: Micheline::from(()).encode().unwrap(),
+                    value: Micheline::from(())
+                        .encode(&mut Gas::default())
+                        .unwrap()
+                        .unwrap(),
                 },
             })
         };
@@ -7480,14 +12619,17 @@ mod tests {
                 destination: Contract::Originated(chapo.clone()),
                 parameters: Parameters {
                     entrypoint: mir::ast::Entrypoint::default(),
-                    value: Micheline::Seq(addrs).encode().unwrap(),
+                    value: Micheline::Seq(addrs)
+                        .encode(&mut Gas::default())
+                        .unwrap()
+                        .unwrap(),
                 },
             })]
         };
 
         // ── Scenario 1: Success ──────────────────────────────────────
         let addrs_ok = vec![ok_addr.clone(), ok_addr.clone(), ok_addr.clone()];
-        let success = run(&mut host, chapo_transfer(&addrs_ok), AMPLE_GAS);
+        let success = run(&mut rk, chapo_transfer(&addrs_ok), AMPLE_GAS);
         assert_eq!(success.len(), 1);
         assert!(
             matches!(
@@ -7508,7 +12650,7 @@ mod tests {
 
         // ── Scenario 2: FAILWITH (middle internal target) ────────────
         let addrs_fail = vec![ok_addr.clone(), fail_addr.clone(), ok_addr.clone()];
-        let failed = run(&mut host, chapo_transfer(&addrs_fail), AMPLE_GAS);
+        let failed = run(&mut rk, chapo_transfer(&addrs_fail), AMPLE_GAS);
         assert_eq!(failed.len(), 1);
         assert!(
             matches!(
@@ -7538,7 +12680,7 @@ mod tests {
         // leaving ~35k milligas — not enough to interpret the
         // chapo script.
         let oog_gas_limit: u64 = 200;
-        let oog = run(&mut host, chapo_transfer(&addrs_ok), oog_gas_limit);
+        let oog = run(&mut rk, chapo_transfer(&addrs_ok), oog_gas_limit);
         assert_eq!(oog.len(), 1);
         assert!(
             matches!(
@@ -7547,7 +12689,7 @@ mod tests {
                     result: ContentResult::Failed(ApplyOperationErrors { errors }),
                     ..
                 }) if errors.iter().any(|e| match e {
-                    ApplyOperationError::Transfer(TransferError::OutOfGas) => true,
+                    ApplyOperationError::Transfer(TransferError::OutOfGas(gas::OutOfGas)) => true,
                     ApplyOperationError::Transfer(
                         TransferError::FailedToExecuteInternalOperation(msg)
                     ) => msg.contains("Gas exhaustion"),
@@ -7568,7 +12710,7 @@ mod tests {
         // Direct transfer to a contract that FAILWITHs immediately.
         // Unlike scenario 3, the script fails before exhausting gas,
         // so consumed gas is strictly less than the limit.
-        let fail_direct = run(&mut host, vec![direct_transfer(&fail_target)], AMPLE_GAS);
+        let fail_direct = run(&mut rk, vec![direct_transfer(&fail_target)], AMPLE_GAS);
         assert_eq!(fail_direct.len(), 1);
         assert!(
             matches!(
@@ -7597,7 +12739,7 @@ mod tests {
         // Batch of two operations: first fails (FAILWITH), second is
         // skipped. Skipped operations consume 0 gas.
         let skipped = run(
-            &mut host,
+            &mut rk,
             vec![
                 direct_transfer(&fail_target), // Op 1 → Failed
                 direct_transfer(&ok_target),   // Op 2 → Skipped
@@ -7634,6 +12776,456 @@ mod tests {
         assert_eq!(
             skipped[1].operation_consumed_milligas, 0,
             "Skipped op should consume 0 gas"
+        );
+    }
+
+    // --- cross_runtime_transfer metering tests ---
+
+    /// Build a Michelson script that pushes `n` copies of the character 'x' as
+    /// a string then FAILWITHs with it, so the attacker-controlled error body
+    /// is exactly `n` bytes.
+    fn push_failwith_script(n: usize) -> String {
+        let payload = "x".repeat(n);
+        format!(
+            r#"parameter unit;
+               storage unit;
+               code {{ DROP; PUSH string "{payload}"; FAILWITH }}"#
+        )
+    }
+
+    /// Drive a `PUSH string "<n bytes>"; FAILWITH` script through
+    /// `cross_runtime_transfer` and return the `CracTransferError`.
+    ///
+    /// `milligas_limit` is the operation-level budget placed in the
+    /// `TezlinkOperationGas` that `cross_runtime_transfer` charges against.
+    fn run_failwith_crac(
+        n: usize,
+        milligas_limit: u64,
+    ) -> (CracTransferError, u64 /* consumed milligas */) {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+
+        // Sender: an implicit account (tz1).
+        let src = bootstrap1();
+        let sender_account = init_account(rk.tez_accounts_mut(), &src.pkh, 100_000);
+
+        // Destination: a KT1 contract with `PUSH string; FAILWITH`.
+        let dest_kt1 = ContractKt1Hash::from_base58_check(CONTRACT_1).unwrap();
+        init_contract(
+            &mut rk,
+            &dest_kt1,
+            &push_failwith_script(n),
+            &Micheline::from(()),
+            &0_u64.into(),
+        );
+        let dest = Contract::Originated(dest_kt1);
+
+        let parameters = Parameters {
+            entrypoint: mir::ast::Entrypoint::default(),
+            value: Micheline::from(())
+                .encode(&mut Gas::default())
+                .unwrap()
+                .unwrap(),
+        };
+
+        let parser = Parser::new();
+        let mut operation_gas = TezlinkOperationGas::start_milligas(milligas_limit)
+            .expect("milligas within limit");
+        let mut tc_ctx = TcCtx {
+            rk: &mut rk,
+            operation_gas: &mut operation_gas,
+            big_map_diff: std::collections::BTreeMap::new(),
+            interpret_context: crate::mir_ctx::InterpretContext::new(),
+            temporary_big_map_id_allocator:
+                tezosx_journal::TemporaryBigMapIdAllocator::new(),
+        };
+        let mut counter = 0u128;
+        let level = BlockNumber { block_number: 0 };
+        let now = Timestamp::from(0);
+        let chain_id = tezos_crypto_rs::hash::ChainId::from([0, 0, 0, 0]);
+        let mut operation_ctx = crate::mir_ctx::OperationCtx {
+            source: &sender_account,
+            counter: &mut counter,
+            level: &level,
+            now: &now,
+            chain_id: &chain_id,
+            source_public_key: &[],
+            crac_chain_depth: 0,
+            crac_origin: None,
+            delegated_storage_cost: 0,
+            applied_counters: std::collections::BTreeSet::new(),
+        };
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let mut nonce_counter: u16 = 0;
+
+        let result = cross_runtime_transfer(
+            &mut tc_ctx,
+            &mut operation_ctx,
+            &NotWiredRegistry,
+            &mut journal,
+            &sender_account,
+            &Narith::from(0u64),
+            &dest,
+            &parameters,
+            &parser,
+            &mut nonce_counter,
+        );
+        let err = match result {
+            Ok(_) => panic!("FAILWITH script must return an error"),
+            Err(e) => e,
+        };
+
+        let consumed = u64::from(operation_gas.total_milligas_consumed());
+        (err, consumed)
+    }
+
+    /// Gas consumed by `cross_runtime_transfer` scales with the FAILWITH
+    /// payload length.  The exact delta matches the sum of three
+    /// contributions that grow with `n`:
+    ///
+    /// 1. Storage code read (`STORAGE_READ_PER_BYTE_MILLIGAS` per code byte)
+    /// 2. Micheline decode (`interpret_cost::micheline_decoding_bytes` per code byte)
+    /// 3. `charge_persisted_error` (`PERSISTED_ERROR_PER_BYTE_MILLIGAS` per
+    ///    byte of the persisted Debug body, charged on the one persisted copy
+    ///    of the error — synthetic alias(E_1)→target failed-transfer internal
+    ///    op)
+    ///
+    /// The two scripts differ by exactly `N_LONG - N_SHORT = 190` bytes in
+    /// both binary encoding and rendered error length.
+    #[test]
+    fn cross_runtime_transfer_meters_failwith_body() {
+        // Ample budget: 10 M milligas — well above what either script needs.
+        const BUDGET: u64 = 10_000_000;
+        const N_SHORT: usize = 10;
+        const N_LONG: usize = 200;
+        let (err_short, gas_short) = run_failwith_crac(N_SHORT, BUDGET);
+        let (err_long, gas_long) = run_failwith_crac(N_LONG, BUDGET);
+
+        // Both should fail with an Operation-level error (MichelsonContractInterpretError).
+        assert!(
+            matches!(
+                err_short.error,
+                CracError::Operation(TransferError::MichelsonContractInterpretError(_))
+            ),
+            "expected interpret error (short), got: {:?}",
+            err_short.error
+        );
+        assert!(
+            matches!(
+                err_long.error,
+                CracError::Operation(TransferError::MichelsonContractInterpretError(_))
+            ),
+            "expected interpret error (long), got: {:?}",
+            err_long.error
+        );
+
+        // Exact per-byte delta: encode both scripts to get their binary sizes,
+        // then compute each contribution independently.
+        let parser = mir::parser::Parser::new();
+        let short_script_str = push_failwith_script(N_SHORT);
+        let long_script_str = push_failwith_script(N_LONG);
+        let short_code = parser
+            .parse_top_level(&short_script_str)
+            .unwrap()
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let long_code = parser
+            .parse_top_level(&long_script_str)
+            .unwrap()
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        // Storage read gas (charged per byte of code binary on load).
+        let storage_read_delta = storage_read_cost_milligas(1, long_code.len() as u64)
+            - storage_read_cost_milligas(1, short_code.len() as u64);
+        // Micheline decode gas (charged per byte of code binary on decode).
+        let decode_delta =
+            mir::gas::interpret_cost::micheline_decoding_bytes(long_code.len()).unwrap()
+                as u64
+                - mir::gas::interpret_cost::micheline_decoding_bytes(short_code.len())
+                    .unwrap() as u64;
+        // charge_persisted_error gas (charged per byte of the encoded error).
+        let short_rendered = match &err_short.error {
+            CracError::Operation(te) => te.persisted_len() as u64,
+            other => panic!("expected Operation error (short), got: {other:?}"),
+        };
+        let long_rendered = match &err_long.error {
+            CracError::Operation(te) => te.persisted_len() as u64,
+            other => panic!("expected Operation error (long), got: {other:?}"),
+        };
+        // The error is persisted once (synthetic alias(E_1)→target
+        // failed-transfer entry only), charged per byte over its encoded
+        // length.
+        let metering_delta = u64::from(
+            PERSISTED_ERROR_PER_BYTE_MILLIGAS * (long_rendered - short_rendered),
+        );
+        // CHECK_PRINTABLE gas on the pushed FAILWITH string literal, charged at
+        // typecheck as 10*len+15; the +15 base cancels in the delta.
+        let check_printable_delta = mir::gas::tc_cost::check_printable(N_LONG).unwrap()
+            as u64
+            - mir::gas::tc_cost::check_printable(N_SHORT).unwrap() as u64;
+
+        assert_eq!(
+            gas_long - gas_short,
+            storage_read_delta + decode_delta + metering_delta + check_printable_delta,
+            "exact per-byte delta: storage_read({storage_read_delta}) \
+             + decode({decode_delta}) + metering({metering_delta}) \
+             + check_printable({check_printable_delta})"
+        );
+    }
+
+    /// When the gas budget is too tight to meter the FAILWITH body,
+    /// `cross_runtime_transfer` returns `OutOfGas` AND still records the
+    /// failed CRAC receipt (small — no bloated body), preserving the
+    /// invariant that a failed CRAC receipt is always produced.  The
+    /// `internal_receipts` field on the error is still present (not dropped)
+    /// even on OOG.
+    #[test]
+    fn cross_runtime_transfer_oog_on_large_failwith_body() {
+        // A body that will overflow a tight budget.  We first run with an
+        // ample budget to find the actual gas cost, then re-run with a budget
+        // below that threshold.
+        const N: usize = 500;
+        const AMPLE: u64 = 10_000_000;
+        let (_, gas_ample) = run_failwith_crac(N, AMPLE);
+
+        // Budget just below what the ample run consumed → must OOG.
+        let tight_budget = gas_ample - 1;
+        let (err_tight, _gas_tight) = run_failwith_crac(N, tight_budget);
+
+        assert!(
+            matches!(
+                err_tight.error,
+                CracError::Operation(TransferError::OutOfGas(_))
+            ),
+            "expected OutOfGas on tight budget, got: {:?}",
+            err_tight.error
+        );
+        // Top-level FAILWITH has no internal ops, so internal_receipts is
+        // empty — but it must still be present as a field (not dropped).
+        assert!(
+            err_tight.internal_receipts.is_empty(),
+            "internal_receipts must be present (not dropped) even on OOG; \
+             got: {:?}",
+            err_tight.internal_receipts
+        );
+    }
+
+    /// Drive a CRAC where the top-level contract (`SCRIPT_EMITING_INTERNAL_TRANSFER`)
+    /// issues an internal `TRANSFER_TOKENS` to a `push_failwith_script(n)` contract.
+    /// The outer call succeeds but the inner FAILWITHs, so
+    /// `cross_runtime_transfer` takes the internal-revert branch and returns
+    /// `Err(CracTransferError { error: FailedToExecuteInternalOperation, internal_receipts: [Failed(...)] })`.
+    ///
+    /// Returns `(CracTransferError, consumed_milligas)`.
+    fn run_internal_failwith_crac(
+        n: usize,
+        milligas_limit: u64,
+    ) -> (CracTransferError, u64 /* consumed milligas */) {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+
+        // Sender: implicit account.
+        let src = bootstrap1();
+        let sender_account = init_account(rk.tez_accounts_mut(), &src.pkh, 100_000);
+
+        // Outer contract: issues TRANSFER_TOKENS to a list of addresses.
+        // Balance 100 mutez so it can forward 10 mutez per internal op.
+        let outer_kt1 = ContractKt1Hash::from_base58_check(CONTRACT_1).unwrap();
+        init_contract(
+            &mut rk,
+            &outer_kt1,
+            SCRIPT_EMITING_INTERNAL_TRANSFER,
+            &Micheline::from(()),
+            &100_u64.into(),
+        );
+
+        // Inner contract: FAILWITHs with `n` bytes.
+        let inner_kt1 = ContractKt1Hash::from_base58_check(CONTRACT_2).unwrap();
+        init_contract(
+            &mut rk,
+            &inner_kt1,
+            &push_failwith_script(n),
+            &Micheline::from(()),
+            &0_u64.into(),
+        );
+
+        // Parameter for the outer contract: a single-element list containing the
+        // inner contract's address (binary Micheline representation).
+        let inner_addr_bytes =
+            Contract::Originated(inner_kt1.clone()).to_bytes().unwrap();
+        let inner_micheline_addr = Micheline::Bytes(inner_addr_bytes);
+        let addrs = vec![inner_micheline_addr];
+        let param_micheline = Micheline::Seq(&addrs);
+        let param_bytes = param_micheline
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+
+        let parameters = Parameters {
+            entrypoint: mir::ast::Entrypoint::default(),
+            value: param_bytes,
+        };
+
+        let parser = mir::parser::Parser::new();
+        let mut operation_gas = TezlinkOperationGas::start_milligas(milligas_limit)
+            .expect("milligas within limit");
+        let mut tc_ctx = TcCtx {
+            rk: &mut rk,
+            operation_gas: &mut operation_gas,
+            big_map_diff: std::collections::BTreeMap::new(),
+            interpret_context: crate::mir_ctx::InterpretContext::new(),
+            temporary_big_map_id_allocator:
+                tezosx_journal::TemporaryBigMapIdAllocator::new(),
+        };
+        let mut counter = 0u128;
+        let level = BlockNumber { block_number: 0 };
+        let now = Timestamp::from(0);
+        let chain_id = tezos_crypto_rs::hash::ChainId::from([0, 0, 0, 0]);
+        let mut operation_ctx = crate::mir_ctx::OperationCtx {
+            source: &sender_account,
+            counter: &mut counter,
+            level: &level,
+            now: &now,
+            chain_id: &chain_id,
+            source_public_key: &[],
+            crac_chain_depth: 0,
+            crac_origin: None,
+            delegated_storage_cost: 0,
+            applied_counters: std::collections::BTreeSet::new(),
+        };
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let mut nonce_counter: u16 = 0;
+
+        let dest = Contract::Originated(outer_kt1);
+        let result = cross_runtime_transfer(
+            &mut tc_ctx,
+            &mut operation_ctx,
+            &NotWiredRegistry,
+            &mut journal,
+            &sender_account,
+            &Narith::from(0u64),
+            &dest,
+            &parameters,
+            &parser,
+            &mut nonce_counter,
+        );
+        let err = match result {
+            Ok(_) => {
+                panic!("cross_runtime_transfer must fail when an internal op FAILWITHs")
+            }
+            Err(e) => e,
+        };
+
+        let consumed = u64::from(operation_gas.total_milligas_consumed());
+        (err, consumed)
+    }
+
+    /// Gas consumed by `cross_runtime_transfer` scales with the FAILWITH
+    /// payload of an **internal** op — closing the bypass by which an
+    /// attacker-controlled `TRANSFER_TOKENS` target could route a large body
+    /// into the persisted receipt without paying gas.
+    ///
+    /// (a) Consumed gas scales with `n` (internal body is metered).
+    /// (b) Under a tight budget the call OOGs AND the `internal_receipts`
+    ///     entry is still present but carries a small (bounded) body.
+    #[test]
+    fn cross_runtime_transfer_meters_internal_failwith_body() {
+        const BUDGET: u64 = 10_000_000;
+        const N_SHORT: usize = 10;
+        const N_LONG: usize = 200;
+
+        let (err_short, gas_short) = run_internal_failwith_crac(N_SHORT, BUDGET);
+        let (err_long, gas_long) = run_internal_failwith_crac(N_LONG, BUDGET);
+
+        // (a) The internal-revert branch is taken: top-level error is
+        // `FailedToExecuteInternalOperation` and internal_receipts are present.
+        assert!(
+            matches!(
+                err_short.error,
+                CracError::Operation(TransferError::FailedToExecuteInternalOperation(_))
+            ),
+            "expected FailedToExecuteInternalOperation (short), got: {:?}",
+            err_short.error
+        );
+        assert!(
+            matches!(
+                err_long.error,
+                CracError::Operation(TransferError::FailedToExecuteInternalOperation(_))
+            ),
+            "expected FailedToExecuteInternalOperation (long), got: {:?}",
+            err_long.error
+        );
+
+        // The internal receipt carries the `Failed` entry.
+        assert_eq!(
+            err_short.internal_receipts.len(),
+            1,
+            "expected one internal receipt (short)"
+        );
+        assert_eq!(
+            err_long.internal_receipts.len(),
+            1,
+            "expected one internal receipt (long)"
+        );
+
+        // Gas scales with the internal FAILWITH body length — metering is applied.
+        assert!(
+            gas_long > gas_short,
+            "longer internal FAILWITH body should cost more gas: \
+             {gas_long} vs {gas_short}"
+        );
+
+        // (b) Under a tight budget the transfer OOGs.
+        // Find the exact cost of the long run then use budget-1.
+        let tight_budget = gas_long - 1;
+        let (err_oog, _) = run_internal_failwith_crac(N_LONG, tight_budget);
+
+        assert!(
+            matches!(
+                err_oog.error,
+                CracError::Operation(TransferError::FailedToExecuteInternalOperation(_))
+                    | CracError::Operation(TransferError::OutOfGas(_))
+            ),
+            "expected operation-level error on OOG (internal-revert path), got: {:?}",
+            err_oog.error
+        );
+
+        // The internal receipt entry must still be present on OOG: the failed
+        // CRAC receipt is always produced even when the body is bounded.
+        assert_eq!(
+            err_oog.internal_receipts.len(),
+            1,
+            "internal_receipts must not be dropped on OOG; got: {:?}",
+            err_oog.internal_receipts
+        );
+
+        // The internal-receipt body must be bounded (not the full n-byte payload):
+        // when OOG the oversized `Failed(errors)` is replaced with
+        // `Failed(OutOfGas)`.
+        let oog_body_len = match &err_oog.internal_receipts[0] {
+            InternalOperationSum::Transfer(r) => match &r.result {
+                ContentResult::Failed(errors) => errors
+                    .errors
+                    .iter()
+                    .map(|e| e.persisted_len())
+                    .sum::<usize>(),
+                other => {
+                    panic!("expected Failed internal receipt on OOG, got: {other:?}")
+                }
+            },
+            other => panic!("expected Transfer internal receipt, got: {other:?}"),
+        };
+        // A bounded body must be much smaller than the N_LONG-byte payload.
+        let long_payload_debug_len = ApplyOperationError::Transfer(
+            TransferError::MichelsonContractInterpretError("x".repeat(N_LONG)),
+        )
+        .persisted_len();
+        assert!(
+            oog_body_len < long_payload_debug_len,
+            "OOG internal receipt body ({oog_body_len} bytes) must be smaller \
+             than the full payload ({long_payload_debug_len} bytes)"
         );
     }
 
@@ -7681,16 +13273,16 @@ mod tests {
     const TEST_GAS_MULTIPLIER: u64 = 10;
 
     /// Result of a fee refund test setup.
-    struct RefundTestCtx {
-        host: MockKernelHost,
+    struct RefundTestCtx<'host> {
+        rk: MockRuntimeKeyspaces<'host>,
         src: Bootstrap,
-        source: TezlinkImplicitAccount,
-        destination: TezlinkImplicitAccount,
+        source: TezosImplicitAccount,
+        destination: TezosImplicitAccount,
         receipt: Vec<OperationWithMetadata>,
         total_consumed_milligas: u64,
     }
 
-    impl RefundTestCtx {
+    impl RefundTestCtx<'_> {
         /// Extract balance_updates from the first receipt (must be a Transfer).
         fn balance_updates(&self) -> &[BalanceUpdate] {
             match &self.receipt[0].receipt {
@@ -7716,19 +13308,20 @@ mod tests {
     ///
     /// `da_fees`: if `Some`, a `FeeRefundConfig` is passed; if `None`, no config.
     fn run_refund_transfer(
+        host: &mut MockKernelHost,
         fee: u64,
         amount: u64,
         initial_src_balance: u64,
         da_fees: Option<u64>,
-    ) -> RefundTestCtx {
-        let mut host = MockKernelHost::default();
+    ) -> RefundTestCtx<'_> {
+        let mut rk = RuntimeKeyspaces::init(host).unwrap();
 
         let src = bootstrap1();
         let dst = bootstrap2();
 
-        let source = init_account(&mut host, &src.pkh, initial_src_balance);
-        reveal_account(&mut host, &src);
-        let destination = init_account(&mut host, &dst.pkh, 50);
+        let source = init_account(rk.tez_accounts_mut(), &src.pkh, initial_src_balance);
+        reveal_account(rk.tez_accounts_mut(), &src);
+        let destination = init_account(rk.tez_accounts_mut(), &dst.pkh, 50);
 
         let operation = make_transfer_operation(
             fee,
@@ -7748,11 +13341,9 @@ mod tests {
         });
 
         let processed = validate_and_apply_operation(
-            &mut host,
-            &MockRegistry,
-            &mut TezosXJournal::default(),
-            &context::TezlinkContext::init_context(),
-            OperationHash::default(),
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
             operation,
             &block_ctx!(),
             false,
@@ -7767,7 +13358,7 @@ mod tests {
         let receipt = ProcessedOperation::into_receipts(processed);
 
         RefundTestCtx {
-            host,
+            rk,
             src,
             source,
             destination,
@@ -7784,7 +13375,10 @@ mod tests {
         let initial_balance: u64 = 2000;
         let da_fees: u64 = 50;
 
-        let ctx = run_refund_transfer(fee, amount, initial_balance, Some(da_fees));
+        let mut host = test_host();
+
+        let ctx =
+            run_refund_transfer(&mut host, fee, amount, initial_balance, Some(da_fees));
         let bus = ctx.balance_updates();
 
         // With refund: 4 entries (fee debit/credit + refund credit/debit).
@@ -7805,12 +13399,12 @@ mod tests {
 
         // Verify final balances.
         assert_eq!(
-            ctx.source.balance(&ctx.host).unwrap(),
+            ctx.source.balance(ctx.rk.tez_accounts()).unwrap(),
             (initial_balance - fee + expected_refund - amount).into(),
             "Source balance should reflect fee, refund, and transfer"
         );
         assert_eq!(
-            ctx.destination.balance(&ctx.host).unwrap(),
+            ctx.destination.balance(ctx.rk.tez_accounts()).unwrap(),
             (50 + amount).into(),
             "Destination balance should increase by transfer amount"
         );
@@ -7825,7 +13419,9 @@ mod tests {
         let amount: u64 = 5;
         let da_fees: u64 = 10;
 
-        let ctx = run_refund_transfer(fee, amount, 100, Some(da_fees));
+        let mut host = test_host();
+
+        let ctx = run_refund_transfer(&mut host, fee, amount, 100, Some(da_fees));
         let bus = ctx.balance_updates();
 
         // With zero refund: only 2 entries (fee debit/credit), no refund entries.
@@ -7833,7 +13429,7 @@ mod tests {
 
         // Source balance = initial - fee - amount (no refund).
         assert_eq!(
-            ctx.source.balance(&ctx.host).unwrap(),
+            ctx.source.balance(ctx.rk.tez_accounts()).unwrap(),
             (100 - fee - amount).into(),
         );
     }
@@ -7844,7 +13440,9 @@ mod tests {
         let fee: u64 = 1000;
         let amount: u64 = 30;
 
-        let ctx = run_refund_transfer(fee, amount, 2000, None);
+        let mut host = test_host();
+
+        let ctx = run_refund_transfer(&mut host, fee, amount, 2000, None);
         let bus = ctx.balance_updates();
 
         // Without refund config: only 2 entries (fee debit/credit).
@@ -7852,7 +13450,7 @@ mod tests {
 
         // Source balance = initial - fee - amount.
         assert_eq!(
-            ctx.source.balance(&ctx.host).unwrap(),
+            ctx.source.balance(ctx.rk.tez_accounts()).unwrap(),
             (2000 - fee - amount).into(),
         );
     }
@@ -7868,7 +13466,10 @@ mod tests {
         // amount > balance after fee deduction → BalanceTooLow
         let amount: u64 = initial_balance;
 
-        let ctx = run_refund_transfer(fee, amount, initial_balance, Some(da_fees));
+        let mut host = test_host();
+
+        let ctx =
+            run_refund_transfer(&mut host, fee, amount, initial_balance, Some(da_fees));
 
         // The operation should have failed.
         assert!(
@@ -7910,15 +13511,1335 @@ mod tests {
 
         // Source paid fees but got refund; transfer was reverted so amount not deducted.
         assert_eq!(
-            ctx.source.balance(&ctx.host).unwrap(),
+            ctx.source.balance(ctx.rk.tez_accounts()).unwrap(),
             (initial_balance - fee + expected_refund).into(),
             "Source should pay fee minus refund, transfer amount reverted"
         );
         // Destination unchanged: transfer was reverted.
         assert_eq!(
-            ctx.destination.balance(&ctx.host).unwrap(),
+            ctx.destination.balance(ctx.rk.tez_accounts()).unwrap(),
             50_u64.into(),
             "Destination should be unchanged after failed transfer"
         );
+    }
+
+    #[test]
+    fn index_address_receipt_diff_emitted_after_state_change() {
+        use crate::context::address_registry;
+        use crate::contract_from_address;
+        use mir::ast::ByteReprTrait;
+
+        const DEST: &str = CONTRACT_1;
+        const A: &str = "tz1Nw5nr152qddEjKT2dKBH8XcBMDAg72iLw";
+
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        // Real networks seed the registry at activation; do the same here.
+        crate::mir_ctx::init_address_registry(rk.tez_accounts_mut()).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let dest = ContractKt1Hash::from_base58_check(DEST).unwrap();
+        let account = init_contract(
+            &mut rk,
+            &dest,
+            INDEX_ADDRESS_SCRIPT,
+            &Micheline::from(999i128),
+            &0_u64.into(),
+        );
+
+        let a_hash = mir::ast::AddressHash::from_base58_check(A).unwrap();
+        let a_entry = address_registry::entry_key(&a_hash).unwrap();
+        let baseline_a: Option<Narith> = rk.tez_accounts().read_nom(&a_entry).unwrap();
+        assert_eq!(baseline_a, None, "A must start unregistered");
+
+        let encode_address = |address: &str| {
+            mir::parser::Parser::new()
+                .parse(&format!("\"{address}\""))
+                .unwrap()
+                .encode(&mut Gas::default())
+                .unwrap()
+                .unwrap()
+        };
+
+        let first_operation = make_transfer_operation(
+            10,
+            1,
+            100_000,
+            100,
+            src.clone(),
+            0_u64.into(),
+            Contract::Originated(dest.clone()),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::default(),
+                value: encode_address(A),
+            },
+        );
+        let first_receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                first_operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect("first indexing operation should apply"),
+        );
+
+        let first_index: Option<Narith> = rk.tez_accounts().read_nom(&a_entry).unwrap();
+        let first_index = first_index.expect("first INDEX_ADDRESS must register A");
+        let first_storage = Micheline::from(first_index.0.clone())
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            account.storage(rk.tez_accounts()).unwrap(),
+            first_storage,
+            "contract storage must record the registered address index"
+        );
+
+        match &first_receipts[0].receipt {
+            OperationResultSum::Transfer(OperationResult {
+                result:
+                    ContentResult::Applied(TransferTarget::ToContract(TransferSuccess {
+                        address_registry_diff,
+                        ..
+                    })),
+                ..
+            }) => {
+                assert_eq!(
+                    address_registry_diff.len(),
+                    1,
+                    "first fresh INDEX_ADDRESS should emit one registry diff"
+                );
+                assert_eq!(
+                    address_registry_diff[0].index,
+                    Zarith(first_index.0.clone().into()),
+                    "receipt diff should carry the allocated index"
+                );
+                assert_eq!(
+                    address_registry_diff[0].address,
+                    contract_from_address(a_hash.clone()).unwrap(),
+                    "receipt diff should carry the indexed address A"
+                );
+            }
+            receipt => panic!("first operation should apply, got {receipt:?}"),
+        }
+
+        let second_operation = make_transfer_operation(
+            10,
+            2,
+            100_000,
+            100,
+            src,
+            0_u64.into(),
+            Contract::Originated(dest),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::default(),
+                value: encode_address(A),
+            },
+        );
+        let second_receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                second_operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect("second idempotent indexing operation should apply"),
+        );
+
+        let second_index: Option<Narith> = rk.tez_accounts().read_nom(&a_entry).unwrap();
+        assert_eq!(
+            second_index,
+            Some(first_index),
+            "idempotent INDEX_ADDRESS should keep the first index"
+        );
+        match &second_receipts[0].receipt {
+            OperationResultSum::Transfer(OperationResult {
+                result:
+                    ContentResult::Applied(TransferTarget::ToContract(TransferSuccess {
+                        address_registry_diff,
+                        ..
+                    })),
+                ..
+            }) => assert!(
+                address_registry_diff.is_empty(),
+                "idempotent second INDEX_ADDRESS should not emit a new diff"
+            ),
+            receipt => panic!("second operation should apply, got {receipt:?}"),
+        }
+    }
+
+    /// Script of a parent contract that indexes one address itself and then
+    /// emits an internal transfer of another address to a child contract
+    /// (`parameter (pair child (pair indexed_by_parent sent_to_child))`).
+    const INDEX_THEN_CALL_CHILD_SCRIPT: &str = r#"
+        parameter (pair address (pair address address));
+        storage nat;
+        code {
+            CAR;
+            UNPAIR;
+            CONTRACT address;
+            IF_NONE { PUSH string "Invalid child"; FAILWITH } {};
+            SWAP;
+            UNPAIR;
+            INDEX_ADDRESS;
+            DUG 2;
+            PUSH mutez 0;
+            SWAP;
+            TRANSFER_TOKENS;
+            NIL operation;
+            SWAP;
+            CONS;
+            PAIR
+        }"#;
+
+    const INDEX_ADDRESS_SCRIPT: &str = r#"
+        parameter address;
+        storage nat;
+        code {
+            CAR;
+            INDEX_ADDRESS;
+            NIL operation;
+            PAIR
+        }"#;
+
+    /// Each frame reports only its own registrations: a parent and a child
+    /// that both run INDEX_ADDRESS each keep their own entry on their own
+    /// receipt (as on L1, where the diff is captured at the end of each
+    /// script execution, before the returned internal operations are applied).
+    #[test]
+    fn parent_and_child_index_address_diffs_land_on_their_own_receipts() {
+        use crate::context::address_registry;
+        use crate::contract_from_address;
+        use tezos_tezlink::operation_result::AddressRegistry;
+
+        const PARENT: &str = CONTRACT_1;
+        const CHILD: &str = CONTRACT_2;
+        const P: &str = "tz1Nw5nr152qddEjKT2dKBH8XcBMDAg72iLw";
+        const C: &str = "tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx";
+
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        // Real networks seed the registry at activation; do the same here.
+        crate::mir_ctx::init_address_registry(rk.tez_accounts_mut()).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let child = ContractKt1Hash::from_base58_check(CHILD).unwrap();
+        init_contract(
+            &mut rk,
+            &child,
+            INDEX_ADDRESS_SCRIPT,
+            &Micheline::from(999i128),
+            &0_u64.into(),
+        );
+        let parent = ContractKt1Hash::from_base58_check(PARENT).unwrap();
+        init_contract(
+            &mut rk,
+            &parent,
+            INDEX_THEN_CALL_CHILD_SCRIPT,
+            &Micheline::from(999i128),
+            &0_u64.into(),
+        );
+
+        let value = mir::parser::Parser::new()
+            .parse(&format!("Pair \"{CHILD}\" (Pair \"{P}\" \"{C}\")"))
+            .unwrap()
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let operation = make_transfer_operation(
+            10,
+            1,
+            200_000,
+            100,
+            src,
+            0_u64.into(),
+            Contract::Originated(parent),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::default(),
+                value,
+            },
+        );
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect("parent operation should apply"),
+        );
+
+        let index_of = |address: &str| -> Zarith {
+            use mir::ast::ByteReprTrait;
+            let hash = mir::ast::AddressHash::from_base58_check(address).unwrap();
+            let entry = address_registry::entry_key(&hash).unwrap();
+            let index: Narith = rk
+                .tez_accounts()
+                .read_nom(&entry)
+                .unwrap()
+                .expect("address must be registered");
+            Zarith(index.0.into())
+        };
+        let expected_diff = |address: &str| {
+            use mir::ast::ByteReprTrait;
+            vec![AddressRegistry {
+                address: contract_from_address(
+                    mir::ast::AddressHash::from_base58_check(address).unwrap(),
+                )
+                .unwrap(),
+                index: index_of(address),
+            }]
+        };
+
+        let internal_operation_results = match &receipts[0].receipt {
+            OperationResultSum::Transfer(OperationResult {
+                result:
+                    ContentResult::Applied(TransferTarget::ToContract(TransferSuccess {
+                        address_registry_diff,
+                        ..
+                    })),
+                internal_operation_results,
+                ..
+            }) => {
+                assert_eq!(
+                    *address_registry_diff,
+                    expected_diff(P),
+                    "parent receipt must carry exactly the parent's registration"
+                );
+                internal_operation_results
+            }
+            receipt => panic!("parent operation should apply, got {receipt:?}"),
+        };
+        assert_eq!(internal_operation_results.len(), 1);
+        match &internal_operation_results[0] {
+            InternalOperationSum::Transfer(InternalContentWithMetadata {
+                result:
+                    ContentResult::Applied(TransferTarget::ToContract(TransferSuccess {
+                        address_registry_diff,
+                        ..
+                    })),
+                ..
+            }) => {
+                assert_eq!(
+                    *address_registry_diff,
+                    expected_diff(C),
+                    "child receipt must carry exactly the child's registration"
+                );
+            }
+            receipt => panic!("internal operation should apply, got {receipt:?}"),
+        }
+    }
+
+    /// A child that registers an address and then fails must not leak its
+    /// (reverted) registration into any receipt: the parent's backtracked
+    /// receipt keeps only the parent's own entry, the child's receipt is
+    /// `Failed`, and the durable registry is rolled back entirely.
+    #[test]
+    fn failed_child_index_address_diff_is_not_reported() {
+        use crate::context::address_registry;
+        use crate::contract_from_address;
+        use mir::ast::ByteReprTrait;
+
+        const PARENT: &str = CONTRACT_1;
+        const CHILD: &str = CONTRACT_2;
+        const P: &str = "tz1Nw5nr152qddEjKT2dKBH8XcBMDAg72iLw";
+        const C: &str = "tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx";
+
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        // Real networks seed the registry at activation; do the same here.
+        crate::mir_ctx::init_address_registry(rk.tez_accounts_mut()).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let child = ContractKt1Hash::from_base58_check(CHILD).unwrap();
+        init_contract(
+            &mut rk,
+            &child,
+            r#"
+                parameter address;
+                storage nat;
+                code {
+                    CAR;
+                    INDEX_ADDRESS;
+                    DROP;
+                    PUSH string "child failed after registering";
+                    FAILWITH
+                }"#,
+            &Micheline::from(999i128),
+            &0_u64.into(),
+        );
+        let parent = ContractKt1Hash::from_base58_check(PARENT).unwrap();
+        init_contract(
+            &mut rk,
+            &parent,
+            INDEX_THEN_CALL_CHILD_SCRIPT,
+            &Micheline::from(999i128),
+            &0_u64.into(),
+        );
+
+        let value = mir::parser::Parser::new()
+            .parse(&format!("Pair \"{CHILD}\" (Pair \"{P}\" \"{C}\")"))
+            .unwrap()
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let operation = make_transfer_operation(
+            10,
+            1,
+            200_000,
+            100,
+            src,
+            0_u64.into(),
+            Contract::Originated(parent),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::default(),
+                value,
+            },
+        );
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect("operation should produce backtracked receipts"),
+        );
+
+        let internal_operation_results = match &receipts[0].receipt {
+            OperationResultSum::Transfer(OperationResult {
+                result:
+                    ContentResult::BackTracked(BacktrackedResult {
+                        result:
+                            TransferTarget::ToContract(TransferSuccess {
+                                address_registry_diff,
+                                ..
+                            }),
+                        ..
+                    }),
+                internal_operation_results,
+                ..
+            }) => {
+                assert_eq!(
+                    address_registry_diff.len(),
+                    1,
+                    "backtracked parent keeps exactly its own registration"
+                );
+                assert_eq!(
+                    address_registry_diff[0].address,
+                    contract_from_address(
+                        mir::ast::AddressHash::from_base58_check(P).unwrap()
+                    )
+                    .unwrap(),
+                    "the parent's entry must be the address the parent indexed"
+                );
+                internal_operation_results
+            }
+            receipt => panic!("parent should be backtracked, got {receipt:?}"),
+        };
+        assert_eq!(internal_operation_results.len(), 1);
+        assert!(
+            matches!(
+                &internal_operation_results[0],
+                InternalOperationSum::Transfer(InternalContentWithMetadata {
+                    result: ContentResult::Failed(_),
+                    ..
+                })
+            ),
+            "child receipt must be Failed, carrying no registry diff"
+        );
+
+        // The whole operation was reverted: neither address stays registered.
+        for address in [P, C] {
+            let hash = mir::ast::AddressHash::from_base58_check(address).unwrap();
+            let entry = address_registry::entry_key(&hash).unwrap();
+            assert_eq!(
+                rk.tez_accounts().read_nom::<Narith>(&entry).unwrap(),
+                None,
+                "registry write for {address} must be rolled back"
+            );
+        }
+    }
+
+    /// Multiple fresh registrations in one execution are reported in
+    /// registration order, and already-registered addresses contribute no
+    /// entry — mirroring L1's `test_index_address_diffs`
+    /// (tezt/tests/contract_onchain_opcodes.ml).
+    #[test]
+    fn index_address_receipt_diff_is_ordered_and_skips_registered() {
+        use crate::context::address_registry;
+        use crate::contract_from_address;
+        use mir::ast::ByteReprTrait;
+        use num_bigint::BigUint;
+        use tezos_tezlink::operation_result::AddressRegistry;
+
+        const DEST: &str = CONTRACT_1;
+        const X: &str = "tz1Nw5nr152qddEjKT2dKBH8XcBMDAg72iLw";
+        const A: &str = "tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx";
+        const B: &str = "KT1BEqzn5Wx8uJrZNvuS9DVHmLvG9td3fDLi";
+        const C: &str = CONTRACT_2;
+
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        // Real networks seed the registry at activation; do the same here.
+        crate::mir_ctx::init_address_registry(rk.tez_accounts_mut()).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let dest = ContractKt1Hash::from_base58_check(DEST).unwrap();
+        let parser = mir::parser::Parser::new();
+        let empty_list = parser.parse("{}").unwrap();
+        init_contract(
+            &mut rk,
+            &dest,
+            r#"
+                parameter (list address);
+                storage (list nat);
+                code {
+                    CAR;
+                    MAP { INDEX_ADDRESS };
+                    NIL operation;
+                    PAIR
+                }"#,
+            &empty_list,
+            &0_u64.into(),
+        );
+
+        let call = |rk: &mut MockRuntimeKeyspaces<'_>, counter: u64, arg: &str| {
+            let value = mir::parser::Parser::new()
+                .parse(arg)
+                .unwrap()
+                .encode(&mut Gas::default())
+                .unwrap()
+                .unwrap();
+            let operation = make_transfer_operation(
+                10,
+                counter,
+                200_000,
+                100,
+                bootstrap1(),
+                0_u64.into(),
+                Contract::Originated(dest.clone()),
+                Parameters {
+                    entrypoint: mir::ast::Entrypoint::default(),
+                    value,
+                },
+            );
+            ProcessedOperation::into_receipts(
+                validate_and_apply_operation(
+                    rk,
+                    &NotWiredRegistry,
+                    &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                    operation,
+                    &block_ctx!(),
+                    false,
+                    None,
+                    None,
+                    &test_safe_roots(),
+                )
+                .expect("indexing operation should apply"),
+            )
+        };
+
+        // Index 0 is reserved for the pre-registered null address (as on L1),
+        // so the first call registers X at index 1.
+        let _ = call(&mut rk, 1, &format!("{{ \"{X}\" }}"));
+
+        // Second call: X is already registered; A, B, C are fresh.
+        let receipts = call(
+            &mut rk,
+            2,
+            &format!("{{ \"{X}\"; \"{A}\"; \"{B}\"; \"{C}\" }}"),
+        );
+
+        let expected: Vec<AddressRegistry> = [(A, 2), (B, 3), (C, 4)]
+            .into_iter()
+            .map(|(address, index)| AddressRegistry {
+                address: contract_from_address(
+                    mir::ast::AddressHash::from_base58_check(address).unwrap(),
+                )
+                .unwrap(),
+                index: Zarith(index.into()),
+            })
+            .collect();
+        match &receipts[0].receipt {
+            OperationResultSum::Transfer(OperationResult {
+                result:
+                    ContentResult::Applied(TransferTarget::ToContract(TransferSuccess {
+                        address_registry_diff,
+                        ..
+                    })),
+                ..
+            }) => assert_eq!(
+                *address_registry_diff, expected,
+                "diff must list the fresh registrations in order, skipping X"
+            ),
+            receipt => panic!("second operation should apply, got {receipt:?}"),
+        }
+
+        // The durable registry matches the reported indices.
+        for (address, index) in [(X, 1u32), (A, 2), (B, 3), (C, 4)] {
+            let hash = mir::ast::AddressHash::from_base58_check(address).unwrap();
+            let entry = address_registry::entry_key(&hash).unwrap();
+            let stored: Narith = rk
+                .tez_accounts()
+                .read_nom(&entry)
+                .unwrap()
+                .expect("address must be registered");
+            assert_eq!(stored.0, BigUint::from(index));
+        }
+    }
+
+    /// Sr1 addresses consume a registry index but are currently absent from
+    /// the receipt diff (see the TODO in `Ctx::index_address`). Pin the
+    /// behaviour so any change is deliberate.
+    #[test]
+    fn sr1_index_address_registers_but_emits_no_receipt_diff() {
+        use crate::context::address_registry;
+        use mir::ast::ByteReprTrait;
+        use num_bigint::BigUint;
+
+        const DEST: &str = CONTRACT_1;
+        const SR1: &str = "sr1RYurGZtN8KNSpkMcCt9CgWeUaNkzsAfXf";
+
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        // Real networks seed the registry at activation; do the same here.
+        crate::mir_ctx::init_address_registry(rk.tez_accounts_mut()).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let dest = ContractKt1Hash::from_base58_check(DEST).unwrap();
+        init_contract(
+            &mut rk,
+            &dest,
+            INDEX_ADDRESS_SCRIPT,
+            &Micheline::from(999i128),
+            &0_u64.into(),
+        );
+
+        let value = mir::parser::Parser::new()
+            .parse(&format!("\"{SR1}\""))
+            .unwrap()
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let operation = make_transfer_operation(
+            10,
+            1,
+            100_000,
+            100,
+            src,
+            0_u64.into(),
+            Contract::Originated(dest),
+            Parameters {
+                entrypoint: mir::ast::Entrypoint::default(),
+                value,
+            },
+        );
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect("sr1 indexing operation should apply"),
+        );
+
+        // Index 0 is reserved for the pre-registered null address, so sr1 is
+        // assigned index 1 and the counter advances to 2.
+        let sr1_hash = mir::ast::Address::from_base58_check(SR1).unwrap().hash;
+        let entry = address_registry::entry_key(&sr1_hash).unwrap();
+        let stored: Narith = rk
+            .tez_accounts()
+            .read_nom(&entry)
+            .unwrap()
+            .expect("sr1 address must be registered");
+        assert_eq!(stored.0, BigUint::from(1u32));
+        let counter: Narith = rk
+            .tez_accounts()
+            .read_nom(&address_registry::COUNTER_KEY)
+            .unwrap()
+            .expect("counter must be initialised");
+        assert_eq!(counter.0, BigUint::from(2u32));
+
+        // …but the receipt diff stays empty.
+        match &receipts[0].receipt {
+            OperationResultSum::Transfer(OperationResult {
+                result:
+                    ContentResult::Applied(TransferTarget::ToContract(TransferSuccess {
+                        address_registry_diff,
+                        ..
+                    })),
+                ..
+            }) => assert!(
+                address_registry_diff.is_empty(),
+                "sr1 registrations are not reported in the receipt diff"
+            ),
+            receipt => panic!("sr1 operation should apply, got {receipt:?}"),
+        }
+    }
+
+    fn origination_success_from_receipts(
+        receipts: &[OperationWithMetadata],
+        index: usize,
+    ) -> &OriginationSuccess {
+        match &receipts[index].receipt {
+            OperationResultSum::Origination(OperationResult {
+                result: ContentResult::Applied(success),
+                ..
+            }) => success,
+            other => {
+                panic!("Expected Applied Origination at index {index}, got: {other:?}")
+            }
+        }
+    }
+
+    /// Origination receipt exposes the contribution of the big-maps
+    /// present in the initial storage.
+    #[test]
+    fn test_origination_bills_initial_big_map() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 10_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let parser = mir::parser::Parser::new();
+        let code = parser
+            .parse_top_level(BIG_MAP_UNIT_SCRIPT)
+            .expect("Failed to parse BIG_MAP_UNIT_SCRIPT")
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let storage = parser
+            .parse(r#"Pair { Elt "k" "v" } Unit"#)
+            .expect("Failed to parse initial storage")
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+
+        let operation = make_origination_operation(
+            15,
+            1,
+            100_000,
+            10_000,
+            src.clone(),
+            0,
+            Script {
+                code: code.clone(),
+                storage,
+            },
+        );
+
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect("validate_and_apply_operation must not return a kernel error"),
+        );
+
+        assert_eq!(receipts.len(), 1, "Expected one receipt");
+        let success = origination_success_from_receipts(&receipts, 0);
+
+        let empty_storage = parser
+            .parse(r#"Pair {} Unit"#)
+            .expect("Failed to parse empty storage")
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+
+        let mut host2 = test_host();
+        let mut rk2 = RuntimeKeyspaces::init(&mut host2).unwrap();
+        let src2 = bootstrap2();
+        init_account(rk2.tez_accounts_mut(), &src2.pkh, 10_000_000);
+        reveal_account(rk2.tez_accounts_mut(), &src2);
+
+        let operation2 = make_origination_operation(
+            15,
+            1,
+            100_000,
+            10_000,
+            src2.clone(),
+            0,
+            Script {
+                code,
+                storage: empty_storage,
+            },
+        );
+
+        let receipts2 = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk2,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation2,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect("baseline origination must not fail"),
+        );
+
+        assert_eq!(receipts2.len(), 1, "Expected one baseline receipt");
+        let baseline = origination_success_from_receipts(&receipts2, 0);
+
+        // The 33-byte slot forfait is present in both originations and
+        // cancels in the delta; only the per-key forfait + value size remain.
+        let expected_delta: u64 = 65 + 6;
+        let delta = success.storage_size.0.clone() - baseline.storage_size.0.clone();
+        assert_eq!(delta, expected_delta.into());
+
+        assert_eq!(success.paid_storage_size_diff, success.storage_size);
+    }
+
+    /// Two back-to-back originations on the same `TcCtx` must each
+    /// reflect only their own big-map content — the accumulator must
+    /// be drained between them, not shared.
+    #[test]
+    fn test_origination_anti_contamination() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 20_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let parser = mir::parser::Parser::new();
+        let code = parser
+            .parse_top_level(BIG_MAP_UNIT_SCRIPT)
+            .expect("Failed to parse BIG_MAP_UNIT_SCRIPT")
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let storage_a = parser
+            .parse(r#"Pair { Elt "a" "x" } Unit"#)
+            .expect("Failed to parse storage A")
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let storage_b = parser
+            .parse(r#"Pair { Elt "b" "yy" } Unit"#)
+            .expect("Failed to parse storage B")
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+
+        let batch = make_operation(
+            15,
+            1,
+            200_000,
+            20_000,
+            src.clone(),
+            vec![
+                OperationContent::Origination(OriginationContent {
+                    balance: 0.into(),
+                    delegate: None,
+                    script: Script {
+                        code: code.clone(),
+                        storage: storage_a,
+                    },
+                }),
+                OperationContent::Origination(OriginationContent {
+                    balance: 0.into(),
+                    delegate: None,
+                    script: Script {
+                        code,
+                        storage: storage_b,
+                    },
+                }),
+            ],
+        );
+
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                batch,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+                &test_safe_roots(),
+            )
+            .expect("validate_and_apply_operation must not return a kernel error"),
+        );
+
+        assert_eq!(receipts.len(), 2);
+        let success_a = origination_success_from_receipts(&receipts, 0);
+        let success_b = origination_success_from_receipts(&receipts, 1);
+
+        assert_eq!(success_a.paid_storage_size_diff, success_a.storage_size);
+        assert_eq!(success_b.paid_storage_size_diff, success_b.storage_size);
+
+        // A and B differ only by `enc("yy") - enc("x") = 1`. Any other
+        // value would mean the accumulator leaked between originations.
+        let size_a = success_a.storage_size.0.clone();
+        let size_b = success_b.storage_size.0.clone();
+        assert_eq!(size_b - size_a, 1u64.into());
+    }
+
+    const PAYER_PKH: &str = "tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx";
+
+    /// [`burn_pass`]: when the parent's storage burn succeeds but the
+    /// internal's burn exhausts the shared budget, the call returns
+    /// `OperationQuotaExceeded` and the *pre-burn* internals are
+    /// surfaced — no half-applied storage-fees entry survives.
+    #[test]
+    fn burn_pass_internal_overshoot_returns_quota_exceeded() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let pkh = PublicKeyHash::from_b58check(PAYER_PKH).unwrap();
+        let payer = init_account(rk.tez_accounts_mut(), &pkh, 10_000_000);
+        let internal = InternalOperationSum::Transfer(InternalContentWithMetadata {
+            sender: payer.contract(),
+            nonce: 0,
+            content: TransferContent {
+                amount: 0_u64.into(),
+                destination: payer.contract(),
+                parameters: Parameters::default(),
+            },
+            result: ContentResult::Applied(TransferTarget::ToContract(TransferSuccess {
+                paid_storage_size_diff: 5_u64.into(),
+                ..Default::default()
+            })),
+        });
+        let mut content: ContentResult<TransferContent> =
+            ContentResult::Applied(TransferTarget::ToContract(TransferSuccess {
+                paid_storage_size_diff: 4_u64.into(),
+                ..Default::default()
+            }));
+        let mut storage_limit_remaining = num_bigint::BigUint::from(8_u64);
+        let (internals, outcome) = burn_pass::<TransferContent, _>(
+            rk.tez_accounts_mut(),
+            &payer,
+            &mut storage_limit_remaining,
+            &mut content,
+            vec![TaggedInternalOp::own(internal, 0)],
+        );
+        assert_eq!(outcome, Err(ApplyOperationError::OperationQuotaExceeded));
+
+        // The returned internal must be the pre-burn one: no
+        // storage-fee balance_updates survived the clone-then-rebuild
+        // rollback.
+        let InternalOperationSum::Transfer(inner) = &internals[0] else {
+            panic!("expected internal Transfer");
+        };
+        let ContentResult::Applied(TransferTarget::ToContract(success)) = &inner.result
+        else {
+            panic!("expected Applied internal target");
+        };
+        assert!(
+            success.balance_updates.is_empty(),
+            "internal must carry no storage-fee balance_updates on rollback",
+        );
+    }
+
+    /// [`burn_pass`]: two internals compete for a shared budget that
+    /// fits the first slot burn but not the second. The
+    /// clone-then-rebuild pass discards the first internal's
+    /// half-applied burn so no storage-fees / payer-debit entry
+    /// survives on any internal.
+    #[test]
+    fn burn_pass_two_internals_share_budget_with_rollback() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let pkh = PublicKeyHash::from_b58check(PAYER_PKH).unwrap();
+        let payer = init_account(rk.tez_accounts_mut(), &pkh, 10_000_000);
+        let make_internal = || {
+            TaggedInternalOp::own(
+                InternalOperationSum::Transfer(InternalContentWithMetadata {
+                    sender: payer.contract(),
+                    nonce: 0,
+                    content: TransferContent {
+                        amount: 0_u64.into(),
+                        destination: payer.contract(),
+                        parameters: Parameters::default(),
+                    },
+                    result: ContentResult::Applied(TransferTarget::ToContract(
+                        TransferSuccess {
+                            allocated_destination_contract: true,
+                            ..Default::default()
+                        },
+                    )),
+                }),
+                0,
+            )
+        };
+        let mut content: ContentResult<TransferContent> = ContentResult::Applied(
+            TransferTarget::ToContract(TransferSuccess::default()),
+        );
+        // Budget fits one slot (257) but not two (514): remainder
+        // after internal 0 is `2 * ORIGINATION_SIZE - 1 - 257 == 256`,
+        // and internal 1 needs 257.
+        let mut storage_limit_remaining =
+            num_bigint::BigUint::from(2 * ORIGINATION_SIZE - 1);
+        let (internals, outcome) = burn_pass::<TransferContent, _>(
+            rk.tez_accounts_mut(),
+            &payer,
+            &mut storage_limit_remaining,
+            &mut content,
+            vec![make_internal(), make_internal()],
+        );
+        assert_eq!(outcome, Err(ApplyOperationError::OperationQuotaExceeded));
+
+        assert_eq!(internals.len(), 2);
+        let payer_contract = payer.contract();
+        for internal in &internals {
+            let InternalOperationSum::Transfer(inner) = internal else {
+                panic!("expected internal Transfer");
+            };
+            let ContentResult::Applied(TransferTarget::ToContract(success)) =
+                &inner.result
+            else {
+                panic!("expected Applied internal target");
+            };
+            assert!(
+                success.balance_updates.iter().all(|bu| {
+                    !matches!(bu.balance, Balance::StorageFees)
+                        && !matches!(&bu.balance, Balance::Account(c) if c == &payer_contract)
+                }),
+                "no storage-fees / payer-debit entry must survive on a rolled-back internal",
+            );
+        }
+    }
+
+    /// [`burn_pass`]: an internal op tagged `Crac` is left untouched —
+    /// no `balance_updates` are appended on it, and its
+    /// `paid_storage_size_diff` does not consume the shared
+    /// `storage_limit`. An `Own` entry sitting next to it is burned
+    /// as usual. The vec order is preserved.
+    #[test]
+    fn burn_pass_skips_crac_tagged_entries() {
+        let mut host = test_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let pkh = PublicKeyHash::from_b58check(PAYER_PKH).unwrap();
+        let payer = init_account(rk.tez_accounts_mut(), &pkh, 100_000);
+
+        let own_op = InternalOperationSum::Transfer(InternalContentWithMetadata {
+            sender: payer.contract(),
+            nonce: 0,
+            content: TransferContent {
+                amount: 0_u64.into(),
+                destination: payer.contract(),
+                parameters: Parameters::default(),
+            },
+            result: ContentResult::Applied(TransferTarget::ToContract(TransferSuccess {
+                paid_storage_size_diff: 4_u64.into(),
+                ..Default::default()
+            })),
+        });
+        let crac_op = InternalOperationSum::Transfer(InternalContentWithMetadata {
+            sender: payer.contract(),
+            nonce: 1,
+            content: TransferContent {
+                amount: 0_u64.into(),
+                destination: payer.contract(),
+                parameters: Parameters::default(),
+            },
+            result: ContentResult::Applied(TransferTarget::ToContract(TransferSuccess {
+                // Non-zero diff is the worst case: a buggy burn would
+                // try to charge 7 bytes and consume from the budget.
+                paid_storage_size_diff: 7_u64.into(),
+                ..Default::default()
+            })),
+        });
+        let tagged = vec![
+            TaggedInternalOp::own(own_op, 0),
+            TaggedInternalOp::from_crac(crac_op),
+        ];
+        let mut content: ContentResult<TransferContent> = ContentResult::Applied(
+            TransferTarget::ToContract(TransferSuccess::default()),
+        );
+
+        // Storage limit deliberately tight: 4 bytes is just enough for
+        // the Own internal alone. A buggy burn that also charged the
+        // Crac internal (7 bytes) would overshoot and return an error.
+        let mut storage_limit_remaining = num_bigint::BigUint::from(4_u64);
+        let (internals, outcome) = burn_pass::<TransferContent, _>(
+            rk.tez_accounts_mut(),
+            &payer,
+            &mut storage_limit_remaining,
+            &mut content,
+            tagged,
+        );
+        outcome.expect("Own internal must be burned, Crac internal must be skipped");
+
+        // (a) The Own internal got its `Debited / Credited(StorageFees)`
+        // pair, charging 4 × COST_PER_BYTES against the payer's balance.
+        let own_burn = 4 * COST_PER_BYTES;
+        assert_eq!(
+            payer.balance(rk.tez_accounts()).unwrap(),
+            (100_000 - own_burn).into()
+        );
+
+        assert_eq!(internals.len(), 2);
+
+        // (b) The Own internal's body carries the storage-fee pair.
+        let InternalOperationSum::Transfer(own_after) = &internals[0] else {
+            panic!("expected Own internal at index 0");
+        };
+        let ContentResult::Applied(TransferTarget::ToContract(own_success)) =
+            &own_after.result
+        else {
+            panic!("expected Applied Own");
+        };
+        assert_eq!(own_success.balance_updates.len(), 2);
+
+        // (c) The Crac internal is intact: empty balance_updates.
+        let InternalOperationSum::Transfer(crac_after) = &internals[1] else {
+            panic!("expected Crac internal at index 1");
+        };
+        let ContentResult::Applied(TransferTarget::ToContract(crac_success)) =
+            &crac_after.result
+        else {
+            panic!("expected Applied Crac");
+        };
+        assert!(
+            crac_success.balance_updates.is_empty(),
+            "Crac internal must not have storage-fee balance_updates"
+        );
+
+        // (d) The vec order is preserved (Own first, Crac second).
+        assert_eq!(own_after.nonce, 0);
+        assert_eq!(crac_after.nonce, 1);
+    }
+
+    /// Pins the unparser contract the receipt sites in
+    /// [`execute_pending_operations`] rely on for L2-1831 and L2-1836.
+    ///
+    /// Scope, stated precisely because it is narrower than it looks. The
+    /// consuming and borrowing unparsers are observationally equivalent —
+    /// same output, same charged gas — and differ only in peak heap. So no
+    /// test here can detect which one a receipt site calls, and reverting a
+    /// site to `...unwrap_or_clone()` would leave these green. What they
+    /// do guard is the contract that makes borrowing worth doing: that
+    /// reading through the `Rc` copies nothing, retains nothing, and charges
+    /// before it allocates. Break any of those and the sites become unsafe
+    /// again even while still calling the borrowed walk.
+    ///
+    /// The heap exhaustion itself is not reproducible as a unit test — it
+    /// needs a payload measured in gigabytes. Bounding it, rather than
+    /// reproducing it, is what
+    /// [`an_oversized_payload_runs_out_of_gas_instead_of_allocating`] covers.
+    ///
+    /// These assert on `Rc` identity and refcounts rather than on values,
+    /// because a copy compares equal to its original: only asking whether two
+    /// references denote one allocation distinguishes them.
+    mod receipt_payloads_are_not_copied {
+        use super::*;
+        use mir::ast::RcTypedValue;
+        use mir::typechecker::type_props::TypeProperty;
+        use pretty_assertions::assert_eq;
+
+        /// A payload big enough that a copy is obvious in a profile, small
+        /// enough to stay a fast unit test.
+        fn payload() -> RcTypedValue<'static> {
+            RcTypedValue::new(TypedValue::Bytes(vec![0xab; 64 * 1024]))
+        }
+
+        /// L2-1831: a `DUP`ed operation's occurrences share one parameter, and
+        /// unparsing each occurrence's receipt must leave that sharing intact.
+        ///
+        /// Reverting the site to `param.unwrap_or_clone()` fails this:
+        /// at a strong count above one `try_unwrap` cannot succeed, so it
+        /// deep-copies the 64 KiB buffer — unmetered — once per occurrence.
+        #[test]
+        fn a_shared_transfer_parameter_survives_its_receipt_unparse() {
+            let parser = Parser::new();
+            let mut gas = Gas::default();
+
+            let param = payload();
+            // Two occurrences of one `DUP`ed operation, as
+            // `NIL operation; DUP 2; CONS; SWAP; CONS` produces.
+            let second_occurrence = param.clone();
+            assert_eq!(param.strong_count(), 2);
+
+            for _ in 0..2 {
+                param
+                    .clone_into_micheline_optimized_legacy(
+                        &parser.arena,
+                        &mut gas,
+                        Some(TypeProperty::Passable),
+                    )
+                    .expect("a transfer parameter is Passable, so it is never refused");
+            }
+
+            assert_eq!(
+                param.strong_count(),
+                2,
+                "unparsing both receipts must not clone the shared payload"
+            );
+            assert!(
+                param.ptr_eq(&second_occurrence),
+                "both occurrences must still denote one allocation"
+            );
+        }
+
+        /// L2-1836, unique-operation case: borrowing for the receipt retains
+        /// no reference, so a `CREATE_CONTRACT` that was never `DUP`ed still
+        /// holds its storage alone afterwards.
+        ///
+        /// The previous code was `unwrap_or_clone` on a fresh clone, where the clone
+        /// bumps the count before `try_unwrap` inspects it — so it could never
+        /// succeed, and *every* origination paid a copy, shared or not.
+        ///
+        /// This is only half the picture: see
+        /// [`a_duped_create_contract_shares_one_storage_across_occurrences`]
+        /// for why unique ownership here must not be relied on downstream.
+        #[test]
+        fn a_create_contract_receipt_leaves_its_storage_uniquely_owned() {
+            let parser = Parser::new();
+            let mut gas = Gas::default();
+
+            let storage = payload();
+            assert_eq!(storage.strong_count(), 1);
+
+            storage
+                .clone_into_micheline_optimized_legacy(
+                    &parser.arena,
+                    &mut gas,
+                    Some(TypeProperty::Storable),
+                )
+                .expect("an originated storage is Storable, so it is never refused");
+
+            assert_eq!(
+                storage.strong_count(),
+                1,
+                "the receipt must not retain a reference, so the origination's \
+                 unwrap_or_clone moves rather than copying the storage a second time"
+            );
+            // The move is now possible: nothing else holds the payload.
+            assert!(storage.try_unwrap().is_ok());
+        }
+
+        /// L2-1836, the case that actually bites: a `DUP`ed `CREATE_CONTRACT`
+        /// puts the *same* storage in every occurrence, so the origination
+        /// path cannot assume unique ownership.
+        ///
+        /// ```michelson
+        /// CREATE_CONTRACT { parameter unit ; storage bytes ; ... } ;
+        /// NIL operation ; DUP 2 ; CONS ; SWAP ; CONS ;
+        /// ```
+        ///
+        /// Both occurrences' `OperationInfo` hold `Rc` clones of one payload,
+        /// so a `storage.unwrap_or_clone()` feeding `originate_contract`
+        /// finds a strong count above one, fails to `try_unwrap`, and
+        /// deep-copies — unmetered, and before `handle_storage_with_big_maps`
+        /// charges anything. Threading the `Rc` through instead is what
+        /// removes that copy.
+        #[test]
+        fn a_duped_create_contract_shares_one_storage_across_occurrences() {
+            let parser = Parser::new();
+            let mut gas = Gas::default();
+
+            // One storage, as `CREATE_CONTRACT` builds it...
+            let storage = payload();
+            // ...and two occurrences of the operation carrying it, as
+            // `DUP 2; CONS; SWAP; CONS` produces. Cloning an `OperationInfo`
+            // clones this field, which is an `Rc` bump.
+            let occurrences = [storage.clone(), storage.clone()];
+
+            assert!(
+                occurrences[0].ptr_eq(&occurrences[1]),
+                "a DUPed operation's occurrences must share one storage"
+            );
+            assert!(
+                occurrences[0].strong_count() >= 2,
+                "so unwrap_or_clone on this path could never move — it would copy"
+            );
+
+            // Unparsing the first occurrence's receipt must leave the second
+            // occurrence's storage alone, which is what lets the origination
+            // take it behind the pointer rather than by value.
+            occurrences[0]
+                .clone_into_micheline_optimized_legacy(
+                    &parser.arena,
+                    &mut gas,
+                    Some(TypeProperty::Storable),
+                )
+                .expect("an originated storage is Storable, so it is never refused");
+
+            assert!(
+                storage.ptr_eq(&occurrences[1]),
+                "the receipt must not have detached the shared storage"
+            );
+        }
+
+        /// The bound itself: the walk charges before it clones a leaf, so a
+        /// payload too large for the remaining gas fails *without* allocating
+        /// the copy. This is what turns an abort into a recoverable error.
+        ///
+        /// Swapping a charging constructor (`Micheline::bytes_cloned`) for a
+        /// non-charging one would let this budget through and fail the test.
+        #[test]
+        fn an_oversized_payload_runs_out_of_gas_instead_of_allocating() {
+            let parser = Parser::new();
+            // Far below `unparsing_cost::bytes` for 64 KiB, which is
+            // 125 + 10 milligas per byte.
+            let mut gas = Gas::new(1_000);
+
+            let param = payload();
+            let result = param.clone_into_micheline_optimized_legacy(
+                &parser.arena,
+                &mut gas,
+                Some(TypeProperty::Passable),
+            );
+
+            assert!(
+                matches!(result, Err(mir::ast::BorrowedUnparseError::OutOfGas)),
+                "expected a bounded out-of-gas error, got {result:?}"
+            );
+            assert_eq!(
+                param.strong_count(),
+                1,
+                "running out of gas must not have left a copy behind"
+            );
+        }
     }
 }

@@ -45,11 +45,15 @@ type parameters = {
   store_perm : Sqlite.perm;
   sequencer_key_source : sequencer_key_source option;
   snapshot_source : snapshot_source option;
+  preemptive_kernel_download : bool;
 }
 
 type future_block_info = {
   timestamp : Time.Protocol.t;
   next_tx_index : int32;
+  receipts_count : int;
+      (** Number of EVM receipts produced so far in the block in progress,
+          including synthetic receipts of cross-runtime calls. *)
   applied_sequencer_upgrade : bool;
   da_fee_per_byte : Ethereum_types.quantity;
   base_fee_per_gas : Z.t;
@@ -94,6 +98,10 @@ type t = {
   configuration : Configuration.t;
   index : Pvm.Context.rw_index;
   smart_rollup_address : Tezos_crypto.Hashed.Smart_rollup_address.t;
+  chain_id : L2_types.chain_id option;
+      (** The L2 chain id, read once from the durable storage at startup (it is
+          immutable for the life of the node). [None] for a freshly created
+          node whose state has no chain id yet. *)
   store : Evm_store.t;
   session : session_state;
   signer : Signer.map option;
@@ -110,6 +118,18 @@ let pvm_config ctxt =
     ~destination:ctxt.smart_rollup_address
     ~trace_host_funs:ctxt.configuration.opentelemetry.trace_host_functions
     ()
+
+let select_blueprint_version storage_version tezosx_runtimes :
+    Sequencer_blueprint.blueprint_version =
+  if storage_version >= 49 && not (List.is_empty tezosx_runtimes) then V1
+  else Legacy
+
+(* The kernel deserializes V1 blueprints (a per-transaction runtime tag plus a
+   version marker) once the storage version is recent enough and at least one
+   Tezos X runtime is enabled; otherwise it uses the Legacy format. *)
+let blueprint_version (head_info : head) : Sequencer_blueprint.blueprint_version
+    =
+  select_blueprint_version head_info.storage_version head_info.tezosx_runtimes
 
 type error += Cannot_apply_blueprint of {local_state_level : Z.t}
 
@@ -378,13 +398,15 @@ module State = struct
     ctxt.session.evm_state <- evm_state ;
     return_unit
 
-  let load ~l2_chains ~data_dir ~store_perm:perm index =
+  let load ?sqlite_compression ~l2_chains ~data_dir ~store_perm:perm index =
     let open Lwt_result_syntax in
     (* TODO: We should iterate when multichain https://gitlab.com/tezos/tezos/-/issues/7859 *)
     let (Ex_chain_family chain_family) =
       Configuration.retrieve_chain_family ~l2_chains
     in
-    let* store = Evm_store.init ~chain_family ~data_dir ~perm () in
+    let* store =
+      Evm_store.init ?sqlite_compression ~chain_family ~data_dir ~perm ()
+    in
     Evm_store.use store @@ fun conn ->
     let* latest = Evm_store.Context_hashes.find_latest conn in
     match latest with
@@ -482,17 +504,27 @@ module State = struct
         let split =
           match ctxt.session.last_split_block with
           | None -> true
-          | Some (_level, last_split_timestamp) ->
-              let timestamp = Time.Protocol.to_seconds timestamp in
-              let last_split_timestamp =
-                Time.Protocol.to_seconds last_split_timestamp
-              in
-              Compare.Int64.(
-                timestamp
-                >= Int64.(
-                     add
-                       last_split_timestamp
-                       (of_int gc_param.split_frequency_in_seconds)))
+          | Some (_level, last_split_timestamp) -> (
+              let ts = Time.Protocol.to_seconds timestamp in
+              let last_ts = Time.Protocol.to_seconds last_split_timestamp in
+              let period = Int64.of_int gc_param.split_frequency_in_seconds in
+              match ctxt.configuration.gc_time_of_day with
+              | None ->
+                  (* Default behaviour: the GC drifts relative to the previous
+                     split. *)
+                  Compare.Int64.(ts >= Int64.add last_ts period)
+              | Some time_of_day ->
+                  (* Anchor the GC to a fixed UTC time of day: split as soon as
+                     the block timestamp crosses a new [time_of_day]-aligned
+                     daily boundary. This assumes [period = 86400] (one day),
+                     which holds today because [split_frequency_in_seconds] is
+                     pinned to 86400 (see [gc_param_from_retention_period] and
+                     the legacy-config migration). [Int64.div] truncates towards
+                     zero, which equals floor here since [ts - offset] is
+                     positive for real Unix timestamps ([offset < 86400]). *)
+                  let offset = Int64.of_int time_of_day in
+                  let boundary t = Int64.div (Int64.sub t offset) period in
+                  Compare.Int64.(boundary ts > boundary last_ts))
         in
         if split then (
           Pvm.Context.split ctxt.index ;
@@ -577,7 +609,87 @@ module State = struct
         ~config
         `Skip_stage_one
 
-  let background_preemptive_download config upgrade_event =
+  let on_dropped_delayed_transaction ctxt txn_hash =
+    let open Lwt_result_syntax in
+    let*! data_dir, config = execution_config in
+    let native_execution =
+      ctxt.configuration.kernel_execution.native_execution_policy
+      = Configuration.Always
+    in
+    let* () =
+      modify_in_place
+        ctxt
+        ~key:
+          (Durable_storage_path.delayed_input
+             ~storage_version:ctxt.session.storage_version)
+        ~value:
+          (Bytes.to_string
+          @@ Rlp.encode
+               (Evm_events.Dropped_delayed_transaction.to_input txn_hash))
+    in
+    execute_in_place
+      ctxt
+      ~wasm_entrypoint:"drop_delayed_transaction"
+      ~native_execution
+      ~data_dir
+      ~config
+      `Skip_stage_one
+
+  let activation_dry_run ~ctxt upgrade_event =
+    let open Lwt_syntax in
+    let* data_dir, config = execution_config in
+    let (Ex_chain_family chain_family) =
+      Configuration.retrieve_chain_family
+        ~l2_chains:ctxt.configuration.experimental_features.l2_chains
+    in
+    (* Ensure [evm_state] contains the kernel upgrade payload, to
+       handle the case preimages have been provisioned ahead of the trigger
+       time. *)
+    let* evm_state =
+      Misc.unwrap_error_monad @@ fun () ->
+      Durable_storage.(
+        write Kernel_upgrade upgrade_event ctxt.session.evm_state)
+    in
+    let chunks =
+      Sequencer_blueprint.make_blueprint_chunks
+        ~number:ctxt.session.next_blueprint_number
+        {
+          version =
+            select_blueprint_version
+              ctxt.session.storage_version
+              ctxt.session.tezosx_runtimes;
+          parent_hash = ctxt.session.current_block_hash;
+          delayed_transactions = [];
+          transactions = [];
+          timestamp = upgrade_event.timestamp;
+        }
+    in
+    let* result =
+      Lwt.catch
+        (fun () ->
+          let pool = Lwt_domain.setup_pool 1 in
+          let+ r =
+            Evm_state.apply_unsigned_chunks
+              ~pool
+              ~native_execution_policy:
+                ctxt.configuration.kernel_execution.native_execution_policy
+              ~data_dir
+              ~chain_family
+              ~config
+              evm_state
+              chunks
+          in
+          Lwt_domain.teardown_pool pool ;
+          r)
+        (fun _exn -> return_ok Evm_state.Apply_failure)
+    in
+    match result with
+    | Ok (Evm_state.Apply_success _) ->
+        Events.kernel_activation_dry_run upgrade_event.hash
+    | Ok Evm_state.Apply_failure | Error _ ->
+        Events.kernel_activation_dry_run_failed upgrade_event.hash
+
+  let background_preemptive_download ~ctxt upgrade_event =
     let open Lwt_syntax in
     let open Evm_events.Upgrade in
     let rec downloader root_hash preimages_endpoint preimages =
@@ -585,7 +697,13 @@ module State = struct
         (fun () ->
           (* Download the kernel. *)
           Misc.unwrap_error_monad @@ fun () ->
-          Kernel_download.download ~preimages ~preimages_endpoint ~root_hash ())
+          Kernel_download.download
+            ~preimages
+            ~preimages_endpoint
+            ~root_hash
+            ~concurrency:
+              ctxt.configuration.kernel_execution.preimages_download_concurrency
+            ())
         (fun exn ->
           (*  Error handling. *)
           let* () =
@@ -596,16 +714,21 @@ module State = struct
           let* () = Lwt_unix.sleep 60.0 in
           downloader root_hash preimages_endpoint preimages)
     in
-    match config.Configuration.kernel_execution.preimages_endpoint with
+    match
+      ctxt.configuration.Configuration.kernel_execution.preimages_endpoint
+    with
     | None -> ()
     | Some preimages_endpoint ->
         let (Hash (Hex root_hash)) = upgrade_event.hash in
         let root_hash = `Hex root_hash in
         Lwt.async (fun () ->
-            downloader
-              root_hash
-              preimages_endpoint
-              (Configuration.preimages_path config))
+            let* () =
+              downloader
+                root_hash
+                preimages_endpoint
+                (Configuration.preimages_path ctxt.configuration)
+            in
+            activation_dry_run ~ctxt upgrade_event)
 
   let reset_to_level ctxt conn l2_level checkpoint =
     let open Lwt_result_syntax in
@@ -659,6 +782,38 @@ module State = struct
           Evm_context_events.reset_impossible_missing_finalized_state ()
         in
         tzfail exit_error
+
+  (* The last block produced before Shadownet broke; the kernel migration
+     rewinds the chain to it (see [fix_shadownet] in [migration.rs]). We only
+     heal the sequencer key when the node sits exactly on this block, i.e. it
+     is about to apply the first blueprint of the recovered sequencer. *)
+  let shadownet_healthy_block_number = Z.of_int 5107609
+
+  (* The sequencer later diverged from the rollup node at block 5122749;
+     [fix_shadownet_2] (see [migration.rs]) rewinds the chain to block 5122748,
+     the last block both sides agreed on. *)
+  let shadownet_healthy_block_number_2 = Z.of_int 5122748
+
+  (* Shadownet healing.
+
+     The sequencer public key stored in Shadownet's durable storage got
+     corrupted, which prevents the node from validating the signature of the
+     blueprints produced by the (recovered) sequencer. The kernel repairs the
+     key during its migration (see [fix_shadownet] in [migration.rs]), but the
+     EVM node checks blueprint signatures against its local state *before*
+     executing the kernel. It would therefore reject the very blueprint
+     carrying the healing migration, and would never apply it.
+
+     We mirror the kernel fix here, patching the sequencer key directly in the
+     local state so the node accepts the next blueprint. The patched state is
+     committed (replacing the stale commit for the current head level) so the
+     corrupted key is not reloaded on the next restart. Applying the healing
+     blueprint later runs the kernel migration which rewrites the key (and the
+     rest of the healed state) consistently. *)
+  let shadownet_chain_id = L2_types.Chain_id.of_string_exn "127823"
+
+  let is_shadownet ctxt =
+    Option.equal L2_types.Chain_id.equal ctxt.chain_id (Some shadownet_chain_id)
 
   let blueprint_applied_event ctxt conn
       ({number = Qty number; hash = expected_block_hash} :
@@ -717,6 +872,25 @@ module State = struct
              })
     | None ->
         let*! () = Evm_events_follower_events.rollup_node_ahead (Qty number) in
+
+        let* () =
+          (* On Shadownet the recovery migration discards blocks the
+             rollup node had already confirmed; replaying their
+             [blueprint_applied] events re-records a level that still
+             holds a stale pending confirmation. There, drop the stale
+             row first so the healed confirmation overwrites it
+             instead of violating the [level] primary key. On every
+             other network a duplicate level is a genuine anomaly and
+             must surface, so the plain insert is kept. *)
+          when_
+            (is_shadownet ctxt
+            && Z.geq number shadownet_healthy_block_number
+            && Z.leq number (Z.succ shadownet_healthy_block_number_2))
+            (fun () ->
+              Evm_store.Pending_confirmations.delete_with_level
+                conn
+                (Qty number))
+        in
         Evm_store.Pending_confirmations.insert
           conn
           (Qty number)
@@ -798,6 +972,43 @@ module State = struct
     let (Qty gas_used) = receipt.Transaction_receipt.gasUsed in
     Z.sub gas_used da_fees
 
+  (** EVM receipt gas split.
+
+      Direction: this record lives on the {b EVM side}.
+      - [top_level_gas]: gas consumed by real EVM transactions.
+      - [crac_from_michelson_gas]: gas from synthetic receipts originating
+        from a Michelson caller (Michelson{->}EVM direction).  This gas
+        re-expresses Michelson milligas in EVM units and is already billed
+        on the initiating Michelson op, so it must not be added to the EVM
+        side a second time.
+
+      See {!Tezos_services.consumed_milligas_breakdown} for the symmetric
+      Michelson-side record. *)
+  type evm_execution_gas_breakdown = {
+    top_level_gas : Z.t;
+    crac_from_michelson_gas : Z.t;
+  }
+
+  let empty_evm_execution_gas_breakdown =
+    {top_level_gas = Z.zero; crac_from_michelson_gas = Z.zero}
+
+  (* Sentinel [from] for synthetic Michelson->EVM CRAC receipts;
+     mirrors [TEZOSX_CALLER_H160] in [revm/precompiles/constants.rs]. *)
+  let tezosx_caller_h160 =
+    Ethereum_types.Address (Hex "7e20580000000000000000000000000000000001")
+
+  let accumulate_execution_gas breakdown receipt gas =
+    if
+      Ethereum_types.Address.equal
+        receipt.Transaction_receipt.from
+        tezosx_caller_h160
+    then
+      {
+        breakdown with
+        crac_from_michelson_gas = Z.add breakdown.crac_from_michelson_gas gas;
+      }
+    else {breakdown with top_level_gas = Z.add breakdown.top_level_gas gas}
+
   let store_block_unsafe ?tez_block ~compact_receipt_encoding ~base_fee_per_gas
       ~da_fee_per_byte conn evm_state block =
     let open Lwt_result_syntax in
@@ -837,32 +1048,26 @@ module State = struct
               receipts
               transaction_objects
           in
-          let store_info_and_acc_gas cumulative_execution_gas (object_, receipt)
-              =
+          let store_info_and_acc_gas breakdown (object_, receipt) =
             let info = Transaction_info.of_receipt_and_object receipt object_ in
             let* () =
               Evm_store.Transactions.store ~compact_receipt_encoding conn info
             in
-            return
-              ( Z.add
-                  cumulative_execution_gas
-                  (execution_gas
-                     ~base_fee_per_gas
-                     ~da_fee_per_byte
-                     receipt
-                     object_),
-                receipt )
+            let gas =
+              execution_gas ~base_fee_per_gas ~da_fee_per_byte receipt object_
+            in
+            return (accumulate_execution_gas breakdown receipt gas, receipt)
           in
           let gas_and_receipts =
             List.fold_left_map_es
               store_info_and_acc_gas
-              Z.zero
+              empty_evm_execution_gas_breakdown
               receipts_and_objects
           in
           gas_and_receipts
         else
           List.fold_left_map_es
-            (fun cumulative_execution_gas hash ->
+            (fun breakdown hash ->
               let* receipt =
                 let* receipt_opt =
                   Etherlink_durable_storage.transaction_receipt
@@ -893,16 +1098,11 @@ module State = struct
               let* () =
                 Evm_store.Transactions.store ~compact_receipt_encoding conn info
               in
-              return
-                ( Z.add
-                    cumulative_execution_gas
-                    (execution_gas
-                       ~base_fee_per_gas
-                       ~da_fee_per_byte
-                       receipt
-                       object_),
-                  receipt ))
-            Z.zero
+              let gas =
+                execution_gas ~base_fee_per_gas ~da_fee_per_byte receipt object_
+              in
+              return (accumulate_execution_gas breakdown receipt gas, receipt))
+            empty_evm_execution_gas_breakdown
             hashes
     | TxFull _ ->
         (* Block must be read without the transactions objects. Even though
@@ -1028,6 +1228,7 @@ module State = struct
          {
            timestamp;
            next_tx_index = 0l;
+           receipts_count = 0;
            applied_sequencer_upgrade;
            da_fee_per_byte;
            base_fee_per_gas;
@@ -1094,8 +1295,14 @@ module State = struct
     let open Lwt_result_syntax in
     match ctxt.session.future_block_info with
     | Executing
-        ({timestamp; next_tx_index; da_fee_per_byte; base_fee_per_gas; _} as
-         future_block_info) ->
+        ({
+           timestamp;
+           next_tx_index;
+           receipts_count;
+           da_fee_per_byte;
+           base_fee_per_gas;
+           _;
+         } as future_block_info) ->
         let*! data_dir, config = execution_config in
         let* receipt, evm_state =
           Evm_state.execute_single_transaction
@@ -1111,35 +1318,37 @@ module State = struct
               timestamp;
               number = ctxt.session.next_blueprint_number;
               transactions_count = next_tx_index;
+              receipts_count;
             }
             hash
             tx
         in
-        let otel_attrs () =
-          let common =
-            [Telemetry.Attributes.Transaction.receipt_type receipt]
-          in
-          match receipt with
-          | L2_types.Ethereum r ->
-              let (Ethereum_types.Qty gas_used) = r.gasUsed in
-              let execution_gas =
-                compute_execution_gas
-                  ~tx
-                  ~da_fee_per_byte
-                  ~base_fee_per_gas
-                  ~gas_used
-              in
-              Telemetry.Attributes.Transaction.execution_gas execution_gas
-              :: common
-          | L2_types.Tezos -> common
-        in
-        Octez_telemetry.Trace.add_attrs otel_attrs ;
         ctxt.session.evm_state <- evm_state ;
         ctxt.session.future_block_info <-
           Executing
-            {future_block_info with next_tx_index = Int32.succ next_tx_index} ;
+            {
+              future_block_info with
+              next_tx_index = Int32.succ next_tx_index;
+              receipts_count =
+                (if Option.is_some receipt then receipts_count + 1
+                 else receipts_count);
+            } ;
+        Option.iter
+          (fun (r : Transaction_receipt.t) ->
+            let (Ethereum_types.Qty gas_used) = r.gasUsed in
+            let gas =
+              compute_execution_gas
+                ~tx
+                ~da_fee_per_byte
+                ~base_fee_per_gas
+                ~gas_used
+            in
+            Octez_telemetry.Trace.add_attrs (fun () ->
+                Telemetry.Attributes.Transaction.
+                  [receipt_type tx; execution_gas gas]))
+          receipt ;
         let*! () = Events.single_tx_execution_done hash in
-        return_some receipt
+        return receipt
     | Disabled -> return_none
     | Awaiting_next_block_info ->
         let*! () = Evm_context_events.ic_execute_skipped hash in
@@ -1258,9 +1467,34 @@ module State = struct
       else return_none
     in
 
+    (* Walk the Tez (sub-)block's operation receipts and split the total
+       milligas into [top_level] (real Michelson work) and [crac_from_evm]
+       (synthetic CRAC sub-operations already billed to the initiating
+       EVM tx). See [Tezos_services.consumed_milligas_breakdown]. *)
+    let michelson_milligas_breakdown_of_tez_block tez_block =
+      let open Tezos_services in
+      let ( (module Proto : Tezlink_protocol),
+            (module Next_proto : Tezlink_protocol) ) =
+        Tezlink_directory.protocol_for_block_or_level (Ok tez_block)
+      in
+      let module Block_services = Make_block_service (Proto) (Next_proto) in
+      Lwt.return
+        (Block_services.consumed_milligas_breakdown
+           tez_block.L2_types.Tezos_block.operations)
+    in
+    (* floor(milligas / 1000), mirroring the kernel's milligas->gas
+       conversion ([michelson_milligas_to_evm_gas] in [kernel/src/chains.rs]
+       and the CRAC charge-back in [revm/precompiles/runtime_gateway.rs]). *)
+    let michelson_gas_of_milligas m = Z.div m (Z.of_int 1000) in
+    let empty_breakdown = Tezos_services.empty_consumed_milligas_breakdown in
     (* Store block and share receipts *)
-    let* evm_state, receipts, execution_gas =
-      let* execution_gas, receipts =
+    let* ( evm_state,
+           receipts,
+           execution_gas,
+           evm_execution_gas,
+           michelson_execution_gas,
+           tezos_nb_operations ) =
+      let* receipts, evm_breakdown, michelson_breakdown =
         match block with
         | Eth block ->
             let* da_fee_per_byte =
@@ -1269,25 +1503,68 @@ module State = struct
             let* (Qty base_fee_per_gas) =
               Etherlink_durable_storage.base_fee_per_gas evm_state
             in
-            store_block_unsafe
-              ?tez_block:tezosx_tez_block
-              ~compact_receipt_encoding:
-                ctxt.configuration.experimental_features
-                  .compact_receipt_encoding
-              ~da_fee_per_byte
-              ~base_fee_per_gas
-              conn
-              evm_state
-              block
+            let* evm_breakdown, receipts =
+              store_block_unsafe
+                ?tez_block:tezosx_tez_block
+                ~compact_receipt_encoding:
+                  ctxt.configuration.experimental_features
+                    .compact_receipt_encoding
+                ~da_fee_per_byte
+                ~base_fee_per_gas
+                conn
+                evm_state
+                block
+            in
+            let* michelson_breakdown =
+              match tezosx_tez_block with
+              | None -> return empty_breakdown
+              | Some tez_block ->
+                  michelson_milligas_breakdown_of_tez_block tez_block
+            in
+            return (receipts, evm_breakdown, michelson_breakdown)
         | Tez block ->
-            let+ receipts = store_tez_block_unsafe conn block in
-            (* TODO: support extracting the execution gas *)
-            (Z.zero, receipts)
+            let* receipts = store_tez_block_unsafe conn block in
+            let* michelson_breakdown =
+              michelson_milligas_breakdown_of_tez_block block
+            in
+            return
+              (receipts, empty_evm_execution_gas_breakdown, michelson_breakdown)
       in
       let* evm_state =
         Evm_state.clear_block_storage chain_family block evm_state
       in
-      return (evm_state, receipts, execution_gas)
+      let* multiplier_i64 =
+        Etherlink_durable_storage.michelson_to_evm_gas_multiplier evm_state
+      in
+      let multiplier = Z.of_int64 multiplier_i64 in
+      (* Discard [crac_from_michelson_gas]: it duplicates work already
+         counted on the Michelson side via [michelson_execution_gas]. *)
+      let raw_evm_gas = evm_breakdown.top_level_gas in
+      (* Strip the EVM->Michelson CRAC charge from [raw_evm_gas]: the
+         Michelson sub-execution's gas is already converted into EVM
+         units and included by the runtime gateway precompile. *)
+      let crac_michelson_evm_gas =
+        Z.div
+          (Z.mul michelson_breakdown.crac_from_evm multiplier)
+          (Z.of_int 1000)
+      in
+      let evm_execution_gas = Z.sub raw_evm_gas crac_michelson_evm_gas in
+      let michelson_milligas =
+        Z.add michelson_breakdown.top_level michelson_breakdown.crac_from_evm
+      in
+      let michelson_execution_gas =
+        michelson_gas_of_milligas michelson_milligas
+      in
+      let execution_gas =
+        Z.add evm_execution_gas (Z.mul michelson_execution_gas multiplier)
+      in
+      return
+        ( evm_state,
+          receipts,
+          execution_gas,
+          evm_execution_gas,
+          michelson_execution_gas,
+          michelson_breakdown.nb_operations )
     in
 
     List.iter (Lwt_watcher.notify receipt_watcher) receipts ;
@@ -1298,6 +1575,8 @@ module State = struct
             Block.number ctxt.session.next_blueprint_number;
             Block.transaction_count (List.length receipts);
             Block.execution_gas execution_gas;
+            Block.evm_execution_gas evm_execution_gas;
+            Block.michelson_execution_gas michelson_execution_gas;
           ]) ;
 
     (* Look for potential kernel upgrades *)
@@ -1320,7 +1599,14 @@ module State = struct
     in
 
     return
-      (evm_state, context, applied_kernel_upgrade, split_info, execution_gas)
+      ( evm_state,
+        context,
+        applied_kernel_upgrade,
+        split_info,
+        execution_gas,
+        evm_execution_gas,
+        michelson_execution_gas,
+        tezos_nb_operations )
 
   (* Helper to find Divergence or Unsync in error trace.
     The exception emitted by `apply_blueprint_store_unsafe` is caught by
@@ -1344,7 +1630,7 @@ module State = struct
   (** [apply_blueprint_store_unsafe ctxt conn timestamp chunks payload
       delayed_transactions] applies the blueprint [chunks] on the head of
       [ctxt], and commit the resulting state and the blueprint signed [payload]
-      (when the promise is fulfilled) to Irmin and the node’s store.
+      (when the promise is fulfilled) to Irmin and the node's store.
 
       If instant confirmations are enabled, the block is instead assembled using the
       previously validated transactions. Resulting block hash is then matched against
@@ -1403,7 +1689,6 @@ module State = struct
                   ~pool:ctxt.execution_pool
                   ~native_execution_policy:
                     ctxt.configuration.kernel_execution.native_execution_policy
-                  ~wasm_pvm_fallback:(not @@ List.is_empty delayed_transactions)
                   ~data_dir
                   ~chain_family
                   ~config
@@ -1443,7 +1728,10 @@ module State = struct
                    context,
                    applied_kernel_upgrade,
                    split_info,
-                   execution_gas ) =
+                   execution_gas,
+                   evm_execution_gas,
+                   michelson_execution_gas,
+                   tezos_nb_operations ) =
               commit_application_result
                 ~ctxt
                 ~conn
@@ -1462,7 +1750,10 @@ module State = struct
                 applied_kernel_upgrade,
                 applied_sequencer_upgrade,
                 split_info,
-                execution_gas ))
+                execution_gas,
+                evm_execution_gas,
+                michelson_execution_gas,
+                tezos_nb_operations ))
     | Apply_failure (* Did not produce a block *) ->
         let*! () =
           if is_sequencer ctxt then
@@ -1557,10 +1848,10 @@ module State = struct
       Sequencer_blueprint.make_blueprint_chunks
         ~number:flushed_level
         {
-          version = Legacy;
-          (* Flushed blueprints contain no transactions so the version
-             field (which versions the format of the "transactions"
-             field) is irrelevant. *)
+          version =
+            select_blueprint_version
+              ctxt.session.storage_version
+              ctxt.session.tezosx_runtimes;
           parent_hash;
           delayed_transactions = hashes;
           transactions = [];
@@ -1582,13 +1873,175 @@ module State = struct
     ctxt.session.evm_state <- cleaned_evm_state ;
     return_unit
 
+  let shadownet_sequencer_key =
+    Signature.Public_key.of_b58check_exn
+      "edpkup5BgSfjSqEtFkUyKyqF4vLjuiEGvjmxN2wMG2eJ2MCVq97XH8"
+
+  let heal_shadownet_sequencer_key conn ctxt =
+    let open Lwt_result_syntax in
+    let (Ethereum_types.Qty next) = ctxt.session.next_blueprint_number in
+    let evm_state = ctxt.session.evm_state in
+    if is_shadownet ctxt && Z.equal (Z.pred next) shadownet_healthy_block_number
+    then (
+      (* Write through [Raw_path] (as [patch_sequencer_key_if_necessary] does) *)
+      let sequencer_key_path =
+        Durable_storage_path.sequencer_key
+          ~storage_version:ctxt.session.storage_version
+      in
+      let* evm_state =
+        Durable_storage.write
+          (Raw_path sequencer_key_path)
+          (Bytes.of_string
+             (Signature.Public_key.to_b58check shadownet_sequencer_key))
+          evm_state
+      in
+      let*! () =
+        Events.healed_shadownet_sequencer_key shadownet_sequencer_key
+      in
+      ctxt.session.evm_state <- evm_state ;
+      let* () = replace_current_commit ctxt conn in
+      return_unit)
+    else return_unit
+
+  (* On Shadownet, the kernel migration rewinds the chain to
+     [shadownet_healthy_block_number] and discards the blocks produced after it.
+     The rollup-node events follower may have recorded finalized L2 levels past
+     that block: it advances [finalized_number] from the rollup's events even
+     for blocks it has not applied locally (see [blueprint_applied_event]). When
+     the node sits exactly on the healthy block (i.e. it is about to apply the
+     first blueprint of the recovered sequencer), drop those stale finalized
+     levels so the node does not believe it is finalized past the healed head.
+
+     We use [clear_after] rather than wiping the table so the [healthy_level]
+     row is kept and [Context_hashes.find_finalized] keeps working. The
+     finalized level is then recomputed from the remaining rows and returned to
+     the caller. *)
+  let clear_shadownet_finalized_levels_at conn ctxt ~healthy_block_number
+      ~healed_marker l1_level =
+    let open Lwt_result_syntax in
+    let (Ethereum_types.Qty next) = ctxt.session.next_blueprint_number in
+    let evm_state = ctxt.session.evm_state in
+    if is_shadownet ctxt && Z.equal (Z.pred next) healthy_block_number then
+      (* Marker written by the healing migration (see [migration.rs]): asserts
+         the healing kernel actually ran before we drop the finalized levels. *)
+      let* healed =
+        Durable_storage.read_opt (Raw_path healed_marker) evm_state
+      in
+      if Option.is_some healed then (
+        let healthy_level = Ethereum_types.Qty healthy_block_number in
+        let* () =
+          Evm_store.L1_l2_finalized_levels.clear_after conn healthy_level
+        in
+        let* latest = Evm_store.L1_l2_finalized_levels.last conn in
+        let finalized_level, l1_level =
+          match latest with
+          | None -> (Ethereum_types.Qty Z.zero, None)
+          | Some (l1_level, {end_l2_level; _}) -> (end_l2_level, Some l1_level)
+        in
+        ctxt.session.finalized_number <- finalized_level ;
+        let*! () =
+          Events.cleared_shadownet_finalized_levels
+            ~healthy_level
+            ~finalized_level
+        in
+        return l1_level)
+      else return l1_level
+    else return l1_level
+
+  let clear_shadownet_finalized_levels conn ctxt l1_level =
+    let open Lwt_result_syntax in
+    (* Only one heal can be active at a given head, and each [_at] call is a
+       pass-through no-op when its own guard is inactive, so threading the
+       value through both calls returns the recomputed level of whichever heal
+       fired (or the input untouched if none did). *)
+    let* l1_level =
+      clear_shadownet_finalized_levels_at
+        conn
+        ctxt
+        ~healthy_block_number:shadownet_healthy_block_number
+        ~healed_marker:"/__shadownet_healed"
+        l1_level
+    in
+    clear_shadownet_finalized_levels_at
+      conn
+      ctxt
+      ~healthy_block_number:shadownet_healthy_block_number_2
+      ~healed_marker:"/__shadownet_really_healed"
+      l1_level
+
+  (* On Shadownet recovery, the rollup-node events follower registered pending
+     confirmations for the blocks produced past [shadownet_healthy_block_number]
+     (the rollup node confirmed them but the node never applied them locally,
+     see [blueprint_applied_event]). The kernel migration discards those blocks,
+     so the confirmations reference a different chain: when the node re-applies
+     the first healed block it would compare it against the stale confirmation
+     and wrongly report a divergence (see [commit_application_result]). Drop the
+     pending confirmations so the healed chain is accepted. *)
+  let clear_shadownet_pending_confirmations_at conn ctxt ~healthy_block_number
+      ~healed_marker =
+    let open Lwt_result_syntax in
+    let (Ethereum_types.Qty next) = ctxt.session.next_blueprint_number in
+    let evm_state = ctxt.session.evm_state in
+    if is_shadownet ctxt && Z.equal (Z.pred next) healthy_block_number then
+      (* Marker written by the healing migration (see [migration.rs]): asserts
+       the healing kernel actually ran before we drop the confirmations. *)
+      let* healed =
+        Durable_storage.read_opt (Raw_path healed_marker) evm_state
+      in
+      if Option.is_some healed then
+        (* Only the confirmations above the healthy block reference the
+           discarded chain; the ones up to [healthy_block_number] are still
+           valid. *)
+        let* () =
+          Evm_store.Pending_confirmations.clear_after
+            conn
+            (Ethereum_types.Qty healthy_block_number)
+        in
+        let*! () = Events.cleared_shadownet_pending_confirmations () in
+        return_unit
+      else return_unit
+    else return_unit
+
+  let clear_shadownet_pending_confirmations conn ctxt =
+    let open Lwt_result_syntax in
+    let* () =
+      clear_shadownet_pending_confirmations_at
+        conn
+        ctxt
+        ~healthy_block_number:shadownet_healthy_block_number
+        ~healed_marker:"/__shadownet_healed"
+    in
+    clear_shadownet_pending_confirmations_at
+      conn
+      ctxt
+      ~healthy_block_number:shadownet_healthy_block_number_2
+      ~healed_marker:"/__shadownet_really_healed"
+
   let rec apply_blueprint ?(events = []) ?expected_block_hash ctxt conn
       timestamp chunks payload delayed_transactions :
       ('a L2_types.block * L2_types.Tezos_block.t option) tzresult Lwt.t =
     let open Lwt_result_syntax in
-    let+ current_block, current_tezos_block, _execution_gas =
-      Misc.with_timing_f_e (fun (block, _tezos_block, execution_gas) ->
-          Blueprint_events.blueprint_applied block execution_gas)
+    let+ ( current_block,
+           current_tezos_block,
+           _execution_gas,
+           _evm_execution_gas,
+           _michelson_execution_gas,
+           _tezos_nb_operations ) =
+      Misc.with_timing_f_e
+        (fun
+          ( block,
+            _tezos_block,
+            execution_gas,
+            evm_execution_gas,
+            michelson_execution_gas,
+            tezos_nb_operations )
+        ->
+          Blueprint_events.blueprint_applied
+            block
+            execution_gas
+            ~evm_execution_gas
+            ~michelson_execution_gas
+            ~tezos_nb_operations)
       @@ fun () ->
       let* ( evm_state,
              context,
@@ -1597,7 +2050,10 @@ module State = struct
              applied_kernel_upgrade,
              applied_sequencer_upgrade,
              split_info,
-             execution_gas ) =
+             execution_gas,
+             evm_execution_gas,
+             michelson_execution_gas,
+             tezos_nb_operations ) =
         let* () = apply_evm_events conn ctxt events in
         apply_blueprint_store_unsafe
           ctxt
@@ -1626,11 +2082,22 @@ module State = struct
 
       let* payload in
 
+      let blueprint_with_events =
+        Blueprint_types.
+          {
+            delayed_transactions;
+            kernel_upgrade;
+            sequencer_upgrade;
+            blueprint =
+              {number = ctxt.session.next_blueprint_number; timestamp; payload};
+          }
+      in
+
       let* current_block =
         match current_block with
         | Eth block ->
             let*? current_block =
-              Transaction_object.reconstruct_block payload block
+              Transaction_object.reconstruct_block blueprint_with_events block
             in
             return (L2_types.Eth current_block)
         | Tez block -> return (L2_types.Tez block)
@@ -1646,15 +2113,35 @@ module State = struct
           evm_state
           context
           current_block
-          {
-            delayed_transactions;
-            kernel_upgrade;
-            sequencer_upgrade;
-            blueprint =
-              {number = ctxt.session.next_blueprint_number; timestamp; payload};
-          }
+          blueprint_with_events
       in
-      return (current_block, current_tezos_block, execution_gas)
+      (* Heal the Shadownet sequencer key once the head has advanced onto the
+         healthy block, so the next blueprint's signature check uses the
+         repaired key even while live-following without a restart. The head,
+         its state and its commit have just been updated by [on_new_head], so
+         the re-commit performed by [heal_shadownet_sequencer_key] targets the
+         block we just applied. *)
+      let* () = heal_shadownet_sequencer_key conn ctxt in
+      (* The finalized-levels and pending-confirmations cleanups must run here
+         too, not only at [create]: a node started below the healthy block
+         reaches it while live-following, and without clearing the stale
+         finalized levels / pending confirmations it would compare the first
+         healed block against the discarded chain and wrongly report a
+         divergence. Each cleanup is a no-op unless the head is exactly on a
+         healthy block whose healing marker is set, so running it on every
+         applied block is safe. The recomputed L1 level is irrelevant here (it
+         is only threaded into the startup return value). *)
+      let* (_ : int32 option) =
+        clear_shadownet_finalized_levels conn ctxt None
+      in
+      let* () = clear_shadownet_pending_confirmations conn ctxt in
+      return
+        ( current_block,
+          current_tezos_block,
+          execution_gas,
+          evm_execution_gas,
+          michelson_execution_gas,
+          tezos_nb_operations )
     in
     (current_block, current_tezos_block)
 
@@ -1669,7 +2156,7 @@ module State = struct
               kernel_upgrade = upgrade;
               injected_before = ctxt.session.next_blueprint_number;
             } ;
-        background_preemptive_download ctxt.configuration upgrade ;
+        background_preemptive_download ~ctxt upgrade ;
         let payload = Evm_events.Upgrade.to_bytes upgrade |> String.of_bytes in
         let* storage_version =
           Durable_storage.storage_version ctxt.session.evm_state
@@ -1725,6 +2212,8 @@ module State = struct
             flushed_blueprint.level
         in
         flush_delayed_inbox ctxt conn flushed_blueprint
+    | Dropped_delayed_transaction txn_hash ->
+        on_dropped_delayed_transaction ctxt txn_hash
 
   and apply_evm_events ?finalized_level conn (ctxt : t) events =
     let open Lwt_result_syntax in
@@ -2171,7 +2660,8 @@ module State = struct
     return (evm_state, context, storage_version)
 
   let init ~(configuration : Configuration.t) ?kernel_path ?smart_rollup_address
-      ~store_perm ?sequencer_key_source ?snapshot_source () =
+      ~store_perm ?sequencer_key_source ?snapshot_source
+      ~preemptive_kernel_download () =
     let open Lwt_result_syntax in
     let signer =
       match sequencer_key_source with
@@ -2193,6 +2683,8 @@ module State = struct
     let* store, context, next_blueprint_number, current_block_hash, init_status
         =
       load
+        ?sqlite_compression:
+          configuration.experimental_features.sqlite_compression
         ~l2_chains:configuration.experimental_features.l2_chains
         ~data_dir:configuration.data_dir
         ~store_perm
@@ -2290,6 +2782,15 @@ module State = struct
       | Archive -> return_none
     in
 
+    let*! () =
+      match (history_mode, configuration.gc_time_of_day) with
+      | (Rolling _ | Full _ | Seed _), Some time_of_day ->
+          Evm_context_events.gc_scheduled
+            ~time_of_day:(Configuration.string_of_gc_time_of_day time_of_day)
+      | Archive, Some _ -> Evm_context_events.gc_time_ignored_in_archive ()
+      | (Rolling _ | Full _ | Seed _), None | Archive, None -> Lwt.return_unit
+    in
+
     let future_block_info =
       if
         configuration.experimental_features.preconfirmation_stream_enabled
@@ -2298,11 +2799,17 @@ module State = struct
       else Disabled
     in
 
+    (* Read the chain id once at startup; it is immutable for the life of the
+       node, so callers can rely on the cached value instead of reading the
+       durable storage on every event. *)
+    let* chain_id = Durable_storage.read_opt Chain_id evm_state in
+
     let ctxt =
       {
         configuration;
         index;
         smart_rollup_address;
+        chain_id;
         session =
           {
             context;
@@ -2323,6 +2830,9 @@ module State = struct
         execution_pool = pool;
       }
     in
+    let* () = heal_shadownet_sequencer_key conn ctxt in
+    let* l1_level = clear_shadownet_finalized_levels conn ctxt l1_level in
+    let* () = clear_shadownet_pending_confirmations conn ctxt in
 
     let* () =
       let* ro_store =
@@ -2350,7 +2860,15 @@ module State = struct
 
     let*! () =
       Option.iter_s
-        (fun upgrade -> Events.pending_upgrade upgrade.Evm_store.kernel_upgrade)
+        (fun {Evm_store.kernel_upgrade; _} ->
+          (* The preemptive download started when the upgrade was announced
+             (see [apply_evm_event_unsafe]) does not survive a restart, and the
+             announcement event is not applied a second time. Start it again
+             here, so that a node restarted during the upgrade window still
+             fetches the preimages it is missing before the activation. *)
+          if preemptive_kernel_download then
+            background_preemptive_download ~ctxt kernel_upgrade ;
+          Events.pending_upgrade kernel_upgrade)
         pending_upgrade
     in
 
@@ -2399,7 +2917,8 @@ module State = struct
                 Ethereum_types.pp_quantity
                 block_number)
     in
-    if key = "/kernel/boot.wasm" then ctxt.session.kernel_change <- Force_change ;
+    if key = Durable_storage_path.kernel_boot_wasm then
+      ctxt.session.kernel_change <- Force_change ;
     let* previous_value =
       Durable_storage.read_opt (Raw_path key) ctxt.session.evm_state
     in
@@ -2608,6 +3127,7 @@ module Handlers = struct
         store_perm;
         sequencer_key_source;
         snapshot_source;
+        preemptive_kernel_download;
       } =
     let open Lwt_result_syntax in
     let* ctxt, status =
@@ -2618,6 +3138,7 @@ module Handlers = struct
         ~store_perm
         ?sequencer_key_source
         ?snapshot_source
+        ~preemptive_kernel_download
         ()
     in
     Lwt.wakeup execution_config_waker
@@ -2721,9 +3242,7 @@ module Handlers = struct
               let open Tezos_services in
               let ( (module Proto : Tezlink_protocol),
                     (module Next_proto : Tezlink_protocol) ) =
-                Tezlink_directory.protocol_for_block_or_level
-                  ~allowing_mock:false
-                  (Ok block)
+                Tezlink_directory.protocol_for_block_or_level (Ok block)
               in
               let module Block_services =
                 Make_block_service (Proto) (Next_proto)
@@ -2767,12 +3286,18 @@ module Handlers = struct
         let ctxt = Worker.state self in
         State.Transaction.run ctxt @@ fun ctxt conn ->
         ctxt.session.finalized_number <- end_l2_level ;
-        State.store_finalized_levels
-          ctxt
-          conn
-          ~l1_level
-          ~start_l2_level
-          ~end_l2_level
+        let* () =
+          State.store_finalized_levels
+            ctxt
+            conn
+            ~l1_level
+            ~start_l2_level
+            ~end_l2_level
+        in
+        let*! () =
+          Evm_context_events.observer_applied_finalized_levels end_l2_level
+        in
+        return_unit
     | Next_block_info {timestamp; number} ->
         let ctxt = Worker.state self in
         State.Transaction.run ctxt @@ fun ctxt conn ->
@@ -2887,7 +3412,8 @@ let worker_wait_for_request req =
   return_ res
 
 let start ~(configuration : Configuration.t) ?kernel_path ?smart_rollup_address
-    ~store_perm ?sequencer_key_source ?snapshot_source () =
+    ~store_perm ?sequencer_key_source ?snapshot_source
+    ?(preemptive_kernel_download = false) () =
   let open Lwt_result_syntax in
   let* () = lock_data_dir ~data_dir:configuration.data_dir in
   let* worker =
@@ -2901,6 +3427,7 @@ let start ~(configuration : Configuration.t) ?kernel_path ?smart_rollup_address
         store_perm;
         sequencer_key_source;
         snapshot_source;
+        preemptive_kernel_download;
       }
       (module Handlers)
   in
@@ -3214,14 +3741,14 @@ let patch_kernel ?block_number kernel =
       (Patch_state
          {
            commit = true;
-           key = "/kernel/boot.wasm";
+           key = Durable_storage_path.kernel_boot_wasm;
            patch = Fun.const (Some kernel);
            block_number;
          })
   in
   return_unit
 
-let provision_balance ?block_number address value =
+let provision_balance ?block_number ~storage_version address value =
   let new_info u =
     String.of_bytes
       (Tezosx.Tezos_runtime.encode_account_info
@@ -3240,7 +3767,8 @@ let provision_balance ?block_number address value =
           Patch_state
             {
               commit = false;
-              key = Durable_storage_path.Accounts.balance address;
+              key =
+                Durable_storage_path.Accounts.balance ~storage_version address;
               patch =
                 (let open Ethereum_types in
                  function

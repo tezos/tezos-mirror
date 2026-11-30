@@ -7,20 +7,13 @@
 // SPDX-License-Identifier: MIT
 
 use alloy_sol_types::{sol, SolCall};
-use anyhow::anyhow;
-use mir::ast::ChainId;
+use evm_inspectors::TracerInput;
 use primitive_types::{H160, U256};
-use revm::primitives::alloy_primitives::IntoLogData;
-use revm::primitives::hardfork::SpecId;
 use revm::primitives::{Address, Bytes, B256};
 use revm_etherlink::helpers::legacy::{alloy_to_h160, FaDeposit, FaDepositWithProxy};
-use revm_etherlink::inspectors::call_tracer::CallTracerInput;
-use revm_etherlink::inspectors::struct_logger::StructLoggerInput;
-use revm_etherlink::inspectors::{get_tracer_configuration, TracerInput};
-use revm_etherlink::journal::commit_evm_journal_from_external;
 use revm_etherlink::precompiles::constants::{
     FA_BRIDGE_SOL_ADDR, FA_DEPOSIT_EXECUTION_COST, FEED_DEPOSIT_ADDR,
-    RUNTIME_GATEWAY_PRECOMPILE_ADDRESS, XTZ_BRIDGE_SOL_ADDR, XTZ_DEPOSIT_EXECUTION_COST,
+    XTZ_BRIDGE_SOL_ADDR, XTZ_DEPOSIT_EXECUTION_COST,
 };
 use revm_etherlink::precompiles::send_outbox_message::{
     FastWithdrawalInterface, RouterInterface, Withdrawal,
@@ -31,7 +24,6 @@ use revm_etherlink::{
     helpers::legacy::{h160_to_alloy, u256_to_alloy},
     ExecutionOutcome, TransactionOrigin,
 };
-use tezos_crypto_rs::hash::HashTrait;
 use tezos_ethereum::block::{BlockConstants, BlockFees};
 use tezos_ethereum::transaction::{
     TransactionHash, TransactionObject, TransactionType, TRANSACTION_HASH_SIZE,
@@ -40,36 +32,27 @@ use tezos_ethereum::tx_common::{
     signed_authorization, AuthorizationList, EthereumTransactionCommon,
 };
 use tezos_evm_logging::{log, tracing::instrument, Level::*};
-use tezos_execution::context::Context;
-use tezos_execution::mir_ctx::BlockCtx;
-use tezos_execution::ProcessedOperation;
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup::outbox::{OutboxMessage, OutboxQueue};
-use tezos_smart_rollup::types::Timestamp;
 use tezos_smart_rollup_host::path::{Path, RefPath};
 use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezos_tezlink::block::AppliedOperation;
-use tezos_tezlink::enc_wrappers::BlockNumber;
 use tezos_tezlink::operation_result::{
-    ApplyOperationErrors, ContentResult, OperationBatchWithMetadata,
-    OperationDataAndMetadata, OperationError, OperationResultSum,
+    ApplyOperationError, ContentResult, OperationDataAndMetadata, OperationResultSum,
 };
 use tezos_tracing::trace_kernel;
 use tezosx_interfaces::{Registry, RuntimeId};
 use tezosx_journal::{CracId, TezosXJournal};
-use tezosx_tezos_runtime::context::TezosRuntimeContext;
 
 use crate::bridge::{apply_tezosx_xtz_deposit, Deposit};
-use crate::chains::{EvmLimits, TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH};
+use crate::chains::{
+    michelson_milligas_to_evm_gas, DebugFeatures, EvmLimits, TezlinkBlockConstants,
+};
 use crate::error::Error;
 use crate::fees::{self, tx_execution_gas_limit, FeeUpdates};
+use crate::journal;
 use crate::transaction::{Transaction, TransactionContent};
-
-sol! {
-    /// Emitted once at the top of every EVM transaction receipt that
-    /// involves cross-runtime calls, whether incoming or outgoing.
-    /// Allows indexers to correlate operations across derived blocks.
-    event CracIdEvent(string cracId);
-}
 
 pub struct TransactionReceiptInfo {
     pub tx_hash: TransactionHash,
@@ -172,17 +155,14 @@ pub enum Validity {
 //       arguably, effective_gas_price should be set on EthereumTransactionCommon
 //       directly - initialised when constructed.
 #[instrument(skip_all)]
-pub fn is_valid_ethereum_transaction_common<Host>(
-    host: &mut Host,
+pub fn is_valid_ethereum_transaction_common(
+    eth_accounts: &mut impl KeySpace,
     transaction: &EthereumTransactionCommon,
     block_constant: &BlockConstants,
     effective_gas_price: U256,
     is_delayed: bool,
     limits: &EvmLimits,
-) -> Result<Validity, Error>
-where
-    Host: StorageV1,
-{
+) -> Result<Validity, Error> {
     // Chain id is correct.
     if transaction.chain_id.is_some()
         && Some(block_constant.chain_id) != transaction.chain_id
@@ -209,7 +189,7 @@ where
     };
 
     let account = StorageAccount::from_address(&h160_to_alloy(&caller))?;
-    let info = account.info(host)?;
+    let info = account.info(eth_accounts)?;
 
     // The transaction nonce is valid.
     if info.nonce != transaction.nonce {
@@ -229,7 +209,7 @@ where
     }
 
     if let Some(code) = revm_etherlink::storage::code::CodeStorage::new(&info.code_hash)?
-        .get_code(host)?
+        .get_code(eth_accounts)?
     {
         // The sender does not have code (EIP-3607) or isn't an EIP-7702 authorized account.
         if !code.is_empty()
@@ -273,42 +253,29 @@ pub enum RuntimeTransactionResult {
 
 /// Extract cross-runtime side effects accumulated in the journal
 /// during a Michelson transaction that may have CRACed into EVM.
+///
+/// Returns an EVM effect iff at least one crossing was recorded,
+/// read-only `staticcall_evm` crossings included, so every op that
+/// crossed into the EVM runtime is mirrored by a fake tx.
 pub fn extract_cross_runtime_effects(
     journal: &mut TezosXJournal,
     consumed_milligas: u64,
+    block_constants: &TezlinkBlockConstants,
 ) -> Vec<CrossRuntimeEffect> {
     let mut effects = Vec::new();
 
     if let Some(tx_info) = journal.evm.take_crac_data() {
-        let crac_id = journal.crac_id().to_string();
-
-        // Build a synthetic CracIdEvent log as the first log in the receipt.
-        let crac_id_log = revm::primitives::Log {
-            address: RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
-            data: CracIdEvent {
-                cracId: crac_id.clone(),
-            }
-            .to_log_data(),
-        };
-
-        let mut logs = vec![crac_id_log];
-        logs.extend(journal.evm.inner.logs.iter().cloned());
+        let tx_hash = journal.evm.tx_hash().0;
+        let logs = std::mem::take(&mut journal.evm.inner.logs);
 
         effects.push(CrossRuntimeEffect::Evm(EvmCracEffect {
-            crac_id,
+            tx_hash,
             logs,
             source: H160(*tx_info.source.0),
-            sender: H160(*tx_info.sender.0),
-            gas_limit: U256::from_little_endian(&tx_info.gas_limit.to_le_bytes::<32>()),
-            amount: U256::from_little_endian(&tx_info.amount.to_le_bytes::<32>()),
-            gas_used: U256::from(
-                tezosx_interfaces::gas::convert(
-                    RuntimeId::Tezos,
-                    RuntimeId::Ethereum,
-                    consumed_milligas,
-                )
-                .unwrap_or(0),
-            ),
+            gas_used: U256::from(michelson_milligas_to_evm_gas(
+                consumed_milligas,
+                block_constants.michelson_to_evm_gas_multiplier,
+            )),
         }));
     }
 
@@ -318,15 +285,16 @@ pub fn extract_cross_runtime_effects(
 /// Drain CRAC receipts from the journal, merging all CRACs from the same
 /// EVM transaction into a single manager operation.
 ///
-/// Per RFC principle 6 ("CRAC-ID per top-level transaction"), all CRAC
-/// sub-calls within one EVM transaction share one CRAC-ID and therefore
-/// produce a single top-level Michelson operation with all internal
-/// transactions merged and one CRAC event (RFC Example 5).
+/// All CRAC sub-calls within one EVM transaction share one CRAC-ID and
+/// therefore produce a single top-level Michelson operation with all
+/// internal operations merged.  Each frame retains its own begin/end
+/// marker pair so indexers can bracket individual frames inside the
+/// merged op.
 ///
 /// Both successful and failed receipts must be merged: failed receipts
 /// alone (e.g. several `try { CRAC(); } catch {}` blocks all reverting on
 /// the Michelson side) are otherwise emitted as separate top-level
-/// operations, violating principle 6.
+/// operations, breaking the one-top-level-per-crac_id invariant.
 ///
 /// Receipts carry a monotonic sequence number assigned at push time
 /// (shared across the pending and failed lists), so sorting by that
@@ -417,10 +385,9 @@ fn force_top_level_applied(receipt: &mut AppliedOperation) {
 /// inherited Backtracked top-level would understate the EVM tx's
 /// actual outcome (a CRAC failure surfaced).
 ///
-/// The synthesized error vector is intentionally empty: indexers
-/// already see the original Failed sibling's errors on its body
-/// internals (which are merged in unchanged), so the top-level
-/// merely needs to advertise `status: failed`.
+/// The failed shape is shared with `build_failed_crac_receipt` via
+/// `tezosx_tezos_runtime::crac_top_level_failed_result` so the two
+/// producers cannot drift.
 fn force_top_level_failed(receipt: &mut AppliedOperation) {
     let OperationDataAndMetadata::OperationWithMetadata(ref mut batch) =
         receipt.op_and_receipt;
@@ -428,11 +395,45 @@ fn force_top_level_failed(receipt: &mut AppliedOperation) {
     if let Some(op) = batch.operations.first_mut() {
         if let OperationResultSum::Transfer(ref mut result) = op.receipt {
             if !matches!(result.result, ContentResult::Failed(_)) {
-                result.result =
-                    ContentResult::Failed(ApplyOperationErrors { errors: vec![] });
+                result.result = tezosx_tezos_runtime::crac_top_level_failed_result();
             }
         }
     }
+}
+
+/// Count the internal operations already recorded in a block's receipts.
+/// Used as the cumulative base folded into the per-block internal-operation cap
+/// on every path — native and delayed-inbox via `BlockCtx`, EVM-origin
+/// cross-runtime (CRAC) via the seeded Michelson journal counter.
+///
+/// It counts *every* `internal_operation_results` entry, matching exactly what
+/// [`renumber_nonces`] numbers. That includes CRAC synthetic markers (begin/end
+/// events, synthetic transfers, alias originations) stamped via `nonce_counter`
+/// that never advance the op-level MIR counter. So on CRAC blocks this
+/// population exceeds the op-level counter by the marker count, and the
+/// apply-time cap (fail the op in isolation) coincides with the finalization
+/// backstop (fail the block) exactly only on the native/delayed paths; on the
+/// CRAC path the backstop can lead. Both sit at
+/// [`mir::interpreter::MAX_INTERNAL_OPERATIONS`] and are gas-bounded, so the
+/// divergence is latent (see L2-1727).
+pub fn count_internal_operations(operations: &[AppliedOperation]) -> u128 {
+    let mut count: u128 = 0;
+    for op in operations {
+        let OperationDataAndMetadata::OperationWithMetadata(batch) = &op.op_and_receipt;
+        for op_with_meta in &batch.operations {
+            let internals = match &op_with_meta.receipt {
+                OperationResultSum::Transfer(result) => {
+                    &result.internal_operation_results
+                }
+                OperationResultSum::Origination(result) => {
+                    &result.internal_operation_results
+                }
+                OperationResultSum::Reveal(_) => continue,
+            };
+            count += internals.len() as u128;
+        }
+    }
+    count
 }
 
 /// Assign block-sequential nonces to all internal operations across
@@ -441,8 +442,16 @@ fn force_top_level_failed(receipt: &mut AppliedOperation) {
 ///
 /// Called once at block finalization so that individual operations can
 /// use 0-based local nonces during execution.
-pub fn renumber_nonces(operations: &mut [AppliedOperation]) {
-    use tezos_tezlink::operation_result::{OperationDataAndMetadata, OperationResultSum};
+///
+/// Backstop for L1's internal-operation cap: rejects with
+/// [`ApplyOperationError::InternalOperationNonceOverflow`] at
+/// [`MAX_INTERNAL_OPERATIONS`] instead of saturating the `u16` nonce (which
+/// would duplicate nonce `65535`). Unreachable once every path threads the
+/// per-block cap; guards a future path that bypasses it.
+pub fn renumber_nonces(
+    operations: &mut [AppliedOperation],
+) -> Result<(), ApplyOperationError> {
+    use mir::interpreter::MAX_INTERNAL_OPERATIONS;
     let mut counter: u16 = 0;
     for op in operations.iter_mut() {
         let OperationDataAndMetadata::OperationWithMetadata(ref mut batch) =
@@ -458,33 +467,38 @@ pub fn renumber_nonces(operations: &mut [AppliedOperation]) {
                 OperationResultSum::Reveal(_) => continue,
             };
             for iop in internals.iter_mut() {
+                if u128::from(counter) >= MAX_INTERNAL_OPERATIONS {
+                    return Err(ApplyOperationError::InternalOperationNonceOverflow(
+                        format!(
+                            "block exceeded internal-operation cap of \
+                             {MAX_INTERNAL_OPERATIONS}"
+                        ),
+                    ));
+                }
                 iop.set_nonce(counter);
-                counter = counter.saturating_add(1);
+                // Bounded by the check above (counter <= MAX - 1), so this
+                // never overflows the u16.
+                counter += 1;
             }
         }
     }
+    Ok(())
 }
 
-/// Merge `other`'s internal operations into `target`.
-/// The synthetic CRAC-ID event stays as the first internal operation
-/// in `target`.  Non-synthetic-event operations from `other` (regular
-/// transfers, originations, AND user `EMIT` events) are appended
-/// after `target`'s existing operations.  If `target` has no synthetic
-/// CRAC-ID event but `other` does, the event is prepended.  Duplicate
-/// synthetic CRAC-ID events from `other` are dropped — but user EMITs
-/// always pass through.
-/// Nonces are left as-is; renumber_nonces() fixes them at block finalization.
+/// Merge `other`'s internal operations into `target` by appending them
+/// after `target`'s existing operations.
+///
+/// Each CRAC receipt carries its own complete bracket pair (begin/end
+/// markers) so inner frames are self-describing; no marker manipulation
+/// is needed here.  User EMITs and all other internal ops are preserved
+/// in execution order.
+///
+/// Nonces are left as-is; `renumber_nonces` reassigns them block-wide
+/// at finalization.  The shell discarding, seq-sorting at drain time,
+/// and top-level status reconciliation are handled by the caller.
 fn merge_crac_internals(target: &mut AppliedOperation, other: AppliedOperation) {
-    use tezos_execution::enshrined_contracts::is_synthetic_crac_event;
     use tezos_tezlink::operation_result::{OperationDataAndMetadata, OperationResultSum};
-    // Partition `other`'s internals into non-synthetic-event and
-    // synthetic-event entries.  User EMITs (Event variants with a
-    // non-`crac` tag) join the non-synthetic bucket so they are
-    // appended after `target`'s existing operations rather than being
-    // mistakenly treated as duplicates of the synthetic CRAC-ID event.
-    let (other_non_synthetic, other_synthetic_events): (Vec<_>, Vec<_>) = match other
-        .op_and_receipt
-    {
+    let other_internals: Vec<_> = match other.op_and_receipt {
         OperationDataAndMetadata::OperationWithMetadata(batch) => batch
             .operations
             .into_iter()
@@ -492,11 +506,8 @@ fn merge_crac_internals(target: &mut AppliedOperation, other: AppliedOperation) 
                 OperationResultSum::Transfer(result) => result.internal_operation_results,
                 _ => vec![],
             })
-            .partition(|iop| !is_synthetic_crac_event(iop)),
+            .collect(),
     };
-    // Append to `target`'s internal operations, before the CRAC event.
-    // CRAC receipts are built by build_crac_receipt which guarantees exactly
-    // one operation (a Transfer).  Assert this so violations are caught early.
     let OperationDataAndMetadata::OperationWithMetadata(ref mut batch) =
         target.op_and_receipt;
     {
@@ -510,27 +521,7 @@ fn merge_crac_internals(target: &mut AppliedOperation, other: AppliedOperation) 
                 "CRAC receipt operation must be a Transfer"
             );
             if let OperationResultSum::Transfer(ref mut result) = op.receipt {
-                let has_synthetic_event = result
-                    .internal_operation_results
-                    .iter()
-                    .any(is_synthetic_crac_event);
-                if !has_synthetic_event && !other_synthetic_events.is_empty() {
-                    // Target has no synthetic CRAC-ID event — prepend
-                    // other's first one, then re-append existing
-                    // operations.  Duplicate synthetic events past the
-                    // first one are dropped.
-                    let existing = std::mem::take(&mut result.internal_operation_results);
-                    result
-                        .internal_operation_results
-                        .extend(other_synthetic_events.into_iter().take(1));
-                    result.internal_operation_results.extend(existing);
-                }
-                // Append other's non-synthetic-event entries after
-                // existing operations, preserving execution order.
-                // User EMITs flow through here unchanged.
-                result
-                    .internal_operation_results
-                    .extend(other_non_synthetic);
+                result.internal_operation_results.extend(other_internals);
             }
         }
     }
@@ -553,8 +544,8 @@ fn log_transaction_type(to: Option<H160>, data: &[u8]) {
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip_all)]
 pub fn revm_run_transaction<Host>(
-    host: &mut Host,
-    registry: &impl Registry,
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     journal: &mut TezosXJournal,
     block_constants: &BlockConstants,
     transaction_hash: Option<[u8; TRANSACTION_HASH_SIZE]>,
@@ -566,13 +557,11 @@ pub fn revm_run_transaction<Host>(
     effective_gas_price: U256,
     maximum_gas_per_transaction: u64,
     authorization_list: Option<AuthorizationList>,
-    spec_id: &SpecId,
-    tracer_input: Option<TracerInput>,
     is_simulation: bool,
     origin: revm_etherlink::TransactionOrigin,
 ) -> Result<ExecutionOutcome, Error>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
     // Disclaimer:
     // The following code is over-complicated because we maintain
@@ -600,10 +589,9 @@ where
     let gas_data =
         GasData::new(gas_limit, effective_gas_price, maximum_gas_per_transaction);
     revm_etherlink::run_transaction(
-        host,
+        rk,
         registry,
         journal,
-        *spec_id,
         block_constants,
         transaction_hash,
         Address::from_slice(&caller.0),
@@ -612,35 +600,6 @@ where
         gas_data,
         revm::primitives::U256::from_le_slice(&bytes),
         authorization_list.map(signed_authorization),
-        tracer_input.map(|tracer_input| match tracer_input {
-            TracerInput::CallTracer(CallTracerInput {
-                transaction_hash,
-                config,
-            }) => revm_etherlink::inspectors::TracerInput::CallTracer(
-                revm_etherlink::inspectors::call_tracer::CallTracerInput {
-                    config: revm_etherlink::inspectors::call_tracer::CallTracerConfig {
-                        only_top_call: config.only_top_call,
-                        with_logs: config.with_logs,
-                    },
-                    transaction_hash: transaction_hash.map(|hash| B256::from(hash.0)),
-                },
-            ),
-            TracerInput::StructLogger(StructLoggerInput {
-                transaction_hash,
-                config,
-            }) => revm_etherlink::inspectors::TracerInput::StructLogger(
-                revm_etherlink::inspectors::struct_logger::StructLoggerInput {
-                    config:
-                        revm_etherlink::inspectors::struct_logger::StructLoggerConfig {
-                            enable_memory: config.enable_memory,
-                            enable_return_data: config.enable_return_data,
-                            disable_stack: config.disable_stack,
-                            disable_storage: config.disable_storage,
-                        },
-                    transaction_hash: transaction_hash.map(|hash| B256::from(hash.0)),
-                },
-            ),
-        }),
         is_simulation,
         origin,
     )
@@ -650,24 +609,27 @@ where
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip_all)]
 fn apply_ethereum_transaction_common<Host>(
-    host: &mut Host,
-    registry: &impl Registry,
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     block_constants: &BlockConstants,
     transaction: &EthereumTransactionCommon,
     transaction_hash: [u8; TRANSACTION_HASH_SIZE],
     is_delayed: bool,
     tracer_input: Option<TracerInput>,
-    spec_id: &SpecId,
     limits: &EvmLimits,
     crac_id: CracId,
     http_trace_enabled: bool,
+    // Block's prior internal-op count; seeded into the journal so EVM-origin
+    // CRAC sub-operations enforce L1's per-block cap cumulatively.
+    internal_operations_base: u128,
+    debug_features: &DebugFeatures,
 ) -> Result<ExecutionResult<RuntimeTransactionResult>, anyhow::Error>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
     let effective_gas_price = block_constants.base_fee_per_gas();
     let (caller, gas_limit) = match is_valid_ethereum_transaction_common(
-        host,
+        rk.eth_accounts_mut(),
         transaction,
         block_constants,
         effective_gas_price,
@@ -708,7 +670,9 @@ where
 
         let mut caller_account = StorageAccount::from_address(&h160_to_alloy(&caller))?;
 
-        if let Err(e) = caller_account.sub_balance(host, u256_to_alloy(&cost)) {
+        if let Err(e) =
+            caller_account.sub_balance(rk.eth_accounts_mut(), u256_to_alloy(&cost))
+        {
             return Err(anyhow::anyhow!(
                 "Failed to charge {caller} additional fees of {}: {}",
                 cost,
@@ -721,47 +685,65 @@ where
     let call_data = transaction.data.clone();
     log_transaction_type(to, &call_data);
     let value = transaction.value;
-    let mut journal = TezosXJournal::new(crac_id);
-    let run_result = revm_run_transaction(
-        host,
-        registry,
-        &mut journal,
+    // An EVM-entered synthetic Michelson manager operation has no real
+    // Tezos operation hash, so the origination-nonce seed is derived from
+    // this transaction's hash; the tracer keys off that same hash, which
+    // is what the receipt reports.
+    let operation_hashes =
+        journal::TezosXHashes::from_evm_transaction(B256::from(transaction_hash));
+
+    let (execution_outcome, crac_receipts) = journal::with_tezosx_journal(
+        rk,
+        crac_id,
+        &operation_hashes,
         block_constants,
-        Some(transaction_hash),
-        caller,
-        to,
-        value,
-        call_data,
-        gas_limit,
-        effective_gas_price,
-        limits.maximum_gas_limit,
-        transaction.authorization_list.clone(),
-        spec_id,
-        tracer_input,
-        false,
-        TransactionOrigin::UserInput {
-            access_list: revm_etherlink::helpers::legacy::access_list_to_revm(
-                transaction.access_list.clone(),
-            ),
-        },
-    );
-
-    // Capture HTTP traces before branching on the execution outcome so that
-    // partial traces from a transaction that failed mid-execution remain
-    // observable through the [http_trace*] RPCs. Matches the behavior of the
-    // other two journal sites (Tezos / TezosDelayed).
-    crate::storage::maybe_store_http_traces_for_tx(
-        host,
         http_trace_enabled,
-        &transaction_hash,
-        &journal,
-    );
+        debug_features,
+        internal_operations_base,
+        tracer_input,
+        |rk, journal| -> anyhow::Result<_> {
+            let run_result = revm_run_transaction(
+                rk,
+                registry,
+                journal,
+                block_constants,
+                Some(transaction_hash),
+                caller,
+                to,
+                value,
+                call_data,
+                gas_limit,
+                effective_gas_price,
+                limits.maximum_gas_limit,
+                transaction.authorization_list.clone(),
+                false,
+                TransactionOrigin::UserInput {
+                    access_list: revm_etherlink::helpers::legacy::access_list_to_revm(
+                        transaction.access_list.clone(),
+                    ),
+                },
+            );
 
-    let execution_outcome = run_result?;
+            // Capture HTTP traces before branching on the execution outcome so that
+            // partial traces from a transaction that failed mid-execution remain
+            // observable through the [http_trace*] RPCs. Matches the behavior of the
+            // other two journal sites (Tezos / TezosDelayed).
+            crate::storage::maybe_store_http_traces_for_tx(
+                rk.host_mut(),
+                http_trace_enabled,
+                &transaction_hash,
+                journal,
+            );
 
-    // Drain any CRAC receipts produced by EVM→Michelson calls during
-    // this transaction so they can be included in the Michelson runtime block.
-    let crac_receipts = drain_pending_crac_receipts(&mut journal);
+            let execution_outcome = run_result?;
+
+            // Drain any CRAC receipts produced by EVM→Michelson calls during
+            // this transaction so they can be included in the Michelson runtime block.
+            let crac_receipts = drain_pending_crac_receipts(journal);
+
+            Ok((execution_outcome, crac_receipts))
+        },
+    )?;
 
     let transaction_result =
         RuntimeTransactionResult::Ethereum(EthereumTransactionResult {
@@ -795,17 +777,16 @@ impl From<&Deposit> for SolXTZDeposit {
 
 #[allow(clippy::too_many_arguments)]
 pub fn pure_xtz_deposit<Host>(
-    host: &mut Host,
-    registry: &impl Registry,
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     deposit: &Deposit,
     block_constants: &BlockConstants,
     transaction_hash: [u8; TRANSACTION_HASH_SIZE],
     maximum_gas_limit: u64,
-    spec_id: &SpecId,
     tracer_input: Option<TracerInput>,
 ) -> Result<ExecutionOutcome, Error>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
     // Fees are set to zero, this is an internal call to the XTZ bridge
     // solidity contract.
@@ -820,39 +801,66 @@ where
     let to = Some(alloy_to_h160(&XTZ_BRIDGE_SOL_ADDR));
     let gas_limit = XTZ_DEPOSIT_EXECUTION_COST;
     let value = deposit.amount;
-    // We prefund the feeder address for the xtz deposit.
-    caller_account.add_balance(host, u256_to_alloy(&value))?;
+    // Prefund the feeder address, refunded on every !is_success() exit
+    // below. `TransactionOrigin::CrossRuntime { credit }` would revert
+    // the credit automatically, but it also skips the journal commit
+    // this top-level transaction needs.
+    caller_account.add_balance(rk.eth_accounts_mut(), u256_to_alloy(&value))?;
     let call_data = handle_xtz_depositCall {
         deposit: SolXTZDeposit::from(deposit),
     }
     .abi_encode();
     let effective_gas_price = block_constants.base_fee_per_gas();
-    let mut journal = TezosXJournal::default();
-    match revm_run_transaction(
-        host,
-        registry,
-        &mut journal,
+    // The deposit's own transaction hash is what its receipt reports, so
+    // the tracer keys off it and the origination-nonce seed derives from
+    // it — same rule as any other EVM-entered operation, even though the
+    // kernel-managed XTZ bridge does not NAC into Michelson today.
+    let operation_hashes = journal::TezosXHashes::from_deposit(transaction_hash);
+    let outcome = journal::with_tezosx_journal(
+        rk,
+        CracId::mock(RuntimeId::Ethereum),
+        &operation_hashes,
         &block_constants,
-        Some(transaction_hash),
-        caller,
-        to,
-        value,
-        call_data,
-        gas_limit,
-        effective_gas_price,
-        maximum_gas_limit,
-        None,
-        spec_id,
+        false, // http_trace_enabled,
+        &DebugFeatures::default(),
+        0,
         tracer_input,
-        false,
-        TransactionOrigin::UserInput {
-            access_list: revm::context::transaction::AccessList::default(),
+        |rk, journal| -> Result<_, Error> {
+            let outcome = revm_run_transaction(
+                rk,
+                registry,
+                journal,
+                &block_constants,
+                Some(transaction_hash),
+                caller,
+                to,
+                value,
+                call_data,
+                gas_limit,
+                effective_gas_price,
+                maximum_gas_limit,
+                None,
+                false,
+                TransactionOrigin::UserInput {
+                    access_list: revm::context::transaction::AccessList::default(),
+                },
+            );
+            if let Ok(execution_outcome) = &outcome {
+                // Refund an EVM revert before closing, as on the previous success path.
+                if !execution_outcome.result.is_success() {
+                    caller_account
+                        .sub_balance(rk.eth_accounts_mut(), u256_to_alloy(&value))?;
+                }
+            }
+            // Keep a runtime error as the value so its prefund refund runs after closing.
+            Ok(outcome)
         },
-    ) {
-        Ok(execution_outcome) => Ok(execution_outcome),
+    )?;
+    match outcome {
+        Ok(outcome) => Ok(outcome),
         Err(err) => {
-            // Something went wrong, we remove the added balance for the xtz deposit.
-            caller_account.sub_balance(host, u256_to_alloy(&value))?;
+            // Something went wrong, remove the XTZ deposit's prefund.
+            caller_account.sub_balance(rk.eth_accounts_mut(), u256_to_alloy(&value))?;
             Err(err)
         }
     }
@@ -913,17 +921,16 @@ impl From<&FaDeposit> for SolFaDepositWithoutProxy {
 #[allow(clippy::too_many_arguments)]
 #[trace_kernel]
 pub fn pure_fa_deposit<Host>(
-    host: &mut Host,
-    registry: &impl Registry,
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     fa_deposit: &FaDeposit,
     block_constants: &BlockConstants,
     transaction_hash: [u8; TRANSACTION_HASH_SIZE],
     maximum_gas_limit: u64,
-    spec_id: &SpecId,
     tracer_input: Option<TracerInput>,
 ) -> Result<ExecutionOutcome, Error>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
     // Fees are set to zero, this is an internal call from the system address to the FA bridge solidity contract.
     // We do not require the system address to pay for the execution cost.
@@ -949,52 +956,63 @@ where
         .abi_encode(),
     };
     let effective_gas_price = block_constants.base_fee_per_gas();
-    let mut journal = TezosXJournal::default();
-    revm_run_transaction(
-        host,
-        registry,
-        &mut journal,
+    // As in `pure_xtz_deposit`.
+    let operation_hashes = journal::TezosXHashes::from_deposit(transaction_hash);
+    journal::with_tezosx_journal(
+        rk,
+        CracId::mock(RuntimeId::Ethereum),
+        &operation_hashes,
         &block_constants,
-        Some(transaction_hash),
-        caller,
-        to,
-        value,
-        call_data,
-        gas_limit,
-        effective_gas_price,
-        maximum_gas_limit,
-        None,
-        spec_id,
+        false, // http_trace_enabled,
+        &DebugFeatures::default(),
+        0,
         tracer_input,
-        false,
-        TransactionOrigin::UserInput {
-            access_list: revm::context::transaction::AccessList::default(),
+        |rk, journal| {
+            let outcome = revm_run_transaction(
+                rk,
+                registry,
+                journal,
+                &block_constants,
+                Some(transaction_hash),
+                caller,
+                to,
+                value,
+                call_data,
+                gas_limit,
+                effective_gas_price,
+                maximum_gas_limit,
+                None,
+                false,
+                TransactionOrigin::UserInput {
+                    access_list: revm::context::transaction::AccessList::default(),
+                },
+            )?;
+
+            Ok(outcome)
         },
     )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn apply_fa_deposit<Host>(
-    host: &mut Host,
-    registry: &impl Registry,
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     fa_deposit: &FaDeposit,
     block_constants: &BlockConstants,
     transaction_hash: [u8; TRANSACTION_HASH_SIZE],
     tracer_input: Option<TracerInput>,
-    spec_id: &SpecId,
     limits: &EvmLimits,
 ) -> Result<ExecutionResult<RuntimeTransactionResult>, Error>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
     let execution_outcome = pure_fa_deposit(
-        host,
+        rk,
         registry,
         fa_deposit,
         block_constants,
         transaction_hash,
         limits.maximum_gas_limit,
-        spec_id,
         tracer_input,
     )?;
 
@@ -1029,36 +1047,76 @@ pub enum CrossRuntimeEffect {
     Evm(EvmCracEffect),
 }
 
-/// Data needed to construct a fake EVM transaction from incoming CRACs.
-#[allow(dead_code)]
+/// Data needed to construct a fake EVM transaction mirroring the
+/// incoming CRACs of one foreign-runtime op.
+///
+/// The fake tx is a neutral envelope: it carries only the invariant
+/// originator (`source`, used as both `from` and `to`), no value, and
+/// the accumulated gas. The per-crossing sender/target/amount facts are
+/// in `logs` (the `CrossRuntimeCallReceived` events), not in the envelope — see
+/// L2-1408.
 pub struct EvmCracEffect {
-    /// CRAC-ID shared by all CRACs in this transaction.
-    pub crac_id: String,
+    /// Hash of the fake EVM transaction mirroring this operation,
+    /// derived once at journal preparation from the Michelson operation
+    /// hash and carried here so it is not recomputed at registration.
+    pub tx_hash: TransactionHash,
     /// Logs accumulated from all `serve()` calls.
     pub logs: Vec<revm::primitives::Log>,
-    /// EVM address (alias) of the top-level sender (from X-Tezos-Source).
+    /// EVM address (alias) of the top-level originator (from
+    /// X-Tezos-Source). Invariant across all crossings in the op.
     pub source: H160,
-    /// EVM address (alias) of the immediate caller (from X-Tezos-Sender).
-    pub sender: H160,
-    /// Gas limit forwarded to the call.
-    pub gas_limit: U256,
-    /// Value attached to the call (in wei).
-    pub amount: U256,
     /// Cumulative gas used across all CRAC executions.
     pub gas_used: U256,
+}
+
+pub struct TezosExecutionInfo {
+    pub op: AppliedOperation,
+    pub cross_runtime_effects: Vec<CrossRuntimeEffect>,
+    /// Total milligas consumed by the batch, computed from the gas
+    /// tracker (correct for all outcomes including Failed).
+    pub consumed_milligas: u64,
+}
+
+impl TezosExecutionInfo {
+    /// Whether every operation in the batch was applied successfully.
+    pub fn is_success(&self) -> bool {
+        let OperationDataAndMetadata::OperationWithMetadata(ref batch) =
+            self.op.op_and_receipt;
+        batch.operations.iter().all(|op| op.receipt.is_applied())
+    }
+    /// Build the EVM [`revm::context::result::ExecutionResult`] describing this applied Tezos
+    /// operation, to feed the journal-owned tracer in [`crate::journal::with_tezosx_journal`].
+    pub fn to_execution_result(
+        &self,
+        michelson_to_evm_gas_multiplier: u64,
+    ) -> revm::context::result::ExecutionResult {
+        use revm::context::result::{ExecutionResult, Output, ResultGas, SuccessReason};
+        let gas_used = crate::chains::michelson_milligas_to_evm_gas(
+            self.consumed_milligas,
+            michelson_to_evm_gas_multiplier,
+        );
+        if self.is_success() {
+            ExecutionResult::Success {
+                reason: SuccessReason::Stop,
+                gas: ResultGas::new(gas_used, gas_used, 0, 0, 0),
+                logs: vec![],
+                output: Output::Call(Bytes::new()),
+            }
+        } else {
+            ExecutionResult::Revert {
+                gas: ResultGas::new(gas_used, gas_used, 0, 0, 0),
+                logs: vec![],
+                output: Bytes::new(),
+            }
+        }
+    }
 }
 
 /// Enum distinguishing between Ethereum and Tezos execution info.
 #[allow(clippy::large_enum_variant)]
 pub enum RuntimeExecutionInfo {
     Ethereum(EthereumExecutionInfo),
-    Tezos {
-        op: AppliedOperation,
-        cross_runtime_effects: Vec<CrossRuntimeEffect>,
-        /// Total milligas consumed by the batch, computed from the gas
-        /// tracker (correct for all outcomes including Failed).
-        consumed_milligas: u64,
-    },
+    Tezos(TezosExecutionInfo),
 }
 
 pub enum ExecutionResult<T> {
@@ -1103,7 +1161,7 @@ where
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip_all)]
 pub fn handle_transaction_result<Host>(
-    host: &mut Host,
+    rk: &mut RuntimeKeyspaces<'_, Host>,
     outbox_queue: &OutboxQueue<'_, impl Path>,
     block_constants: &BlockConstants,
     transaction: Transaction,
@@ -1113,7 +1171,7 @@ pub fn handle_transaction_result<Host>(
     sequencer_pool_address: Option<H160>,
 ) -> Result<RuntimeExecutionInfo, anyhow::Error>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
     match transaction_result {
         RuntimeTransactionResult::Ethereum(EthereumTransactionResult {
@@ -1140,10 +1198,10 @@ where
             log!(Benchmarking, "reason: {:?}", execution_outcome.result);
 
             let withdrawals = std::mem::take(&mut execution_outcome.withdrawals);
-            push_withdrawals_to_outbox(host, outbox_queue, withdrawals)?;
+            push_withdrawals_to_outbox(rk.host_mut(), outbox_queue, withdrawals)?;
 
             if pay_fees {
-                fee_updates.apply(host, caller, sequencer_pool_address)?;
+                fee_updates.apply(rk, caller, sequencer_pool_address)?;
             }
 
             let tx_object = make_object(
@@ -1177,12 +1235,16 @@ where
             cross_runtime_effects,
             consumed_milligas,
         } => {
-            push_withdrawals_to_outbox(host, outbox_queue, etherlink_withdrawals)?;
-            Ok(RuntimeExecutionInfo::Tezos {
+            push_withdrawals_to_outbox(
+                rk.host_mut(),
+                outbox_queue,
+                etherlink_withdrawals,
+            )?;
+            Ok(RuntimeExecutionInfo::Tezos(TezosExecutionInfo {
                 op,
                 cross_runtime_effects,
                 consumed_milligas,
-            })
+            }))
         }
     }
 }
@@ -1190,8 +1252,8 @@ where
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip_all)]
 pub fn apply_transaction<Host>(
-    host: &mut Host,
-    registry: &impl Registry,
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     outbox_queue: &OutboxQueue<'_, impl Path>,
     block_constants: &BlockConstants,
     transaction: Transaction,
@@ -1199,198 +1261,84 @@ pub fn apply_transaction<Host>(
     index: u32,
     sequencer_pool_address: Option<H160>,
     tracer_input: Option<TracerInput>,
-    spec_id: &SpecId,
     limits: &EvmLimits,
     http_trace_enabled: bool,
-    // SafeStorage roots to snapshot around a [TezosDelayed] operation.
-    // Mirrors [TezlinkBlockConstants::safe_roots]; threaded in from the
-    // caller because [BlockConstants] is EVM-flavored and doesn't carry
-    // Tezos-side storage boundaries.
-    tezos_safe_roots: &[tezos_smart_rollup_host::path::OwnedPath],
+    // Block's prior internal-op count, threaded so the EVM-origin delayed and
+    // CRAC paths enforce the per-block cap cumulatively (like the native path).
+    internal_operations_base: u128,
+    debug_features: &DebugFeatures,
 ) -> Result<ExecutionResult<RuntimeExecutionInfo>, anyhow::Error>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
-    let tracer_input = get_tracer_configuration(
-        revm::primitives::B256::from_slice(&transaction.tx_hash),
-        tracer_input,
-    );
     let apply_result = match &transaction.content {
         TransactionContent::Ethereum(tx) => apply_ethereum_transaction_common(
-            host,
+            rk,
             registry,
             block_constants,
             tx,
             transaction.tx_hash,
             false,
             tracer_input,
-            spec_id,
             limits,
             crac_id,
             http_trace_enabled,
+            internal_operations_base,
+            debug_features,
         )?,
         TransactionContent::EthereumDelayed(tx) => apply_ethereum_transaction_common(
-            host,
+            rk,
             registry,
             block_constants,
             tx,
             transaction.tx_hash,
             true,
             tracer_input,
-            spec_id,
             limits,
             crac_id,
             http_trace_enabled,
+            internal_operations_base,
+            debug_features,
         )?,
         TransactionContent::Deposit(deposit) => {
             log!(Benchmarking, "Transaction type: DEPOSIT");
             apply_tezosx_xtz_deposit(
-                host,
+                rk,
                 registry,
                 deposit,
                 block_constants,
                 transaction.tx_hash,
                 tracer_input,
-                spec_id,
                 limits,
             )?
         }
         TransactionContent::FaDeposit(fa_deposit) => {
             log!(Benchmarking, "Transaction type: FA_DEPOSIT");
             apply_fa_deposit(
-                host,
+                rk,
                 registry,
                 fa_deposit,
                 block_constants,
                 transaction.tx_hash,
                 tracer_input,
-                spec_id,
                 limits,
             )?
         }
-        TransactionContent::TezosDelayed(op) => {
-            // TODO: If we need to use storage root of tezlink pass it as parameter.
-            let context =
-                TezosRuntimeContext::from_root(&TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH)?;
-            let skip_signature_check = false;
-            let i128_timestamp: i128 = block_constants
-                .timestamp
-                .try_into()
-                .map_err(|e| anyhow!("Failed to convert timestamp: {e}"))?;
-            let i64_timestamp: i64 = i128_timestamp
-                .try_into()
-                .map_err(|e| anyhow!("Failed to convert timestamp to i64: {e}"))?;
-            let mut chain_id_bytes = vec![0u8; 32];
-            block_constants
-                .chain_id
-                .to_little_endian(&mut chain_id_bytes);
-            let op_hash = op.hash()?;
-            // Delayed operations already paid L1 fees through the delayed inbox,
-            // so DA fee check is not applicable.
-            let mut tezosx_journal = TezosXJournal::new(crac_id);
-            let validation_result = tezos_execution::validate_and_apply_operation(
-                host,
-                registry,
-                &mut tezosx_journal,
-                &context,
-                op_hash.clone(),
-                // TODO: !20198 avoid this clone.
-                op.clone(),
-                &BlockCtx {
-                    level: &BlockNumber {
-                        block_number: block_constants
-                            .number
-                            .try_into()
-                            .map_err(|e| anyhow!("{e}"))?,
-                    },
-                    now: &Timestamp::from(i64_timestamp),
-                    // SAFETY: chain_id_bytes is defined as 32 bytes long.
-                    chain_id: &ChainId::try_from_bytes(&chain_id_bytes[..4])?,
-                },
-                skip_signature_check,
-                None,
-                None, // No fee refund for delayed inbox operations
-                tezos_safe_roots,
-            );
-
-            // Persist HTTP traces collected in [tezosx_journal] regardless of
-            // the validation outcome so that operations that failed
-            // mid-execution still expose their captured CRAC exchanges.
-            // Matches the Tezos / Ethereum apply sites.
-            crate::storage::maybe_store_http_traces_for_tx(
-                host,
-                http_trace_enabled,
-                &transaction.tx_hash,
-                &tezosx_journal,
-            );
-
-            match validation_result {
-                Ok(processed_operations) => {
-                    log!(
-                        Debug,
-                        "Delayed Tezos operation status: SUCCESS - {:?}",
-                        processed_operations
-                    );
-                    let consumed_milligas = ProcessedOperation::total_consumed_milligas(
-                        &processed_operations,
-                    );
-                    let operations =
-                        ProcessedOperation::into_receipts(processed_operations);
-                    let operation_and_receipt = AppliedOperation {
-                        hash: op_hash,
-                        branch: op.branch.clone(),
-                        op_and_receipt: OperationDataAndMetadata::OperationWithMetadata(
-                            OperationBatchWithMetadata {
-                                operations,
-                                signature: op.signature.clone(),
-                            },
-                        ),
-                    };
-                    // Extract cross-runtime side effects accumulated
-                    // during the Michelson execution (e.g. CRAC into EVM)
-                    // BEFORE the commit: `commit_evm_journal_from_external`
-                    // runs `JournalInner::finalize()` which clears
-                    // `inner.logs` as part of revm's standard cleanup, so
-                    // reading them after gives an empty buffer.
-                    let cross_runtime_effects = extract_cross_runtime_effects(
-                        &mut tezosx_journal,
-                        consumed_milligas,
-                    );
-                    let etherlink_withdrawals = commit_evm_journal_from_external(
-                        host,
-                        registry,
-                        block_constants,
-                        &mut tezosx_journal,
-                    )?;
-                    Ok::<_, anyhow::Error>(ExecutionResult::Valid(
-                        RuntimeTransactionResult::Tezos {
-                            op: operation_and_receipt,
-                            etherlink_withdrawals,
-                            cross_runtime_effects,
-                            consumed_milligas,
-                        },
-                    ))
-                }
-                Err(OperationError::Validation(err)) => {
-                    log!(Info, "Delayed Tezos operation status: ERROR - {:?}", err);
-                    Ok::<_, anyhow::Error>(ExecutionResult::Invalid)
-                }
-                Err(OperationError::RuntimeError(err)) => {
-                    log!(Info, "Delayed Tezos operation runtime error: {:?}", err);
-                    return Err(err.into());
-                }
-                Err(OperationError::BlockAbort(msg)) => {
-                    log!(Error, "CRAC block abort: {msg}");
-                    return Err(anyhow::anyhow!("CRAC block abort: {msg}"));
-                }
-            }?
+        TransactionContent::TezosDelayed(_op) => {
+            // TezosDelayed operations are applied through the Michelson
+            // runtime path, never here, so this branch is an invariant
+            // violation rather than a recoverable condition.
+            return Err(Error::Internal(String::from(
+                "Unreachable case that should have been handled by the caller function",
+            ))
+            .into());
         }
     };
 
     match apply_result {
         ExecutionResult::Valid(tx_result) => {
             let execution_result = handle_transaction_result(
-                host,
+                rk,
                 outbox_queue,
                 block_constants,
                 transaction,
@@ -1406,7 +1354,8 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    #![allow(clippy::disallowed_methods)]
 
     use crate::{
         apply::{is_valid_ethereum_transaction_common, Validity},
@@ -1414,6 +1363,7 @@ mod tests {
         fees::gas_for_fees,
     };
     use primitive_types::{H160, U256};
+    use revm::primitives::hardfork::SpecId;
     use revm_etherlink::{
         helpers::legacy::{h160_to_alloy, u256_to_alloy},
         storage::world_state_handler::StorageAccount,
@@ -1424,7 +1374,10 @@ mod tests {
         tx_common::EthereumTransactionCommon,
     };
     use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_evm_runtime::runtime_keyspaces::MockRuntimeKeyspaces;
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
+    use tezos_smart_rollup_keyspace::KeySpace;
+    use tezosx_journal::TezosXHashes;
 
     const CHAIN_ID: u32 = 1337;
 
@@ -1440,6 +1393,7 @@ mod tests {
             block_fees,
             crate::block::GAS_LIMIT,
             H160::zero(),
+            &SpecId::default(),
         )
     }
 
@@ -1448,11 +1402,11 @@ mod tests {
         H160::from_slice(data)
     }
 
-    fn set_balance(host: &mut MockKernelHost, address: &H160, balance: U256) {
+    fn set_balance(eth_accounts: &mut impl KeySpace, address: &H160, balance: U256) {
         let mut account = StorageAccount::from_address(&h160_to_alloy(address)).unwrap();
-        let mut info = account.info(host).unwrap_or_default();
+        let mut info = account.info(eth_accounts).unwrap_or_default();
         info.balance = u256_to_alloy(&balance);
-        account.set_info(host, info).unwrap();
+        account.set_info(eth_accounts, info).unwrap();
     }
 
     fn resign(transaction: EthereumTransactionCommon) -> EthereumTransactionCommon {
@@ -1497,6 +1451,8 @@ mod tests {
     #[test]
     fn test_tx_is_valid() {
         let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let eth_accounts = rk.eth_accounts_mut();
         let block_constants = mock_block_constants();
         // setup
         let address = address_from_str("af1276cbb260bb13deddb4209ae99ae6e497f446");
@@ -1506,11 +1462,11 @@ mod tests {
         let gas_limit = 21000 + fee_gas;
         let transaction = valid_tx(gas_limit);
         // fund account
-        set_balance(&mut host, &address, balance);
+        set_balance(eth_accounts, &address, balance);
 
         // act
         let res = is_valid_ethereum_transaction_common(
-            &mut host,
+            eth_accounts,
             &transaction,
             &block_constants,
             gas_price,
@@ -1527,6 +1483,8 @@ mod tests {
     #[test]
     fn test_tx_is_invalid_cannot_prepay() {
         let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let eth_accounts = rk.eth_accounts_mut();
         let block_constants = mock_block_constants();
 
         // setup
@@ -1538,11 +1496,11 @@ mod tests {
         let gas_limit = 21000 + fee_gas;
         let transaction = valid_tx(gas_limit);
         // fund account
-        set_balance(&mut host, &address, balance);
+        set_balance(eth_accounts, &address, balance);
 
         // act
         let res = is_valid_ethereum_transaction_common(
-            &mut host,
+            eth_accounts,
             &transaction,
             &block_constants,
             gas_price,
@@ -1559,6 +1517,8 @@ mod tests {
     #[test]
     fn test_tx_is_invalid_signature() {
         let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let eth_accounts = rk.eth_accounts_mut();
         let block_constants = mock_block_constants();
 
         // setup
@@ -1570,11 +1530,11 @@ mod tests {
         let mut transaction = valid_tx(gas_limit);
         transaction.signature = None;
         // fund account
-        set_balance(&mut host, &address, balance);
+        set_balance(eth_accounts, &address, balance);
 
         // act
         let res = is_valid_ethereum_transaction_common(
-            &mut host,
+            eth_accounts,
             &transaction,
             &block_constants,
             gas_price,
@@ -1591,6 +1551,8 @@ mod tests {
     #[test]
     fn test_tx_is_invalid_wrong_nonce() {
         let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let eth_accounts = rk.eth_accounts_mut();
         let block_constants = mock_block_constants();
 
         // setup
@@ -1604,11 +1566,11 @@ mod tests {
         transaction = resign(transaction);
 
         // fund account
-        set_balance(&mut host, &address, balance);
+        set_balance(eth_accounts, &address, balance);
 
         // act
         let res = is_valid_ethereum_transaction_common(
-            &mut host,
+            eth_accounts,
             &transaction,
             &block_constants,
             gas_price,
@@ -1625,6 +1587,8 @@ mod tests {
     #[test]
     fn test_tx_is_invalid_wrong_chain_id() {
         let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let eth_accounts = rk.eth_accounts_mut();
         let block_constants = mock_block_constants();
 
         // setup
@@ -1636,11 +1600,11 @@ mod tests {
         transaction = resign(transaction);
 
         // fund account
-        set_balance(&mut host, &address, balance);
+        set_balance(eth_accounts, &address, balance);
 
         // act
         let res = is_valid_ethereum_transaction_common(
-            &mut host,
+            eth_accounts,
             &transaction,
             &block_constants,
             gas_price,
@@ -1657,6 +1621,8 @@ mod tests {
     #[test]
     fn test_tx_is_invalid_max_fee_less_than_base_fee() {
         let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let eth_accounts = rk.eth_accounts_mut();
         let block_constants = mock_block_constants();
 
         // setup
@@ -1672,7 +1638,7 @@ mod tests {
 
         // act
         let res = is_valid_ethereum_transaction_common(
-            &mut host,
+            eth_accounts,
             &transaction,
             &block_constants,
             gas_price,
@@ -1689,6 +1655,8 @@ mod tests {
     #[test]
     fn test_tx_invalid_not_enough_gas_for_fee() {
         let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let eth_accounts = rk.eth_accounts_mut();
         let block_constants = mock_block_constants();
 
         // setup
@@ -1696,7 +1664,7 @@ mod tests {
         let gas_price = U256::from(21000);
         let balance = U256::from(21000) * gas_price;
         // fund account
-        set_balance(&mut host, &address, balance);
+        set_balance(eth_accounts, &address, balance);
 
         let gas_limit = 21000; // gas limit is not enough to cover fees
         let mut transaction = valid_tx(gas_limit);
@@ -1705,7 +1673,7 @@ mod tests {
 
         // act
         let res = is_valid_ethereum_transaction_common(
-            &mut host,
+            eth_accounts,
             &transaction,
             &block_constants,
             gas_price,
@@ -1719,7 +1687,7 @@ mod tests {
         );
 
         let res = is_valid_ethereum_transaction_common(
-            &mut host,
+            eth_accounts,
             &transaction,
             &block_constants,
             gas_price,
@@ -1736,7 +1704,7 @@ mod tests {
     }
 
     /// Build a dummy CRAC receipt with the given internal operations.
-    fn dummy_crac_receipt(
+    pub(crate) fn dummy_crac_receipt(
         internals: Vec<tezos_tezlink::operation_result::InternalOperationSum>,
     ) -> tezos_tezlink::block::AppliedOperation {
         use tezos_crypto_rs::hash::{BlockHash, OperationHash, UnknownSignature};
@@ -1795,7 +1763,7 @@ mod tests {
         }
     }
 
-    fn make_transfer(
+    pub(crate) fn make_transfer(
         nonce: u16,
         amount: u64,
     ) -> tezos_tezlink::operation_result::InternalOperationSum {
@@ -1923,7 +1891,7 @@ mod tests {
             if let OperationResultSum::Transfer(ref mut result) = op.receipt {
                 result.result = ContentResult::Failed(ApplyOperationErrors::from(
                     ApplyOperationError::Transfer(
-                        TransferError::NonSmartContractExecutionCall,
+                        TransferError::MirAddressUnsupportedError,
                     ),
                 ));
             }
@@ -1949,7 +1917,11 @@ mod tests {
     #[test]
     fn test_drain_merges_multiple_failed_receipts() {
         use tezosx_journal::{CracId, TezosXJournal};
-        let mut journal = TezosXJournal::new(CracId::new(1, 0));
+        let mut journal = TezosXJournal::new(
+            CracId::new(1, 0),
+            TezosXHashes::zero(),
+            tezos_ethereum::block::BlockConstants::dummy(),
+        );
         journal
             .michelson
             .push_failed_crac_receipt(dummy_crac_receipt(vec![
@@ -1991,7 +1963,11 @@ mod tests {
     #[test]
     fn test_drain_mixed_forces_applied_top_level() {
         use tezosx_journal::{CracId, TezosXJournal};
-        let mut journal = TezosXJournal::new(CracId::new(1, 0));
+        let mut journal = TezosXJournal::new(
+            CracId::new(1, 0),
+            TezosXHashes::zero(),
+            tezos_ethereum::block::BlockConstants::dummy(),
+        );
         // First-executed CRAC fails (top=Failed in the source receipt),
         // second one succeeds.
         let mut failed = dummy_crac_receipt(vec![make_transfer(0, 100)]);
@@ -2015,7 +1991,11 @@ mod tests {
     #[test]
     fn test_drain_all_failed_keeps_failed_top_level() {
         use tezosx_journal::{CracId, TezosXJournal};
-        let mut journal = TezosXJournal::new(CracId::new(1, 0));
+        let mut journal = TezosXJournal::new(
+            CracId::new(1, 0),
+            TezosXHashes::zero(),
+            tezos_ethereum::block::BlockConstants::dummy(),
+        );
         let mut r1 = dummy_crac_receipt(vec![make_transfer(0, 100)]);
         make_top_level_failed(&mut r1);
         let mut r2 = dummy_crac_receipt(vec![make_transfer(1, 200)]);
@@ -2040,7 +2020,11 @@ mod tests {
     #[test]
     fn test_drain_preserves_interleaved_execution_order() {
         use tezosx_journal::{CracId, TezosXJournal};
-        let mut journal = TezosXJournal::new(CracId::new(1, 0));
+        let mut journal = TezosXJournal::new(
+            CracId::new(1, 0),
+            TezosXHashes::zero(),
+            tezos_ethereum::block::BlockConstants::dummy(),
+        );
         // Execution order: failed(100), pending(200), failed(300)
         journal
             .michelson
@@ -2066,14 +2050,13 @@ mod tests {
         );
     }
 
-    /// Merging two CRAC receipts preserves block-global nonces.
+    /// Merging two CRAC receipts appends all ops and preserves nonces.
     ///
-    /// Receipt 1: [Event("crac", nonce=0), Transfer(M_1, nonce=1, amount=100)]
-    /// Receipt 2: [Event("crac", nonce=2), Transfer(M_2, nonce=3, amount=200)]
-    /// Expected:  [Event("crac", nonce=0), Transfer(M_1, nonce=1), Transfer(M_2, nonce=3)]
+    /// Receipt 1: [Event("cross_runtime_call", nonce=0), Transfer(M_1, nonce=1, amount=100)]
+    /// Receipt 2: [Event("cross_runtime_call", nonce=2), Transfer(M_2, nonce=3, amount=200)]
     ///
-    /// The duplicate event (nonce=2) is dropped.  Nonces are block-global
-    /// (assigned at creation time, matching L1 semantics) so no renumbering.
+    /// Each frame keeps its own marker pair; merge just appends.
+    /// Nonces are block-global (assigned at creation time) so no renumbering.
     #[test]
     fn test_merge_crac_internals_preserves_nonces() {
         let receipt_1 =
@@ -2088,12 +2071,11 @@ mod tests {
             super::merge_crac_internals(target, other);
         }
 
-        // Nonces are preserved from creation time (block-global counter).
-        // Event nonce=2 from receipt_2 is dropped (duplicate), so: 0, 1, 3.
+        // All ops from both receipts are present in order: 0, 1, 2, 3.
         assert_eq!(
             extract_nonces(target),
-            vec![0, 1, 3],
-            "nonces must be preserved from creation time"
+            vec![0, 1, 2, 3],
+            "nonces must be preserved from creation time, all ops present"
         );
 
         // Transfer ordering: M_1 (100), then M_2 (200)
@@ -2103,7 +2085,7 @@ mod tests {
             "transfers must be in receipt order"
         );
 
-        // First op is the single CRAC event (duplicate filtered)
+        // Both frames' begin markers are retained.
         use tezos_tezlink::operation_result::{
             InternalOperationSum, OperationDataAndMetadata, OperationResultSum,
         };
@@ -2114,15 +2096,56 @@ mod tests {
         };
         assert_eq!(
             result.internal_operation_results.len(),
-            3,
-            "1 event + 2 transfers"
+            4,
+            "2 events + 2 transfers, no deduplication"
         );
         assert!(
             matches!(
                 result.internal_operation_results[0],
                 InternalOperationSum::Event(_)
             ),
-            "first internal op must be the CRAC event"
+            "first internal op is the begin marker of frame 1"
         );
+        assert!(
+            matches!(
+                result.internal_operation_results[2],
+                InternalOperationSum::Event(_)
+            ),
+            "third internal op is the begin marker of frame 2"
+        );
+    }
+
+    /// L2-1727: `renumber_nonces` assigns block-sequential nonces and rejects
+    /// at L1's cap instead of saturating the `u16` into duplicates.
+    #[test]
+    fn test_renumber_nonces_rejects_at_cap() {
+        use mir::interpreter::MAX_INTERNAL_OPERATIONS;
+        use tezos_tezlink::operation_result::ApplyOperationError;
+        let cap = MAX_INTERNAL_OPERATIONS as usize; // 65_535
+
+        let block_of = |total: usize| {
+            // Spread internal ops across two operations to exercise the
+            // cross-operation, never-reset block counter.
+            let proto = make_transfer(0, 0);
+            let first = total / 2;
+            vec![
+                dummy_crac_receipt(vec![proto.clone(); first]),
+                dummy_crac_receipt(vec![proto; total - first]),
+            ]
+        };
+
+        // At the cap (65_535 ops): Ok, nonces 0..=65_534, all distinct.
+        let mut ok = block_of(cap);
+        super::renumber_nonces(&mut ok).expect("at-cap block must be accepted");
+        let nonces: Vec<u16> = ok.iter().flat_map(extract_nonces).collect();
+        assert_eq!(nonces, (0..cap as u16).collect::<Vec<_>>());
+        assert_eq!(*nonces.iter().max().unwrap(), 65_534);
+
+        // One past the cap: rejected, not saturated into a duplicate 65_535.
+        let mut over = block_of(cap + 1);
+        assert!(matches!(
+            super::renumber_nonces(&mut over),
+            Err(ApplyOperationError::InternalOperationNonceOverflow(_))
+        ));
     }
 }

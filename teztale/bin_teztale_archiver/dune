@@ -96,6 +96,9 @@
   (select PsUshuai_machine.ml from
    (octez-protocol-025-PsUshuai-libs.client -> PsUshuai_machine.real.ml)
    (-> PsUshuai_machine.no.ml))
+  (select PtUSHuai_machine.ml from
+   (octez-protocol-026-PtUSHuai-libs.client -> PtUSHuai_machine.real.ml)
+   (-> PtUSHuai_machine.no.ml))
   (select alpha_machine.ml from
    (octez-protocol-alpha-libs.client -> alpha_machine.real.ml)
    (-> alpha_machine.no.ml)))
@@ -115,6 +118,20 @@
   -open Lib_teztale_base))
 
 (rule
+ (target PtUSHuai_machine.real.ml)
+ (mode fallback)
+ (deps next_machine.real.ml)
+ (action
+  (progn
+   (copy next_machine.real.ml PtUSHuai_machine.real.ml)
+   (run
+    sed
+    -i.bak -e s/Tezos_client_next/Tezos_client_PtUSHuai/g -e
+    s/Tezos_protocol_next/Tezos_protocol_PtUSHuai/g -e
+    s/Tezos_protocol_plugin_next/Tezos_protocol_plugin_PtUSHuai/g
+    PtUSHuai_machine.real.ml))))
+
+(rule
  (target PsUshuai_machine.real.ml)
  (mode fallback)
  (deps next_machine.real.ml)
@@ -127,20 +144,6 @@
     s/Tezos_protocol_next/Tezos_protocol_PsUshuai/g -e
     s/Tezos_protocol_plugin_next/Tezos_protocol_plugin_PsUshuai/g
     PsUshuai_machine.real.ml))))
-
-(rule
- (target PtTALLiN_machine.real.ml)
- (mode fallback)
- (deps next_machine.real.ml)
- (action
-  (progn
-   (copy next_machine.real.ml PtTALLiN_machine.real.ml)
-   (run
-    sed
-    -i.bak -e s/Tezos_client_next/Tezos_client_PtTALLiN/g -e
-    s/Tezos_protocol_next/Tezos_protocol_PtTALLiN/g -e
-    s/Tezos_protocol_plugin_next/Tezos_protocol_plugin_PtTALLiN/g
-    PtTALLiN_machine.real.ml))))
 
 (rule
  (target next_machine.real.ml)
@@ -157,6 +160,8 @@
     next_machine.real.ml))))
 
 (rule (action (write-file alpha_machine.no.ml "module M = struct end")))
+
+(rule (action (write-file PtUSHuai_machine.no.ml "module M = struct end")))
 
 (rule (action (write-file PsUshuai_machine.no.ml "module M = struct end")))
 

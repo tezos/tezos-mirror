@@ -2,17 +2,227 @@
 
 ## Unreleased
 
-### Breaking changes
+Entries for the next release live as one file per merge request under
+[`.changes/node/`](.changes/node/), to avoid rebase conflicts and entries
+stranded above a freshly cut release header. See
+[`.changes/README.md`](.changes/README.md).
+
+## Version 0.67 (2026-09-29)
+
+This new release notably speeds up kernel downloads and improves their
+reliability, while bringing several RPC fixes for both the EVM and Michelson
+runtime.
+
+This release will not apply any migration to the node's store (version
+24), meaning it is possible to downgrade to previous versions.
 
 ### Configuration changes
 
+- Add `kernel_execution.preimages_download_concurrency` (8 by default, between
+  1 and 256): the number of preimages fetched at a time when the node downloads
+  a kernel it has seen an upgrade announced for, and by `download kernel` when
+  `--parallel-download` is not given. (!22910)
+
 ### RPCs changes
 
-### Monitoring changes
+- Accept bare hashes as a valid input block parameter. (!22903)
+- The node for Michelson runtime now returns a meaningful error
+  (`counter_in_the_future`) when a counter greater than the expected one is
+  submitted by the user. (!22869)
+- The Michelson runtime now correctly returns an error with the next counter to
+  be used when a past counter is submitted by the user. (!22863)
 
 ### Command-line interface changes
 
+- Add support for the `ganesha-r2` kernel: it can be downloaded by name with
+  `download kernel ganesha-r2`, and named through `--kernel-compat ganesha-r2`.
+  Native execution is not included. (!22901)
+- The `download kernel` command now downloads the preimages of a kernel over a
+  pool of persistent connections. On a kernel of ~2200 preimages this takes the
+  command from about eighty seconds to about three. The new
+  `--parallel-download` option sets how many preimages are fetched at a time,
+  and how many connections are opened (8 by default). (!22862)
+- A preimage the endpoint cannot provide is now reported as an error naming the
+  hash and the status code, instead of aborting the command with `Too many
+  tries, aborting.`. (!22862)
+
 ### Execution changes
+
+- The kernel the node downloads in the background when it sees a kernel upgrade
+  announcement is now fetched using a persistent connections pool, like with
+  `download kernel`. (!22909)
+- A node restarted between the announcement of a kernel upgrade and its
+  activation downloads the preimages of the announced kernel again if it is
+  still missing them. Previously the preemptive download was only started when
+  the upgrade was announced, and was lost on restart. (!22884)
+- Dry-run predownloaded kernels as a best-effort attempt to assess the node
+  compatibility. Emit a warning in case of failure. (!22830)
+
+## Version 0.66 (2026-09-10)
+
+This new release notably upgrades the Wasmer runtime version from 3.3.0 to 7.2.1,
+which fixes some crashes on macOS ARM64. Also, it brings several improvements to
+the `debug` RPCs.
+
+This release will not apply any migration to the node's store (version
+24), meaning it is possible to downgrade to previous versions.
+
+### Breaking changes
+
+- The Michelson runtime no longer supports Tezos protocol S023 (Seoul): the
+  node drops the S023 protocol library and no longer decodes or serves
+  S023-tagged blocks. The oldest supported protocol is now T024 (Tallinn), and
+  blocks predating the protocol field are back-filled with T024. (!22606)
+
+### RPCs changes
+
+- `eth_subscribe` on `tez_l1L2Levels` no longer hangs the node for invalid
+   `fromL1Level`'s input. (!22805)
+- `debug_traceTransaction` / `debug_traceBlockByNumber` / `debug_traceCall`
+  with `callTracer` and `withLog: true` correctly hide reverted logs,
+  matching geth. (!22574)
+- Support exposing the log’s `position` field of geth `debug_traceTransaction` RPC and its
+  companions when the latter is computed by the kernel. _Note: this is not the case for
+  Etherlink Mainnet as of September 2026._ (!22573 !22861)
+
+### Monitoring changes
+
+- The `background_task_error` event now logs the full error string; long
+  errors were previously truncated with an ellipsis, hiding the tail of
+  background-task failures. (!21601)
+
+### Command-line interface changes
+
+- The `download kernel` command now displays a progress bar reporting the
+  number of preimages downloaded out of the total the kernel is made of,
+  instead of staying silent until the whole kernel has been fetched. The bar is
+  only displayed when the standard error output is a terminal. (!22847)
+- Add support for the Etherlink 7 kernels, `ganesha` and `ganesha-r1`: they can
+  be downloaded by name with `download kernel <name>`, and named through
+  `--kernel-compat <name>` when generating a kernel configuration. Native execution is not included. (!22835)
+
+### Execution changes
+
+- Raw transactions with non-canonical RLP integer encodings are rejected at
+  admission instead of being accepted by the node and later rejected by the
+  kernel. (!22846)
+- The vendored Wasmer runtime backing WASM execution was upgraded from 3.3.0 to
+  7.2.1, fixing a misaligned `ucontext_t` dereference that made the previous
+  version crash with `SIGILL` or `SIGSEGV` on macOS ARM64. The set of
+  WebAssembly proposals accepted by the runtime is unchanged. (!22749)
+- The blueprint validator now accepts the first manager operation of a fresh
+  implicit account: a missing stored counter defaults to 0 (so counter 1 is
+  expected), matching the kernel and the queue validator. This means
+  it is now possible to inject an operation signed by an implicit account in
+  the same block it is funded. (!22717)
+
+## Version 0.65 (2026-08-24)
+
+This new release notably brings several improvements for the Michelson runtime,
+with new and fixed RPCs.
+
+This release will not apply any migration to the node’s store (version
+24), meaning it is possible to downgrade to previous versions.
+
+### RPCs changes
+
+- The Michelson runtime's `version` RPC now reports the node's own version and
+  commit, and a chain name identifying the network it follows. `octez-client`
+  uses that chain name to pick its disclaimer, and shows the Mainnet one on
+  Mainnet. (!22765)
+- The vestigial level-0/1 genesis protocol mock is removed; blocks are now always
+  decoded with their real protocol. (!22757)
+- Added the `run_script_view` RPC
+  (`POST /tezlink/chains/main/blocks/<block>/helpers/scripts/run_script_view`),
+  a port of the L1 helper: it simulates a call to a Michelson view and
+  returns the value it produces. (!22652 !22689)
+- The Michelson-runtime RPCs served through a kernel entrypoint —
+  `run_script_view`, and `/script` and `/entrypoints` on an enshrined
+  contract — now report an explicit error naming the entrypoint and the
+  storage version when the kernel running at the requested block is too
+  old to expose it, instead of failing as if the kernel had answered
+  nothing. (!22652)
+
+### Command-line interface changes
+
+- Fix `run observer --network previewnet` not being able to replay Tezos X
+  Previewnet from genesis. (!22695)
+
+## Version 0.64 (2026-07-30)
+
+This new release notably add minimal support for the incoming next Etherlink
+kernel proposal. It is a requirement for running a node for Tezos X Previewnet.
+
+This release will not apply any migration to the node’s store (version
+24), meaning it is possible to downgrade to previous versions.
+
+### RPCs changes
+
+- Fix the `/constants` RPC of the Michelson runtime reporting an incorrect
+  `cost_per_byte` value (was 250mutez instead of 1). (!22549)
+- Expose the address registry through a read-only RPC, `GET
+  .../context/destination/<address>/index`, mirroring L1's RPC. It returns the
+  index assigned to the address by the `INDEX_ADDRESS` opcode, or `null` when
+  the address was never indexed. Destinations cover implicit accounts, and
+  originated contracts. (!22621)
+
+### Execution changes
+
+- Add support for kernels exporting blocks compatible with the Ushuaia Tezos.
+  protocol (!22596)
+
+## Version 0.63 (2026-07-22)
+
+This release provides support for Etherlink 6.6 (`farfadet-r6`),
+including native execution. Etherlink 6.6 was activated in block
+48,571,992 on Etherlink Mainnet. It also brings support for the
+previewnet reset (2026-07-21).
+
+This release will not apply any migration to the node’s store (version
+24), meaning it is possible to downgrade to previous versions.
+
+### Configuration changes
+
+- Add a `gc_time_of_day` configuration field to schedule the daily history
+  garbage collection at a fixed time of day (`HH:MM`, in UTC). When unset,
+  the garbage collection keeps drifting relative to the previous one. (!22437)
+
+### RPCs changes
+
+- Add the `tez_getSequencerKeyChangeCounter` RPC, returning the value the next
+  sequencer key change must be signed against. It is a monotonic counter that
+  advances by exactly one per change: at scheduling time for a precompile
+  change (so its signed calldata is immediately single-use) and at activation
+  time for a governance change.
+
+### Monitoring changes
+
+- Emit a `gc_scheduled` event at startup reporting the configured daily
+  history garbage collection time when `gc_time_of_day` / `--gc-time` is set.
+  In `archive` history mode, emit a warning instead, since no garbage
+  collection is performed and the configured GC time is discarded. (!22437)
+
+### Command-line interface changes
+
+- Add a new command `flush delayed inbox` which crafts a blueprint containing
+  the delayed transactions known to the sequencer and not included in a
+  blueprint yet and forward it to a rollup node for injection in the L1.
+  (!22418)
+
+- Add a `--gc-time HH:MM` option (UTC) to the `init config`, `run sequencer`
+  and `run observer` commands to pin the daily history garbage collection to a
+  fixed time of day. (!22437)
+
+- Add support for downloading Etherlink 6.6 (`farfadet-r6`) kernel by name
+  using `download kernel farfadet-r6`. (!22541)
+
+### Execution changes
+
+- Speed-up the blueprints follower catch-up mechanism: the next batch of
+  blueprints is now downloaded from the remote EVM node while the current
+  batch is being applied. (!22372)
+
+- Add support for executing Etherlink 6.6 (`farfadet-r6`) natively. (!22541)
 
 ### Storage changes
 
@@ -24,6 +234,162 @@
 features. They can be modified or removed without any deprecation notices. If
 you start using them, you probably want to use `octez-evm-node check config
 --config-file PATH` to assert your configuration file is still valid.*
+
+## Version 0.62 (2026-07-01)
+
+This release provides support for Etherlink 6.5 (`farfadet-r5`), including
+native execution. Etherlink 6.5 was activated in block 46,606,524 on Etherlink
+Mainnet. It also recovers Shadownet EVM nodes from the sequencer-key corruption
+incident. Node operators are encouraged to upgrade.
+
+This release will not apply any migration to the node’s store (version 24),
+meaning it is possible to downgrade to previous versions.
+
+### Command-line interface changes
+
+- Add support for downloading Etherlink 6.5 (`farfadet-r5`) kernel by name
+  using `download kernel farfadet-r5`. (!22347)
+
+### Execution changes
+
+- Recover Shadownet EVM nodes from the sequencer-key corruption and
+  chain-rewind incident: heal the corrupted sequencer key in the node's local
+  state so the healing blueprint's signature is accepted, and clear the stale
+  finalized levels and pending confirmations that still referenced the
+  discarded blocks. Scoped to the Shadownet chain id; other networks are
+  unaffected. (!22358)
+- Add support for executing Etherlink 6.5 (`farfadet-r5`) natively. (!22347)
+
+## Version 0.61 (2026-06-11)
+
+This releases notably provides full support for Etherlink 6.4. Node operators
+are strongly encouraged to upgrade. Previous versions of the node suffer from
+several functional regressions in key RPCs for blocks post the activation
+number of Etherlink 6.4 (block 45,018,602 on Etherlink Mainnet).
+
+This release will not apply any migration to the node’s store (version 24),
+meaning it is possible to downgrade to previous version).
+
+### RPCs changes
+
+- `eth_sendRawTransaction` now correctly rejects EIP-7702 (type-4) transactions
+  that have no destination address (`to = null`). (!22153)
+
+### Command-line interface changes
+
+- The `run sandbox` command accepts `--michelson-hard-gas-limit-per-block` to
+  raise the Michelson per-block gas cap (default 3M). (!21968)
+- Add support for downloading Etherlink 6.4 (`farfadet-r4`) kernel by name
+  using `download kernel farfadet-r4`. (!22153)
+
+### Execution changes
+
+- The WASM runtime's `store_read` host function now clamps a read that asks for
+  more bytes than the value holds to the bytes actually present, instead of
+  failing it with `Store_invalid_access`. This matches the rollup PVM
+  implementation ("read up to `num_bytes`"). (!22141)
+- Add support for executing Etherlink 6.4 (`farfadet-r4`) natively. (!22153)
+
+### Experimental features changes
+
+*No guarantees are provided regarding backward compatibility of experimental
+features. They can be modified or removed without any deprecation notices. If
+you start using them, you probably want to use `octez-evm-node check config
+--config-file PATH` to assert your configuration file is still valid.*
+
+- Add an opt-in `experimental_features.sqlite_compression` option enabling
+  column-level zstd compression of the SQLite store's largest BLOB columns
+  (block payloads, transaction receipts and objects). New writes are compressed
+  inline, both compressed and legacy uncompressed rows are read transparently,
+  and the legacy rows can be migrated incrementally with the `compress store`
+  command. Set it to `true` for the defaults, or to an object with explicit
+  `compression_level` and `batch_size` to tune it. On a full mainnet database
+  this yields an ~82% size reduction. (!21775, !21776, !22043)
+- Add a `compress store` command that compresses the legacy uncompressed rows of
+  the SQLite store with zstd and reclaims disk space via `VACUUM INTO`. The
+  migration is incremental and resumable: it persists its progress and resumes
+  where it left off if interrupted, and is a no-op once the store is fully
+  compressed. The node must not be running, and
+  `experimental_features.sqlite_compression` must be set in the configuration
+  file. (!21776)
+
+## Version 0.60 (2026-06-01)
+
+This is a bug-fix release addressing two RPC issues: `eth_getLogs` returned logs
+advertising an incorrect block level, and the RPCs serving transaction objects
+(e.g. `eth_getBlockByNumber`, `eth_getTransactionByHash`) returned typed delayed
+transactions as bare legacy objects, breaking strict Ethereum deserializers.
+
+This release will not apply any migration to the node’s store (version 24),
+meaning it is possible to downgrade to previous version).
+
+### RPCs changes
+
+- Fix transaction objects of delayed transactions returned by the RPCs (e.g.
+  `eth_getBlockByNumber` with full objects, `eth_getTransactionByHash`): typed
+  delayed transactions (EIP-2930/1559/7702) are now reconstructed with their
+  `type` field and proper fields instead of being returned as bare legacy
+  objects (no `type`, `v` equal to the raw y_parity `0x0`/`0x1`), which broke
+  strict Ethereum deserializers. (!22027)
+
+- Fix `eth_getLogs`: each returned log now carries the `blockNumber` of the
+  block that actually emitted it. Over a range spanning more than one block,
+  every log was previously stamped with the request's `fromBlock` (the
+  `blockHash` was already correct). (!21995)
+
+### Storage changes
+
+- Resolve `chain_id`, `evm_version`, `maximum_gas_per_transaction`,
+  `sequencer_governance`, `sequencer_pool_address` and the
+  block-number index from their new locations under `/evm/world_state/` on
+  kernels at storage version 58 or higher, falling back to the legacy
+  `/evm/` paths otherwise. Operators must upgrade to this release before
+  running a V58+ kernel; the release stays backward-compatible with pre-V58
+  kernels. (!21911)
+- Resolve EVM account state (`eth_accounts`) and deduplicated bytecode
+  (`eth_codes`) from `/evm/eth_accounts/` on kernels at storage version 59
+  or higher, falling back to the legacy `/evm/world_state/eth_accounts/` and
+  `/evm/world_state/eth_codes/` paths otherwise. Operators must upgrade to this
+  release before running a V59+ kernel; the release stays backward-compatible
+  with pre-V59 kernels. (!21933)
+- Resolve simulation insight paths (`evm_simulation_result`,
+  `simulation_http_traces`, `tez_simulation_result`), tracer input/output
+  (`trace/`) and HTTP trace replay output (`__http_trace/traces/`) from
+  `/base/` on kernels at storage version 60 or higher, falling back to the
+  legacy `/evm/`, `/tez/world_state/` and `/evm/world_state/` paths otherwise.
+  Operators must upgrade to this release before running a V60+ kernel; the
+  release stays backward-compatible with pre-V60 kernels. (!21957)
+
+## Version 0.59 (2026-05-18)
+
+This release adds compatibility with the newly activated `farfadet-r3` kernel
+(Etherlink 6.3, Farfadet third revision). RPC providers are strongly encouraged
+to upgrade, as this release addresses a few regressions in some key RPCs.
+
+This release will not apply any migration to the node’s store (version 24),
+meaning it is possible to downgrade to previous version).
+
+### RPCs
+
+- Address several regressions in `debug_traceTransaction` and its companion
+  RPCs. (!21909)
+
+### Command-line interface changes
+
+- `download kernel` now accepts `farfadet-r3` as a valid named argument.
+  (!21909)
+
+### Execution changes
+
+- Add support for Etherlink 6.3 native execution. (!21909)
+
+### Storage changes
+
+- Resolve `/michelson_runtime/{,target_}sunrise_level` from `/tez/world_state/`
+  on kernels at storage version 57 or higher, falling back to the legacy
+  `/evm/` paths otherwise. Operators must upgrade to this release before
+  running a V57+ Tezos X kernel; the release stays backward-compatible with
+  pre-V57 kernels. (!21851)
 
 ## Version 0.58 (2026-05-06)
 
@@ -203,6 +569,9 @@ meaning it is not possible downgrade to a previous version.
 
 - Fix `shell` (and children subcommands) failing with "No store found"
   when the EVM node is running on the same data directory. (!21067)
+- Bound the accepted future-nonce gap when admitting transactions to the
+  `tx_queue`, preventing a single valid transaction with a far-future nonce
+  from forcing a multi-gigabyte allocation in the tx_queue worker (node DoS).
 
 ### Execution changes
 

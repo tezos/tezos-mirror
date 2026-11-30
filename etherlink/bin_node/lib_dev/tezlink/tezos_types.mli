@@ -30,6 +30,11 @@ val convert_using_serialization :
   'b ->
   'a tzresult
 
+(** Converts a protocol [Chain_id.t] to its L2 counterpart using
+    little-endian byte interpretation, consistent with the kernel's
+    [to_le_bytes()] convention. *)
+val l2_chain_id_from_protocol_chain_id : Chain_id.t -> L2_types.chain_id
+
 (** Imports the type Contract.t from Alpha_context. Not everything is imported
     from Alpha_context.Contract as most of it require a context, which we
     can't provide.
@@ -37,19 +42,21 @@ val convert_using_serialization :
 module Contract : sig
   type t = Tezlink_imports.Imported_context.Contract.t
 
+  type implicit = Signature.V3.Public_key_hash.t
+
   val encoding : t Data_encoding.t
 
-  val implicit_encoding : Signature.V2.public_key_hash Data_encoding.t
+  val implicit_encoding : Signature.V3.public_key_hash Data_encoding.t
 
   val to_b58check : t -> string
 
   val of_b58check : string -> t tzresult
 
-  val of_implicit : Signature.V2.public_key_hash -> t
+  val of_implicit : Signature.V3.public_key_hash -> t
 
   val of_originated : Tezlink_imports.Imported_protocol.Contract_hash.t -> t
 
-  val of_hex : string -> Signature.V2.public_key_hash option
+  val of_hex : string -> Signature.V3.public_key_hash option
 end
 
 module Tez : sig
@@ -76,7 +83,7 @@ end
 
 module Operation : sig
   type t = {
-    source : Signature.V2.public_key_hash;
+    source : Signature.V3.public_key_hash;
     first_counter : Z.t;
     length : int;
     op : Tezlink_imports.Imported_context.packed_operation;

@@ -32,7 +32,7 @@ let t (inner : 'a Repr.t) : 'a t Repr.t =
   let module M = Repr.Of_map (struct
     include M
 
-    let key_t = Repr.string
+    let key_t = Bounded_repr.string
   end) in
   M.t inner
 

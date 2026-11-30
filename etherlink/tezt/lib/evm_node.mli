@@ -61,7 +61,7 @@ type time_between_blocks =
       (** Interval at which the sequencer creates an empty block by
           default. *)
 
-(** Configuration shared by Sequencer, Sandbox, and Tezlink_sandbox modes. *)
+(** Configuration shared by Sequencer and Sandbox modes. *)
 type sequencer_config = {
   time_between_blocks : time_between_blocks option;
       (** See {!time_between_blocks}, if the value is not
@@ -99,11 +99,9 @@ type mode =
       network : string option;
       funded_addresses : string list;
       sequencer_keys : string list;
-    }
-  | Tezlink_sandbox of {
-      sequencer_config : sequencer_config;
-      funded_addresses : string list;
-      verbose : bool;
+      michelson_hard_gas_limit_per_block : int option;
+          (** Override [hard_gas_limit_per_block] in the sandbox's Michelson
+              runtime constants. None keeps the L1-aligned default (3M). *)
     }
   | Rpc of mode
 
@@ -204,8 +202,10 @@ type kernel_setup = {
   enable_fast_withdrawal : bool option;
   enable_fast_fa_withdrawal : bool option;
   enable_michelson_gas_refund : bool option;
+  enable_debug_precompiles : bool option;
   evm_version : Evm_version.t option;
   with_runtimes : Tezosx_runtime.t list option;
+  tezosx_target_sunrise_levels : (Tezosx_runtime.t * int) list option;
   michelson_runtime_chain_id : string option;
 }
 
@@ -254,8 +254,10 @@ val make_kernel_setup :
   ?enable_fast_withdrawal:bool ->
   ?enable_fast_fa_withdrawal:bool ->
   ?enable_michelson_gas_refund:bool ->
+  ?enable_debug_precompiles:bool ->
   ?evm_version:Evm_version.t ->
   ?with_runtimes:Tezosx_runtime.t list ->
+  ?tezosx_target_sunrise_levels:(Tezosx_runtime.t * int) list ->
   ?michelson_runtime_chain_id:string ->
   unit ->
   kernel_setup
@@ -329,9 +331,26 @@ val wait_for_blueprint_invalid_applied : t -> unit Lwt.t
 
 val wait_for_blueprint_finalized : ?timeout:float -> t -> int -> unit Lwt.t
 
+(** [wait_for_observer_finalized_level ?timeout evm_node level] waits until
+    [evm_node] (an observer running with [--dont-track-rollup-node]) has
+    processed a [Finalized_levels] broadcast with [end_l2_level >= level]. *)
+val wait_for_observer_finalized_level : ?timeout:float -> t -> int -> unit Lwt.t
+
 (** [wait_for_predownload_kernel ?timeout evm_node ~root_hash] waits until
     [evm_node] has download a kernel with [root_hash]. *)
 val wait_for_predownload_kernel :
+  ?timeout:float -> t -> root_hash:string -> unit Lwt.t
+
+(** [wait_for_kernel_activation_dry_run ?timeout evm_node ~root_hash] waits
+    until [evm_node] has completed a dry-run activation of a kernel with
+    [root_hash]. *)
+val wait_for_kernel_activation_dry_run :
+  ?timeout:float -> t -> root_hash:string -> unit Lwt.t
+
+(** [wait_for_kernel_activation_dry_run_failed ?timeout evm_node ~root_hash]
+    waits until [evm_node] has advertized a dry-run activation failure for a
+    kernel with [root_hash]. *)
+val wait_for_kernel_activation_dry_run_failed :
   ?timeout:float -> t -> root_hash:string -> unit Lwt.t
 
 val wait_for_predownload_kernel_failed :
@@ -369,6 +388,8 @@ val wait_for_pending_sequencer_upgrade :
 val wait_for_spawn_rpc_ready : ?timeout:float -> t -> unit Lwt.t
 
 val wait_for_drift_monitor_ready : ?timeout:float -> t -> unit Lwt.t
+
+val wait_for_prevalidator_is_ready : ?timeout:float -> t -> unit Lwt.t
 
 val wait_for_import_finished : ?timeout:float -> t -> unit Lwt.t
 
@@ -518,6 +539,10 @@ val spawn_run : ?extra_arguments:string list -> t -> Process.t
 
     Default [timeout] is 30 seconds, after which SIGKILL is sent. *)
 val terminate : ?timeout:float -> t -> unit Lwt.t
+
+(** Send SIGKILL and wait for the process to exit. Useful to simulate a
+    crash. *)
+val kill : t -> unit Lwt.t
 
 val resolve_or_timeout :
   ?timeout:float -> t -> name:string -> 'a Lwt.t -> 'a Lwt.t
@@ -741,6 +766,13 @@ val transform_dump : dump_json:string -> dump_rlp:string -> unit Lwt.t
     l2_level. *)
 val reset : t -> l2_level:int -> unit Lwt.t
 
+(** [spawn_compress_store evm_node] spawns the [compress store] command. *)
+val spawn_compress_store : t -> Process.t
+
+(** [compress_store evm_node] runs the [compress store] command and
+    checks it succeeds. *)
+val compress_store : t -> unit Lwt.t
+
 (** [chunk data ~rollup_address ?sequencer_key ?timestamp ?parent_hash
     ?number ?client data] generates the valid inputs for the rollup at
     [rollup_address] from the given [data]. If [sequencer_key] is given, the
@@ -842,6 +874,19 @@ val switch_history_mode : t -> history_mode -> (Process.t, unit) runnable
 (** [trace_block evm_node block_number] traces all transactions in the block at
     the given [block_number] using the CLI and returns the parsed JSON list. *)
 val trace_block : t -> int -> (Process.t, JSON.t list) runnable
+
+(** [flush_delayed_inbox ?config_file ?wallet_dir ?sequencer_key ?exclude ?force
+    evm_node] crafts and publishes a blueprint containing the current delayed
+    inbox items, excluding the transaction hashes listed in [exclude]. With
+    [force], the blueprint is published even if its application fails. *)
+val flush_delayed_inbox :
+  ?config_file:string ->
+  ?wallet_dir:string ->
+  ?sequencer_key:string ->
+  ?exclude:string list ->
+  ?force:bool ->
+  t ->
+  (Process.t, unit) runnable
 
 (** [trace_transaction ?tracer evm_node tx_hash] traces a single transaction
     identified by [tx_hash] using the CLI. [tracer] selects the tracer

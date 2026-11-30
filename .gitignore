@@ -6,6 +6,8 @@ __pycache__
 
 # temporary files created during snapshotting
 *.old
+# protocol source dumped by scripts/proto_manager.sh to compute a vanity nonce
+/proto_to_hash.txt
 
 **/_build
 /_build_rust
@@ -15,6 +17,7 @@ __pycache__
 /node_modules
 /_opam-repo-for-releases/
 /_tobi/
+/_release_site/
 
 /test_results
 
@@ -118,10 +121,13 @@ target
 evm_kernel.wasm
 evm_installer.wasm
 evm_kernel_unstripped.wasm
+evm_kernel_unstripped_instr.wasm
+evm_kernel_unstripped_instr.instr.wasm
 evm_kernel_debug.wasm
 evm-evaluation-assessor
 revm-evaluation-assessor
 smart-rollup-installer
+smart-rollup-instrument
 _evm_installer_preimages/
 tx_kernel.wasm
 tx_kernel_dal.wasm
@@ -213,5 +219,9 @@ node_modules/
 .cargo_targets
 
 # AI agent files
-.claude/*.local.md
+# .claude/ holds per-developer local config (settings, hooks, worktrees) and is
+# not committed -- except .claude/skills/, the shared team skills directory.
+.claude/*
+!.claude/skills/
 .opencode/
+.cue-store/

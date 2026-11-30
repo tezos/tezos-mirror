@@ -9,24 +9,25 @@
 // when the proxy node simulates directly
 
 use crate::apply::revm_run_transaction;
-use crate::block_storage;
-use crate::chains::ExperimentalFeatures;
+use crate::chains::{DebugFeatures, ExperimentalFeatures};
+use crate::configuration::fetch_evm_chain_id;
 use crate::fees::simulation_add_gas_for_fees;
 use crate::storage::{
     read_last_info_per_level_timestamp, read_or_set_maximum_gas_per_transaction,
     read_sequencer_pool_address, read_tracer_input,
 };
 use crate::tick_model::constants::MAXIMUM_GAS_LIMIT;
+use crate::{block_storage, journal};
 use crate::{error::Error, storage};
 
-use crate::{parsable, parsing, retrieve_chain_id};
+use crate::{parsable, parsing};
 
 use primitive_types::{H160, U256};
 use revm::primitives::hardfork::SpecId;
 use revm::{context::result::ExecutionResult as VMResult, primitives::Address};
 use revm_etherlink::{
-    helpers::legacy::u256_to_alloy, inspectors::TracerInput, EvmKernelError as RevmError,
-    ExecutionOutcome, TransactionOrigin,
+    helpers::legacy::u256_to_alloy, EvmKernelError as RevmError, ExecutionOutcome,
+    TransactionOrigin,
 };
 use rlp::{Decodable, DecoderError, Encodable, Rlp};
 use tezos_ethereum::block::{BlockConstants, BlockFees};
@@ -36,12 +37,15 @@ use tezos_ethereum::rlp_helpers::{
 };
 use tezos_ethereum::transaction::TransactionObject;
 use tezos_evm_logging::{log, Level::*};
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 
+use evm_inspectors::TracerInput;
+use tezos_smart_rollup::host::StorageV1;
 use tezos_smart_rollup::types::Timestamp;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
-use tezosx_interfaces::Registry;
-use tezosx_journal::TezosXJournal;
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
+use tezosx_interfaces::{Registry, RuntimeId};
+use tezosx_journal::CracId;
 
 // SIMULATION/SIMPLE/RLP_ENCODED_SIMULATION
 pub const SIMULATION_SIMPLE_TAG: u8 = 1;
@@ -79,6 +83,7 @@ pub struct ExecutionResult {
 type CallResult = SimulationResult<ExecutionResult, Vec<u8>>;
 
 #[derive(Debug, PartialEq, Clone)]
+#[allow(dead_code)]
 pub struct ValidationResult {
     transaction_object: TransactionObject,
 }
@@ -379,8 +384,9 @@ impl Evaluation {
     /// traces captured during cross-runtime execution.
     pub fn run<Host>(
         &self,
-        host: &mut Host,
-        registry: &impl Registry,
+        rk: &mut RuntimeKeyspaces<'_, Host>,
+        base: &mut impl KeySpace,
+        registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
         tracer_input: Option<TracerInput>,
         spec_id: &SpecId,
     ) -> Result<
@@ -391,15 +397,18 @@ impl Evaluation {
         Error,
     >
     where
-        Host: StorageV1,
+        Host: StorageV1 + KeySpaceLoader,
     {
-        let chain_id = retrieve_chain_id(host)?;
-        let minimum_base_fee_per_gas = crate::retrieve_minimum_base_fee_per_gas(host);
-        let da_fee = crate::retrieve_da_fee(host)?;
-        let coinbase = read_sequencer_pool_address(host).unwrap_or_default();
-        let experimental_features = ExperimentalFeatures::read_from_storage(host);
+        let evm_chain_id = fetch_evm_chain_id(rk.host_mut());
+        let minimum_base_fee_per_gas =
+            crate::retrieve_minimum_base_fee_per_gas(rk.host_mut());
+        let da_fee = crate::retrieve_da_fee(rk.host_mut())?;
+        let coinbase = read_sequencer_pool_address(rk.host()).unwrap_or_default();
+        let experimental_features = ExperimentalFeatures::read_from_storage(base);
+        let debug_features = DebugFeatures::read_from_storage(base);
 
-        let constants = match block_storage::read_current_etherlink_block(host) {
+        let current_block = block_storage::read_current_etherlink_block(rk.host_mut());
+        let constants = match current_block {
             Ok(block) => {
                 // Timestamp is taken from the simulation caller if provided.
                 // If the timestamp is missing, because of an older evm-node,
@@ -423,8 +432,9 @@ impl Evaluation {
                     tezos_experimental_features: experimental_features
                         .is_tezos_runtime_enabled(next_block_number),
                     block_fees,
-                    chain_id,
+                    chain_id: evm_chain_id,
                     prevrandao: None,
+                    spec_id: *spec_id,
                 }
             }
             Err(_) => {
@@ -436,7 +446,7 @@ impl Evaluation {
                     .map(|timestamp| U256::from(timestamp.as_u64()))
                     .unwrap_or_else(|| {
                         U256::from(
-                            read_last_info_per_level_timestamp(host)
+                            read_last_info_per_level_timestamp(base)
                                 .unwrap_or(Timestamp::from(0))
                                 .as_u64(),
                         )
@@ -447,10 +457,11 @@ impl Evaluation {
                     BlockFees::new(minimum_base_fee_per_gas, base_fee_per_gas, da_fee);
                 BlockConstants::first_block(
                     timestamp,
-                    chain_id,
+                    evm_chain_id,
                     block_fees,
                     crate::block::GAS_LIMIT,
                     coinbase,
+                    spec_id,
                 )
             }
         };
@@ -467,8 +478,8 @@ impl Evaluation {
             revm_etherlink::storage::world_state_handler::StorageAccount::from_address(
                 &Address::from_slice(&from.0),
             )?;
-        let max_gas_limit =
-            read_or_set_maximum_gas_per_transaction(host).unwrap_or(MAXIMUM_GAS_LIMIT);
+        let max_gas_limit = read_or_set_maximum_gas_per_transaction(rk.host_mut())
+            .unwrap_or(MAXIMUM_GAS_LIMIT);
         let gas = self
             .gas
             .map_or(max_gas_limit, |gas| u64::min(gas, max_gas_limit));
@@ -483,39 +494,85 @@ impl Evaluation {
         // zero address if necessary.
         if from.is_zero() {
             if let Some(value) = self.value {
-                let mut info = simulation_caller.info(host)?;
+                let mut info = simulation_caller.info(rk.eth_accounts_mut())?;
                 info.balance = u256_to_alloy(&value.saturating_add(max_gas_to_pay));
-                simulation_caller.set_info_without_code(host, info)?;
+                // A fictional balance: the storage of a simulation is
+                // discarded when it ends, so this moves no value.
+                #[allow(clippy::disallowed_methods)]
+                simulation_caller.set_info_without_code(rk.eth_accounts_mut(), info)?;
             }
         }
 
-        let mut info = simulation_caller.info(host)?;
+        let mut info = simulation_caller.info(rk.eth_accounts_mut())?;
         info.balance = info.balance.saturating_add(u256_to_alloy(&max_gas_to_pay));
-        simulation_caller.set_info_without_code(host, info)?;
+        // A fictional balance: the storage of a simulation is discarded
+        // when it ends, so this moves no value.
+        #[allow(clippy::disallowed_methods)]
+        simulation_caller.set_info_without_code(rk.eth_accounts_mut(), info)?;
 
-        let mut journal = TezosXJournal::default();
-        let sim_result = match revm_run_transaction(
-            host,
-            registry,
-            &mut journal,
+        // Simulation only: an inbound CREATE_CONTRACT reached from a
+        // simulated call derives its KT1 from the zero seed and so
+        // diverges from production (which seeds via the real or
+        // `synthetic_operation_hash`). The persistent `origination_index`
+        // still keeps KT1s distinct within one simulation, so internal
+        // consistency holds; clients must not treat a simulated KT1 as
+        // authoritative.
+        //
+        // Seed the journal with the simulation block (`constants`) — same
+        // as the applied path seeds the real block — so a CRAC dispatched
+        // during the simulated call observes the live block environment
+        // (`BASEFEE`, `GASLIMIT`, ...) instead of the placeholder
+        // `BlockConstants::dummy()` a placeholder journal would carry,
+        // keeping `eth_call`/`estimateGas` consistent with execution. The
+        // CracId records `Ethereum` as the origin runtime, matching the
+        // EVM-entered applied path so a gateway crossing captures the EVM
+        // caller as Ethereum-native. Both hashes are left zero: the
+        // Michelson seed because simulated KT1s are non-authoritative (see
+        // above), and the EVM one because a simulated call has no
+        // transaction hash at all — it is passed as `None` to
+        // `revm_run_transaction` below and never appears in a receipt. A
+        // simulation's tracer input carries no `tx_hash` filter, so
+        // `get_tracer_configuration` honours it regardless of this value.
+        let operation_hashes = journal::TezosXHashes::zero();
+        // Close before fee post-processing, including when execution fails.
+        let (run_result, traces) = journal::with_tezosx_journal(
+            rk,
+            CracId::mock(RuntimeId::Ethereum),
+            &operation_hashes,
             &constants,
-            None,
-            from,
-            self.to,
-            self.value.unwrap_or_default(),
-            self.data.clone(),
-            gas,
-            gas_price,
-            max_gas_limit,
-            None,
-            spec_id,
+            crate::storage::is_http_trace_enabled(base),
+            &debug_features,
+            0,
             tracer_input,
-            true,
-            // TODO: Replace this by the decoded access lists if any.
-            TransactionOrigin::UserInput {
-                access_list: revm::context::transaction::AccessList::default(),
+            |rk, journal| {
+                let run_result = revm_run_transaction(
+                    rk,
+                    registry,
+                    journal,
+                    &constants,
+                    None,
+                    from,
+                    self.to,
+                    self.value.unwrap_or_default(),
+                    self.data.clone(),
+                    gas,
+                    gas_price,
+                    max_gas_limit,
+                    None,
+                    true,
+                    // TODO: Replace this by the decoded access lists if any.
+                    TransactionOrigin::UserInput {
+                        access_list: revm::context::transaction::AccessList::default(),
+                    },
+                );
+
+                let traces = journal.take_http_traces();
+
+                Ok::<_, Error>((run_result, traces))
             },
-        ) {
+        )?;
+
+        let sim_result = match run_result {
             Ok(outcome) if !self.with_da_fees => {
                 let result: SimulationResult<CallResult, String> =
                     Result::Ok(outcome).into();
@@ -537,7 +594,7 @@ impl Evaluation {
             }
             Err(err) => Ok(SimulationResult::Err(err.to_string())),
         };
-        let traces = journal.into_http_traces();
+
         sim_result.map(|r| (r, traces))
     }
 }
@@ -665,28 +722,31 @@ impl<T: Encodable + Decodable> VersionedEncoding for SimulationResult<T, String>
 }
 
 pub fn start_simulation_mode<Host>(
-    host: &mut Host,
-    registry: &impl Registry,
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    base: &mut impl KeySpace,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     spec_id: &SpecId,
 ) -> Result<(), anyhow::Error>
 where
-    Host: StorageV1 + WasmHost,
+    Host: StorageV1 + KeySpaceLoader + WasmHost,
 {
     log!(Debug, "Starting simulation mode ");
-    let simulation = parse_inbox(host)?;
+    let simulation = parse_inbox(rk.host_mut())?;
     match simulation {
         Message::Evaluation(simulation) => {
-            let tracer_input = read_tracer_input(host)?;
+            let tracer_input = read_tracer_input(base)?;
             let (outcome, traces) =
-                simulation.run(host, registry, tracer_input, spec_id)?;
-            storage::store_simulation_http_traces(host, &traces)?;
-            storage::store_simulation_result(host, outcome)
+                simulation.run(rk, base, registry, tracer_input, spec_id)?;
+            storage::store_simulation_http_traces(base, &traces)?;
+            storage::store_simulation_result(base, outcome)
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::disallowed_methods)]
+    use crate::load_base;
     use alloy_primitives::hex::FromHex;
     use primitive_types::H256;
     use revm::primitives::Address;
@@ -696,8 +756,10 @@ mod tests {
     use tezos_ethereum::{block::BlockConstants, tx_signature::TxSignature};
     use tezos_evm_runtime::runtime::MockKernelHost;
 
+    use tezosx_journal::TezosXJournal;
+
     use crate::registry_impl::RegistryImpl;
-    use crate::{retrieve_block_fees, retrieve_chain_id};
+    use crate::retrieve_block_fees;
 
     use super::*;
 
@@ -769,33 +831,38 @@ mod tests {
     // call: get (public view)
     const STORAGE_CONTRACT_CALL_GET: &str = "6d4ce63c";
 
-    fn create_contract<Host>(host: &mut Host) -> H160
+    #[cfg(test)]
+    fn create_contract<Host>(
+        rk: &mut RuntimeKeyspaces<'_, Host>,
+        base: &mut Host::KeySpace,
+    ) -> H160
     where
-        Host: StorageV1,
+        Host: StorageV1 + KeySpaceLoader,
     {
         let timestamp =
-            read_last_info_per_level_timestamp(host).unwrap_or(Timestamp::from(0));
+            read_last_info_per_level_timestamp(base).unwrap_or(Timestamp::from(0));
         let timestamp = U256::from(timestamp.as_u64());
-        let chain_id = retrieve_chain_id(host);
-        assert!(chain_id.is_ok(), "chain_id should be defined");
-        let block_fees = retrieve_block_fees(host);
-        assert!(chain_id.is_ok(), "chain_id should be defined");
+        let evm_chain_id = fetch_evm_chain_id(rk.host_mut());
+        let block_fees = retrieve_block_fees(rk.host_mut());
         assert!(block_fees.is_ok(), "block_fees should be defined");
         let block = BlockConstants::first_block(
             timestamp,
-            chain_id.unwrap(),
+            evm_chain_id,
             block_fees.unwrap(),
             crate::block::GAS_LIMIT,
             H160::zero(),
+            &SpecId::default(),
         );
 
         let caller =
             Address::from_hex("0x2424242424242424242424242424242424242424").unwrap();
         // give some funds to caller
         let mut caller_account = StorageAccount::from_address(&caller).unwrap();
-        let mut info = caller_account.info(host).unwrap();
+        let mut info = caller_account.info(rk.eth_accounts_mut()).unwrap();
         info.balance = u256_to_alloy(&U256::MAX);
-        caller_account.set_info_without_code(host, info).unwrap();
+        caller_account
+            .set_info_without_code(rk.eth_accounts_mut(), info)
+            .unwrap();
         let call_data: Vec<u8> = hex::decode(STORAGE_CONTRACT_INITIALIZATION).unwrap();
 
         // gas limit was estimated using Remix on Shanghai network (256,842)
@@ -804,12 +871,11 @@ mod tests {
         let gas_price = block.base_fee_per_gas() + 1;
         // create contract
         let registry = RegistryImpl::default();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let outcome = run_transaction(
-            host,
+            rk,
             &registry,
             &mut journal,
-            revm::primitives::hardfork::SpecId::SHANGHAI,
             &block,
             None,
             caller,
@@ -817,7 +883,6 @@ mod tests {
             call_data.into(),
             GasData::new(gas_limit, gas_price.try_into().unwrap(), gas_limit),
             revm::primitives::U256::ZERO,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -840,8 +905,10 @@ mod tests {
     fn simulation_result() {
         // setup
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let registry = RegistryImpl::default();
-        let new_address = create_contract(&mut host);
+        let new_address = create_contract(&mut rk, &mut base);
 
         // run evaluation num
         let evaluation = Evaluation {
@@ -854,7 +921,8 @@ mod tests {
             with_da_fees: false,
             timestamp: None,
         };
-        let outcome = evaluation.run(&mut host, &registry, None, &SpecId::default());
+        let outcome =
+            evaluation.run(&mut rk, &mut base, &registry, None, &SpecId::default());
 
         assert!(outcome.is_ok(), "evaluation should have succeeded");
         let (outcome, _traces) = outcome.unwrap();
@@ -880,7 +948,8 @@ mod tests {
             with_da_fees: false,
             timestamp: None,
         };
-        let outcome = evaluation.run(&mut host, &registry, None, &SpecId::default());
+        let outcome =
+            evaluation.run(&mut rk, &mut base, &registry, None, &SpecId::default());
 
         assert!(outcome.is_ok(), "simulation should have succeeded");
         let (outcome, _traces) = outcome.unwrap();
@@ -899,8 +968,10 @@ mod tests {
     fn evaluation_result_no_gas() {
         // setup
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let registry = RegistryImpl::default();
-        let new_address = create_contract(&mut host);
+        let new_address = create_contract(&mut rk, &mut base);
 
         // run evaluation num
         let evaluation = Evaluation {
@@ -913,7 +984,8 @@ mod tests {
             with_da_fees: false,
             timestamp: None,
         };
-        let outcome = evaluation.run(&mut host, &registry, None, &SpecId::default());
+        let outcome =
+            evaluation.run(&mut rk, &mut base, &registry, None, &SpecId::default());
 
         assert!(outcome.is_ok(), "evaluation should have succeeded");
         let (outcome, _traces) = outcome.unwrap();
@@ -968,7 +1040,9 @@ mod tests {
     fn parse_simulation2() {
         // setup
         let mut host = MockKernelHost::default();
-        let new_address = create_contract(&mut host);
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let new_address = create_contract(&mut rk, &mut base);
 
         let to = Some(new_address);
         let data = hex::decode(STORAGE_CONTRACT_CALL_GET).unwrap();

@@ -76,9 +76,9 @@ let rpc_ctxt =
 (* This type is used only to provide a simpler interface to the exterior. *)
 type baker_policy =
   | By_round of int
-  | By_account of public_key_hash
-  | Excluding of public_key_hash list
-  | By_account_with_minimal_round of public_key_hash * int
+  | By_account of Implicit_account_repr.t
+  | Excluding of Implicit_account_repr.t list
+  | By_account_with_minimal_round of Implicit_account_repr.t * int
 
 type baking_mode = Application | Baking
 
@@ -99,7 +99,7 @@ let get_next_baker_by_round round block =
     round,
     WithExceptions.Option.to_exn ~none:(Failure "") timestamp )
 
-type error += No_slots_found_for of Signature.Public_key_hash.t
+type error += No_slots_found_for of Implicit_account_repr.t
 
 let () =
   register_error_kind
@@ -108,12 +108,8 @@ let () =
     ~title:"No slots found for given pkh"
     ~description:"No slots found for given public key hash"
     ~pp:(fun ppf pkh ->
-      Format.fprintf
-        ppf
-        "No slots found for %a"
-        Signature.Public_key_hash.pp
-        pkh)
-    Data_encoding.(obj1 (req "pkh" Signature.Public_key_hash.encoding))
+      Format.fprintf ppf "No slots found for %a" Implicit_account_repr.pp pkh)
+    Data_encoding.(obj1 (req "pkh" Implicit_account_repr.encoding))
     (function No_slots_found_for pkh -> Some pkh | _ -> None)
     (fun pkh -> No_slots_found_for pkh)
 
@@ -142,6 +138,8 @@ let get_next_baker_by_account pkh block =
 let get_next_baker_excluding excludes block =
   let open Lwt_result_wrap_syntax in
   let* bakers = Plugin.RPC.Baking_rights.get rpc_ctxt block in
+  (* FIXME-PA *)
+  let excludes = List.map Implicit_account_repr.Forbidden.to_pkh excludes in
   let* baker_opt =
     List.find_es
       (fun {Plugin.RPC.Baking_rights.consensus_key; delegate; _} ->
@@ -228,8 +226,8 @@ let block_producer block =
 
 module Forge = struct
   type header = {
-    baker : public_key_hash;
-    consensus_key : public_key_hash;
+    baker : Implicit_account_repr.t;
+    consensus_key : Signature.Public_key_hash.t;
     (* the signer of the block *)
     shell : Block_header.shell_header;
     contents : Block_header.contents;
@@ -302,7 +300,13 @@ module Forge = struct
     in
     {baker; consensus_key; shell; contents}
 
-  let set_baker baker ?(consensus_key = baker) header =
+  let set_baker baker ?consensus_key header =
+    (* FIXME-PA *)
+    let consensus_key =
+      Option.value
+        ~default:(Implicit_account_repr.Forbidden.to_pkh baker)
+        consensus_key
+    in
     {header with baker; consensus_key}
 
   let sign_header {consensus_key; shell; contents; _} =
@@ -619,7 +623,8 @@ let prepare_initial_context_params ?consensus_committee_size
     ?sc_rollup_private_enable ?sc_rollup_riscv_pvm_enable ?dal_enable
     ?dal_incentives_enable ?zk_rollup_enable ?hard_gas_limit_per_block
     ?nonce_revelation_threshold ?dal ?adaptive_issuance ?consensus_rights_delay
-    ?native_contracts_enable ?tz5_account_enable () =
+    ?native_contracts_enable ?tz5_account_enable ?swrr_new_baker_lottery_enable
+    () =
   let open Lwt_result_syntax in
   let open Tezos_protocol_alpha_parameters in
   let constants = Default_parameters.constants_test in
@@ -705,6 +710,11 @@ let prepare_initial_context_params ?consensus_committee_size
   let tz5_account_enable =
     Option.value ~default:constants.tz5_account_enable tz5_account_enable
   in
+  let swrr_new_baker_lottery_enable =
+    Option.value
+      ~default:constants.swrr_new_baker_lottery_enable
+      swrr_new_baker_lottery_enable
+  in
   let cache_sampler_state_cycles =
     consensus_rights_delay + Constants_repr.slashing_delay + 2
   and cache_stake_distribution_cycles =
@@ -749,6 +759,7 @@ let prepare_initial_context_params ?consensus_committee_size
       cache_swrr_selected_distribution_cycles;
       native_contracts_enable;
       tz5_account_enable;
+      swrr_new_baker_lottery_enable;
     }
   in
   let* () = check_constants_consistency constants in
@@ -783,8 +794,8 @@ let genesis ?commitments ?consensus_committee_size ?consensus_threshold_size
     ?sc_rollup_private_enable ?sc_rollup_riscv_pvm_enable ?dal_enable
     ?dal_incentives_enable ?zk_rollup_enable ?hard_gas_limit_per_block
     ?nonce_revelation_threshold ?dal ?adaptive_issuance ?native_contracts_enable
-    ?tz5_account_enable (bootstrap_accounts : Parameters.bootstrap_account list)
-    =
+    ?tz5_account_enable ?swrr_new_baker_lottery_enable
+    (bootstrap_accounts : Parameters.bootstrap_account list) =
   let open Lwt_result_syntax in
   let* constants, shell, hash =
     prepare_initial_context_params
@@ -809,6 +820,7 @@ let genesis ?commitments ?consensus_committee_size ?consensus_threshold_size
       ?adaptive_issuance
       ?native_contracts_enable
       ?tz5_account_enable
+      ?swrr_new_baker_lottery_enable
       ()
   in
   let* () =

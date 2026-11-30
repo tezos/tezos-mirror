@@ -11,7 +11,7 @@ use revm::{
     context_interface::{
         context::{SStoreResult, SelfDestructResult, StateLoad},
         journaled_state::{AccountLoad, JournalCheckpoint, JournalTr, TransferError},
-        Database,
+        Database as RevmDatabase,
     },
     inspector::JournalExt,
     interpreter::Gas,
@@ -24,10 +24,14 @@ use revm::{
 };
 use std::vec::Vec;
 
-use tezosx_journal::{LayeredStateError, TezosXJournal};
+use evm_inspectors::{Tracer, TracerContainer};
+use tezosx_journal::{LayeredStateError, OriginalSource, TezosXJournal};
 
 use crate::database::EtherlinkVMDB;
-use crate::error::{EvmRunError, OriginStorageError};
+use crate::error::{EvmDbError, EvmRunError};
+use crate::precompiles::send_outbox_message::{
+    check_outbox_message_size, SendOutboxRevertReason,
+};
 use crate::storage::world_state_handler::StorageAccount;
 use evm_types::{
     CustomPrecompileError, DatabaseCommitPrecompileStateChanges,
@@ -35,12 +39,15 @@ use evm_types::{
     SequencerKeyChange,
 };
 use michelson_types::Withdrawal;
-use tezos_crypto_rs::{blake2b, hash::ContractKt1Hash};
 use tezos_ethereum::block::BlockConstants;
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezosx_interfaces::{
-    resolve_routing, AliasInfo, CrossRuntimeContext, Registry, RoutingDecision, RuntimeId,
+    canonicalize_native_address, resolve_routing, AliasInfo, AliasResolution,
+    CrossRuntimeContext, Gas as TezosXGas, Registry, RoutingDecision, RuntimeId,
+    TezosXRuntimeError, ALIAS_LOOKUP_COST,
 };
 
 /// A journal of state changes internal to the EVM
@@ -48,9 +55,14 @@ use tezosx_interfaces::{
 /// On each additional call, the depth of the journaled state is increased (`depth`) and a new journal is added.
 ///
 /// The journal contains every state change that happens within that call, making it possible to revert changes made in a specific call.
-pub struct Journal<'a, Host: StorageV1, R: Registry> {
+pub struct Journal<
+    'a,
+    'host,
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+> {
     /// Database
-    pub database: EtherlinkVMDB<'a, Host, R>,
+    pub database: EtherlinkVMDB<'a, 'host, Host, R>,
 
     /// TezosX journal combining EVM and Michelson journal state.
     pub journal: &'a mut TezosXJournal,
@@ -61,9 +73,15 @@ pub struct Journal<'a, Host: StorageV1, R: Registry> {
     deferred_error: Option<RuntimeError>,
 }
 
-impl<'a, Host: StorageV1, R: Registry> Journal<'a, Host, R> {
+impl<
+        'a,
+        'host,
+        Host: StorageV1 + KeySpaceLoader,
+        R: Registry<Journal = tezosx_journal::TezosXJournal>,
+    > Journal<'a, 'host, Host, R>
+{
     pub fn new_with_inner(
-        database: EtherlinkVMDB<'a, Host, R>,
+        database: EtherlinkVMDB<'a, 'host, Host, R>,
         journal: &'a mut TezosXJournal,
     ) -> Self {
         Self {
@@ -79,18 +97,42 @@ impl<'a, Host: StorageV1, R: Registry> Journal<'a, Host, R> {
     }
 }
 
+/// Expose the journal-owned tracer to the `TracerInspector` filling the
+/// `Evm` inspector slot (see `evm_inspectors::TracerInspector`).
+impl<
+        'a,
+        'host,
+        Host: StorageV1 + KeySpaceLoader,
+        R: Registry<Journal = tezosx_journal::TezosXJournal>,
+    > TracerContainer for Journal<'a, 'host, Host, R>
+{
+    fn take_tracer(&mut self) -> Option<Box<Tracer>> {
+        self.journal.evm.take_tracer()
+    }
+
+    fn restore_tracer(&mut self, tracer: Option<Box<Tracer>>) {
+        self.journal.evm.restore_tracer(tracer)
+    }
+}
+
 /// The implementation is only calling the underline REVM object which is the same as the REVM journal one.
 /// The only changes are the invocation of `LayeredDB` methods in some functions.
-impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
-    type Database = EtherlinkVMDB<'a, Host, R>;
+impl<
+        'a,
+        'host,
+        Host: StorageV1 + KeySpaceLoader,
+        R: Registry<Journal = tezosx_journal::TezosXJournal>,
+    > JournalTr for Journal<'a, 'host, Host, R>
+{
+    type Database = EtherlinkVMDB<'a, 'host, Host, R>;
     type State = EvmState;
     type JournaledAccount<'b>
-        = JournaledAccount<'b, EtherlinkVMDB<'a, Host, R>>
+        = JournaledAccount<'b, EtherlinkVMDB<'a, 'host, Host, R>>
     where
-        EtherlinkVMDB<'a, Host, R>: 'b,
+        EtherlinkVMDB<'a, 'host, Host, R>: 'b,
         'a: 'b;
 
-    fn new(_database: EtherlinkVMDB<'a, Host, R>) -> Journal<'a, Host, R> {
+    fn new(_database: EtherlinkVMDB<'a, 'host, Host, R>) -> Journal<'a, 'host, Host, R> {
         unimplemented!("Use Journal::new_with_inner instead")
     }
 
@@ -106,7 +148,7 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
         &mut self,
         address: Address,
         key: StorageKey,
-    ) -> Result<StateLoad<StorageValue>, <Self::Database as Database>::Error> {
+    ) -> Result<StateLoad<StorageValue>, <Self::Database as RevmDatabase>::Error> {
         self.sload_skip_cold_load(address, key, false)
             .map_err(JournalLoadError::unwrap_db_error)
     }
@@ -119,7 +161,7 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
         skip_cold_load: bool,
     ) -> Result<
         StateLoad<StorageValue>,
-        JournalLoadError<<Self::Database as Database>::Error>,
+        JournalLoadError<<Self::Database as RevmDatabase>::Error>,
     > {
         self.journal
             .evm
@@ -132,7 +174,7 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
         address: Address,
         key: StorageKey,
         value: StorageValue,
-    ) -> Result<StateLoad<SStoreResult>, <Self::Database as Database>::Error> {
+    ) -> Result<StateLoad<SStoreResult>, <Self::Database as RevmDatabase>::Error> {
         self.sstore_skip_cold_load(address, key, value, false)
             .map_err(JournalLoadError::unwrap_db_error)
     }
@@ -146,7 +188,7 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
         skip_cold_load: bool,
     ) -> Result<
         StateLoad<SStoreResult>,
-        JournalLoadError<<Self::Database as Database>::Error>,
+        JournalLoadError<<Self::Database as RevmDatabase>::Error>,
     > {
         self.journal.evm.inner.sstore(
             &mut self.database,
@@ -176,7 +218,7 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
         skip_cold_load: bool,
     ) -> Result<
         StateLoad<SelfDestructResult>,
-        JournalLoadError<<Self::Database as Database>::Error>,
+        JournalLoadError<<Self::Database as RevmDatabase>::Error>,
     > {
         self.journal.evm.inner.selfdestruct(
             &mut self.database,
@@ -226,7 +268,7 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
         from: Address,
         to: Address,
         balance: U256,
-    ) -> Result<Option<TransferError>, <Self::Database as Database>::Error> {
+    ) -> Result<Option<TransferError>, <Self::Database as RevmDatabase>::Error> {
         self.journal
             .evm
             .inner
@@ -269,7 +311,7 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
         &mut self,
         address: Address,
         balance: U256,
-    ) -> Result<(), <Self::Database as Database>::Error> {
+    ) -> Result<(), <Self::Database as RevmDatabase>::Error> {
         self.journal
             .evm
             .inner
@@ -287,7 +329,7 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
     fn load_account(
         &mut self,
         address: Address,
-    ) -> Result<StateLoad<&Account>, <Self::Database as Database>::Error> {
+    ) -> Result<StateLoad<&Account>, <Self::Database as RevmDatabase>::Error> {
         self.journal
             .evm
             .inner
@@ -298,7 +340,7 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
     fn load_account_code(
         &mut self,
         address: Address,
-    ) -> Result<StateLoad<&Account>, <Self::Database as Database>::Error> {
+    ) -> Result<StateLoad<&Account>, <Self::Database as RevmDatabase>::Error> {
         self.journal
             .evm
             .inner
@@ -309,7 +351,7 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
     fn load_account_delegated(
         &mut self,
         address: Address,
-    ) -> Result<StateLoad<AccountLoad>, <Self::Database as Database>::Error> {
+    ) -> Result<StateLoad<AccountLoad>, <Self::Database as RevmDatabase>::Error> {
         self.journal
             .evm
             .inner
@@ -318,32 +360,26 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
 
     #[inline]
     fn checkpoint(&mut self) -> JournalCheckpoint {
-        self.journal.michelson.push_external_checkpoint();
-        self.journal.evm.layered_state.checkpoint();
+        self.journal.global_checkpoint();
         self.journal.evm.inner.checkpoint()
     }
 
     #[inline]
     fn checkpoint_commit(&mut self) {
-        self.journal.evm.layered_state.checkpoint_commit();
         self.journal.evm.inner.checkpoint_commit();
-        if let Err(e) = self.journal.michelson.commit_frame(self.database.host) {
+        if let Err(e) = self.journal.global_commit(self.database.rk.host_mut()) {
             self.deferred_error.get_or_insert(e);
         }
     }
 
     #[inline]
     fn checkpoint_revert(&mut self, checkpoint: JournalCheckpoint) {
-        self.journal.evm.layered_state.checkpoint_revert();
         self.journal.evm.inner.checkpoint_revert(checkpoint);
-        // The Michelson journal recovers each snapshot's revert target
-        // from the snapshot itself, so no path is supplied here. CRACs
-        // may snapshot subtrees other than `/evm/world_state` (e.g.
-        // `/tez/tez_accounts` for the Michelson), and hard-coding
-        // `/evm/world_state` here would store_move a Tezlink snapshot onto
-        // the EVM world state and wipe out kernel-managed paths like
-        // `/evm/world_state/fees/da_fee_per_byte`.
-        if let Err(e) = self.journal.michelson.revert_frame(self.database.host) {
+        // `global_revert` rolls back every runtime's durable overlay. The
+        // Michelson side recovers each snapshot's revert target from the
+        // snapshot itself (see `MichelsonJournal`), so no path is supplied
+        // — CRACs may snapshot subtrees other than `/evm/world_state`.
+        if let Err(e) = self.journal.global_revert(self.database.rk.host_mut()) {
             self.deferred_error.get_or_insert(e);
         }
     }
@@ -364,10 +400,23 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
         balance: U256,
         spec_id: SpecId,
     ) -> Result<JournalCheckpoint, TransferError> {
-        self.journal
+        let checkpoint = self
+            .journal
             .evm
             .inner
-            .create_account_checkpoint(caller, address, balance, spec_id)
+            .create_account_checkpoint(caller, address, balance, spec_id)?;
+        // A CREATE frame is closed by revm's `return_create` through
+        // `checkpoint_commit` / `checkpoint_revert`, i.e. `global_commit` /
+        // `global_revert`. Open the matching global checkpoint here so the
+        // frame stack stays balanced (the `checkpoint` path does the same for
+        // CALL frames); otherwise a committed CRAC's world-state snapshot is
+        // dropped at the sub-call commit and the enclosing CREATE revert
+        // cannot restore it — e.g. an alias forwarder materialized by a CRAC
+        // inside a constructor survives the constructor's revert. Done only
+        // after the inner checkpoint succeeds, so a failed account creation
+        // (which never enters the frame) leaves the stack untouched.
+        self.journal.global_checkpoint();
+        Ok(checkpoint)
     }
 
     #[inline]
@@ -390,7 +439,13 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
 
     #[inline]
     fn discard_tx(&mut self) {
-        self.journal.evm.inner.discard_tx();
+        // Noop: an inbound CRAC/NAC sub-execution shares the outer tx's
+        // JournalInner; revm's tx-global discard_tx would drain the outer
+        // frame's entries. Sub-execution cleanup is done by the parent CALL
+        // frame's checkpoint_revert. Top-level failures don't need it either:
+        // the journal is fresh per tx (apply.rs) and only committed on Ok
+        // on `run_transaction`, so a failed tx's journal is dropped — revm allows
+        // "cleared by discard_tx OR dropped".
     }
 
     /// Clear current journal resetting it to initial state and return changes state.
@@ -408,8 +463,10 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
         address: Address,
         load_code: bool,
         skip_cold_load: bool,
-    ) -> Result<AccountInfoLoad<'_>, JournalLoadError<<Self::Database as Database>::Error>>
-    {
+    ) -> Result<
+        AccountInfoLoad<'_>,
+        JournalLoadError<<Self::Database as RevmDatabase>::Error>,
+    > {
         let spec = self.journal.evm.inner.cfg.spec;
         self.journal
             .evm
@@ -442,7 +499,7 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
     fn load_account_with_code(
         &mut self,
         address: Address,
-    ) -> Result<StateLoad<&Account>, <Self::Database as Database>::Error> {
+    ) -> Result<StateLoad<&Account>, <Self::Database as RevmDatabase>::Error> {
         self.journal
             .evm
             .inner
@@ -454,8 +511,10 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
         &mut self,
         address: Address,
         skip_cold_load: bool,
-    ) -> Result<StateLoad<Self::JournaledAccount<'_>>, <Self::Database as Database>::Error>
-    {
+    ) -> Result<
+        StateLoad<Self::JournaledAccount<'_>>,
+        <Self::Database as RevmDatabase>::Error,
+    > {
         self.journal
             .evm
             .inner
@@ -468,8 +527,10 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
         &mut self,
         address: Address,
         load_code: bool,
-    ) -> Result<StateLoad<Self::JournaledAccount<'_>>, <Self::Database as Database>::Error>
-    {
+    ) -> Result<
+        StateLoad<Self::JournaledAccount<'_>>,
+        <Self::Database as RevmDatabase>::Error,
+    > {
         self.journal
             .evm
             .inner
@@ -478,7 +539,11 @@ impl<'a, Host: StorageV1, R: Registry> JournalTr for Journal<'a, Host, R> {
     }
 }
 
-impl<Host: StorageV1, R: Registry> JournalExt for Journal<'_, Host, R> {
+impl<
+        Host: StorageV1 + KeySpaceLoader,
+        R: Registry<Journal = tezosx_journal::TezosXJournal>,
+    > JournalExt for Journal<'_, '_, Host, R>
+{
     #[inline]
     fn journal(&self) -> &[JournalEntry] {
         &self.journal.evm.inner.journal
@@ -495,7 +560,11 @@ impl<Host: StorageV1, R: Registry> JournalExt for Journal<'_, Host, R> {
     }
 }
 
-impl<Host: StorageV1, R: Registry> Journal<'_, Host, R> {
+impl<
+        Host: StorageV1 + KeySpaceLoader,
+        R: Registry<Journal = tezosx_journal::TezosXJournal>,
+    > Journal<'_, '_, Host, R>
+{
     pub fn get_and_increment_global_counter(
         &mut self,
     ) -> Result<U256, LayeredStateError> {
@@ -550,8 +619,18 @@ impl<Host: StorageV1, R: Registry> Journal<'_, Host, R> {
             .queue_deposit(deposit, deposit_id)
     }
 
-    pub fn push_withdrawal(&mut self, withdrawal: Withdrawal) {
-        self.journal.evm.layered_state.push_withdrawal(withdrawal)
+    pub(crate) fn push_withdrawal(
+        &mut self,
+        withdrawal: Withdrawal,
+    ) -> Result<(), SendOutboxRevertReason> {
+        // Reject any withdrawal whose serialized outbox message would exceed
+        // the outbox size limit, before it is accepted. Otherwise the failure
+        // surfaces only later, at queueing time, after the EVM transaction has
+        // already succeeded -- which for a forced (delayed-inbox) transaction
+        // aborts block production and wedges the sequencer.
+        check_outbox_message_size(&withdrawal)?;
+        self.journal.evm.layered_state.push_withdrawal(withdrawal);
+        Ok(())
     }
 
     pub fn find_deposit_in_queue(
@@ -569,16 +648,62 @@ impl<Host: StorageV1, R: Registry> Journal<'_, Host, R> {
         Ok(self.database.deposit_in_queue(deposit_id)?)
     }
 
-    pub fn store_sequencer_key_change(&mut self, upgrade: SequencerKeyChange) {
+    /// Counter the next sequencer key change must be signed against, read
+    /// through the layered state so a second inner precompile call in the same
+    /// transaction sees the in-memory value (see
+    /// `LayeredState::sequencer_change_counter`).
+    pub fn sequencer_change_counter(&self) -> Result<U256, LayeredStateError> {
         self.journal
             .evm
             .layered_state
-            .store_sequencer_key_change(upgrade)
+            .sequencer_change_counter(&self.database)
+    }
+
+    pub fn store_sequencer_key_change(
+        &mut self,
+        upgrade: SequencerKeyChange,
+        base_counter: U256,
+    ) -> Result<(), LayeredStateError> {
+        self.journal
+            .evm
+            .layered_state
+            .store_sequencer_key_change(upgrade, base_counter)
     }
 
     pub fn log(&mut self, log: Log) {
         self.journal.evm.inner.log(log)
     }
+}
+
+/// Outcome of [`CrossRuntimeCall::tezosx_materialize_evm_alias`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum MaterializedAlias {
+    /// The alias exists already and is left untouched. Holds its address.
+    Existing(String),
+    /// The alias is created by this call.
+    Created {
+        /// The address of the created alias.
+        alias: String,
+        /// Storage cost in mutez that the creation delegates to the caller,
+        /// or `None` when it delegates none.
+        delegated_storage_cost: Option<u64>,
+    },
+}
+
+/// Outcome of resolving a source alias for an outgoing CRAC: what the
+/// caller must charge for the resolution.
+///
+/// Distinct from [`AliasResolution`] (returned by `ensure_alias`, whose
+/// `gas_remaining` is the gas *remaining*): here the gas figure is what
+/// the resolution *consumed*, ready to be charged to the caller.
+pub struct ResolvedAliasCost {
+    /// Gas consumed by the resolution, carrying the unit of the runtime
+    /// that reported it; zero on cache hit.
+    pub consumed_gas: TezosXGas,
+    /// Storage cost the target runtime delegates to the caller, in mutez
+    /// (`None` when it makes no claim). Forwarded verbatim from
+    /// `AliasResolution.delegated_storage_cost`.
+    pub delegated_storage_cost: Option<u64>,
 }
 
 /// Trait for cross-runtime call support on the journal.
@@ -590,15 +715,16 @@ pub trait CrossRuntimeCall {
     /// `remaining_evm_gas` is the caller's remaining gas budget (used to
     /// cap alias generation).
     ///
-    /// Returns `(alias, generation_gas_consumed)` where `generation_gas_consumed`
-    /// is in `target_runtime` units (milligas for Tezos, EVM gas for Ethereum),
-    /// 0 on cache hit.
+    /// Returns `(alias, ResolvedAliasCost)`: the gas consumed by the
+    /// resolution (in `target_runtime` units, 0 on cache hit) and the
+    /// storage cost (in mutez) the target runtime delegates to the
+    /// caller, `None` when it does not delegate.
     fn tezosx_resolve_source_alias(
         &mut self,
         source: Address,
         target_runtime: RuntimeId,
         remaining_evm_gas: u64,
-    ) -> Result<(String, u64), CustomPrecompileError>;
+    ) -> Result<(String, ResolvedAliasCost), CustomPrecompileError>;
 
     /// Read-only variant of [`Self::tezosx_resolve_source_alias`]: on
     /// cache hit returns the persisted alias for `target_runtime`, on
@@ -627,6 +753,29 @@ pub trait CrossRuntimeCall {
         remaining_evm_gas: u64,
     ) -> Result<String, CustomPrecompileError>;
 
+    /// Materialize the EVM alias of the native account `alias_info`
+    /// describes, storing `native_public_key` in it. The caller must have
+    /// checked that the account is native.
+    ///
+    /// The lookup of the alias, and its materialization when it doesn't
+    /// exist yet, are consumed from `budget`.
+    fn tezosx_materialize_evm_alias(
+        &mut self,
+        alias_info: AliasInfo,
+        native_public_key: &[u8],
+        budget: &mut TezosXGas,
+    ) -> Result<MaterializedAlias, TezosXRuntimeError>;
+
+    /// Dispatch a cross-runtime HTTP call by invoking the runtime
+    /// registry's `serve` synchronously.
+    ///
+    /// `serve` is invoked synchronously from inside the gateway
+    /// precompile, which is what makes a CRAC sub-tree execute
+    /// depth-first within the caller's frame — matching the shape of an
+    /// intra-runtime synchronous call (EVM `CALL`) or a DFS-expanded
+    /// `TRANSFER_TOKENS` (Michelson since Florence). The target is always
+    /// the *other* runtime: a NAC back into the caller's own runtime is
+    /// refused by the gateway (see `ERR_SAME_RUNTIME_NAC`).
     fn tezosx_call_http(
         &mut self,
         http_request: http::Request<Vec<u8>>,
@@ -635,62 +784,114 @@ pub trait CrossRuntimeCall {
     /// Get the CRAC-ID for the current transaction.
     fn crac_id(&self) -> String;
 
-    /// Store the original EVM source address (E_0) on the first
-    /// outgoing gateway call. Subsequent calls are no-ops.
-    fn set_original_evm_source(&mut self, source: Address);
+    /// Cross-runtime chain depth read from the inbound `X-Tezos-CRAC-Depth`
+    /// header on the current EVM transaction. Counts CRAC hops only;
+    /// outgoing CRACs from precompiles stamp `crac_chain_depth() + 1`
+    /// so the receiver sees the same counter shape Michelson would.
+    fn crac_chain_depth(&self) -> u32;
 
-    /// Retrieve the original EVM source address, if previously stored.
-    fn original_evm_source(&self) -> Option<Address>;
+    /// Originating runtime of the current top-level transaction.
+    fn crac_origin_runtime(&self) -> RuntimeId;
+
+    /// Store the original source (E_0) on the first outgoing gateway
+    /// call; subsequent calls are no-ops.
+    fn set_original_source(&mut self, source: OriginalSource);
+
+    fn original_source(&self) -> Option<&OriginalSource>;
+
+    /// Originator of the inbound CRAC being serviced (the
+    /// `X-Tezos-Source` alias). Read by the kernel's custom `ORIGIN`
+    /// opcode so `tx.origin` carries the real outer-tx originator while
+    /// `TxEnv.caller` (and thus `msg.sender`, the nonce bump, the value
+    /// deduction) keeps its standard REVM meaning. `None` outside an
+    /// inbound CRAC; the opcode then falls back to `TxEnv.caller`.
+    fn cross_runtime_originator(&self) -> Option<Address>;
 }
 
-impl<'a, Host, R: Registry> CrossRuntimeCall for Journal<'a, Host, R>
-where
-    Host: StorageV1,
+impl<
+        'a,
+        'host,
+        Host: StorageV1 + KeySpaceLoader,
+        R: Registry<Journal = TezosXJournal>,
+    > CrossRuntimeCall for Journal<'a, 'host, Host, R>
 {
     fn tezosx_resolve_source_alias(
         &mut self,
         source: Address,
         target_runtime: RuntimeId,
         remaining_evm_gas: u64,
-    ) -> Result<(String, u64), CustomPrecompileError> {
+    ) -> Result<(String, ResolvedAliasCost), CustomPrecompileError> {
+        if target_runtime == RuntimeId::Ethereum {
+            // Short-circuit for Ethereum: the alias is the EVM address itself,
+            // and no generation cost is incurred even on cache miss.
+            //
+            // Kept defensively: no live caller reaches it now that
+            // same-runtime NACs are refused in the gateway (see
+            // `ERR_SAME_RUNTIME_NAC`) — every remaining caller passes a
+            // non-Ethereum target. It stays so the function remains total
+            // over `RuntimeId` rather than silently producing a wrong alias
+            // if a future caller does pass Ethereum.
+            return Ok((
+                source.to_string(),
+                ResolvedAliasCost {
+                    consumed_gas: TezosXGas::ZERO,
+                    delegated_storage_cost: None,
+                },
+            ));
+        }
         let context = CrossRuntimeContext {
-            gas_limit: self.database.block.gas_limit,
             timestamp: self.database.block.timestamp,
             block_number: self.database.block.number,
         };
         let remaining = Gas::new(remaining_evm_gas);
-        let origin = StorageAccount::from_address(&source)
-            .map_err(OriginStorageError::from)
-            .and_then(|a| a.get_origin(self.database.host))
-            .map_err(|e| e.into_with_remainder(remaining))?;
-        let alias_info = match resolve_routing(origin, target_runtime)
-            .map_err(|e| CustomPrecompileError::Revert(e.to_string(), remaining))?
-        {
-            RoutingDecision::RoundTrip(target) => return Ok((target, 0)),
+        // An alias staged earlier in this transaction is not yet durable;
+        // consult the overlay so round-trip routing resolves within the
+        // same transaction.
+        let origin = match self.journal.evm.layered_state.pending_alias_origin(&source) {
+            Some(origin) => Some(origin),
+            None => StorageAccount::from_address(&source)
+                .map_err(EvmDbError::from)
+                .and_then(|a| {
+                    Ok(a.info_without_migration(self.database.rk.eth_accounts())?
+                        .map(|info| info.origin)
+                        .unwrap_or_default()
+                        .into())
+                })
+                .map_err(|e| e.into_with_remainder(remaining))?,
+        };
+        let alias_info = match resolve_routing(origin, target_runtime) {
+            RoutingDecision::RoundTrip(target) => {
+                return Ok((
+                    target,
+                    ResolvedAliasCost {
+                        consumed_gas: TezosXGas::ZERO,
+                        delegated_storage_cost: None,
+                    },
+                ))
+            }
             RoutingDecision::Transitive(info) => info,
             RoutingDecision::Native => AliasInfo {
                 runtime: RuntimeId::Ethereum,
-                native_address: source.to_string().to_lowercase().into_bytes(),
+                native_address: canonicalize_native_address(
+                    RuntimeId::Ethereum,
+                    &source.to_string(),
+                ),
             },
         };
-        // Convert remaining EVM gas to target runtime units to cap
-        // the generation cost.
-        let target_gas_budget = tezosx_interfaces::gas::convert(
-            RuntimeId::Ethereum,
-            target_runtime,
-            remaining_evm_gas,
-        )
-        .ok_or_else(|| {
-            CustomPrecompileError::Revert(
-                "alias generation: EVM gas overflows target runtime units".into(),
-                remaining,
-            )
-        })?;
-        let (alias_str, target_gas_remaining) = self
+        // Caps what alias generation may spend. `Gas` carries the unit, so
+        // the target runtime converts it itself.
+        let target_gas_budget = TezosXGas::new(remaining_evm_gas, RuntimeId::Ethereum);
+        let (
+            alias_str,
+            AliasResolution {
+                gas_remaining,
+                delegated_storage_cost,
+            },
+        ) = self
             .database
             .registry
             .ensure_alias(
-                self.database.host,
+                self.database.rk,
                 self.journal,
                 alias_info,
                 None,
@@ -698,14 +899,81 @@ where
                 context,
                 target_gas_budget,
             )
-            .map_err(|e| {
-                CustomPrecompileError::Revert(
+            .map_err(|e| match e {
+                // Running out of gas means the alias creation used the whole
+                // budget: charged as such, so that a caller catching the
+                // failure can't retry it for cheap.
+                TezosXRuntimeError::OutOfGas => CustomPrecompileError::OutOfGas,
+                e => CustomPrecompileError::Revert(
                     format!("Failed to generate alias for source address: {e:?}"),
                     remaining,
-                )
+                ),
             })?;
-        let consumed_target = target_gas_budget - target_gas_remaining;
-        Ok((alias_str, consumed_target))
+        let consumed_gas = target_gas_budget - gas_remaining;
+        Ok((
+            alias_str,
+            ResolvedAliasCost {
+                consumed_gas,
+                delegated_storage_cost,
+            },
+        ))
+    }
+
+    fn tezosx_materialize_evm_alias(
+        &mut self,
+        alias_info: AliasInfo,
+        native_public_key: &[u8],
+        budget: &mut TezosXGas,
+    ) -> Result<MaterializedAlias, TezosXRuntimeError> {
+        let registry = self.database.registry;
+        budget.consume(ALIAS_LOOKUP_COST)?;
+        let alias = registry.compute_alias(&AliasInfo {
+            runtime: RuntimeId::Ethereum,
+            native_address: alias_info.native_address.clone(),
+        })?;
+        if registry.alias_exists(
+            self.database.rk,
+            self.journal,
+            RuntimeId::Ethereum,
+            &alias,
+        )? {
+            return Ok(MaterializedAlias::Existing(alias));
+        }
+        let context = CrossRuntimeContext {
+            timestamp: self.database.block.timestamp,
+            block_number: self.database.block.number,
+        };
+        // The alias is initialized by a nested EVM transaction: seed its
+        // call depth from the current frame, as a re-entrant CRAC does (see
+        // `tezosx_call_http`).
+        let revm_depth = self.depth().try_into().unwrap_or(u32::MAX);
+        let saved = self.journal.evm.revm_call_depth();
+        self.journal.evm.set_revm_call_depth(Some(revm_depth));
+        let result = registry.ensure_alias(
+            self.database.rk,
+            self.journal,
+            alias_info,
+            Some(native_public_key),
+            RuntimeId::Ethereum,
+            context,
+            *budget,
+        );
+        self.journal.evm.set_revm_call_depth(saved);
+        // TODO: https://linear.app/tezos/issue/L2-2188
+        // Only an alias creation running out of gas reports what it used (the
+        // whole budget); on another failure, the gas used is not charged.
+        let (
+            alias,
+            AliasResolution {
+                gas_remaining,
+                delegated_storage_cost,
+            },
+        ) = result?;
+        budget.consume(*budget - gas_remaining)?;
+        Ok(MaterializedAlias::Created {
+            alias,
+            delegated_storage_cost,
+        })
     }
 
     fn tezosx_resolve_source_alias_readonly(
@@ -714,72 +982,116 @@ where
         target_runtime: RuntimeId,
         remaining_evm_gas: u64,
     ) -> Result<String, CustomPrecompileError> {
+        if target_runtime == RuntimeId::Ethereum {
+            // Short-circuit for Ethereum: the alias is the EVM address itself,
+            // and no generation cost is incurred even on cache miss. Kept
+            // defensively for the same reason as in
+            // `tezosx_resolve_source_alias` above: callers now always pass a
+            // non-Ethereum target.
+            return Ok(source.to_string());
+        }
         let remaining = Gas::new(remaining_evm_gas);
-        let origin = StorageAccount::from_address(&source)
-            .map_err(OriginStorageError::from)
-            .and_then(|a| a.get_origin(self.database.host))
-            .map_err(|e| e.into_with_remainder(remaining))?;
-        let native_bytes = match resolve_routing(origin, target_runtime)
-            .map_err(|e| CustomPrecompileError::Revert(e.to_string(), remaining))?
-        {
+        // An alias staged earlier in this transaction is not yet durable;
+        // consult the overlay so round-trip routing resolves within the
+        // same transaction.
+        let origin = match self.journal.evm.layered_state.pending_alias_origin(&source) {
+            Some(origin) => Some(origin),
+            None => StorageAccount::from_address(&source)
+                .map_err(EvmDbError::from)
+                .and_then(|a| {
+                    Ok(a.info_without_migration(self.database.rk.eth_accounts())?
+                        .map(|info| info.origin)
+                        .unwrap_or_default()
+                        .into())
+                })
+                .map_err(|e| e.into_with_remainder(remaining))?,
+        };
+        let native_address = match resolve_routing(origin, target_runtime) {
             RoutingDecision::RoundTrip(target) => return Ok(target),
             RoutingDecision::Transitive(info) => info.native_address,
-            RoutingDecision::Native => source.to_string().to_lowercase().into_bytes(),
+            RoutingDecision::Native => {
+                canonicalize_native_address(RuntimeId::Ethereum, &source.to_string())
+            }
         };
         // Deterministic fallback: reproduce the alias that the target
         // runtime's `ensure_alias` would compute (and persist on the
         // state-mutating path), but skip the storage writes.
-        //
-        // Each branch duplicates the deterministic name-derivation
-        // step from the corresponding runtime's `ensure_alias` — the
-        // canonical implementation — and must stay in sync with it.
-        // If either formula changes, this read-only path must change
-        // too.
-        match target_runtime {
-            RuntimeId::Tezos => {
-                let kt1 = ContractKt1Hash::from(blake2b::digest_160(&native_bytes));
-                Ok(kt1.to_base58_check())
-            }
-            RuntimeId::Ethereum => {
-                let hash = revm::primitives::keccak256(&native_bytes);
-                Ok(Address::from_slice(&hash.0[..20]).to_string())
-            }
-        }
+        self.database
+            .registry
+            .compute_alias(&AliasInfo {
+                runtime: target_runtime,
+                native_address,
+            })
+            .map_err(|e| {
+                CustomPrecompileError::Revert(
+                    format!("Failed to compute alias for source address: {e:?}"),
+                    remaining,
+                )
+            })
     }
 
     fn tezosx_call_http(
         &mut self,
         http_request: http::Request<Vec<u8>>,
     ) -> http::Response<Vec<u8>> {
-        self.database
-            .registry
-            .serve(self.database.host, self.journal, http_request)
+        let revm_depth = self.depth().try_into().unwrap_or(u32::MAX);
+        let saved = self.journal.evm.revm_call_depth();
+        self.journal.evm.set_revm_call_depth(Some(revm_depth));
+        let response =
+            self.database
+                .registry
+                .serve(self.database.rk, self.journal, http_request);
+        self.journal.evm.set_revm_call_depth(saved);
+        response
     }
 
     fn crac_id(&self) -> String {
         self.journal.crac_id().to_string()
     }
 
-    fn set_original_evm_source(&mut self, source: Address) {
-        self.journal.evm.set_original_evm_source(source);
+    fn crac_chain_depth(&self) -> u32 {
+        self.journal.evm.crac_chain_depth()
     }
 
-    fn original_evm_source(&self) -> Option<Address> {
-        self.journal.evm.original_evm_source()
+    fn crac_origin_runtime(&self) -> RuntimeId {
+        // `CracId.origin_runtime` is always written from `RuntimeId::into`,
+        // so the inverse conversion is total. The `expect` surfaces a clear
+        // panic if that invariant is ever broken upstream.
+        RuntimeId::try_from(self.journal.crac_id().origin_runtime)
+            .expect("CracId.origin_runtime must encode a valid RuntimeId")
+    }
+
+    fn set_original_source(&mut self, source: OriginalSource) {
+        self.journal.set_original_source(source);
+    }
+
+    fn original_source(&self) -> Option<&OriginalSource> {
+        self.journal.original_source()
+    }
+
+    fn cross_runtime_originator(&self) -> Option<Address> {
+        self.journal.evm.cross_runtime_originator()
     }
 }
 
 pub fn commit_evm_journal_from_external<Host>(
-    host: &mut Host,
-    registry: &impl Registry,
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     block_constants: &BlockConstants,
     journal: &mut TezosXJournal,
+    sequencer_credit: Option<(Address, U256)>,
 ) -> Result<Vec<Withdrawal>, EvmRunError>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
-    let db = EtherlinkVMDB::new(host, registry, block_constants)?;
+    // Cross-runtime callers are classified through their staged alias,
+    // never as Native: no caller to classify here.
+    let db = EtherlinkVMDB::new(rk, registry, block_constants, None)?;
     let mut journal = Journal::new_with_inner(db, journal);
+    // Credit the sequencer through the journal so the payment joins the state this commit writes.
+    if let Some((address, amount)) = sequencer_credit {
+        journal.balance_incr(address, amount)?;
+    }
     let state = journal.finalize();
     DatabaseCommit::commit(journal.db_mut(), state);
     Ok(journal.db_mut().take_withdrawals())
@@ -787,31 +1099,59 @@ where
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::disallowed_methods)]
     use super::*;
     use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_evm_runtime::runtime_keyspaces::MockRuntimeKeyspaces;
+    use tezos_smart_rollup_keyspace::KeySpace;
     use tezosx_interfaces::{AliasInfo, Origin};
 
-    fn alias_origin(runtime: RuntimeId, native: &[u8]) -> Origin {
+    fn alias_origin(runtime: RuntimeId, native: &str) -> Origin {
         Origin::Alias(AliasInfo {
             runtime,
-            native_address: native.to_vec(),
+            native_address: native.to_string(),
         })
+    }
+
+    // Write `origin` into the account record and read it back the way
+    // the routing code does.
+    fn write_origin(eth_accounts: &mut impl KeySpace, source: &Address, origin: Origin) {
+        StorageAccount::from_address(source)
+            .unwrap()
+            .set_info_without_code(
+                eth_accounts,
+                crate::storage::world_state_handler::AccountInfo {
+                    origin: origin.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+
+    fn read_origin(eth_accounts: &impl KeySpace, source: &Address) -> Option<Origin> {
+        StorageAccount::from_address(source)
+            .unwrap()
+            .info_without_migration(eth_accounts)
+            .unwrap()
+            .map(|info| info.origin)
+            .unwrap_or_default()
+            .into()
     }
 
     #[test]
     fn routing_returns_round_trip_for_matching_alias() {
         let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let eth_accounts = rk.eth_accounts_mut();
         let source = Address::from_slice(&[0xaa; 20]);
-        let mut account = StorageAccount::from_address(&source).unwrap();
-        account
-            .set_origin(&mut host, &alias_origin(RuntimeId::Tezos, b"tz1abcdef"))
-            .unwrap();
+        write_origin(
+            eth_accounts,
+            &source,
+            alias_origin(RuntimeId::Tezos, "tz1abcdef"),
+        );
 
-        let origin = StorageAccount::from_address(&source)
-            .unwrap()
-            .get_origin(&host)
-            .unwrap();
-        match resolve_routing(origin, RuntimeId::Tezos).unwrap() {
+        let origin = read_origin(eth_accounts, &source);
+        match resolve_routing(origin, RuntimeId::Tezos) {
             RoutingDecision::RoundTrip(target) => assert_eq!(target, "tz1abcdef"),
             other => panic!(
                 "expected RoundTrip, got {:?}",
@@ -823,28 +1163,27 @@ mod tests {
     #[test]
     fn routing_returns_native_for_native_origin() {
         let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let eth_accounts = rk.eth_accounts_mut();
         let source = Address::from_slice(&[0xcc; 20]);
-        let mut account = StorageAccount::from_address(&source).unwrap();
-        account.set_origin(&mut host, &Origin::Native).unwrap();
+        write_origin(eth_accounts, &source, Origin::Native);
 
-        let origin = account.get_origin(&host).unwrap();
+        let origin = read_origin(rk.eth_accounts(), &source);
         assert!(matches!(
-            resolve_routing(origin, RuntimeId::Tezos).unwrap(),
+            resolve_routing(origin, RuntimeId::Tezos),
             RoutingDecision::Native,
         ));
     }
 
     #[test]
     fn routing_returns_native_for_unrecorded_source() {
-        let host = MockKernelHost::default();
+        let mut host = MockKernelHost::default();
+        let rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
         let source = Address::from_slice(&[0xdd; 20]);
 
-        let origin = StorageAccount::from_address(&source)
-            .unwrap()
-            .get_origin(&host)
-            .unwrap();
+        let origin = read_origin(rk.eth_accounts(), &source);
         assert!(matches!(
-            resolve_routing(origin, RuntimeId::Tezos).unwrap(),
+            resolve_routing(origin, RuntimeId::Tezos),
             RoutingDecision::Native,
         ));
     }
@@ -854,17 +1193,20 @@ mod tests {
         // The recorded info is the basis for derivation toward a third target.
         // Unreachable in two runtime mode.
         let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let eth_accounts = rk.eth_accounts_mut();
         let source = Address::from_slice(&[0xbb; 20]);
-        let mut account = StorageAccount::from_address(&source).unwrap();
-        account
-            .set_origin(&mut host, &alias_origin(RuntimeId::Tezos, b"tz1abcdef"))
-            .unwrap();
+        write_origin(
+            eth_accounts,
+            &source,
+            alias_origin(RuntimeId::Tezos, "tz1abcdef"),
+        );
 
-        let origin = account.get_origin(&host).unwrap();
-        match resolve_routing(origin, RuntimeId::Ethereum).unwrap() {
+        let origin = read_origin(eth_accounts, &source);
+        match resolve_routing(origin, RuntimeId::Ethereum) {
             RoutingDecision::Transitive(info) => {
                 assert_eq!(info.runtime, RuntimeId::Tezos);
-                assert_eq!(info.native_address, b"tz1abcdef".to_vec());
+                assert_eq!(info.native_address, "tz1abcdef");
             }
             other => panic!(
                 "expected Transitive, got {:?}",

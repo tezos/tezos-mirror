@@ -35,6 +35,12 @@ val add_0x : string -> string
 (** [remove_0x s] removes the [0x] prefix in [s] if it is present. *)
 val remove_0x : string -> string
 
+(** [evm_alias_of_tezos_address address] computes the EVM alias the
+    kernel derives for a Tezos address: the first 20 bytes of the
+    Keccak-256 digest of the UTF-8 bytes of the b58check string,
+    returned as a lowercase [0x]-prefixed hex string. *)
+val evm_alias_of_tezos_address : string -> string
+
 (** [mapping_position key map_position] computes the storage position for
     a value in a mapping given its [key] and the position of the map
     itself.
@@ -191,7 +197,10 @@ val bake_until :
 
 (** [bake_until_sync ?timeout_in_blocks ?timeout ~sc_rollup_node ~sequencer
     ~client] bakes blocks until the rollup node is synced with
-    evm_node. Uses {!bake_until} *)
+    evm_node. Uses {!bake_until}. [timeout] also bounds the wait for the
+    rollup node to process each baked level (instead of the 30s of
+    {!Rollup.next_rollup_node_level}), so that a single expensive level —
+    e.g. one activating a kernel upgrade — does not fail the test early. *)
 val bake_until_sync :
   ?__LOC__:string ->
   ?timeout_in_blocks:int ->
@@ -306,11 +315,14 @@ val init_sequencer_sandbox :
   ?evm_version:Evm_version.t ->
   ?sequencer_pool_address:string ->
   ?chain_id:int ->
+  ?time_between_blocks:float ->
   ?eth_bootstrap_accounts:string list ->
   ?tez_bootstrap_accounts:Account.key list ->
   ?sequencer_keys:Account.key list ->
   ?with_runtimes:Tezosx_runtime.t list ->
   ?enable_michelson_gas_refund:bool ->
+  ?michelson_hard_gas_limit_per_block:int ->
+  ?enable_debug_precompiles:bool ->
   unit ->
   Evm_node.t Lwt.t
 
@@ -378,6 +390,7 @@ val register_sandbox :
   ?set_account_code:(string * string) list ->
   ?da_fee_per_byte:Wei.t ->
   ?minimum_base_fee_per_gas:Wei.t ->
+  ?sequencer_pool_address:string ->
   tags:string list ->
   ?patch_config:(JSON.t -> JSON.t) ->
   ?websockets:bool ->
@@ -386,6 +399,8 @@ val register_sandbox :
   ?with_runtimes:Tezosx_runtime.t list ->
   ?chain_id:int ->
   ?enable_michelson_gas_refund:bool ->
+  ?enable_debug_precompiles:bool ->
+  ?time_between_blocks:float ->
   (Evm_node.t -> unit Lwt.t) ->
   unit
 
@@ -411,3 +426,70 @@ val register_sandbox_with_observer :
   ?with_runtimes:Tezosx_runtime.t list ->
   (sandbox_test -> unit Lwt.t) ->
   unit
+
+(** Foreign endpoint of the tezlink RPC served by [evm_node]. *)
+val tezlink_foreign_endpoint : Evm_node.t -> Endpoint.t
+
+(** Endpoint of the tezlink RPC served by [evm_node], as a [Client.endpoint]. *)
+val tezlink_endpoint : Evm_node.t -> Client.endpoint
+
+(** Client initialised against the tezlink RPC served by [evm_node]. *)
+val tezlink_client : Evm_node.t -> Client.t Lwt.t
+
+(** Direct (non JSON-RPC) endpoints exposed by a sequencer node. *)
+module Sequencer_rpc : sig
+  (** [get_blueprint sequencer number] fetches the blueprint at level
+      [number] from [sequencer]. *)
+  val get_blueprint : Evm_node.t -> int64 -> JSON.t Lwt.t
+
+  (** [get_smart_rollup_address sequencer] fetches the smart rollup address
+      [sequencer] is configured with. *)
+  val get_smart_rollup_address : Evm_node.t -> string Lwt.t
+end
+
+(** [get_rollup_kernel_version ~sc_rollup_node ()] reads the kernel version
+    from the durable storage of [sc_rollup_node]. *)
+val get_rollup_kernel_version :
+  ?kernel:Kernel.t -> sc_rollup_node:Sc_rollup_node.t -> unit -> string Lwt.t
+
+(** [check_kernel_version ~evm_node ~equal expected] checks that the kernel
+    version reported by [evm_node] is [expected] when [equal], and that it
+    differs from it otherwise. Returns the version. *)
+val check_kernel_version :
+  evm_node:Evm_node.t -> equal:bool -> string -> string Lwt.t
+
+(** Base fee of the transactions hardcoded in the tests. *)
+val base_fee_for_hardcoded_tx : Wei.t
+
+(** A deliberately high DA fee, used to show it does not apply to the
+    delayed inbox. *)
+val arb_da_fee_for_delayed_inbox : Wei.t
+
+(** [get_one_receipt_from_latest_or_fail evm_node] returns the receipt of the
+    single transaction of the latest block, and fails if the block does not
+    contain exactly one. *)
+val get_one_receipt_from_latest_or_fail :
+  Evm_node.t -> Transaction.transaction_receipt Lwt.t
+
+(** [expect_failure msg k] fails with [msg] if [k ()] succeeds. *)
+val expect_failure :
+  (unit Lwt.t, Format.formatter, unit, 'a) format4 ->
+  (unit -> 'b Lwt.t) ->
+  unit Lwt.t
+
+(** [trace_log_body log] is the (address, topics, data) triple of a callTracer
+    trace log, lowercased for comparison against [eth_getLogs]. *)
+val trace_log_body : JSON.t -> string * string list * string
+
+(** [trace_frame_has_logs_field frame] tells whether a callTracer frame
+    carries a [logs] field at all — geth omits it on reverted frames rather
+    than emitting an empty list. *)
+val trace_frame_has_logs_field : JSON.t -> bool
+
+(** [Protocol] extended with a [register_test] that fails at run time, to
+    catch tests registering directly instead of going through
+    [register_test] or [register_both]. Sequencer test files alias it with
+    [module Protocol = Test_helpers.Protocol_no_direct_register]. *)
+module Protocol_no_direct_register : sig
+  include module type of Protocol
+end

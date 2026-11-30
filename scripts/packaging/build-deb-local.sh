@@ -44,8 +44,7 @@ zcash() {
   eval "$(opam env)"
   # Link the zcash DAL parameters to be packaged
   if [ ! -e scripts/packaging/octez-data/zcash-params ]; then
-    md5sum --status -c script-inputs/sapling-params.md5
-    if $? != 0; then
+    if ! md5sum --status -c script-inputs/sapling-params.md5; then
       echo "Sapling params md5 mismatch. You can fix this problem running :"
       echo "md5sum _opam/share/zcash-params/* > script-inputs/sapling-params.md5"
       md5sum -c script-inputs/sapling-params.md5
@@ -60,8 +59,26 @@ zcash() {
 
 }
 
+keyring() {
+  # gnupg is needed by the Makefile to build .gpg keyrings from .asc files
+  apt-get update -qq && apt-get install -y -qq gnupg
+  # On the CI, source repository-keys.sh so that GPG_PUBLIC_KEY_1/_2 are set to
+  # the repository signing key(s): production keys fetched from GCP on protected
+  # branches, the in-repo test keys otherwise. This is the same key source used
+  # by create_debian_repo.sh to sign the APT repository, so the keyring embeds
+  # exactly the public key(s) the repository is signed with. Locally (no CI) we
+  # skip this and build-keyring-deb.sh falls back to the in-repo test keys.
+  if [ -n "${CI:-}" ]; then
+    # shellcheck source=scripts/ci/repository-keys.sh
+    . ./scripts/ci/repository-keys.sh
+  fi
+  # Delegate to the CI build script which handles both production (GCP)
+  # and test key injection, changelog update, and dpkg-buildpackage.
+  ./scripts/ci/build-keyring-deb.sh
+}
+
 usage() {
-  echo "Usage: $0 (binaries|zcash) [--dev]"
+  echo "Usage: $0 (binaries|zcash|keyring) [--dev]"
   exit 2
 }
 
@@ -81,13 +98,32 @@ rm -f scripts/packaging/*.deb
 
 export DEBEMAIL="contact@nomadic-labs.com"
 
+# Reproducible builds: anchor all embedded timestamps to HEAD's committer date.
+# SOURCE_DATE_EPOCH -> dpkg-deb mtimes and gzip; DEB_DATE -> changelog entry
+# date; TIMESTAMP -> non-release package version.
+SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+export SOURCE_DATE_EPOCH
+DEB_DATE=$(date -u -R -d "@$SOURCE_DATE_EPOCH")
+TIMESTAMP=$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y%m%d%H%M')
+
+# Overwrite the date of the most recent changelog entry with DEB_DATE. debchange
+# stamps it with the current local time. We do not use its --date option because
+# it is unavailable in the older devscripts shipped by some of the
+# distributions we build on (e.g. Ubuntu 22.04/24.04 ship devscripts < 2.24.2,
+# which is where --date was added).
+#
+# Example changelog signature:
+#  -- Albert Dupont <albert@dupont.com>  Wed, 24 Jul 2026 17:31:42 +0200
+# The sed command looks for the first line starting with " -- " and replaces the
+# date which is after the '>' character.
+set_changelog_date() {
+  sed -i "0,/^ -- /s|\(^ -- .*>  \).*|\1$DEB_DATE|" "$1"
+}
+
 if [ -z "${CI:-}" ]; then
-  TIMESTAMP=$(date '+%Y%m%d%H%M')
   CI_COMMIT_SHORT_SHA=$(git rev-parse --short HEAD)
   CI_COMMIT_REF_NAME=$(git rev-parse --abbrev-ref HEAD)
   CI_COMMIT_TAG=$(git describe --exact-match --tags 2> /dev/null || git rev-parse --short HEAD)
-else
-  TIMESTAMP="$(date -d "$CI_PIPELINE_CREATED_AT" '+%Y%m%d%H%M')"
 fi
 
 gitlab_release_no_v=
@@ -155,7 +191,9 @@ debchange --changelog scripts/packaging/octez/debian/changelog \
   --newversion "$DEBVERSION" "$DEBCHANGELOG"
 debchange --changelog scripts/packaging/octez-data/debian/changelog \
   --newversion "1.0.0" "Sapling params"
-
+# Pin the changelog dates for reproducibility (see set_changelog_date above).
+set_changelog_date scripts/packaging/octez/debian/changelog
+set_changelog_date scripts/packaging/octez-data/debian/changelog
 TARGET=all
 
 while [ $# -gt 0 ]; do
@@ -166,6 +204,10 @@ while [ $# -gt 0 ]; do
     ;;
   "zcash")
     TARGET=zcash
+    shift
+    ;;
+  "keyring")
+    TARGET=keyring
     shift
     ;;
   "--dev")
@@ -192,10 +234,15 @@ case ${TARGET} in
   echo "Building data packages only"
   zcash
   ;;
+"keyring")
+  echo "Building keyring package only"
+  keyring
+  ;;
 "all")
-  echo "Building binary and data packages"
+  echo "Building binary, data and keyring packages"
   packages
   zcash
+  keyring
   ;;
 esac
 

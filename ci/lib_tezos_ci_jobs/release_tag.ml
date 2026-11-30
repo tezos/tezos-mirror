@@ -20,10 +20,6 @@ open Tezos_ci
 (* Some jobs have been migrated to Cacio, in the shared component. *)
 module CI = Cacio.Shared
 
-(* Release jobs must not be retried: they publish artifacts and retrying could
-   result in publishing the same artifact twice. *)
-let no_retry = Gitlab_ci.Types.{max = 0; when_ = []}
-
 let job_docker = Docker.job_docker `released
 
 let job_docker_merge_manifests = Docker.job_docker_merge_manifests `released
@@ -44,7 +40,7 @@ let job_docker_container_scanning =
       "Scan released Docker images for vulnerabilities using GCP Artifact \
        Registry scanning"
     ~stage:Publish
-    ~image:Images_external.docker
+    ~image:Images.Base_images.alpine_docker_ci
     ~needs:[(Job, job_docker_merge_manifests mode)]
     ~artifacts:
       (Gitlab_ci.Util.artifacts
@@ -64,7 +60,7 @@ let job_docker_container_scanning =
           vuln_predicate;
       ]
 
-(* This job normally runs in the {!Octez_latest_release} pipeline
+(* This job normally runs in the {!Tezos_ci_pipelines.octez_latest_release} pipeline
    that is triggered manually after a release is made.
    However, to make release testing easier, we include it in other test release pipelines.
    Thus, release testers are not required to trigger two separate pipelines
@@ -77,7 +73,7 @@ let job_docker_promote_to_latest =
     "docker:promote_to_latest"
     ~__POS__
     ~description:"Add the latest tag to the new Docker images."
-    ~image:Images_external.docker
+    ~image:Images.Base_images.alpine_docker_ci
     ~stage:Publish
     ~needs:
       (match mode with
@@ -93,8 +89,8 @@ let job_docker_promote_to_latest =
           (* In latest release pipelines, the Docker image already exists,
              as it was created by another pipeline (the tag pipeline). *)
           [])
-    ~retry:Gitlab_ci.Types.{max = 0; when_ = []}
-    ~services:[{name = "docker:${DOCKER_VERSION}-dind"}]
+    ~retry:no_retry
+    ~services:[{name = Images.Base_images.dind_service}]
     ~variables:
       ([
          ("DOCKER_VERSION", Docker.version);
@@ -119,17 +115,9 @@ let job_docker_promote_to_latest =
       | `test | `test_wait -> None)
     ~script:
       [
-        "./scripts/ci/docker_initialize.sh";
+        "./scripts/ci/docker_initialize.sh --image-names";
         "./scripts/ci/docker_promote_to_latest.sh";
       ]
-
-let job_build_homebrew_release =
-  add_artifacts
-    ~name:"build-$CI_COMMIT_REF_SLUG"
-    ~expire_in:(Duration (Days 1))
-    ~when_:On_success
-    ["public/homebrew/*"]
-    Homebrew.job_create_homebrew_formula
 
 let job_gitlab_release =
   Cacio.parameterize @@ fun mode ->
@@ -203,43 +191,77 @@ let release_page_variables ~mode =
         ("DISTRIBUTION_ID", "${CLOUDFRONT_DISTRIBUTION_ID}");
       ]
 
-let job_release_page =
+let job_deploy_release_page_assets =
   Cacio.parameterize @@ fun mode ->
-  Cacio.parameterize @@ fun wait_for ->
   CI.job
-    "publish:release-page"
+    "release_page.deploy-assets"
     ~__POS__
-    ~image:Images.CI.release_page
+    ~image:Images.Base_images.alpine_release_page
     ~stage:Publish
     ~environment:Gitlab_ci.Types.{name = "release-page"; action = Some Access}
     ~description:
-      "A job to update the Octez release page. If running in a test pipleine, \
-       the assets are pushed in the [release-page-test.nomadic-labs.com] \
-       bucket. Otherwise they are pushed in [site.prod.octez.tezos.com]. Then \
-       its [index.html] is updated accordingly."
-    ~artifacts:
-      (Gitlab_ci.Util.artifacts
-         ~expire_in:(Duration (Days 1))
-         ["index.html"; "older_releases.html"; "index.md"; "older_releases.md"])
-    ?needs:
-      (match wait_for with
-      | `wait_for_nothing -> None
-      | `wait_for_build ->
-          Some
-            [
-              ( Artifacts,
-                Build.job_build_static_linux_released_binaries Amd64 `release );
-              ( Artifacts,
-                Build.job_build_static_linux_released_binaries Arm64 `release );
-            ])
+      "Deploy the Octez release assets and versions.json. If running in a test \
+       pipeline, the assets are pushed in the \
+       [release-page-test.nomadic-labs.com] bucket. Otherwise they are pushed \
+       in [site.prod.octez.tezos.com]."
+    ~needs:
+      [
+        ( Artifacts,
+          Build.job_build_static_linux_released_binaries Amd64 `release );
+        ( Artifacts,
+          Build.job_build_static_linux_released_binaries Arm64 `release );
+      ]
     ~variables:(release_page_variables ~mode)
-    ~script:["eval $(opam env)"; "./scripts/releases/publish-release-page.sh"]
+    ~script:
+      ["eval $(opam env)"; "./scripts/releases/deploy-release-page-assets.sh"]
+
+let job_deploy_release_page_assets_packaging_revision =
+  Cacio.parameterize @@ fun mode ->
+  CI.job
+    "release_page.deploy-assets-packaging-revision"
+    ~__POS__
+    ~image:Images.Base_images.alpine_release_page
+    ~stage:Publish
+    ~environment:Gitlab_ci.Types.{name = "release-page"; action = Some Access}
+    ~description:
+      "Deploy the Octez release assets for a packaging revision: update the \
+       build number in versions.json and re-upload the binaries. If running in \
+       a test pipeline, the assets are pushed in the \
+       [release-page-test.nomadic-labs.com] bucket. Otherwise they are pushed \
+       in [site.prod.octez.tezos.com]."
+    ~needs:
+      [
+        ( Artifacts,
+          Build.job_build_static_linux_released_binaries Amd64 `release );
+        ( Artifacts,
+          Build.job_build_static_linux_released_binaries Arm64 `release );
+      ]
+    ~variables:(release_page_variables ~mode)
+    ~script:
+      [
+        "eval $(opam env)";
+        "./scripts/releases/deploy-release-page-assets-packaging-revision.sh";
+      ]
+
+(* [release_site.render] needs every [deploy-assets] job in the pipeline. *)
+let job_render_site ?(components = []) mode =
+  let needs =
+    (Cacio.Job, job_deploy_release_page_assets mode)
+    :: List.map (fun deploy -> (Cacio.Job, deploy mode)) components
+  in
+  Release_site_ci.job_render mode ~needs
+
+let component_deploys =
+  [
+    Grafazos_ci.job_deploy_release_page_assets;
+    Teztale_ci.job_deploy_release_page_assets;
+  ]
 
 let job_dispatch_call =
   CI.job
     "dispatch-call"
     ~__POS__
-    ~image:Images.CI.prebuild
+    ~image:Images.Base_images.alpine_prebuild
     ~stage:Publish
     ~description:
       "A job release that triggers pipelines from other repositories after a \
@@ -249,7 +271,7 @@ let job_dispatch_call =
     ~needs:
       [
         (Job, job_gitlab_release `real);
-        (Job, job_release_page `real `wait_for_build);
+        (Job, job_deploy_release_page_assets `real);
       ]
     ~environment:
       Gitlab_ci.Types.{name = "tezcapital-dispatch"; action = Some Access}
@@ -263,132 +285,102 @@ let () =
      scanning job is validated in test pipelines. Same for
      octez_latest_release.ml. *)
   Cacio.register_jobs
-    Major_release_tag
+    Tezos_ci_pipelines.octez_major_release_tag
     [
       (Auto, job_docker_merge_manifests `real);
       (Manual, job_docker_mirror_to_gitlab_registry `real);
       (Auto, job_gitlab_release `real);
-      (Manual, job_release_page `real `wait_for_build);
+      (Manual, job_deploy_release_page_assets `real);
+      (Auto, job_render_site `real ~components:component_deploys);
       (Auto, job_dispatch_call);
-      (Auto, Debian_repository.job_apt_repo_debian Release);
-      (Auto, Debian_repository.job_apt_repo_ubuntu Release);
     ] ;
   Cacio.register_jobs
-    Major_release_tag_test
+    Tezos_ci_pipelines.octez_major_release_tag_test
     [
       (Auto, job_docker_merge_manifests `test);
       (Manual, job_docker_mirror_to_gitlab_registry `test);
       (Auto, job_docker_container_scanning `test);
       (Auto, job_gitlab_release `test);
-      (Manual, job_release_page `test `wait_for_build);
+      (Manual, job_deploy_release_page_assets `test);
+      (Auto, job_render_site `test ~components:component_deploys);
       (Auto, job_docker_promote_to_latest `test_wait);
-      (Auto, Debian_repository.job_apt_repo_debian Release);
-      (Auto, Debian_repository.job_apt_repo_ubuntu Release);
     ] ;
   (* Minor *)
   Cacio.register_jobs
-    Minor_release_tag
+    Tezos_ci_pipelines.octez_minor_release_tag
     [
       (Auto, job_docker_merge_manifests `real);
       (Manual, job_docker_mirror_to_gitlab_registry `real);
       (Auto, job_gitlab_release `real);
-      (Manual, job_release_page `real `wait_for_build);
+      (Manual, job_deploy_release_page_assets `real);
+      (Auto, job_render_site `real);
       (Auto, job_dispatch_call);
-      (Auto, Debian_repository.job_apt_repo_debian Release);
-      (Auto, Debian_repository.job_apt_repo_ubuntu Release);
     ] ;
   Cacio.register_jobs
-    Minor_release_tag_test
+    Tezos_ci_pipelines.octez_minor_release_tag_test
     [
       (Auto, job_docker_merge_manifests `test);
       (Manual, job_docker_mirror_to_gitlab_registry `test);
       (Auto, job_docker_container_scanning `test);
       (Auto, job_gitlab_release `test);
-      (Manual, job_release_page `test `wait_for_build);
+      (Manual, job_deploy_release_page_assets `test);
+      (Auto, job_render_site `test);
       (Auto, job_docker_promote_to_latest `test_wait);
-      (Auto, Debian_repository.job_apt_repo_debian Release);
-      (Auto, Debian_repository.job_apt_repo_ubuntu Release);
     ] ;
   (* Beta *)
   Cacio.register_jobs
-    Beta_release_tag
+    Tezos_ci_pipelines.octez_beta_release_tag
     [
       (Auto, job_docker_merge_manifests `real);
       (Manual, job_docker_mirror_to_gitlab_registry `real);
       (Auto, job_gitlab_release `real);
-      (Manual, job_release_page `real `wait_for_build);
+      (Manual, job_deploy_release_page_assets `real);
+      (Auto, job_render_site `real ~components:component_deploys);
       (Auto, job_dispatch_call);
-      (Auto, Debian_repository.job_apt_repo_debian Release);
-      (Auto, Debian_repository.job_apt_repo_ubuntu Release);
     ] ;
   Cacio.register_jobs
-    Beta_release_tag_test
+    Tezos_ci_pipelines.octez_beta_release_tag_test
     [
       (Auto, job_docker_merge_manifests `test);
       (Manual, job_docker_mirror_to_gitlab_registry `test);
       (Auto, job_docker_container_scanning `test);
       (Auto, job_gitlab_release `test);
-      (Manual, job_release_page `test `wait_for_build);
-      (Auto, Debian_repository.job_apt_repo_debian Release);
-      (Auto, Debian_repository.job_apt_repo_ubuntu Release);
+      (Manual, job_deploy_release_page_assets `test);
+      (Auto, job_render_site `test ~components:component_deploys);
     ] ;
   (* Non-release *)
   Cacio.register_jobs
-    Non_release_tag
+    Tezos_ci_pipelines.non_release_tag
     [
       (Auto, job_docker_merge_manifests `real);
       (Manual, job_docker_mirror_to_gitlab_registry `real);
       (Auto, job_gitlab_publish `non_release_tag);
-      (Auto, Debian_repository.job_apt_repo_debian Release);
-      (Auto, Debian_repository.job_apt_repo_ubuntu Release);
     ] ;
   Cacio.register_jobs
-    Non_release_tag_test
+    Tezos_ci_pipelines.non_release_tag_test
     [
       (Auto, job_docker_merge_manifests `test);
       (Manual, job_docker_mirror_to_gitlab_registry `test);
       (Auto, job_docker_container_scanning `test);
       (Auto, job_gitlab_publish `non_release_tag);
-      (Auto, Debian_repository.job_apt_repo_debian Release);
-      (Auto, Debian_repository.job_apt_repo_ubuntu Release);
     ] ;
   (* Scheduled *)
   Cacio.register_jobs
-    Scheduled_test_release
+    Tezos_ci_pipelines.schedule_test_release
     [
       (Auto, job_docker_merge_manifests `test);
       (Manual, job_docker_mirror_to_gitlab_registry `test);
       (Auto, job_docker_container_scanning `test);
       (Auto, job_gitlab_publish `scheduled_test);
-      (Auto, Debian_repository.job_apt_repo_debian Release);
-      (Auto, Debian_repository.job_apt_repo_ubuntu Release);
     ] ;
-  (* Release page *)
-  Cacio.register_jobs
-    Publish_release_page
-    [(Manual, job_release_page `real `wait_for_nothing)] ;
-  Cacio.register_jobs
-    Test_publish_release_page
-    [(Manual, job_release_page `test `wait_for_nothing)] ;
   (* Octez Latest Release *)
   Cacio.register_jobs
-    Octez_latest_release
+    Tezos_ci_pipelines.octez_latest_release
     [(Auto, job_docker_promote_to_latest `real)] ;
   Cacio.register_jobs
-    Octez_latest_release_test
+    Tezos_ci_pipelines.octez_latest_release_test
     [(Auto, job_docker_promote_to_latest `test)] ;
   ()
-
-(** Create an Octez release tag pipeline of type {!pipeline_type},
-    which is expected to be a release pipeline type. *)
-let octez_jobs (pipeline_type : Cacio.global_pipeline) =
-  [
-    (* Stage: start *)
-    job_datadog_pipeline_trace;
-    (* Stage: build *)
-    job_build_homebrew_release;
-  ]
-  @ Cacio.get_jobs pipeline_type
 
 let job_docker_promote_to_version =
   Cacio.parameterize @@ fun mode ->
@@ -398,12 +390,12 @@ let job_docker_promote_to_version =
     ~description:
       "Promote the Docker image from the packaging revision tag to the \
        canonical version tag (e.g., octez-v1.2 from octez-v1.2-1)"
-    ~image:Images_external.docker
+    ~image:Images.Base_images.alpine_docker_ci
     ~stage:Publish
     ~allow_failure:No
     ~needs:[(Job, job_docker_merge_manifests mode)]
-    ~retry:Gitlab_ci.Types.{max = 0; when_ = []}
-    ~services:[{name = "docker:${DOCKER_VERSION}-dind"}]
+    ~retry:no_retry
+    ~services:[{name = Images.Base_images.dind_service}]
     ~variables:
       [
         ("DOCKER_VERSION", Docker.version);
@@ -419,7 +411,7 @@ let job_docker_promote_to_version =
       | `test -> None)
     ~script:
       [
-        "./scripts/ci/docker_initialize.sh";
+        "./scripts/ci/docker_initialize.sh --image-names";
         "./scripts/ci/docker_promote_to_version.sh";
       ]
 
@@ -459,39 +451,9 @@ let job_update_gitlab_release =
     ~retry:no_retry
     ~tag:Gcp_not_interruptible
 
-let job_release_page_packaging_revision =
-  Cacio.parameterize @@ fun mode ->
-  CI.job
-    "publish:release-page-packaging-revision"
-    ~__POS__
-    ~image:Images.CI.release_page
-    ~stage:Publish
-    ~description:
-      "A job to update the Octez release page for a packaging revision. \
-       Updates build number in versions.json, re-uploads binaries, and \
-       regenerates the release page and RSS feed."
-    ~artifacts:
-      (Gitlab_ci.Util.artifacts
-         ~expire_in:(Duration (Days 1))
-         ["index.html"; "older_releases.html"; "index.md"; "older_releases.md"])
-    ?needs:
-      (Some
-         [
-           ( Artifacts,
-             Build.job_build_static_linux_released_binaries Amd64 `release );
-           ( Artifacts,
-             Build.job_build_static_linux_released_binaries Arm64 `release );
-         ])
-    ~variables:(release_page_variables ~mode)
-    ~script:
-      [
-        "eval $(opam env)";
-        "./scripts/releases/publish-release-page-packaging-revision.sh";
-      ]
-
 let () =
   Cacio.register_jobs
-    Packaging_revision
+    Tezos_ci_pipelines.octez_packaging_revision
     [
       (Manual, job_create_gitlab_package);
       (Auto, job_update_gitlab_release);
@@ -500,15 +462,15 @@ let () =
       (Auto, job_docker_merge_manifests `real);
       (Manual, job_docker_mirror_to_gitlab_registry `real);
       (Manual, job_docker_promote_to_version `real);
-      (Manual, job_release_page_packaging_revision `real);
-      (Manual, Debian_repository.job_build_data_packages);
-      (Manual, Debian_repository.job_build_debian Release);
-      (Manual, Debian_repository.job_build_ubuntu Release);
-      (Auto, Debian_repository.job_apt_repo_debian Release);
-      (Auto, Debian_repository.job_apt_repo_ubuntu Release);
+      (Manual, job_deploy_release_page_assets_packaging_revision `real);
+      ( Auto,
+        Release_site_ci.job_render
+          `real
+          ~needs:
+            [(Job, job_deploy_release_page_assets_packaging_revision `real)] );
     ] ;
   Cacio.register_jobs
-    Packaging_revision_test
+    Tezos_ci_pipelines.octez_packaging_revision_test
     [
       (Manual, job_create_gitlab_package);
       (Auto, job_update_gitlab_release);
@@ -517,22 +479,11 @@ let () =
       (Auto, job_docker_merge_manifests `test);
       (Manual, job_docker_mirror_to_gitlab_registry `test);
       (Manual, job_docker_promote_to_version `test);
-      (Manual, job_release_page_packaging_revision `test);
-      (Manual, Debian_repository.job_build_data_packages);
-      (Manual, Debian_repository.job_build_debian Release);
-      (Manual, Debian_repository.job_build_ubuntu Release);
-      (Auto, Debian_repository.job_apt_repo_debian Release);
-      (Auto, Debian_repository.job_apt_repo_ubuntu Release);
+      (Manual, job_deploy_release_page_assets_packaging_revision `test);
+      ( Auto,
+        Release_site_ci.job_render
+          `test
+          ~needs:
+            [(Job, job_deploy_release_page_assets_packaging_revision `test)] );
     ] ;
   ()
-
-let octez_packaging_revision_jobs ?(test = false) () =
-  (* We want to be able to trigger each "batch" of jobs manually.
-     There are two batches: one with the static jobs, and one that publishes.
-     The static jobs are independent so they are both manual,
-     but [job_update_gitlab_release] depends on [job_create_gitlab_package]
-     so it does not have to be manual, only [job_create_gitlab_package] does. *)
-  [(* Stage: start *) job_datadog_pipeline_trace]
-  @
-  if test then Cacio.get_jobs Packaging_revision_test
-  else Cacio.get_jobs Packaging_revision

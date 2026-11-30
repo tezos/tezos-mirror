@@ -11,7 +11,6 @@ use revm::{
     primitives::Bytes,
 };
 
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezosx_interfaces::Registry;
 
 use crate::{
@@ -25,6 +24,8 @@ use crate::{
         guard::{charge, guard},
     },
 };
+use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
 sol! {
     contract GlobalCounter {
@@ -32,15 +33,19 @@ sol! {
     }
 }
 
-pub(crate) fn global_counter_precompile<'j, CTX, Host, R>(
+pub(crate) fn global_counter_precompile<'j, 'host, CTX, Host, R>(
     calldata: &[u8],
     context: &mut CTX,
     inputs: &CallInputs,
 ) -> Result<InterpreterResult, CustomPrecompileError>
 where
-    Host: StorageV1 + 'j,
-    R: Registry + 'j,
-    CTX: ContextTr<Db = EtherlinkVMDB<'j, Host, R>, Journal = Journal<'j, Host, R>>,
+    'host: 'j,
+    Host: StorageV1 + KeySpaceLoader + 'host,
+    R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
+    CTX: ContextTr<
+        Db = EtherlinkVMDB<'j, 'host, Host, R>,
+        Journal = Journal<'j, 'host, Host, R>,
+    >,
 {
     let mut gas = Gas::new(inputs.gas_limit);
     guard(

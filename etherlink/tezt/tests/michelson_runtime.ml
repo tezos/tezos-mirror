@@ -29,6 +29,11 @@ let check_kernel_version ~evm_node ~equal expected =
       ~error_msg:"Expected kernelVersion to be different than %R" ;
   return kernel_version
 
+(* How the client reports an operation that ran out of gas, or whose cost
+   could not be represented, which the Michelson runtime reports as
+   [gas_exhausted.operation], as L1 does. *)
+let client_out_of_gas = "Gas limit exceeded during typechecking or execution"
+
 let register_tezosx_test ~title ~tags ?(kernels = [Kernel.Latest])
     ?bootstrap_accounts ?bootstrap_contracts ?genesis_timestamp
     ?(time_between_blocks = Evm_node.Nothing) ?additional_uses
@@ -79,7 +84,7 @@ let register_tezosx_test ~title ~tags ?(kernels = [Kernel.Latest])
     kernels
 
 let register_tezosx_upgrade_test ~title ~tags ~genesis_timestamp
-    ?(kernels = Kernel.tezlink_all) ?(upgrade_to = Kernel.upgrade_to)
+    ?(kernels = Kernel.tezosx_all) ?(upgrade_to = Kernel.upgrade_to)
     ?(additional_uses = []) scenario protocols =
   List.iter
     (fun from ->
@@ -137,17 +142,10 @@ let register_tezosx_regression_test ~title ~tags ?bootstrap_accounts
   let* () = produce_block_and_wait_for ~sequencer:setup.sequencer 1 in
   scenario setup protocol
 
-let tezlink_foreign_endpoint_from_evm_node evm_node =
-  let evm_node_endpoint = Evm_node.rpc_endpoint_record evm_node in
-  {evm_node_endpoint with path = "/tezlink"}
-
-let tezlink_endpoint_from_evm_node evm_node =
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node evm_node in
-  Client.Foreign_endpoint tezlink_endpoint
-
-let tezlink_client_from_evm_node evm_node =
-  let endpoint = tezlink_endpoint_from_evm_node evm_node in
-  Client.init ~endpoint
+(* Fetches the current Michelson-runtime head hash to use as a native
+   operation branch, matching how octez-client sources it from the chain. *)
+let tez_branch client_tezlink =
+  Client.RPC.call_via_endpoint client_tezlink @@ RPC.get_chain_block_hash ()
 
 (** Helper to parse RPC response. Returns [Some json] if 200, [None] if 404,
     fails otherwise. *)
@@ -168,7 +166,7 @@ let test_describe_endpoint =
   let root_endpoint = Client.(Foreign_endpoint sequencer_endpoint) in
   let* (_ : string) = Client.rpc_list ~hooks ~endpoint:root_endpoint client in
   (* List the endpoints of the /tezlink directory *)
-  let tezlink_endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_endpoint sequencer in
   let* (_ : string) =
     Client.rpc_list ~hooks ~endpoint:tezlink_endpoint client
   in
@@ -199,7 +197,7 @@ let test_current_level =
     ~tags:["rpc"; "current_level"]
   @@ fun {sequencer; _} _protocol ->
   (* call the current_level rpc and parse the result *)
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
 
   let rpc_current_level ?offset block =
     let* response =
@@ -285,7 +283,7 @@ let test_protocols =
     ~title:"Test of the protocols rpc"
     ~tags:["rpc"; "protocols"]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let protocol_hash = Protocol.hash Michelson_contracts.tezlink_protocol in
 
   let* res =
@@ -302,7 +300,7 @@ let test_genesis_block_arg =
     ~title:"Test of the genesis block argument"
     ~tags:["rpc"; "genesis"; "protocols"]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let rpc_protocols block =
     RPC_core.call tezlink_endpoint @@ RPC.get_chain_block_protocols ~block ()
   in
@@ -322,7 +320,7 @@ let test_expected_issuance =
     ~title:"Test the mocked expected issuance rpc"
     ~tags:["rpc"; "issuance"; "mock"]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let* res =
     RPC_core.call tezlink_endpoint
     @@ RPC.get_chain_block_context_issuance_expected_issuance ()
@@ -347,7 +345,7 @@ let test_balance =
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
   (* call the balance rpc and parse the result *)
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
 
   let* valid_res =
     Client.get_balance_for ~endpoint ~account:Constant.bootstrap1.alias client
@@ -370,7 +368,7 @@ let test_storage_via_client =
     ~tags:["rpc"; "storage"]
     ~bootstrap_contracts:[contract]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let* storage = Client.contract_storage ~endpoint contract.address client in
   Check.(
     (String.trim storage = String.trim contract.initial_storage)
@@ -384,7 +382,7 @@ let test_contract_info =
     ~tags:["rpc"; "contract"; "info"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   (* call the contract info rpc and check the result *)
   let* valid_info =
     RPC_core.call tezlink_endpoint
@@ -407,7 +405,7 @@ let test_list_entrypoints =
     ~bootstrap_accounts:[Constant.bootstrap1]
     ~bootstrap_contracts:[contract]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   (* call the list_entrypoint rpc and check the result *)
   let* entrypoints =
     RPC_core.call tezlink_endpoint
@@ -429,7 +427,7 @@ let test_contract_info_script =
     ~bootstrap_contracts:[contract]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   (* call the contract info rpc and check the result *)
   let* valid_info =
     RPC_core.call tezlink_endpoint
@@ -459,7 +457,7 @@ let test_manager_key =
     ~tags:["rpc"; "manager_key"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let get_contract_manager_key account =
     let* res =
       RPC_core.call_json tezlink_endpoint
@@ -487,7 +485,7 @@ let test_counter =
     ~tags:["evm"; "rpc"; "counter"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let get_contract_counter account =
     RPC_core.call tezlink_endpoint
     @@ RPC.get_chain_block_context_contract_counter
@@ -516,10 +514,226 @@ let test_counter =
       ~error_msg:"Expected %R but got %L") ;
   unit
 
+let test_submitted_counter =
+  register_tezosx_test
+    ~title:"Test user-submitted counters"
+    ~tags:["evm"; "rpc"; "counter"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; _} _protocol ->
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
+  let source = Constant.bootstrap1 in
+  let source_key_hash = source.public_key_hash in
+  let get_counter () =
+    let* res =
+      RPC_core.call tezlink_endpoint
+      @@ RPC.get_chain_block_context_contract_counter ~id:source_key_hash ()
+    in
+    return @@ (JSON.as_string res |> int_of_string)
+  in
+  (* Setup: inject some operations so that the counter is not 0 and we have
+     leeway to test past counters. Let's target 5 arbitrarily. *)
+  let target_counter = 5 in
+  let rec move_counter n =
+    if n <= 0 then unit
+    else
+      let* () =
+        let* () =
+          Client.transfer
+            ~endpoint:(Client.Foreign_endpoint tezlink_endpoint)
+            ~amount:(Tez.of_int 1)
+            ~giver:source_key_hash
+            ~receiver:source_key_hash
+            ~burn_cap:Tez.one
+            client
+        in
+        let*@ _ = produce_block sequencer in
+        unit
+      in
+      move_counter (n - 1)
+  in
+  let* () = move_counter target_counter in
+  let* current_counter = get_counter () in
+  (* Check that we're indeed at the counter we were targeting. *)
+  Check.(
+    (current_counter = target_counter)
+      int
+      ~__LOC__
+      ~error_msg:
+        "Expected the current counter to be the setup target %R, got %L") ;
+  (* [next_counter] is the counter expected for the next successful
+     operation. *)
+  let next_counter = current_counter + 1 in
+  (* A few helpers before doing our checks: we'll always simulate the same
+     operation (a self-transfer) with different counters, and fetch the
+     interesting error fields (id and expected counter). *)
+  let build_op counter =
+    let* branch =
+      RPC_core.call tezlink_endpoint @@ RPC.get_chain_block_hash ()
+    in
+    Operation.Manager.(
+      operation
+        ~branch
+        ~signer:source
+        [
+          make
+            ~source
+            ~counter
+            ~fee:5000
+            ~gas_limit:100000
+            ~storage_limit:1000
+            (transfer ~dest:source ~amount:1 ());
+        ]
+        client)
+  in
+  let simulate counter =
+    let* op = build_op counter in
+    let* data = Operation.make_run_operation_input op client in
+    RPC_core.call_raw tezlink_endpoint
+    @@ RPC.post_chain_block_helpers_scripts_simulate_operation
+         ~data:(RPC_core.Data data)
+         ()
+  in
+  let error_components response =
+    let err =
+      JSON.parse ~origin:"operation" response.RPC_core.body |> JSON.geti 0
+    in
+    let field f = JSON.(err |-> f |> as_string) in
+    (field "id", int_of_string @@ field "expected")
+  in
+  (* Simulating with the current counter fails with a [counter_in_the_past]
+     error, with the reported expected counter being the successor of the
+     current one. *)
+  let* response = simulate current_counter in
+  let err_id, err_expected = error_components response in
+  Check.(
+    (err_id =~ rex "counter_in_the_past")
+      ~error_msg:"Expected a counter_in_the_past error id, got %L") ;
+  Check.(
+    (err_expected = next_counter)
+      int
+      ~__LOC__
+      ~error_msg:"The expected counter should be %R, got %L") ;
+  (* Simulating with the next counter succeeds. *)
+  let* response = simulate next_counter in
+  Check.(
+    (response.code = 200)
+      int
+      ~__LOC__
+      ~error_msg:"Expected the next counter to succeed (HTTP %R), got %L") ;
+  (* Simulating with a future counter fails with a [counter_in_the_future]
+     error, with the reported expected counter being the successor of the
+     current one. *)
+  let future_counter = next_counter + 10 in
+  let* response = simulate future_counter in
+  let err_id, err_expected = error_components response in
+  Check.(
+    (err_id =~ rex "counter_in_the_future")
+      ~error_msg:"Expected a counter_in_the_future error id, got %L") ;
+  Check.(
+    (err_expected = next_counter)
+      int
+      ~__LOC__
+      ~error_msg:"The expected counter should be %R, got %L") ;
+  unit
+
+(* A transfer of the whole balance of its source, which cannot be paid once
+   the fee is debited, is how a wallet probes the maximal amount it can send
+   (here to itself, so that no storage is needed).
+   Its failure is reported with the id and fields of L1. *)
+let test_balance_too_low_error =
+  register_tezosx_test
+    ~title:"Michelson runtime reports balance_too_low as L1 does"
+    ~tags:["rpc"; "simulate"; "error"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; _} _protocol ->
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
+  let source = Constant.bootstrap1 in
+  let fee = 1000 in
+  let* balance =
+    RPC_core.call tezlink_endpoint
+    @@ RPC.get_chain_block_context_contract_balance
+         ~id:source.public_key_hash
+         ()
+  in
+  let balance = Tez.to_mutez balance in
+  let* counter =
+    RPC_core.call tezlink_endpoint
+    @@ RPC.get_chain_block_context_contract_counter
+         ~id:source.public_key_hash
+         ()
+  in
+  let counter = JSON.as_int counter + 1 in
+  let simulate amount =
+    let* branch =
+      RPC_core.call tezlink_endpoint @@ RPC.get_chain_block_hash ()
+    in
+    let* op =
+      Operation.Manager.(
+        operation
+          ~branch
+          ~signer:source
+          [
+            make
+              ~source
+              ~counter
+              ~fee
+              ~gas_limit:3000
+              ~storage_limit:0
+              (transfer ~dest:source ~amount ());
+          ]
+          client)
+    in
+    let* data = Operation.make_run_operation_input op client in
+    let* response =
+      RPC_core.call tezlink_endpoint
+      @@ RPC.post_chain_block_helpers_scripts_simulate_operation
+           ~data:(RPC_core.Data data)
+           ()
+    in
+    return
+      JSON.(response |-> "contents" |=> 0 |-> "metadata" |-> "operation_result")
+  in
+  (* Once the fee is paid, the whole balance cannot be sent. *)
+  let* op_result = simulate balance in
+  Check.(
+    (JSON.(op_result |-> "status" |> as_string) = "failed")
+      string
+      ~error_msg:"Expected the transfer of the whole balance to be %R, got %L") ;
+  let errors = JSON.(op_result |-> "errors" |> as_list) in
+  Check.((List.length errors = 1) int ~error_msg:"Expected %R error, got %L") ;
+  let err = List.hd errors in
+  let field name = JSON.(err |-> name |> as_string) in
+  Check.(
+    (field "kind" = "temporary") string ~error_msg:"Expected kind %R, got %L") ;
+  Check.(
+    (field "id" = Michelson_contracts.error_id "contract.balance_too_low")
+      string
+      ~error_msg:"Expected id %R, got %L") ;
+  Check.(
+    (field "contract" = source.public_key_hash)
+      string
+      ~error_msg:"Expected contract %R, got %L") ;
+  Check.(
+    (field "balance" = string_of_int (balance - fee))
+      string
+      ~error_msg:"Expected balance %R, got %L") ;
+  Check.(
+    (field "amount" = string_of_int balance)
+      string
+      ~error_msg:"Expected amount %R, got %L") ;
+  (* What is left once the fee is paid can be sent. *)
+  let* op_result = simulate (balance - fee) in
+  Check.(
+    (JSON.(op_result |-> "status" |> as_string) = "applied")
+      string
+      ~error_msg:
+        "Expected the transfer of the balance minus the fee to be %R, got %L") ;
+  unit
+
 let test_version =
   register_tezosx_test ~title:"Test of the version rpc" ~tags:["rpc"; "version"]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let* res = RPC_core.call tezlink_endpoint RPC.get_version in
   Check.(
     JSON.(res |-> "version" |-> "major" |> as_int = 0)
@@ -549,7 +763,7 @@ let test_constants =
       protocol
   in
   let hooks = Tezos_regression.hooks in
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let* _ =
     Client.RPC.call ~hooks ~endpoint client
     @@ RPC.get_chain_block_context_constants ()
@@ -562,7 +776,7 @@ let test_storage_rpc =
     ~tags:["rpc"; "storage"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let foreign_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let foreign_endpoint = tezlink_foreign_endpoint sequencer in
   let endpoint = Client.(Foreign_endpoint foreign_endpoint) in
   (* Helper to get storage of a contract. Returns None if 404. *)
   let storage_rpc contract =
@@ -618,13 +832,174 @@ let test_storage_rpc =
 
   unit
 
+let test_used_space_rpc =
+  register_tezosx_test
+    ~title:"Test of the used_space rpc"
+    ~tags:["rpc"; "storage"; "used_space"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; _} _protocol ->
+  let foreign_endpoint = tezlink_foreign_endpoint sequencer in
+  let endpoint = Client.(Foreign_endpoint foreign_endpoint) in
+  (* 1. An originated contract reports its used space. *)
+  (* The binary Micheline of the code of concat_hello is 66 bytes. *)
+  let code_size = 66 in
+  let initial_storage = {|{ "initial" }|} in
+  let initial_storage_size = 17 in
+  let expected_used_space = code_size + initial_storage_size in
+  let concat_hello = Tezt_etherlink.Michelson_contracts.concat_hello () in
+  let* kt1 =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias:"concat_hello"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:initial_storage
+      ~prg:concat_hello.path
+      ~burn_cap:Tez.one
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  let* used_space =
+    RPC_core.call foreign_endpoint
+    @@ RPC.get_chain_block_context_contract_storage_used_space kt1
+  in
+  Check.(
+    (used_space = expected_used_space)
+      int
+      ~error_msg:"Expected used_space %R, got %L") ;
+
+  (* 2. A non-existent KT1 defaults to 0. *)
+  let fake_kt1 = "KT1TxqZ8QtKvLu3V3JH7Gx58n7Co8pgtpQU5" in
+  let* used_space =
+    RPC_core.call foreign_endpoint
+    @@ RPC.get_chain_block_context_contract_storage_used_space fake_kt1
+  in
+  Check.(
+    (used_space = 0) int ~error_msg:"Expected 0 for a non-existent KT1, got %L") ;
+
+  (* 3. An implicit account (tz1) has no storage watermark: null. *)
+  let* implicit_used_space =
+    Client.RPC.call_json ~endpoint client
+    @@ RPC.get_chain_block_context_contract_storage_used_space
+         Constant.bootstrap1.public_key_hash
+  in
+  Check.is_true
+    (JSON.is_null implicit_used_space)
+    ~error_msg:"Expected null for an implicit account" ;
+
+  (* 4. A non-existent tz1 is implicit too: null. *)
+  let fake_tz1 = "tz1Ke2h7sDdakHJQh8WX4Z372du1KChsksyU" in
+  let* implicit_used_space =
+    Client.RPC.call_json ~endpoint client
+    @@ RPC.get_chain_block_context_contract_storage_used_space fake_tz1
+  in
+  Check.is_true
+    (JSON.is_null implicit_used_space)
+    ~error_msg:"Expected null for a non-existent tz1" ;
+  unit
+
+let test_paid_space_rpc =
+  register_tezosx_test
+    ~title:"Test of the paid_space rpc"
+    ~tags:["rpc"; "storage"; "paid_space"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; _} _protocol ->
+  let foreign_endpoint = tezlink_foreign_endpoint sequencer in
+  let endpoint = Client.(Foreign_endpoint foreign_endpoint) in
+  (* 1. An originated contract reports code_size + storage_size. *)
+  (* The binary Micheline of the code of concat_hello is 66 bytes. *)
+  let code_size = 66 in
+  let initial_storage = {|{ "initial" }|} in
+  let initial_storage_size = 17 in
+  let expected_paid_space = code_size + initial_storage_size in
+  let concat_hello = Tezt_etherlink.Michelson_contracts.concat_hello () in
+  let* kt1 =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias:"concat_hello"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:initial_storage
+      ~prg:concat_hello.path
+      ~burn_cap:Tez.one
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  let* paid_space =
+    RPC_core.call foreign_endpoint
+    @@ RPC.get_chain_block_context_contract_storage_paid_space kt1
+  in
+  Check.(
+    (paid_space = expected_paid_space)
+      int
+      ~error_msg:"Expected paid_space %R, got %L") ;
+
+  (* 2. A non-existent KT1 defaults to 0. *)
+  let fake_kt1 = "KT1TxqZ8QtKvLu3V3JH7Gx58n7Co8pgtpQU5" in
+  let* paid_space =
+    RPC_core.call foreign_endpoint
+    @@ RPC.get_chain_block_context_contract_storage_paid_space fake_kt1
+  in
+  Check.(
+    (paid_space = 0) int ~error_msg:"Expected 0 for a non-existent KT1, got %L") ;
+
+  (* 3. An implicit account (tz1) has no storage watermark: null. *)
+  let* implicit_paid_space =
+    Client.RPC.call_json ~endpoint client
+    @@ RPC.get_chain_block_context_contract_storage_paid_space
+         Constant.bootstrap1.public_key_hash
+  in
+  Check.is_true
+    (JSON.is_null implicit_paid_space)
+    ~error_msg:"Expected null for an implicit account" ;
+
+  (* 4. A non-existent tz1 is implicit too: null. *)
+  let fake_tz1 = "tz1Ke2h7sDdakHJQh8WX4Z372du1KChsksyU" in
+  let* implicit_paid_space =
+    Client.RPC.call_json ~endpoint client
+    @@ RPC.get_chain_block_context_contract_storage_paid_space fake_tz1
+  in
+  Check.is_true
+    (JSON.is_null implicit_paid_space)
+    ~error_msg:"Expected null for a non-existent tz1" ;
+  unit
+
+let test_bootstrap_contract_storage_space =
+  let contract = Tezt_etherlink.Michelson_contracts.concat_hello () in
+  register_tezosx_test
+    ~title:"Bootstrap contract storage space initialised at genesis"
+    ~tags:["rpc"; "storage"; "bootstrap"; "used_space"; "paid_space"]
+    ~bootstrap_contracts:[contract]
+  @@ fun {sequencer; _} _protocol ->
+  let foreign_endpoint = tezlink_foreign_endpoint sequencer in
+  let code_size = 66 in
+  let initial_storage_size = 17 in
+  let expected_space = code_size + initial_storage_size in
+  let* used_space =
+    RPC_core.call foreign_endpoint
+    @@ RPC.get_chain_block_context_contract_storage_used_space contract.address
+  in
+  let* paid_space =
+    RPC_core.call foreign_endpoint
+    @@ RPC.get_chain_block_context_contract_storage_paid_space contract.address
+  in
+  Check.(
+    (used_space = expected_space)
+      int
+      ~error_msg:"Expected bootstrap used_space %R, got %L") ;
+  Check.(
+    (paid_space = expected_space)
+      int
+      ~error_msg:"Expected bootstrap paid_space %R, got %L") ;
+  unit
+
 let test_chain_id =
   register_tezosx_test
     ~title:"Test of the chain_id rpc"
     ~tags:["rpc"; "chain_id"]
   @@ fun {sequencer; client; l2_chain; _} _protocol ->
   let expected_chain_id = l2_chain.l2_chain_id in
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let* chain_id =
     Client.RPC.call ~hooks ~endpoint client @@ RPC.get_chain_chain_id ()
   in
@@ -637,7 +1012,7 @@ let test_contracts_rpc =
     ~tags:["rpc"; "contracts"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   (* Helper to get contracts as a list of strings. *)
   let contracts_rpc () =
     let* contracts =
@@ -696,6 +1071,7 @@ let test_contracts_rpc =
       ~amount:(Tez.of_int 10)
       ~giver:Constant.bootstrap1.alias
       ~receiver:fresh_account.alias
+      ~burn_cap:Tez.one
       client
   in
   let*@ _ = produce_block sequencer in
@@ -740,7 +1116,7 @@ let test_header =
   @@ fun {sequencer; client; l2_chain; _} _protocol ->
   let chain_id = Some l2_chain.l2_chain_id in
 
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
 
   let* () = produce_block_and_wait_for ~sequencer 3 in
   let current_timestamp =
@@ -770,7 +1146,7 @@ let test_block_metadata =
     ~title:"Test of the metadata rpc"
     ~tags:["rpc"; "metadata"; "offset"]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let check_current_block_metadata () =
     let* block_metadata_raw =
       Client.RPC.call ~hooks ~endpoint client
@@ -805,7 +1181,7 @@ let test_block_info =
   @@ fun {sequencer; client; l2_chain; _} _protocol ->
   let chain_id = Some l2_chain.l2_chain_id in
 
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
 
   let* () = produce_block_and_wait_for ~sequencer 3 in
   let current_timestamp =
@@ -836,7 +1212,7 @@ let test_bootstrapped =
     ~title:"Test of the bootstrapped rpc"
     ~tags:["rpc"; "bootstrapped"]
   @@ fun {sequencer; client; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let endpoint = Client.Foreign_endpoint tezlink_endpoint in
   let current_timestamp =
     Tezos_base.Time.(
@@ -871,91 +1247,130 @@ let test_monitor_heads =
   @@ fun {sequencer; client; _} _protocol ->
   let open Lwt.Syntax in
   (* Prepare the RPC endpoint *)
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
-
-  let total_headers = 4 in
-
-  (* Promise to resolve when we’ve received all expected headers *)
-  let wait_for_all, notify_all = Lwt.wait () in
-  let received_count = ref 0 in
-
-  (* Fetch the initial head for monotonicity checks *)
-  let* initial =
-    Client.RPC.call ~hooks ~endpoint client @@ RPC.get_chain_block_header ()
-  in
-  let previous_header = ref initial in
-
-  (* Notifier that is going to be used to indicate the block has been received by the monitor *)
-  let notify_block_received : (unit -> unit) ref =
-    ref (fun () -> ())
-    (* dummy, will be replaced below *)
+  let endpoint = tezlink_endpoint sequencer in
+  let protocol_hash = Protocol.hash Michelson_contracts.tezlink_protocol in
+  (* A syntactically valid protocol hash that is *not* the Michelson runtime
+     protocol, used to exercise the [protocol]/[next_protocol] query filters. *)
+  let other_protocol_hash =
+    "PtParisBxoLz5gzMmn3d9WBQNoPSZakgnkMC2VNuQ3KXfUtUQeZ"
   in
 
-  (* Process each JSON header line from curl *)
-  let process_line line process =
-    !notify_block_received () ;
-    incr received_count ;
-    Log.info "Received block header #%d" !received_count ;
-    let current = JSON.parse ~origin:"curl_monitor_heads" line in
-    check_header
-      ~previous_header:!previous_header
-      ~current_header:current
-      ~current_timestamp:None
-      ~chain_id:None ;
-    previous_header := current ;
-    if !received_count = total_headers then (
-      Log.info "Received all %d headers" total_headers ;
-      Tezt.Process.terminate process ;
-      Lwt.wakeup_later notify_all ()) ;
-    unit
-  in
-
-  (* Start streaming headers via curl and process lines *)
-  let start_monitor () =
-    let url = Evm_node.endpoint sequencer ^ "/tezlink/monitor/heads/main" in
+  (* Spawn a [curl] streaming the monitor/heads endpoint with the given query
+     string, run [f] with a getter for the next header line (decoded as JSON),
+     and always terminate the underlying [curl] afterwards. A global timeout
+     guards every read so a missing head fails the test instead of hanging it
+     forever. *)
+  let with_monitor ?(query = "") ?(timeout = 30.0) f =
+    let url =
+      Evm_node.endpoint sequencer ^ "/tezlink/monitor/heads/main" ^ query
+    in
     let process = Tezt.Process.spawn "curl" ["--no-buffer"; "--silent"; url] in
     let ic = Tezt.Process.stdout process in
-    let rec loop () =
+    let next_header () =
       let* line_opt = Lwt_io.read_line_opt ic in
-      match line_opt with
-      | None -> Lwt.return_unit
-      | Some line ->
-          let* () = process_line line process in
-          loop ()
+      Lwt.return (Option.map (JSON.parse ~origin:"curl_monitor_heads") line_opt)
     in
-    Lwt.async loop ;
-    unit
+    Lwt.finalize
+      (fun () ->
+        let body = f next_header in
+        let timeout =
+          let* () = Lwt_unix.sleep timeout in
+          Test.fail ~__LOC__ "monitor/heads (query %S) timed out" query
+        in
+        Lwt.pick [body; timeout])
+      (fun () ->
+        Tezt.Process.terminate process ;
+        Lwt.return_unit)
+  in
+  let get_header next_header =
+    let* header_opt = next_header () in
+    match header_opt with
+    | Some header -> Lwt.return header
+    | None -> Test.fail ~__LOC__ "monitor/heads stream closed unexpectedly"
+  in
+  (* Check that the stream opened with [query] emits the current head first
+     (regression for L2-1419), then a consecutive header per produced block. *)
+  let check_prelude_and_stream ?query ~blocks () =
+    let* head =
+      Client.RPC.call ~hooks ~endpoint client @@ RPC.get_chain_block_header ()
+    in
+    with_monitor ?query (fun next_header ->
+        let* prelude = get_header next_header in
+        Check.(
+          (JSON.(prelude |-> "level" |> as_int)
+          = JSON.(head |-> "level" |> as_int))
+            int)
+          ~error_msg:
+            "monitor/heads should emit the current head (level %R) first, but \
+             got level %L" ;
+        Check.(
+          (JSON.(prelude |-> "hash" |> as_string)
+          = JSON.(head |-> "hash" |> as_string))
+            string)
+          ~error_msg:
+            "monitor/heads prelude hash should be the current head %R, but got \
+             %L" ;
+        let previous_header = ref prelude in
+        let rec produce_and_check i =
+          if i = 0 then Lwt.return_unit
+          else
+            let* _ = Rpc.produce_block sequencer in
+            let* current_header = get_header next_header in
+            check_header
+              ~previous_header:!previous_header
+              ~current_header
+              ~current_timestamp:None
+              ~chain_id:None ;
+            previous_header := current_header ;
+            produce_and_check (i - 1)
+        in
+        produce_and_check blocks)
   in
 
-  (* Produce blocks *)
-  let rec produce i =
-    if i = 0 then Lwt.return_unit
-    else
-      let wait_block_received, block_notifier = Lwt.wait () in
-      (notify_block_received := fun () -> Lwt.wakeup_later block_notifier ()) ;
+  (* --- Unfiltered stream: prelude followed by produced blocks. *)
+  let* () = check_prelude_and_stream ~blocks:4 () in
+
+  (* --- Matching protocol filter: prelude and stream behave as unfiltered. *)
+  let* () =
+    check_prelude_and_stream
+      ~query:(sf "?protocol=%s&next_protocol=%s" protocol_hash protocol_hash)
+      ~blocks:2
+      ()
+  in
+
+  (* --- Non-matching protocol filter: regression for L2-1419, the stream must
+     emit no head at all (instead of ignoring the filter). *)
+  with_monitor
+    ~query:(sf "?protocol=%s" other_protocol_hash)
+    ~timeout:10.0
+    (fun next_header ->
+      (* Produce a block to make sure a head would have been streamed if the
+         filter were ignored. *)
       let* _ = Rpc.produce_block sequencer in
-      let* () = wait_block_received in
-      produce (i - 1)
-  in
-
-  (* Timeout in case headers don’t arrive in time *)
-  let timeout =
-    let* () = Evm_node.wait_for_blueprint_applied sequencer total_headers in
-    let* () = Lwt_unix.sleep 10.0 in
-    Test.fail ~__LOC__ "Timed out waiting for streamed headers"
-  in
-
-  let* () = start_monitor () and* () = produce total_headers in
-  let* () = Lwt.pick [wait_for_all; timeout] in
-
-  unit
+      let no_header =
+        let* header_opt = next_header () in
+        match header_opt with
+        | None -> Lwt.return_unit
+        | Some header ->
+            Test.fail
+              ~__LOC__
+              "a non-matching protocol filter should stream no head, but got %s"
+              (JSON.encode header)
+      in
+      (* The stream is expected to stay open while emitting nothing: give it a
+         short window, then conclude no head was streamed. *)
+      let settle =
+        let* () = Lwt_unix.sleep 5.0 in
+        Lwt.return_unit
+      in
+      Lwt.pick [no_header; settle])
 
 let test_produceBlock =
   register_tezosx_test
     ~title:"Test Michelson runtime production block"
     ~tags:["kernel"; "produce_block"]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let rpc_current_level_head () =
     let* json =
       RPC_core.call_json tezlink_endpoint
@@ -977,7 +1392,7 @@ let test_hash_rpc =
     ~title:"Test Michelson runtime hash rpc"
     ~tags:["rpc"; "hash"]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let rpc_hash block =
     RPC_core.call tezlink_endpoint @@ RPC.get_chain_block_hash ~block ()
   in
@@ -1011,7 +1426,7 @@ let test_script_rpc =
     ~tags:["rpc"; "script"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let foreign_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let foreign_endpoint = tezlink_foreign_endpoint sequencer in
   let endpoint = Client.(Foreign_endpoint foreign_endpoint) in
   (* Helper to get the script of a contract. Returns None if 404. *)
   let script_rpc contract =
@@ -1085,7 +1500,7 @@ let test_blocks_list =
     ~title:"Test of the blocks list rpc"
     ~tags:["rpc"; "blocks"; "list"]
   @@ fun {sequencer; _} _protocol ->
-  let* client = tezlink_client_from_evm_node sequencer () in
+  let* client = tezlink_client sequencer in
 
   let rpc_hash block =
     Client.RPC.call client @@ RPC.get_chain_block_hash ~block ()
@@ -1267,7 +1682,7 @@ let test_contract_storage_normalization =
     ~bootstrap_accounts:[Constant.bootstrap1]
     ~bootstrap_contracts:[contract]
   @@ fun {sequencer; client; _} _protocol ->
-  let foreign_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let foreign_endpoint = tezlink_foreign_endpoint sequencer in
   let endpoint = Client.(Foreign_endpoint foreign_endpoint) in
   let address_readable = sf "%S" Constant.bootstrap1.public_key_hash in
   let* address_optimized =
@@ -1310,7 +1725,7 @@ let test_contract_counter =
     ~tags:["rpc"; "counter"]
     ~bootstrap_contracts:[contract]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let* valid_res =
     RPC_core.call tezlink_endpoint
     @@ RPC.get_chain_block_context_contract ~id:contract.address ()
@@ -1326,7 +1741,7 @@ let test_raw_json_cycle =
     ~title:"Test Michelson runtime raw json cycle rpc"
     ~tags:["rpc"; "cycle"; "raw"]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let*@ _ = produce_block sequencer in
   let* cycle_0 =
     RPC_core.call tezlink_endpoint
@@ -1344,12 +1759,14 @@ let test_raw_json_cycle =
 
 let test_transfer =
   let bootstrap_balance = Tez.of_mutez_int 3_800_000_000_000 in
+  (* Slot burn for crediting an unallocated implicit account. *)
+  let allocation_burn = 257 in
   register_tezosx_test
     ~title:"Test michelson runtime transfer"
     ~tags:["kernel"; "transfer"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let amount = Tez.one in
   let fee = Tez.one in
   let* () =
@@ -1371,7 +1788,8 @@ let test_transfer =
   in
   Check.(
     (Tez.to_mutez balance1
-    = Tez.to_mutez bootstrap_balance - Tez.to_mutez amount - Tez.to_mutez fee)
+    = Tez.to_mutez bootstrap_balance
+      - Tez.to_mutez amount - Tez.to_mutez fee - allocation_burn)
       int)
     ~error_msg:"Wrong balance for bootstrap1: expected %R, actual %L" ;
   Check.((Tez.to_mutez balance2 = Tez.to_mutez amount) int)
@@ -1380,12 +1798,14 @@ let test_transfer =
 
 let test_observer_transfer =
   let bootstrap_balance = Tez.of_mutez_int 3_800_000_000_000 in
+  (* Slot burn for crediting an unallocated implicit account. *)
+  let allocation_burn = 257 in
   register_tezosx_test
     ~title:"Test michelson runtime transfer via an observer"
     ~tags:["observer"; "transfer"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; observer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node observer in
+  let endpoint = tezlink_endpoint observer in
   let amount = Tez.one in
   let fee = Tez.one in
   (* Send a transaction to the observer and wait for it to be relayed to the sequencer *)
@@ -1413,7 +1833,8 @@ let test_observer_transfer =
   in
   Check.(
     (Tez.to_mutez balance1
-    = Tez.to_mutez bootstrap_balance - Tez.to_mutez amount - Tez.to_mutez fee)
+    = Tez.to_mutez bootstrap_balance
+      - Tez.to_mutez amount - Tez.to_mutez fee - allocation_burn)
       int)
     ~error_msg:"Wrong balance for bootstrap1: expected %R, actual %L" ;
   Check.((Tez.to_mutez balance2 = Tez.to_mutez amount) int)
@@ -1422,13 +1843,15 @@ let test_observer_transfer =
 
 let test_transfer_and_wait =
   let bootstrap_balance = Tez.of_mutez_int 3_800_000_000_000 in
+  (* Slot burn for crediting an unallocated implicit account. *)
+  let allocation_burn = 257 in
   register_tezosx_test
     ~title:"Test michelson runtime transfer and wait for inclusion"
     ~tags:["kernel"; "transfer"; "wait"]
     ~bootstrap_accounts:[Constant.bootstrap1]
     ~time_between_blocks:(Time_between_blocks 0.1)
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let amount = Tez.one in
   let fee = Tez.one in
   (* The branch of the operation injected by the client is the
@@ -1457,7 +1880,8 @@ let test_transfer_and_wait =
   in
   Check.(
     (Tez.to_mutez balance1
-    = Tez.to_mutez bootstrap_balance - Tez.to_mutez amount - Tez.to_mutez fee)
+    = Tez.to_mutez bootstrap_balance
+      - Tez.to_mutez amount - Tez.to_mutez fee - allocation_burn)
       int)
     ~error_msg:"Wrong balance for bootstrap1: expected %R, actual %L" ;
   Check.((Tez.to_mutez balance2 = Tez.to_mutez amount) int)
@@ -1470,7 +1894,7 @@ let test_reveal =
     ~tags:["kernel"; "reveal"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let endpoint = Client.Foreign_endpoint tezlink_endpoint in
   let get_contract_manager_key account =
     RPC_core.call tezlink_endpoint
@@ -1514,7 +1938,7 @@ let test_bootstrap_block_info =
     ~bootstrap_contracts:[contract]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let*@ _ = produce_block sequencer in
   let*@ _ = produce_block sequencer in
   let* info =
@@ -1536,7 +1960,7 @@ let test_execution =
     ~bootstrap_contracts:[contract]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let expected_result = "{ \"Hello world\" }" in
   let* () =
     Client.transfer
@@ -1566,7 +1990,7 @@ let test_bigmap_option =
     ~bootstrap_contracts:[option_contract]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let expected_result = "Some 0" in
   let* () =
     Client.transfer
@@ -1599,7 +2023,7 @@ let test_bigmap_counter =
      It relies on the counter.tz invariant that a counter with a matching key
      exists in the stored big_map. The contract is called twice to ensure
      that the big_map is committed to durable storage between calls. *)
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let* () =
     Client.transfer
       ~endpoint
@@ -1657,7 +2081,7 @@ let test_bootstrap_kt1_is_executable =
     ~bootstrap_contracts:[counter_contract]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   (* Installer-set bootstrap balance for tez accounts, in mutez. *)
   let bootstrap_balance_mutez = 3_800_000_000_000 in
   let transfer_mutez = 10_000_000 in
@@ -1717,17 +2141,33 @@ let test_bigmap_rpcs =
   register_tezosx_test
     ~title:"Test of the big_map RPCs"
     ~tags:["rpc"; "big_map"]
-    ~bootstrap_contracts:[counter_contract]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
-  (* Call the contract to populate the big_map with key 1 *)
+  let endpoint = tezlink_endpoint sequencer in
+  (* Originate the contract at runtime (rather than as a bootstrap contract)
+     so the big-map is allocated and populated through the kernel's lazy
+     storage path, which is what maintains the [total_bytes] counter. A
+     bootstrap-injected big-map bypasses that path, leaving the counter
+     unset. *)
+  let* contract =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias:"big_map_counter"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:counter_contract.initial_storage
+      ~prg:counter_contract.path
+      ~burn_cap:Tez.one
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  (* Call the contract to rotate the big_map key from 0 to 1. *)
   let* () =
     Client.transfer
       ~endpoint
       ~amount:(Tez.of_int 10)
       ~giver:Constant.bootstrap1.public_key_hash
-      ~receiver:counter_contract.address
+      ~receiver:contract
       ~burn_cap:Tez.one
       client
   in
@@ -1755,6 +2195,15 @@ let test_bigmap_rpcs =
     (value_type_prim = "unit")
       string
       ~error_msg:"Expected value_type %R but got %L") ;
+  (* [total_bytes] is the kernel-maintained aggregate size of the big-map,
+     encoded as a [Data_encoding.z] (hence a JSON string). The big-map holds a
+     single [nat -> unit] entry, giving a deterministic non-zero size; asserting
+     the exact value makes the test fail were the RPC to regress to a hardcoded
+     zero. *)
+  let total_bytes =
+    JSON.(json |-> "total_bytes" |> as_string |> int_of_string)
+  in
+  Check.((total_bytes = 67) int ~error_msg:"Expected total_bytes %R but got %L") ;
   unit
 
 let test_pack_data =
@@ -1763,7 +2212,7 @@ let test_pack_data =
     ~tags:["rpc"; "pack_data"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let tezlink_endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_endpoint sequencer in
   (* Test cases: (data, type) as Micheline JSON *)
   let test_cases =
     [
@@ -1797,7 +2246,7 @@ let test_run_operation =
     ~tags:["rpc"; "run_operation"]
     ~bootstrap_accounts:[Constant.bootstrap1; Constant.bootstrap2]
   @@ fun {sequencer; client; _} _protocol ->
-  let tezlink_endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_endpoint sequencer in
   (* Get Tezlink chain_id *)
   let* tezlink_chain_id =
     Client.RPC.call ~endpoint:tezlink_endpoint client
@@ -1861,12 +2310,14 @@ let test_run_operation =
 
 let test_reveal_transfer_batch =
   let bootstrap_balance = Tez.of_mutez_int 3_800_000_000_000 in
+  (* Slot burn for crediting an unallocated implicit account. *)
+  let allocation_burn = 257 in
   register_tezosx_test
     ~title:"Test michelson runtime reveal+transfer batch"
     ~tags:["kernel"; "reveal"; "transfer"; "batch"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
 
   (* Unfortunately, the client does not allow us to stipulate fees when revealing
      an account with a batch, so we need to capture this information from the log *)
@@ -1938,7 +2389,9 @@ let test_reveal_transfer_batch =
   Log.info "bootstrap_2 fees: %d" fee_bootstrap2 ;
   Check.(
     (Tez.to_mutez balance1
-    = Tez.to_mutez bootstrap_balance - Tez.(to_mutez one) - fee_bootstrap1)
+    = Tez.to_mutez bootstrap_balance
+      - Tez.(to_mutez one)
+      - fee_bootstrap1 - allocation_burn)
       int)
     ~error_msg:"Wrong balance for bootstrap1: expected %R, actual %L" ;
   Check.((Tez.to_mutez balance2 = Tez.(to_mutez one) - fee_bootstrap2) int)
@@ -1946,12 +2399,14 @@ let test_reveal_transfer_batch =
   unit
 
 let test_batch =
+  (* Slot burn for crediting an unallocated implicit account. *)
+  let allocation_burn = 257 in
   register_tezosx_test
     ~title:"Test of tezlink batches"
     ~tags:["batch"; "multiple_transfers"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let fee_2 = Tez.of_mutez_int 100_000 in
   let fee_3 = Tez.of_mutez_int 200_000 in
   let amount2 = Tez.of_mutez_int 1_000_000 in
@@ -1988,6 +2443,7 @@ let test_batch =
       ~endpoint
       ~giver:Constant.bootstrap1.alias
       ~json_batch
+      ~burn_cap:Tez.one
       client
   in
   let*@ _ = produce_block sequencer in
@@ -2003,7 +2459,7 @@ let test_batch =
   Check.(
     (Tez.to_mutez end_balance1
     = Tez.to_mutez init_balance1 - Tez.to_mutez amount2 - Tez.to_mutez amount3
-      - Tez.to_mutez fee_2 - Tez.to_mutez fee_3)
+      - Tez.to_mutez fee_2 - Tez.to_mutez fee_3 - (2 * allocation_burn))
       int)
     ~error_msg:"Wrong balance for bootstrap1: expected %R, actual %L" ;
   Check.(
@@ -2031,7 +2487,7 @@ let test_long_batch =
     ~tags:["transaction"; "long"; "batch"; "counter"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let endpoint = Client.Foreign_endpoint tezlink_endpoint in
   let batch_size = 64 in
   let json_transfer =
@@ -2076,7 +2532,7 @@ let test_internal_operation =
     ~bootstrap_accounts:[Constant.bootstrap1]
     ~bootstrap_contracts:[faucet]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let* () =
     Client.transfer
       ~endpoint
@@ -2107,9 +2563,9 @@ let test_internal_receipts =
     ~bootstrap_accounts:[Constant.bootstrap1]
     ~bootstrap_contracts:[faucet]
   @@ fun {sequencer; client; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_foreign_endpoint = tezlink_foreign_endpoint sequencer in
   let amount = 1000000 in
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let* () =
     Client.transfer
       ~endpoint
@@ -2125,7 +2581,7 @@ let test_internal_receipts =
   let*@ _ = produce_block sequencer in
 
   let* operation =
-    RPC_core.call tezlink_endpoint
+    RPC_core.call tezlink_foreign_endpoint
     @@ RPC.get_chain_block_operations_validation_pass
          ~validation_pass:3
          ~operation_offset:0
@@ -2228,7 +2684,7 @@ let test_origination =
     ~tags:["origination"; "operation"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let* deployed_faucet =
     Client.originate_contract
       ~endpoint
@@ -2277,7 +2733,7 @@ let test_operation_hashes_in_pass =
     ~tags:["rpc"; "operation_hashes"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
 
   let* transfer_hash =
     let process =
@@ -2349,8 +2805,8 @@ let test_event =
     ~tags:["operation"; "event"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let tezlink_foreign_endpoint = tezlink_foreign_endpoint sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let* deployed_emit_events_contract =
     Client.originate_contract
       ~endpoint
@@ -2376,7 +2832,7 @@ let test_event =
   let*@ _l2_level = produce_block sequencer in
 
   let* first_manager_operation =
-    RPC_core.call tezlink_endpoint
+    RPC_core.call tezlink_foreign_endpoint
     @@ RPC.get_chain_block_operations_validation_pass
          ~validation_pass:3
          ~operation_offset:0
@@ -2416,9 +2872,18 @@ let test_event =
   let tag = event |-> "tag" |> as_string in
   assert (tag = "tag1") ;
   assert (event |-> "result" |-> "status" |> as_string = "applied") ;
-  assert (
+  (* Event gas cost is a bit larger than
+     Michelson_v1_gas.manager_operation_int because a few hundred
+     milligas are spent on allocating the event type in Micheline. We
+     don't want to track this too precisely in this test to avoid the
+     need to patch it when the gas model changes so we allow for up to
+     one gas unit over the constant cost of the manager operation. *)
+  let consumed_milligas =
     event |-> "result" |-> "consumed_milligas" |> as_int
-    = expected_event_gas_cost) ;
+  in
+  assert (
+    consumed_milligas >= expected_event_gas_cost
+    && consumed_milligas < expected_event_gas_cost + 2000) ;
 
   let event = events |=> 1 in
   assert_type ~annots:true event ;
@@ -2428,9 +2893,12 @@ let test_event =
   let tag = event |-> "tag" |> as_string in
   assert (tag = "tag2") ;
   assert (event |-> "result" |-> "status" |> as_string = "applied") ;
-  assert (
+  let consumed_milligas =
     event |-> "result" |-> "consumed_milligas" |> as_int
-    = expected_event_gas_cost) ;
+  in
+  assert (
+    consumed_milligas >= expected_event_gas_cost
+    && consumed_milligas < expected_event_gas_cost + 2000) ;
   unit
 
 let test_forge_operations =
@@ -2439,7 +2907,7 @@ let test_forge_operations =
     ~tags:["rpc"; "forge"; "operations"]
     ~additional_uses:[Constant.octez_codec]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   (* call the forge/operations rpc and parse the result *)
   let json_data =
     Ezjsonm.value_from_string
@@ -2493,8 +2961,8 @@ let test_prevalidation =
     ~tags:["kernel"; "prevalidation"]
     ~bootstrap_accounts:[Constant.bootstrap1; Constant.bootstrap2]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
-  let* client_tezlink = tezlink_client_from_evm_node sequencer () in
+  let endpoint = tezlink_endpoint sequencer in
+  let* client_tezlink = tezlink_client sequencer in
   (* - Setup - *)
   (* An implicit address completely unknown from network*)
   let* unknown = Client.gen_and_show_keys ~sig_alg:"p256" client_tezlink in
@@ -2510,12 +2978,15 @@ let test_prevalidation =
   in
 
   let*@ _ = produce_block sequencer in
+  (* All native ops below branch on a recent Michelson-runtime block, as
+     octez-client would; otherwise the prevalidator rejects them as outdated. *)
+  let* branch = tez_branch client_tezlink in
 
   (* - Tests - *)
   (* case unknown source*)
   let* op_unknown_source =
     Operation.Manager.(
-      operation [make ~fee:1000 ~source:unknown (transfer ())] client)
+      operation ~branch [make ~fee:1000 ~source:unknown (transfer ())] client)
   in
   (* Unknown contracts are treated as unrevealed *)
   let unknown_rex =
@@ -2531,7 +3002,7 @@ let test_prevalidation =
   (* case unrevealed source*)
   let* op_unrevealed =
     Operation.Manager.(
-      operation [make ~fee:1000 ~source:unrevealed (transfer ())] client)
+      operation ~branch [make ~fee:1000 ~source:unrevealed (transfer ())] client)
   in
   let unrevealed_rex =
     rex
@@ -2551,6 +3022,7 @@ let test_prevalidation =
   let* op_not_manager =
     Operation.Consensus.(
       operation
+        ~branch
         ~signer:Constant.bootstrap1
         (consensus
            ~kind:(Attestation {with_dal = false; companion_key = None})
@@ -2584,6 +3056,7 @@ let test_prevalidation =
   let* op_inconsistent =
     Operation.Manager.(
       operation
+        ~branch
         [make ~fee:1000 ~source:unrevealed (reveal Constant.bootstrap2 ())]
         client)
   in
@@ -2605,6 +3078,7 @@ let test_prevalidation =
   let* op_previously_revealed =
     Operation.Manager.(
       operation
+        ~branch
         [
           make
             ~fee:1000
@@ -2621,12 +3095,16 @@ let test_prevalidation =
       client_tezlink
   in
 
+  let counter = 2 in
+
   (* case unsupported manager *)
   let* op_not_supported =
     Operation.Manager.(
       operation
+        ~branch
         [
           make
+            ~counter
             ~fee:1000
             ~source:Constant.bootstrap1
             (update_consensus_key ~public_key:unknown.public_key ());
@@ -2645,10 +3123,10 @@ let test_prevalidation =
   in
 
   (* case batch with two sources *)
-  let counter = 2 in
   let* op_two_sources =
     Operation.Manager.(
       operation
+        ~branch
         [
           make ~fee:1000 ~counter ~source:Constant.bootstrap1 (transfer ());
           make
@@ -2673,7 +3151,6 @@ let test_prevalidation =
   in
 
   (* case balance too low *)
-  let counter = 2 in
   let* balance =
     Client.get_balance_for ~endpoint ~account:Constant.bootstrap1.alias client
   in
@@ -2684,6 +3161,7 @@ let test_prevalidation =
   let* op_balance_too_low =
     Operation.Manager.(
       operation
+        ~branch
         [
           make ~fee ~counter ~source:Constant.bootstrap1 (transfer ~amount:1 ());
           make
@@ -2710,6 +3188,7 @@ let test_prevalidation =
   let* op_wrong_counter =
     Operation.Manager.(
       operation
+        ~branch
         [make ~fee:1000 ~counter:0 ~source:Constant.bootstrap1 (transfer ())]
         client)
   in
@@ -2729,10 +3208,10 @@ let test_prevalidation =
   in
 
   (* case batch with non consecutive counters *)
-  let counter = 2 in
   let* op_non_consecutive_counter =
     Operation.Manager.(
       operation
+        ~branch
         [
           make ~fee:1000 ~counter ~source:Constant.bootstrap1 (transfer ());
           make
@@ -2763,8 +3242,9 @@ let test_prevalidation =
   let* op_wrong_signer =
     Operation.Manager.(
       operation
+        ~branch
         ~signer:Constant.bootstrap2
-        [make ~fee:1000 ~counter:2 ~source:Constant.bootstrap1 (transfer ())]
+        [make ~fee:1000 ~counter ~source:Constant.bootstrap1 (transfer ())]
         client)
   in
   let wrong_signer_rex = rex "The operation signature is invalid" in
@@ -2796,11 +3276,12 @@ let test_prevalidation =
   let* op_wrong_gas_limit =
     Operation.Manager.(
       operation
+        ~branch
         [
           make
             ~fee:1000
             ~gas_limit:(hard_gas_limit_per_operation + 1)
-            ~counter:2
+            ~counter
             ~source:Constant.bootstrap1
             (transfer ());
         ]
@@ -2818,11 +3299,12 @@ let test_prevalidation =
   let* batch_wrong_gas_limit =
     Operation.Manager.(
       operation
+        ~branch
         [
           make
             ~fee:1000
             ~gas_limit:(hard_gas_limit_per_operation - 1)
-            ~counter:2
+            ~counter
             ~source:Constant.bootstrap1
             (transfer ());
           make
@@ -2847,7 +3329,14 @@ let test_prevalidation =
   let* op_not_supported =
     Operation.Manager.(
       operation
-        [make ~fee:1000 ~source:Constant.bootstrap1 (transfer ~dest:tz4 ())]
+        ~branch
+        [
+          make
+            ~counter
+            ~fee:1000
+            ~source:Constant.bootstrap1
+            (transfer ~dest:tz4 ());
+        ]
         client)
   in
   let unsupported_rex = rex "evm_node.dev.tezlink.bls_is_not_allowed" in
@@ -2864,11 +3353,12 @@ let test_prevalidation =
   let* op_wrong_gas_limit2 =
     Operation.Manager.(
       operation
+        ~branch
         [
           make
             ~fee:1000
             ~gas_limit:not_quite_too_high
-            ~counter:2
+            ~counter
             ~source:Constant.bootstrap1
             (transfer ());
           make
@@ -2906,9 +3396,10 @@ let test_prevalidation_gas_limit_lower_bound =
     Tezt.Log.(info ~color:Color.(bold ++ FG.green) ~prefix:"NEW TEST")
   in
 
-  let* client_tezlink = tezlink_client_from_evm_node sequencer () in
+  let* client_tezlink = tezlink_client sequencer in
   let build_and_inject ?error operations =
-    let* op = Operation.Manager.operation operations client in
+    let* branch = tez_branch client_tezlink in
+    let* op = Operation.Manager.operation ~branch operations client in
     Operation.inject ~dont_wait:true ?error op client_tezlink
   in
 
@@ -2927,7 +3418,7 @@ let test_prevalidation_gas_limit_lower_bound =
     build_and_inject
       ~error:(rex "gas_exhausted.operation")
       Operation.Manager.
-        [make ~gas_limit:0 ~source:Constant.bootstrap1 (transfer ())]
+        [make ~counter:1 ~gas_limit:0 ~source:Constant.bootstrap1 (transfer ())]
   in
 
   new_test () "Test 2: manager cost is not enough for a single operation" ;
@@ -2938,6 +3429,7 @@ let test_prevalidation_gas_limit_lower_bound =
       Operation.Manager.
         [
           make
+            ~counter:1
             ~gas_limit:minimum_transfer_cost
             ~source:Constant.bootstrap1
             (transfer ());
@@ -3050,8 +3542,8 @@ let test_validation_gas_limit =
     ~tags:["kernel"; "validation"; "gas_limit"]
     ~bootstrap_accounts:[Constant.bootstrap1; Constant.bootstrap2]
   @@ fun {sequencer; _} _protocol ->
-  let* client_tezlink = tezlink_client_from_evm_node sequencer () in
-  let hard_gas_limit_per_block = 3_000_000 in
+  let* client_tezlink = tezlink_client sequencer in
+  let hard_gas_limit_per_block = 660_000 in
 
   (* make sure there are no transactions in the queue *)
   let* () = produce_block_and_wait_for ~sequencer 3 in
@@ -3060,8 +3552,8 @@ let test_validation_gas_limit =
   let almost_half_block = (hard_gas_limit_per_block / 2) - 1 in
 
   (* Sanity check: can fit two op in a blueprint *)
-  (* fee = 20_000 mutez covers execution gas fee (gas_limit * 10 * base_fee / 10^12
-     ≤ 1_499_999 * 10 * 10^9 / 10^12 ≈ 15_000 mutez) so operations are not
+  (* fee = 20_000 mutez covers execution gas fee (gas_limit * 45 * base_fee / 10^12
+     ≤ 329_999 * 45 * 10^9 / 10^12 ≈ 14_850 mutez) so operations are not
      rejected for insufficient fees before the gas limit check. *)
   let fee = 20_000 in
   let* (`OpHash op1) =
@@ -3075,9 +3567,9 @@ let test_validation_gas_limit =
   in
   let* (`OpHash op2) =
     Operation.inject_transfer
-      ~counter:2
-      ~source:Constant.bootstrap1
-      ~dest:Constant.bootstrap2
+      ~counter:1
+      ~source:Constant.bootstrap2
+      ~dest:Constant.bootstrap3
       ~fee
       ~gas_limit:almost_half_block
       client_tezlink
@@ -3095,7 +3587,7 @@ let test_validation_gas_limit =
   (* check: with just a bit more gas_limit two op don't fit in a blueprint *)
   let* (`OpHash op3) =
     Operation.inject_transfer
-      ~counter:3
+      ~counter:2
       ~source:Constant.bootstrap1
       ~dest:Constant.bootstrap2
       ~fee
@@ -3104,9 +3596,9 @@ let test_validation_gas_limit =
   in
   let* (`OpHash op4) =
     Operation.inject_transfer
-      ~counter:4
-      ~source:Constant.bootstrap1
-      ~dest:Constant.bootstrap2
+      ~counter:2
+      ~source:Constant.bootstrap2
+      ~dest:Constant.bootstrap3
       ~fee
       ~gas_limit:(almost_half_block + 100)
       client_tezlink
@@ -3137,7 +3629,7 @@ let test_validation_counter =
     ~tags:["kernel"; "validation"; "counter"]
     ~bootstrap_accounts:[Constant.bootstrap1; Constant.bootstrap2]
   @@ fun {sequencer; _} _protocol ->
-  let* client_tezlink = tezlink_client_from_evm_node sequencer () in
+  let* client_tezlink = tezlink_client sequencer in
 
   (* make sure there are no transactions in the queue *)
   let* () = produce_block_and_wait_for ~sequencer 1 in
@@ -3149,14 +3641,8 @@ let test_validation_counter =
       ~dest:Constant.bootstrap2
       client_tezlink
   in
+  let* () = produce_block_and_wait_for ~sequencer 1 in
   let* (`OpHash op2) =
-    Operation.inject_transfer
-      ~counter:2
-      ~source:Constant.bootstrap1
-      ~dest:Constant.bootstrap2
-      client_tezlink
-  in
-  let* (`OpHash _) =
     Operation.inject_transfer
       ~counter:2
       ~source:Constant.bootstrap1
@@ -3176,7 +3662,15 @@ let test_validation_counter =
       ~__LOC__
       ~client:client_tezlink
       ~block:"5"
-      ~expected:[op1; op2; op3]
+      ~expected:[op1]
+      ()
+  in
+  let* () =
+    check_operations
+      ~__LOC__
+      ~client:client_tezlink
+      ~block:"6"
+      ~expected:[op2; op3]
       ()
   in
   unit
@@ -3187,7 +3681,7 @@ let test_validation_balance =
     ~tags:["kernel"; "validation"; "balance"]
     ~bootstrap_accounts:[Constant.bootstrap1; Constant.bootstrap2]
   @@ fun {sequencer; _} _protocol ->
-  let* client_tezlink = tezlink_client_from_evm_node sequencer () in
+  let* client_tezlink = tezlink_client sequencer in
   let new_account = Constant.bootstrap3 in
 
   (* make sure there are no transactions in the queue *)
@@ -3275,17 +3769,6 @@ let test_validation_balance =
       client_tezlink
   in
 
-  (* Following transfer won't be in the block because the previous transactions
-     will decrease the balance too much, but should still be injected as on it's
-     own it's valid. It's be rejected before the blueprint is produced. *)
-  let* (`OpHash _out) =
-    Operation.inject_transfer
-      ~counter:4
-      ~source:new_account
-      ~dest:Constant.bootstrap2
-      ~fee:half_amount
-      client_tezlink
-  in
   let* () = produce_block_and_wait_for ~sequencer 8 in
   let* () =
     check_operations
@@ -3312,7 +3795,7 @@ let test_insufficient_da_fee =
     ~da_fee:(Wei.of_eth_int 4)
   (* For da fees, anything superior to zero works for testing. *)
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let process =
     Client.spawn_transfer
       ~endpoint
@@ -3342,7 +3825,7 @@ let test_da_fee_credited_to_pool =
     ~da_fee:(Wei.of_eth_int da_fee_eth_int)
     ~sequencer_pool_address
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   (* Check initial balance of pool address is zero. *)
   let*@ initial_balance =
     Rpc.get_balance ~address:sequencer_pool_address sequencer
@@ -3392,7 +3875,7 @@ let test_simulation_with_da_fee =
     ~da_fee:(Wei.of_string "1000000000000000")
   (* 1000 mutez/byte = 1000 * 10^12 wei *)
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   (* 1000 nanotez/byte = 1 mutez/byte (L1 default), below the DA fee of
      1000 mutez/byte: the total fee doesn't cover the DA cost. *)
   let process =
@@ -3445,7 +3928,7 @@ let test_michelson_gas_backlog =
     ~bootstrap_accounts:[Constant.bootstrap1]
     ~michelson_to_evm_gas_multiplier:1_000_000L
   @@ fun {sequencer; _} _protocol ->
-  let* client_tezlink = tezlink_client_from_evm_node sequencer () in
+  let* client_tezlink = tezlink_client sequencer in
   let* initial_result = Rpc.get_block_by_number ~block:"latest" sequencer in
   let initial_base_fee =
     match initial_result with
@@ -3462,6 +3945,7 @@ let test_michelson_gas_backlog =
       ~giver:Constant.bootstrap1.alias
       ~receiver:Constant.bootstrap2.alias
       ~fee_cap
+      ~burn_cap:Tez.one
       client_tezlink
   in
   (* Produce block containing the transfer, then another whose
@@ -3497,8 +3981,8 @@ let test_michelson_gas_backlog_on_failed_op =
     ~bootstrap_accounts:[Constant.bootstrap1]
     ~michelson_to_evm_gas_multiplier:1_000_000L
   @@ fun {sequencer; _} protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
-  let* client_tezlink = tezlink_client_from_evm_node sequencer () in
+  let endpoint = tezlink_endpoint sequencer in
+  let* client_tezlink = tezlink_client sequencer in
   (* Use fixed timestamps so the backlog decay is deterministic
      (independent of wall-clock / CI speed). *)
   let next_timestamp =
@@ -3519,6 +4003,7 @@ let test_michelson_gas_backlog_on_failed_op =
       ~prg:
         Michelson_script.(
           find ["mini_scenarios"; "fail_on_false"] protocol |> path)
+      ~fee_cap:Tez.(of_int 4)
       ~burn_cap:Tez.one
       client_tezlink
   in
@@ -3532,6 +4017,7 @@ let test_michelson_gas_backlog_on_failed_op =
       ~src:Constant.bootstrap1.public_key_hash
       ~init:"Unit"
       ~prg:Michelson_script.(find ["mini_scenarios"; "loop"] protocol |> path)
+      ~fee_cap:Tez.(of_int 60)
       ~burn_cap:Tez.one
       client_tezlink
   in
@@ -3548,9 +4034,9 @@ let test_michelson_gas_backlog_on_failed_op =
         let*@ _ = Rpc.produce_block ~timestamp:(next_timestamp ()) sequencer in
         unit)
   in
-  (* Fee must cover execution gas costs. 15 tez is enough for gas_limit = 10,000. *)
-  let fee = Tez.of_mutez_int 15_000_000 in
-  let fee_cap = Tez.of_mutez_int 20_000_000 in
+  (* Fee must cover execution gas costs. 6000 tez is enough for gas_limit = 10,000. *)
+  let fee = Tez.of_mutez_int 6_000_000_000 in
+  let fee_cap = Tez.of_mutez_int 6_200_000_000 in
   (* Both operations below are guaranteed to fail:
      - fail_on_false.tz + False = immediate FAILWITH
      - loop.tz + 1,500,000 iterations with gas_limit=10,000 = gas exhaustion
@@ -3610,19 +4096,19 @@ let test_michelson_gas_backlog_on_failed_op =
   unit
 
 (** Tests that Michelson operations in TezosX validate execution gas fees.
-    With base_fee_per_gas = 10^9 (1 Gwei) and MICHELSON_TO_EVM_GAS_MULTIPLIER = 10,
+    With base_fee_per_gas = 10^9 (1 Gwei) and MICHELSON_TO_EVM_GAS_MULTIPLIER = 45,
     gas_limit = 500_000 requires execution gas fee =
-    500_000 * 10 * 10^9 / 10^12 = 5_000 mutez.
+    500_000 * 45 * 10^9 / 10^12 = 22_500 mutez.
 
     A fee of 1_000 mutez does not cover execution gas.
-    A fee of 10_000 mutez covers execution gas: the operation is included. *)
+    A fee of 30_000 mutez covers execution gas: the operation is included. *)
 let test_michelson_execution_gas_fee =
   register_tezosx_test
     ~title:"Michelson transfer validates execution gas fee"
     ~tags:["kernel"; "validation"; "execution"; "gas"; "fee"]
     ~bootstrap_accounts:[Constant.bootstrap1; Constant.bootstrap2]
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   (* Fee = 1_000 mutez: below execution gas cost → rejected at
      simulation. *)
   let process =
@@ -3642,13 +4128,13 @@ let test_michelson_execution_gas_fee =
   let* () =
     check_operations ~__LOC__ ~client ~endpoint ~block:"3" ~expected:[] ()
   in
-  (* Fee = 10_000 mutez: covers execution gas → included. *)
+  (* Fee = 30_000 mutez: covers execution gas → included. *)
   let* () =
     Client.transfer
       ~amount:Tez.one
       ~giver:Constant.bootstrap2.alias
       ~receiver:Constant.bootstrap1.alias
-      ~fee:(Tez.of_mutez_int 10_000)
+      ~fee:(Tez.of_mutez_int 30_000)
       ~gas_limit:500_000
       ~endpoint
       client
@@ -3669,7 +4155,7 @@ let test_michelson_gas_exhaustion =
     ~tags:["gas"; "exhaustion"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let script_path =
     Michelson_script.(find ["mini_scenarios"; "loop"] protocol |> path)
   in
@@ -3725,12 +4211,11 @@ let test_michelson_gas_exhaustion =
       string
       ~error_msg:"Expected operation to fail (gas exhaustion), got status %L") ;
   (* Verify the error is specifically gas exhaustion. *)
-  let error_message =
-    JSON.(op_result |-> "errors" |=> 0 |-> "error_message" |> as_string)
-  in
+  let error_id = JSON.(op_result |-> "errors" |=> 0 |-> "id" |> as_string) in
   Check.(
-    (error_message =~ rex "Gas_exhaustion")
-      ~error_msg:"Expected Gas_exhaustion error, got %L") ;
+    (error_id = Michelson_contracts.error_id "gas_exhausted.operation")
+      string
+      ~error_msg:"Expected error %R, got %L") ;
   let* balance_after =
     Client.get_balance_for
       ~endpoint
@@ -3742,6 +4227,246 @@ let test_michelson_gas_exhaustion =
     (consumed = fee)
       int
       ~error_msg:"Expected %R mutez consumed (fee only), got %L") ;
+  unit
+
+(* Builds a large Michelson [bytes] with CONCAT and checks the operation runs
+   out of gas instead of crashing the kernel with an out-of-memory trap. *)
+let test_michelson_oom_concat =
+  register_tezosx_test
+    ~title:"Michelson CONCAT output gas floor prevents an OOM"
+    ~tags:["gas"; "exhaustion"; "oom"; "concat"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; _} _protocol ->
+  (* The script builds a 1 GiB seed (32 zero bytes CONCAT-doubled 25 times),
+     Rc-shares it into [n] list copies, then CONCATs them into an [n] GiB
+     output. Without the allocation floor the seed and the CONCAT are gas-legal,
+     yet materialising the multi-GiB output buffer exceeds the WASM heap and
+     crashes the kernel. With the floor, [max(time, alloc)] makes the aggregate
+     cost exceed the per-op gas cap, so the operation runs out of gas before it
+     allocates. *)
+  let n = 3 in
+  let endpoint = tezlink_endpoint sequencer in
+  let doublings = String.concat " " (List.init 25 (fun _ -> "DUP; CONCAT;")) in
+  let script =
+    Format.sprintf
+      "parameter nat; storage unit; code { CAR; PUSH bytes 0x%s; %s NIL bytes; \
+       DIG 2; DUP; INT; GT; LOOP { PUSH nat 1; SWAP; SUB; ISNAT; ASSERT_SOME; \
+       DUP 3; DIP { SWAP }; CONS; SWAP; DUP; INT; GT }; DROP; CONCAT; DROP; \
+       DROP; UNIT; NIL operation; PAIR }"
+      (String.make 64 '0')
+      doublings
+  in
+  let* contract =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias:"concat_oom"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:"Unit"
+      ~prg:script
+      ~burn_cap:Tez.one
+      client
+  in
+  let*@ _ = Rpc.produce_block sequencer in
+  (* The operation runs out of gas during simulation, so the client rejects it
+     rather than the kernel crashing: assert a gas-exhaustion error. *)
+  let process =
+    Client.spawn_transfer
+      ~endpoint
+      ~force:true
+      ~amount:Tez.zero
+      ~fee:(Tez.of_mutez_int 100_000)
+      ~gas_limit:3_000_000
+      ~storage_limit:0
+      ~giver:Constant.bootstrap1.alias
+      ~receiver:contract
+      ~arg:(string_of_int n)
+      ~burn_cap:Tez.one
+      client
+  in
+  let* err = Process.check_and_read_stderr ~expect_failure:true process in
+  Check.(err =~ rex "Gas limit exceeded")
+    ~error_msg:"Expected a gas-exhaustion failure, got %L" ;
+  unit
+
+(* Runs PACK on a large value kept live alongside a DUP'd copy: PACK only reads
+   the value to serialize it, so the kernel must read it through its shared [Rc]
+   rather than deep-copy it. Without that, the extra copy pushes past the WASM
+   heap and traps the kernel; with it the serialization is gas-charged, so an
+   oversized value runs out of gas cleanly instead (L2-1838). *)
+let test_michelson_oom_pack =
+  register_tezosx_test
+    ~title:"Michelson PACK does not exhaust memory on a shared operand"
+    ~tags:["gas"; "exhaustion"; "oom"; "pack"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; _} _protocol ->
+  let endpoint = tezlink_endpoint sequencer in
+  let script =
+    {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       SWAP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ;
+       PACK ;
+       DROP ; DROP ; DROP ; UNIT ; NIL operation ; PAIR
+     }|}
+  in
+  let* contract =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias:"pack_oom"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:"Unit"
+      ~prg:script
+      ~burn_cap:Tez.one
+      client
+  in
+  let*@ _ = Rpc.produce_block sequencer in
+  let process =
+    Client.spawn_transfer
+      ~endpoint
+      ~amount:Tez.zero
+      ~fee:(Tez.of_mutez_int 100_000)
+      ~gas_limit:660_000
+      ~storage_limit:0
+      ~giver:Constant.bootstrap1.alias
+      ~receiver:contract
+      ~arg:"Unit"
+      ~burn_cap:Tez.one
+      client
+  in
+  let* err = Process.check_and_read_stderr ~expect_failure:true process in
+  Check.(err =~ rex client_out_of_gas)
+    ~error_msg:"Expected a clean out-of-gas failure, got %L" ;
+  unit
+
+(* Runs FAILWITH on a large value kept live alongside a DUP'd copy: the failure
+   value is only carried for reporting, so the kernel must hold it behind its
+   shared [Rc] rather than deep-copy it. Without that, the extra copy pushes
+   past the WASM heap and traps the kernel; with it, the operation fails
+   cleanly with the FAILWITH error (L2-1837). *)
+let test_michelson_oom_failwith =
+  register_tezosx_test
+    ~title:"Michelson FAILWITH does not exhaust memory on a shared operand"
+    ~tags:["gas"; "exhaustion"; "oom"; "failwith"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; _} _protocol ->
+  let endpoint = tezlink_endpoint sequencer in
+  let script =
+    {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       SWAP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ;
+       FAILWITH
+     }|}
+  in
+  let* contract =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias:"failwith_oom"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:"Unit"
+      ~prg:script
+      ~burn_cap:Tez.one
+      client
+  in
+  let*@ _ = Rpc.produce_block sequencer in
+  let process =
+    Client.spawn_transfer
+      ~endpoint
+      ~amount:Tez.zero
+      ~fee:(Tez.of_mutez_int 100_000)
+      ~gas_limit:660_000
+      ~storage_limit:0
+      ~giver:Constant.bootstrap1.alias
+      ~receiver:contract
+      ~arg:"Unit"
+      ~burn_cap:Tez.one
+      client
+  in
+  let* err = Process.check_and_read_stderr ~expect_failure:true process in
+  Check.(err =~ rex "runtime failure while running the script")
+    ~error_msg:"Expected a clean FAILWITH failure, got %L" ;
+  unit
+
+(* Returns a storage holding a large value twice, [Pair (Pair V V) W], built
+   with [DUP ; PAIR] so both halves of the inner pair are one allocation. The
+   end-of-execution walk that looks for big maps to persist descends the whole
+   returned value; it must do so through the shared [Rc]s rather than unsharing
+   each container child, which would deep-copy [V] even though no big map, and
+   no operation, is involved anywhere. Without that, the extra copy pushes past
+   the WASM heap and traps the kernel; with it the result is serialized under
+   gas, so an oversized storage runs out of gas cleanly instead (L2-1840). *)
+let test_michelson_oom_big_map_walk =
+  register_tezosx_test
+    ~title:
+      "Michelson finalization walk does not exhaust memory on a shared leaf"
+    ~tags:["gas"; "exhaustion"; "oom"; "big_map"; "walk"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; _} _protocol ->
+  let endpoint = tezlink_endpoint sequencer in
+  let script =
+    {|
+parameter unit ;
+storage (pair (pair bytes bytes) bytes) ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ; PAIR ; PAIR ;
+       NIL operation ;
+       PAIR
+     }|}
+  in
+  let* contract =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias:"big_map_walk_oom"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:"Pair (Pair 0x 0x) 0x"
+      ~prg:script
+      ~burn_cap:Tez.one
+      client
+  in
+  let*@ _ = Rpc.produce_block sequencer in
+  let process =
+    Client.spawn_transfer
+      ~endpoint
+      ~amount:Tez.zero
+      ~fee:(Tez.of_mutez_int 100_000)
+      ~gas_limit:660_000
+      ~storage_limit:0
+      ~giver:Constant.bootstrap1.alias
+      ~receiver:contract
+      ~arg:"Unit"
+      ~burn_cap:Tez.one
+      client
+  in
+  let* err = Process.check_and_read_stderr ~expect_failure:true process in
+  (* What matters is that it is a bounded error at all, where before the fix
+     the kernel trapped. *)
+  Check.(err =~ rex client_out_of_gas)
+    ~error_msg:"Expected a clean out-of-gas failure, got %L" ;
   unit
 
 (* Tests that the [/mempool/filter] RPC returns the expected
@@ -3762,7 +4487,7 @@ let test_mempool_filter_fields =
     ~da_fee:(Wei.of_string "5000000000000000")
     ~michelson_to_evm_gas_multiplier:25L
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
 
   let* json =
     Client.RPC.call ~endpoint client
@@ -3850,7 +4575,7 @@ let test_gas_refund_on_transfer ~enable_refund =
     ~bootstrap_accounts:[Constant.bootstrap1; Constant.bootstrap2]
     ~enable_michelson_gas_refund:enable_refund
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let amount = Tez.one in
   let fee = Tez.one in
   let gas_limit = 10_000 in
@@ -3893,7 +4618,7 @@ let test_gas_refund_on_failwith ~enable_refund =
     ~bootstrap_accounts:[Constant.bootstrap1]
     ~enable_michelson_gas_refund:enable_refund
   @@ fun {sequencer; client; _} protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let* contract =
     gas_refund_originate
       ~endpoint
@@ -3948,7 +4673,7 @@ let test_gas_refund_on_out_of_gas =
     ~bootstrap_accounts:[Constant.bootstrap1]
     ~enable_michelson_gas_refund:true
   @@ fun {sequencer; client; _} protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let* contract =
     gas_refund_originate
       ~endpoint
@@ -4112,7 +4837,7 @@ let test_gas_refund_in_run_operation ~enable_refund =
     ~bootstrap_accounts:[Constant.bootstrap1; Constant.bootstrap2]
     ~enable_michelson_gas_refund:enable_refund
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let* branch =
     Client.RPC.call ~endpoint client @@ RPC.get_chain_block_hash ()
   in
@@ -4170,12 +4895,16 @@ let test_gas_refund_in_run_operation ~enable_refund =
   let expected_refund =
     if enable_refund then
       (* refund = fee - da_fees - consumed_gas_fees.
-         da_fees = 0 in simulation, consumed_gas_fees = ceil(consumed_milligas/1000) / 100. *)
+         da_fees = 0 in simulation. The kernel computes
+         consumed_gas_fees = michelson_gas_to_mutez(base_fee, multiplier, gas)
+         = base_fee_per_gas * multiplier * consumed_gas / 10^12. With the
+         default base fee (1 Gwei = 10^9 wei) and the Michelson->EVM gas
+         multiplier of 45, this simplifies to 45 * consumed_gas / 1000. *)
       let consumed_milligas =
         JSON.(metadata |-> "operation_result" |-> "consumed_milligas" |> as_int)
       in
       let consumed_gas = (consumed_milligas + 999) / 1000 in
-      let consumed_gas_fees = consumed_gas / 100 in
+      let consumed_gas_fees = 45 * consumed_gas / 1000 in
       Some (fee - consumed_gas_fees)
     else None
   in
@@ -4193,7 +4922,7 @@ let test_gas_refund_in_preapply ~enable_refund =
     ~bootstrap_accounts:[Constant.bootstrap1; Constant.bootstrap2]
     ~enable_michelson_gas_refund:enable_refund
   @@ fun {sequencer; client; _} _protocol ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
   let fee = 1_000_000 in
   let gas_limit = 10_000 in
   let amount = 10 in
@@ -4255,11 +4984,15 @@ let test_gas_refund_in_preapply ~enable_refund =
   Check.((status = "applied") string ~error_msg:"Expected %R but got %L") ;
   let expected_refund =
     if enable_refund then
+      (* consumed_gas_fees = michelson_gas_to_mutez(base_fee, multiplier, gas)
+         = base_fee_per_gas * multiplier * consumed_gas / 10^12. With the
+         default base fee (1 Gwei = 10^9 wei) and the Michelson->EVM gas
+         multiplier of 45, this simplifies to 45 * consumed_gas / 1000. *)
       let consumed_milligas =
         JSON.(metadata |-> "operation_result" |-> "consumed_milligas" |> as_int)
       in
       let consumed_gas = (consumed_milligas + 999) / 1000 in
-      let consumed_gas_fees = consumed_gas / 100 in
+      let consumed_gas_fees = 45 * consumed_gas / 1000 in
       Some (fee - consumed_gas_fees)
     else None
   in
@@ -4276,7 +5009,7 @@ let test_gas_vs_l1 =
     ~tags:["kernel"; "gas"; "l1"]
     ~bootstrap_accounts:[Constant.bootstrap1; Constant.bootstrap2]
   @@ fun {sequencer; client; _} _ ->
-  let* client_tezlink = tezlink_client_from_evm_node sequencer () in
+  let* client_tezlink = tezlink_client sequencer in
 
   let get_consumed_gas operations =
     JSON.(
@@ -4495,7 +5228,7 @@ let test_delayed_deposit_is_included =
   fun {client; l1_contracts; sc_rollup_address; sc_rollup_node; sequencer; _}
       _protocol
     ->
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
 
   let* balance =
     Client.get_balance_for ~endpoint ~account:Constant.bootstrap1.alias client
@@ -4554,7 +5287,7 @@ let test_bridged_tez_transfer =
   fun {client; l1_contracts; sc_rollup_address; sc_rollup_node; sequencer; _}
       _protocol
     ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let endpoint = Client.Foreign_endpoint tezlink_endpoint in
 
   (* Check that account is empty and not revealed. *)
@@ -4673,7 +5406,7 @@ let test_big_map_transfer =
   let*@ _ = produce_block sequencer in
   let*@ _ = produce_block sequencer in
 
-  let endpoint = tezlink_endpoint_from_evm_node sequencer in
+  let endpoint = tezlink_endpoint sequencer in
 
   (* This code comes from tezt/tests/contract_big_map_transfer.ml *)
   let* () =
@@ -4726,6 +5459,122 @@ let test_big_map_transfer =
         ("sender_stored_updated", "{Elt \"b\" 0x; Elt \"d\" 0x; }");
       ]
   in
+  unit
+
+(** Regression guard for the contract-result big-map dump ordering
+    (L2-1636). A contract moves a persisted [big_map] out of its storage
+    into an outgoing [TRANSFER_TOKENS] parameter while replacing its own
+    storage with a fresh [EMPTY_BIG_MAP] that no longer references it. On
+    L1 this is valid: the moved-out big map survives as temporary lazy
+    storage for the operation. The Michelson runtime used to remove the
+    big map during the returned-storage dump pass and then fail copying it
+    during the operation-list pass, so the call aborted and the receiver
+    never saw the data.
+
+    Unlike [test_big_map_transfer] (which captures receipts for the
+    copy/keep senders in the shared corpus), this exercises the full
+    interpreter dump path end-to-end and asserts the receiver actually
+    reads back the moved entries — an assertion that fails were the fix
+    reverted, because the call would not apply.
+
+    Runs on a standalone EVM-node sandbox (no rollup node or L1) so the
+    scenario exercises only the kernel's Michelson runtime. *)
+let test_big_map_moved_out () =
+  (* The receiver reads back keys ["a"] and ["b"] of the big map it is
+     passed and stores the looked-up values, so the result is directly
+     observable through [contract storage] (a stored big map would only
+     render as an opaque id). *)
+  let receiver_prg =
+    {|parameter (big_map string bytes) ;
+storage (pair (option bytes) (option bytes)) ;
+code { CAR ;
+       DUP ;
+       PUSH string "a" ;
+       GET ;
+       SWAP ;
+       PUSH string "b" ;
+       GET ;
+       SWAP ;
+       PAIR ;
+       NIL operation ;
+       PAIR }|}
+  in
+  (* The sender moves its stored big map into the operation (DIG 2 brings
+     the storage value below the amount and the destination contract, then
+     TRANSFER_TOKENS consumes it) and stores a fresh EMPTY_BIG_MAP, so the
+     returned storage no longer references the moved-out big map. *)
+  let sender_prg =
+    {|parameter (contract (big_map string bytes)) ;
+storage (big_map string bytes) ;
+code { UNPAIR ;
+       PUSH mutez 0 ;
+       DIG 2 ;
+       TRANSFER_TOKENS ;
+       NIL operation ;
+       SWAP ;
+       CONS ;
+       EMPTY_BIG_MAP string bytes ;
+       SWAP ;
+       PAIR }|}
+  in
+  register_sandbox
+    ~__FILE__
+    ~uses_client:true
+    ~kernel:Latest
+    ~title:"Test moving a persisted big_map out of storage into an operation"
+    ~tags:["tezlink"; "tezosx"; "big_map"; "operations"; "move"]
+    ~with_runtimes:[Tezos]
+    ~tez_bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun evm_node ->
+  let* client = tezlink_client evm_node in
+  (* Octez-client defaults to a 3_000_000 gas limit, which the node rejects
+     with [GasLimitSetError]; cap every Tezlink-targeted call at the
+     per-operation hard limit. *)
+  let gas_limit = 660_000 in
+  let* receiver =
+    Client.originate_contract
+      ~amount:Tez.zero
+      ~alias:"big_map_move_receiver"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:"Pair None None"
+      ~prg:receiver_prg
+      ~gas_limit
+      ~burn_cap:Tez.one
+      client
+  in
+  let*@ _ = Rpc.produce_block evm_node in
+  let* sender =
+    Client.originate_contract
+      ~amount:Tez.zero
+      ~alias:"big_map_move_sender"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:"{ Elt \"a\" 0x01 ; Elt \"b\" 0x02 }"
+      ~prg:sender_prg
+      ~gas_limit
+      ~burn_cap:Tez.one
+      client
+  in
+  let*@ _ = Rpc.produce_block evm_node in
+  (* Call the sender, passing the receiver as the [contract] destination. *)
+  let* () =
+    Client.transfer
+      ~amount:Tez.zero
+      ~giver:Constant.bootstrap1.public_key_hash
+      ~receiver:sender
+      ~arg:(sf "%S" receiver)
+      ~gas_limit
+      ~burn_cap:Tez.one
+      client
+  in
+  let*@ _ = Rpc.produce_block evm_node in
+  (* The moved-out big map reached the receiver intact: both entries are
+     readable. Before the fix the sender's dump aborted, the operation was
+     never applied, and this storage stayed [Pair None None]. *)
+  let* receiver_storage = Client.contract_storage receiver client in
+  Check.(
+    (String.trim receiver_storage = "Pair (Some 0x01) (Some 0x02)")
+      string
+      ~error_msg:"Expected receiver storage %R but got %L") ;
   unit
 
 (** This tests the situation where the kernel has an upgrade and the
@@ -4836,7 +5685,7 @@ let test_entrypoints_originated =
     ~tags:["rpc"; "entrypoints"; "originated"]
     ~bootstrap_contracts:[faucet]
   @@ fun {sequencer; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let* ep_json =
     RPC_core.call tezlink_endpoint
     @@ RPC.get_chain_block_context_contract_entrypoints ~id:faucet.address ()
@@ -4859,7 +5708,7 @@ let test_entrypoints_normalize_types =
     ~tags:["rpc"; "entrypoints"; "originated"; "normalize_types"]
     ~bootstrap_accounts:[Constant.bootstrap1]
   @@ fun {sequencer; client; _} _protocol ->
-  let tezlink_endpoint = tezlink_foreign_endpoint_from_evm_node sequencer in
+  let tezlink_endpoint = tezlink_foreign_endpoint sequencer in
   let endpoint = Client.Foreign_endpoint tezlink_endpoint in
   let* _alias, kt1_address =
     Client.originate_contract_at
@@ -4912,6 +5761,1487 @@ let test_entrypoints_normalize_types =
       ~error_msg:"Expected %R but got %L") ;
   unit
 
+(* Regression scenarios for the MIR explicit stack conversion. Each
+   scenario shapes a Michelson input that would overflow a recursive
+   walker on master; after the conversion MIR completes or fails on gas. *)
+
+let write_temp_michelson ~name ~contents =
+  let path = Filename.temp_file name ".tz" in
+  let oc = open_out path in
+  output_string oc contents ;
+  close_out oc ;
+  path
+
+let nested_pair_param_script depth =
+  let buf = Buffer.create 4096 in
+  Buffer.add_string buf "parameter " ;
+  for _ = 1 to depth do
+    Buffer.add_string buf "(pair int "
+  done ;
+  Buffer.add_string buf "int" ;
+  for _ = 1 to depth do
+    Buffer.add_string buf ")"
+  done ;
+  Buffer.add_string buf " ; storage int ; code { CDR ; NIL operation ; PAIR }" ;
+  Buffer.contents buf
+
+let nested_if_code_script depth =
+  let buf = Buffer.create 4096 in
+  Buffer.add_string buf "parameter bool ; storage int ; code { CAR ; IF { " ;
+  for _ = 2 to depth do
+    Buffer.add_string buf "PUSH bool True ; IF { "
+  done ;
+  Buffer.add_string buf "PUSH int 0" ;
+  for _ = 1 to depth do
+    Buffer.add_string buf " } { PUSH int 0 }"
+  done ;
+  Buffer.add_string buf " ; NIL operation ; PAIR }" ;
+  Buffer.contents buf
+
+let nested_or_param_script depth =
+  let buf = Buffer.create 4096 in
+  Buffer.add_string buf "parameter " ;
+  for _ = 1 to depth do
+    Buffer.add_string buf "(or int "
+  done ;
+  Buffer.add_string buf "int" ;
+  for _ = 1 to depth do
+    Buffer.add_string buf ")"
+  done ;
+  Buffer.add_string buf " ; storage int ; code { CDR ; NIL operation ; PAIR }" ;
+  Buffer.contents buf
+
+(* A [pair]/[or] parameter type of depth N has 2*N+1 type nodes, so depth 1000
+   yields exactly [michelson_maximum_type_size] (2001) — the largest type the
+   typechecker accepts (L2-1706). The pair/or tests check that a type right at
+   that cap is still parsed iteratively, without overflowing the stack; a
+   deeper type is rejected, which is covered by the kernel unit tests.
+   [deep_if_depth] is unaffected by the type-size cap: nested [IF] is code, not
+   a parsed type. *)
+let deep_pair_depth = 1000
+
+(* L2-1663: a lambda literal hidden inside a [pair] storage value. Each level
+   is [(Pair Unit { PUSH (pair unit (lambda unit unit)) <inner> ; DROP })], so
+   typechecking the initial storage at origination drives the value-level
+   lambda through [typecheck_value]'s container path (not the top-level
+   [PUSH (lambda ...)] special case). Before the iterative fix this recursed on
+   the kernel's ~1 MiB Rust stack and trapped; after it, the value is
+   typechecked normally. (The resulting deep typed value is then stored and
+   released through the origination teardown's iterative draining, so this test
+   stays within the size-bounded depth where that path is safe.) The innermost
+   lambda body is empty, and each enclosing body PUSHes the next [pair] value
+   then DROPs it so the body stack returns to [unit] for the lambda's
+   [out_ty]. *)
+let nested_container_lambda_storage depth =
+  let buf = Buffer.create 8192 in
+  for _ = 1 to depth do
+    Buffer.add_string buf "(Pair Unit { PUSH (pair unit (lambda unit unit)) "
+  done ;
+  Buffer.add_string buf "(Pair Unit {})" ;
+  for _ = 1 to depth do
+    Buffer.add_string buf " ; DROP })"
+  done ;
+  Buffer.contents buf
+
+let deep_if_depth = 1300
+
+let deep_or_depth = 1000
+
+(* Far above the ~38-level kernel overflow threshold for the container-hidden
+   lambda shape (per-level Rust frame cost is large), yet well under both the
+   32 KB operation-size limit (~30 B/level encoded) and the 10000-deep
+   typecheck guard, so origination is accepted after the fix. *)
+let deep_container_lambda_depth = 300
+
+(* [test_deep_type_in_invalid_arg_error] needs the deep parameter type to be
+   accepted at origination, so it stays at the type-size cap; the transfer then
+   passes a wrong argument so the rejection embeds the deep type and exercises
+   the iterative [Debug] for [Type] without trapping the kernel. *)
+let deep_pair_invalid_arg_error_depth = 1000
+
+let test_deep_pair_param =
+  register_tezosx_test
+    ~title:"Deep nested pair parameter type is accepted"
+    ~tags:["stack_overflow"; "origination"; "typecheck"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; _} _protocol ->
+  let endpoint = tezlink_endpoint sequencer in
+  let path =
+    write_temp_michelson
+      ~name:"deep_pair_param"
+      ~contents:(nested_pair_param_script deep_pair_depth)
+  in
+  let* _alias =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias:"deep_pair_param"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:"0"
+      ~prg:path
+      ~burn_cap:(Tez.of_int 10)
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  unit
+
+let test_deep_if_code =
+  register_tezosx_test
+    ~title:"Deep nested IF code is accepted"
+    ~tags:["stack_overflow"; "origination"; "typecheck"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; _} _protocol ->
+  let endpoint = tezlink_endpoint sequencer in
+  let path =
+    write_temp_michelson
+      ~name:"deep_if_code"
+      ~contents:(nested_if_code_script deep_if_depth)
+  in
+  (* About 32 KB encoded, so the origination burn is around 8 tez. *)
+  let* _alias =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias:"deep_if_code"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:"0"
+      ~prg:path
+      ~burn_cap:(Tez.of_int 10)
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  unit
+
+let test_deep_or_param =
+  register_tezosx_test
+    ~title:"Deep nested or parameter type is accepted"
+    ~tags:["stack_overflow"; "origination"; "typecheck"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; _} _protocol ->
+  let endpoint = tezlink_endpoint sequencer in
+  let path =
+    write_temp_michelson
+      ~name:"deep_or_param"
+      ~contents:(nested_or_param_script deep_or_depth)
+  in
+  let* _alias =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias:"deep_or_param"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:"0"
+      ~prg:path
+      ~burn_cap:(Tez.of_int 10)
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  unit
+
+(* L2-1663: originate a contract whose initial storage carries a lambda
+   literal hidden inside a deeply nested [pair] value. The kernel typechecks
+   the storage value at origination, driving the value-level lambda through
+   [typecheck_value]'s container path. Pre-fix this trapped the kernel's WASM
+   stack (on both the sequencer Wasmer runtime and the smaller-stack PVM);
+   after the iterative fix origination is accepted on both. We replay the
+   origination block through the rollup-node PVM ([bake_until_sync]) because
+   the PVM runs the kernel on the small consensus stack, where a residual
+   recursive walker would overflow even if the larger sequencer stack did not.
+   Depth 300 sits well above the overflow threshold (~38 nesting levels on a
+   ~1 MiB stack pre-fix) yet well under both the 32 KB operation-size limit
+   (origination is size-rejected around depth ~1300) and the 10000-deep
+   typecheck guard, so post-fix the storage value typechecks and is stored. *)
+(* Originate a contract whose initial storage nests a lambda literal inside a
+   [pair] [depth] levels deep, then replay the origination block through the
+   rollup-node PVM. Shared by the typecheck (L2-1663) and drop (L2-1703)
+   regressions, which differ only in the nesting [depth] they exercise. *)
+let register_deep_container_lambda_storage_test ~title ?(extra_tags = []) ~alias
+    ~depth ~burn_cap () =
+  register_tezosx_test
+    ~title
+    ~tags:(["stack_overflow"; "origination"; "typecheck"] @ extra_tags)
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; sc_rollup_node; client; _} _protocol ->
+  let endpoint = tezlink_endpoint sequencer in
+  let path =
+    write_temp_michelson
+      ~name:alias
+      ~contents:
+        "parameter unit ; storage (pair unit (lambda unit unit)) ; code { CDR \
+         ; NIL operation ; PAIR }"
+  in
+  let* _alias =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:(nested_container_lambda_storage depth)
+      ~prg:path
+      ~burn_cap
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  (* Re-execute the origination block through the rollup-node PVM (small
+     consensus stack) so a walker that overflowed only on the small stack would
+     stall this sync. *)
+  let* () = bake_until_sync ~sc_rollup_node ~sequencer ~client () in
+  unit
+
+let test_deep_container_lambda_storage =
+  register_deep_container_lambda_storage_test
+    ~title:"Deep container-hidden lambda storage value is accepted"
+    ~alias:"deep_container_lambda"
+    ~depth:deep_container_lambda_depth
+    ~burn_cap:(Tez.of_int 10)
+    ()
+
+(* L2-1703 regression. Once the L2-1663 fix makes *typechecking* a deep
+   container-hidden lambda value iterative, such a value is ACCEPTED at
+   origination (see [test_deep_container_lambda_storage]) — after which the
+   in-memory typechecked [TypedValue] is dropped (the stored storage is
+   re-encoded to bytes). Dropping it crosses the [TypedValue] <-> [Instruction]
+   boundary (ast.rs [extract_tv_children] Lambda arm lets the [Closure::Lambda]
+   drop into [Drop for Instruction], whose [Push] arm re-enters
+   [drain_deep_typed_value]); before L2-1703 the two iterative drainers did NOT
+   span that boundary, so the drop recursed one native frame per nesting level.
+   This test originates just under the 32 KB [max_operation_data_length]
+   prevalidation limit (the deepest reachable through the sequencer) and replays
+   through the small-stack PVM: a residual overflow would stall
+   [bake_until_sync] (test timeout). *)
+let deep_container_lambda_drop_depth = 1150
+
+let test_deep_container_lambda_storage_drop =
+  register_deep_container_lambda_storage_test
+    ~title:
+      "Deep container-hidden lambda storage value does not overflow on drop"
+    ~extra_tags:["drop"]
+    ~alias:"deep_container_lambda_drop"
+    ~depth:deep_container_lambda_drop_depth
+    ~burn_cap:(Tez.of_int 20)
+    ()
+
+(* Originates a contract whose recursive lambda loops via self execution.
+   After the conversion the interpreter exhausts gas instead of trapping
+   the WASM stack. Script reused by the cross runtime test. *)
+let test_recursive_lambda_exhausts_gas =
+  register_tezosx_test
+    ~title:"Recursive lambda exhausts gas instead of trapping"
+    ~tags:["stack_overflow"; "execution"; "interpret"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; sc_rollup_node; client; _} protocol ->
+  let endpoint = tezlink_endpoint sequencer in
+  let path =
+    Michelson_script.(
+      find ["mini_scenarios"; "diverging_lambda"] protocol |> path)
+  in
+  let* _alias =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias:"diverging_lambda"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:"0"
+      ~prg:path
+      ~burn_cap:Tez.one
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  let call_proc =
+    Client.spawn_transfer
+      ~endpoint
+      ~amount:Tez.zero
+      ~fee:(Tez.of_mutez_int 100_000)
+      ~gas_limit:1_000_000
+      ~giver:Constant.bootstrap1.alias
+      ~receiver:"diverging_lambda"
+      ~arg:"Unit"
+      ~burn_cap:Tez.one
+      client
+  in
+  let* _stderr = Process.check_and_read_stderr ~expect_failure:true call_proc in
+  (* The call must fail, the kernel must not trap. We do not assert on
+     a specific error string because the gas error message can vary
+     across client versions. *)
+  let*@ _ = produce_block sequencer in
+  (* [expect_failure] alone cannot tell a graceful gas exhaustion apart from a
+     kernel trap or reboot (a reboot also makes the call fail). Prove the kernel
+     is still alive by landing a *successful* operation afterwards and reading
+     the resulting balance back from the chain. *)
+  let* receiver = Client.gen_and_show_keys client in
+  let* () =
+    Client.transfer
+      ~endpoint
+      ~amount:(Tez.of_int 5)
+      ~giver:Constant.bootstrap1.alias
+      ~receiver:receiver.alias
+      ~burn_cap:Tez.one
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  let* balance =
+    Client.get_balance_for ~endpoint ~account:receiver.public_key_hash client
+  in
+  Tez.(
+    Check.(
+      (balance = of_int 5)
+        typ
+        ~error_msg:"Follow-up transfer did not land: expected %R, got %L")) ;
+  (* Re-execute every blueprint (including the diverging-lambda block) through
+     the rollup-node PVM. The PVM runs the kernel on the small consensus stack,
+     not the large-stack sequencer Wasmer runtime, so a recursive walker that
+     overflowed only on the small stack would stall this sync. *)
+  let* () = bake_until_sync ~sc_rollup_node ~sequencer ~client () in
+  unit
+
+(* Originates a contract whose parameter type is a deeply nested pair,
+   then transfers to it with the wrong argument shape (Unit). The
+   typechecker rejects the value with `TcError::TypesNotEqual` (or
+   `InvalidValueForType`) carrying the expected deep type. The kernel
+   formats that error via `err.to_string()` (see
+   `etherlink/kernel_latest/tezos/src/operation_result.rs:218`), which
+   in turn formats the inner `Type` via the auto derived `Debug` impl.
+   That Debug walks the `Type` tree recursively in the WASM call stack,
+   so a depth chosen above the recursive ceiling traps the kernel even
+   though origination at the same depth succeeded.
+
+   This path is reachable purely via origination + transfer with a
+   wrong argument; it does not require runtime gas to build a deep
+   value. The depth is bounded only by the protocol operation size
+   limit (the script source must fit within 32 KB), not by per
+   transaction gas. *)
+let test_deep_type_in_invalid_arg_error =
+  register_tezosx_test
+    ~title:"Deep parameter type in invalid arg error does not trap kernel"
+    ~tags:["stack_overflow"; "typecheck"; "error_format"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; _} _protocol ->
+  let endpoint = tezlink_endpoint sequencer in
+  let path =
+    write_temp_michelson
+      ~name:"deep_pair_param_wrong_arg"
+      ~contents:(nested_pair_param_script deep_pair_invalid_arg_error_depth)
+  in
+  let* _alias =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias:"deep_pair_param_wrong_arg"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:"0"
+      ~prg:path
+      ~burn_cap:(Tez.of_int 10)
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  (* The contract expects a deeply nested pair of ints; passing Unit
+     forces typecheck_value to fail and return a `TcError` that carries
+     the expected deep type. *)
+  let call_proc =
+    Client.spawn_transfer
+      ~endpoint
+      ~amount:Tez.zero
+      ~fee:(Tez.of_mutez_int 100_000)
+      ~gas_limit:1_040_000
+      ~giver:Constant.bootstrap1.alias
+      ~receiver:"deep_pair_param_wrong_arg"
+      ~arg:"Unit"
+      ~burn_cap:(Tez.of_int 10)
+      client
+  in
+  let* stderr = Process.check_and_read_stderr ~expect_failure:true call_proc in
+  (* The transfer must fail with a clean typechecker error reported by
+     the kernel as a normal rejection, not with the WASM PVM trapping
+     out from under it. A `signal_trap: Some(StackOverflow)` in the
+     simulation stderr indicates the kernel aborted inside MIR's error
+     formatting path (auto derived `Debug` recursing on the deep type
+     carried by the `TcError` returned by `typecheck_value`). *)
+  if stderr =~ rex "signal_trap: Some\\(StackOverflow\\)" then
+    Test.fail
+      ~__LOC__
+      "kernel trapped on stack overflow while formatting a TcError that \
+       carries a deep type (Debug for Type is recursive); see \
+       etherlink/kernel_latest/tezos/src/operation_result.rs:218" ;
+  (* Positive check: the rejection must actually be the deep-type typecheck
+     error, i.e. the formatted error carries the deep parameter type
+     ([Pair(Int, Pair(Int, ...))] via the iterative [Debug] for [Type]). This
+     guards against the test passing vacuously if the transfer ever fails
+     earlier, before the deep-type formatting path is reached. *)
+  if not (stderr =~ rex "Pair\\(Int") then
+    Test.fail
+      ~__LOC__
+      "expected the rejection to carry the deep parameter type (Pair(Int, \
+       ...)); the deep-Type Debug formatting path was not exercised" ;
+  let*@ _ = produce_block sequencer in
+  unit
+
+(** Differential: an operation's [lazy_storage_diff] must carry the same entries
+    on Tezos X as on L1. One call emits every branch at once (two removes, an
+    update, a copy, an alloc, several keys each); removes must lead, and the
+    entries are compared as a multiset up to content since big_map ids differ
+    between the two chains. *)
+let test_lazy_storage_diff_order_l1_vs_tezosx =
+  let contract =
+    {|parameter unit;
+storage (pair (big_map nat nat) (big_map nat nat) (big_map nat nat) (big_map nat nat));
+code { CDR ;
+       UNPAIR 4 ;
+       DROP ;
+       DIG 2 ; DROP ;
+       PUSH (option nat) (Some 42) ; PUSH nat 7 ; UPDATE ;
+       PUSH (option nat) (Some 43) ; PUSH nat 3 ; UPDATE ;
+       PUSH (option nat) (Some 49) ; PUSH nat 9 ; UPDATE ;
+       DUP 2 ;
+       PUSH (option nat) (Some 100) ; PUSH nat 2 ; UPDATE ;
+       PUSH (option nat) (Some 100) ; PUSH nat 0 ; UPDATE ;
+       PUSH (option nat) (Some 100) ; PUSH nat 1 ; UPDATE ;
+       EMPTY_BIG_MAP nat nat ;
+       PUSH (option nat) (Some 0) ; PUSH nat 5 ; UPDATE ;
+       PUSH (option nat) (Some 0) ; PUSH nat 0 ; UPDATE ;
+       PUSH (option nat) (Some 0) ; PUSH nat 3 ; UPDATE ;
+       PUSH (option nat) (Some 0) ; PUSH nat 1 ; UPDATE ;
+       PUSH (option nat) (Some 0) ; PUSH nat 4 ; UPDATE ;
+       PUSH (option nat) (Some 0) ; PUSH nat 2 ; UPDATE ;
+       SWAP ; DUG 3 ;
+       PAIR 4 ;
+       NIL operation ;
+       PAIR }|}
+  in
+  let init_storage =
+    "(Pair { Elt 1 1 } { Elt 1 1 ; Elt 2 2 } { Elt 0 0 ; Elt 1 1 ; Elt 2 2 } { \
+     Elt 9 9 })"
+  in
+  register_tezosx_test
+    ~title:"lazy_storage_diff removes-first and per-key order match L1"
+    ~tags:["big_map"; "lazy_storage_diff"; "receipt"; "l1_comparison"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; node; _} _protocol ->
+  let endpoint = tezlink_endpoint sequencer in
+  (* bootstrap1 is the rollup's L1 operator in this setup, so the L1 chain uses
+     a different, uncontended account. The source account never appears in
+     [lazy_storage_diff], so the two chains may use different sources. *)
+  let l1_src = Constant.bootstrap2.public_key_hash in
+  let tezosx_src = Constant.bootstrap1.public_key_hash in
+  (* The [lazy_storage_diff] of the call to [contract]. The block may also
+     contain unrelated manager operations (e.g. the rollup operator's on L1),
+     so the call is located by its destination rather than by position. *)
+  let extract ~name ~contract operations =
+    let contents =
+      JSON.(operations |=> 3 |> as_list)
+      |> List.concat_map (fun op -> JSON.(op |-> "contents" |> as_list))
+    in
+    let is_call c =
+      JSON.(c |-> "kind" |> as_string) = "transaction"
+      && JSON.(c |-> "destination" |> as_string_opt) = Some contract
+    in
+    match List.find_opt is_call contents with
+    | None ->
+        Test.fail "%s: no transaction to %s in the produced block" name contract
+    | Some c ->
+        JSON.(c |-> "metadata" |-> "operation_result" |-> "lazy_storage_diff")
+  in
+  (* Id-agnostic per-entry signature: (action, key_type, value_type, per-key
+     updates in their emitted order). Compared as a multiset, so it captures
+     each entry's content and per-key order without the chain-local big_map ids
+     and without requiring the same entry order. *)
+  let canonical lsd =
+    JSON.as_list lsd
+    |> List.map (fun entry ->
+           let diff = JSON.(entry |-> "diff") in
+           let action = JSON.(diff |-> "action" |> as_string) in
+           let key_type =
+             if action = "alloc" then JSON.(diff |-> "key_type" |> encode)
+             else ""
+           in
+           let value_type =
+             if action = "alloc" then JSON.(diff |-> "value_type" |> encode)
+             else ""
+           in
+           let updates =
+             if action = "remove" then []
+             else
+               JSON.(diff |-> "updates" |> as_list)
+               |> List.map (fun upd ->
+                      ( JSON.(upd |-> "key_hash" |> as_string),
+                        JSON.(upd |-> "key" |> encode),
+                        JSON.(upd |-> "value" |> encode) ))
+           in
+           (action, key_type, value_type, updates))
+  in
+  (* Run on L1. *)
+  let* l1_contract =
+    Client.originate_contract
+      ~alias:"lsd_order_l1"
+      ~amount:Tez.zero
+      ~src:l1_src
+      ~prg:contract
+      ~init:init_storage
+      ~burn_cap:(Tez.of_int 10)
+      client
+  in
+  let* () = Client.bake_for_and_wait ~node client in
+  let* () =
+    Client.transfer
+      ~amount:Tez.zero
+      ~giver:l1_src
+      ~receiver:l1_contract
+      ~arg:"Unit"
+      ~burn_cap:(Tez.of_int 10)
+      client
+  in
+  let* () = Client.bake_for_and_wait ~node client in
+  let* l1_ops =
+    Client.RPC.call client
+    @@ RPC.get_chain_block_operations ~force_metadata:true ()
+  in
+  let l1_lsd = extract ~name:"L1" ~contract:l1_contract l1_ops in
+  (* Run the same origination then call on Tezos X (Michelson runtime). *)
+  let* tezosx_contract =
+    Client.originate_contract
+      ~endpoint
+      ~alias:"lsd_order_tezosx"
+      ~amount:Tez.zero
+      ~src:tezosx_src
+      ~prg:contract
+      ~init:init_storage
+      ~burn_cap:(Tez.of_int 10)
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  let* () =
+    Client.transfer
+      ~endpoint
+      ~amount:Tez.zero
+      ~giver:tezosx_src
+      ~receiver:tezosx_contract
+      ~arg:"Unit"
+      ~burn_cap:(Tez.of_int 10)
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  let* tezosx_ops =
+    Client.RPC.call ~endpoint client @@ RPC.get_chain_block_operations ()
+  in
+  let tezosx_lsd =
+    extract ~name:"TezosX" ~contract:tezosx_contract tezosx_ops
+  in
+  Log.info "L1     lazy_storage_diff = %s" (JSON.encode l1_lsd) ;
+  Log.info "TezosX lazy_storage_diff = %s" (JSON.encode tezosx_lsd) ;
+  (* Every [remove] entry must precede any alloc/update/copy entry, on both
+     runtimes. We assert this separation, not the exact element order. *)
+  let assert_removes_lead name lsd =
+    let actions =
+      JSON.as_list lsd
+      |> List.map (fun e -> JSON.(e |-> "diff" |-> "action" |> as_string))
+    in
+    let seen_non_remove = ref false in
+    List.iter
+      (fun action ->
+        if action = "remove" then (
+          if !seen_non_remove then
+            Test.fail
+              "%s: a remove entry follows a non-remove (actions: %s)"
+              name
+              (String.concat ", " actions))
+        else seen_non_remove := true)
+      actions ;
+    actions
+  in
+  let l1_actions = assert_removes_lead "L1" l1_lsd in
+  let (_ : string list) = assert_removes_lead "Tezos X" tezosx_lsd in
+  (* Coverage: the scenario must exercise every big_map diff branch. *)
+  List.iter
+    (fun branch ->
+      if not (List.mem branch l1_actions) then
+        Test.fail
+          "scenario did not exercise the %s branch (actions seen: %s)"
+          branch
+          (String.concat ", " l1_actions))
+    ["remove"; "update"; "copy"; "alloc"] ;
+  (* Both runtimes must produce the same per-map diffs, each with
+     its updates in the same key_hash-descending order. Compared as a multiset
+     so the exact order of the entries is not required (only the removes-lead
+     separation above is). *)
+  let signatures lsd = List.sort compare (canonical lsd) in
+  if signatures l1_lsd <> signatures tezosx_lsd then
+    Test.fail
+      "lazy_storage_diff content / per-key order differs between L1 and Tezos X:\n\
+       L1      = %s\n\
+       Tezos X = %s"
+      (JSON.encode l1_lsd)
+      (JSON.encode tezosx_lsd) ;
+  unit
+
+(** L2-1735: the [lazy_storage_diff] element order (not just its content as a
+    multiset) must match L1. The contract swaps two big_maps in its storage and
+    updates both, so id order and AST order disagree; we assert L1 and Tezos X
+    list the entries in the same order (ids compared up to content). *)
+let test_lazy_storage_diff_element_order_l1_vs_tezosx =
+  let contract =
+    {|parameter unit ;
+storage (pair (big_map nat nat) (big_map nat nat)) ;
+code { CDR ; UNPAIR ;
+       PUSH (option nat) (Some 1) ; PUSH nat 0 ; UPDATE ;
+       SWAP ;
+       PUSH (option nat) (Some 2) ; PUSH nat 0 ; UPDATE ;
+       PAIR ; NIL operation ; PAIR }|}
+  in
+  let init_storage = "(Pair {} {})" in
+  register_tezosx_test
+    ~title:"lazy_storage_diff element order matches L1 (swapped big_maps)"
+    ~tags:["big_map"; "lazy_storage_diff"; "receipt"; "l1_comparison"; "order"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; node; _} _protocol ->
+  let endpoint = tezlink_endpoint sequencer in
+  let l1_src = Constant.bootstrap2.public_key_hash in
+  let tezosx_src = Constant.bootstrap1.public_key_hash in
+  let extract ~name ~contract operations =
+    let contents =
+      JSON.(operations |=> 3 |> as_list)
+      |> List.concat_map (fun op -> JSON.(op |-> "contents" |> as_list))
+    in
+    let is_call c =
+      JSON.(c |-> "kind" |> as_string) = "transaction"
+      && JSON.(c |-> "destination" |> as_string_opt) = Some contract
+    in
+    match List.find_opt is_call contents with
+    | None ->
+        Test.fail "%s: no transaction to %s in the produced block" name contract
+    | Some c ->
+        JSON.(c |-> "metadata" |-> "operation_result" |-> "lazy_storage_diff")
+  in
+  let ordered_signatures lsd =
+    JSON.as_list lsd
+    |> List.map (fun entry ->
+           let diff = JSON.(entry |-> "diff") in
+           let action = JSON.(diff |-> "action" |> as_string) in
+           let updates =
+             if action = "remove" then []
+             else
+               JSON.(diff |-> "updates" |> as_list)
+               |> List.map (fun upd ->
+                      ( JSON.(upd |-> "key_hash" |> as_string),
+                        JSON.(upd |-> "key" |> encode),
+                        JSON.(upd |-> "value" |> encode) ))
+           in
+           (action, updates))
+  in
+  (* L1 *)
+  let* l1_contract =
+    Client.originate_contract
+      ~alias:"lsd_swap_l1"
+      ~amount:Tez.zero
+      ~src:l1_src
+      ~prg:contract
+      ~init:init_storage
+      ~burn_cap:(Tez.of_int 10)
+      client
+  in
+  let* () = Client.bake_for_and_wait ~node client in
+  let* () =
+    Client.transfer
+      ~amount:Tez.zero
+      ~giver:l1_src
+      ~receiver:l1_contract
+      ~arg:"Unit"
+      ~burn_cap:(Tez.of_int 10)
+      client
+  in
+  let* () = Client.bake_for_and_wait ~node client in
+  let* l1_ops =
+    Client.RPC.call client
+    @@ RPC.get_chain_block_operations ~force_metadata:true ()
+  in
+  let l1_lsd = extract ~name:"L1" ~contract:l1_contract l1_ops in
+  (* Tezos X (Michelson runtime) *)
+  let* tezosx_contract =
+    Client.originate_contract
+      ~endpoint
+      ~alias:"lsd_swap_tezosx"
+      ~amount:Tez.zero
+      ~src:tezosx_src
+      ~prg:contract
+      ~init:init_storage
+      ~burn_cap:(Tez.of_int 10)
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  let* () =
+    Client.transfer
+      ~endpoint
+      ~amount:Tez.zero
+      ~giver:tezosx_src
+      ~receiver:tezosx_contract
+      ~arg:"Unit"
+      ~burn_cap:(Tez.of_int 10)
+      client
+  in
+  let*@ _ = produce_block sequencer in
+  let* tezosx_ops =
+    Client.RPC.call ~endpoint client @@ RPC.get_chain_block_operations ()
+  in
+  let tezosx_lsd =
+    extract ~name:"TezosX" ~contract:tezosx_contract tezosx_ops
+  in
+  Log.info "L1     lazy_storage_diff = %s" (JSON.encode l1_lsd) ;
+  Log.info "TezosX lazy_storage_diff = %s" (JSON.encode tezosx_lsd) ;
+  let l1_sig = ordered_signatures l1_lsd in
+  let tezosx_sig = ordered_signatures tezosx_lsd in
+  Check.(
+    (List.length l1_sig = 2)
+      int
+      ~error_msg:"expected 2 lazy_storage_diff entries on L1, got %L") ;
+  if l1_sig <> tezosx_sig then
+    Test.fail
+      "lazy_storage_diff element ORDER differs between L1 and Tezos X:\n\
+       L1      = %s\n\
+       Tezos X = %s"
+      (JSON.encode l1_lsd)
+      (JSON.encode tezosx_lsd) ;
+  unit
+
+(** L2-1761: a contract DUPs its persisted big_map, mutates one copy in place
+    (returned storage) and TRANSFER_TOKENS the unmutated copy; the receiver must
+    observe the pre-update content on Tezos X, as on L1. *)
+let test_big_map_dup_retention_l1_vs_tezosx =
+  let receiver_prg =
+    {|parameter (big_map nat string) ;
+storage (option string) ;
+code { CAR ; PUSH nat 1 ; GET ; NIL operation ; PAIR }|}
+  in
+  let parent_prg =
+    {|parameter (contract (big_map nat string)) ;
+storage (big_map nat string) ;
+code { UNPAIR ;
+       SWAP ;
+       DUP ;
+       PUSH string "new" ; SOME ; PUSH nat 1 ; UPDATE ;
+       DUG 2 ;
+       PUSH mutez 0 ;
+       SWAP ;
+       TRANSFER_TOKENS ;
+       NIL operation ; SWAP ; CONS ;
+       PAIR }|}
+  in
+  register_tezosx_test
+    ~title:"big_map DUP'd into an operation carries pre-update content like L1"
+    ~tags:["big_map"; "operations"; "l1_comparison"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; node; _} _protocol ->
+  let endpoint = tezlink_endpoint sequencer in
+  (* Cap gas: octez-client's 3M default is rejected by the Tezlink node. *)
+  let gas_limit = 660_000 in
+  (* Originate the receiver and the parent, call the parent (which emits the
+     internal op carrying the DUP'd big_map), and return the receiver's stored
+     value. [endpoint] selects L1 (absent) vs Tezos X (the tezlink endpoint). *)
+  let run ~name ~src ?endpoint ~bake () =
+    let* receiver =
+      Client.originate_contract
+        ?endpoint
+        ~alias:(sf "dup_receiver_%s" name)
+        ~amount:Tez.zero
+        ~src
+        ~prg:receiver_prg
+        ~init:"None"
+        ~gas_limit
+        ~burn_cap:Tez.one
+        client
+    in
+    let* () = bake () in
+    let* parent =
+      Client.originate_contract
+        ?endpoint
+        ~alias:(sf "dup_parent_%s" name)
+        ~amount:Tez.zero
+        ~src
+        ~prg:parent_prg
+        ~init:{|{ Elt 1 "old" }|}
+        ~gas_limit
+        ~burn_cap:Tez.one
+        client
+    in
+    let* () = bake () in
+    let* () =
+      Client.transfer
+        ?endpoint
+        ~amount:Tez.zero
+        ~giver:src
+        ~receiver:parent
+        ~arg:(sf "%S" receiver)
+        ~gas_limit
+        ~burn_cap:Tez.one
+        client
+    in
+    let* () = bake () in
+    let* storage = Client.contract_storage ?endpoint receiver client in
+    return (String.trim storage)
+  in
+  (* bootstrap1 is the rollup's L1 operator here, so L1 uses bootstrap2. *)
+  let* l1 =
+    run
+      ~name:"l1"
+      ~src:Constant.bootstrap2.public_key_hash
+      ~bake:(fun () -> Client.bake_for_and_wait ~node client)
+      ()
+  in
+  let* tezosx =
+    run
+      ~name:"tezosx"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~endpoint
+      ~bake:(fun () ->
+        let*@ _ = produce_block sequencer in
+        unit)
+      ()
+  in
+  Log.info "receiver storage: L1 = %s ; Tezos X = %s" l1 tezosx ;
+  Check.(
+    (l1 = {|Some "old"|})
+      string
+      ~error_msg:"L1 oracle: expected receiver storage %R but got %L") ;
+  Check.(
+    (tezosx = l1)
+      string
+      ~error_msg:
+        "Tezos X receiver storage %L must match L1 %R (pre-update copy)") ;
+  unit
+
+(** [test_concat_rejects_oversized_result] registers a Tezt test that, for each
+    of the four CONCAT overloads (bytes and string, list and pair), originates a
+    contract whose CONCAT result exceeds the maximum size allocatable on the
+    kernel's wasm32 target (2^31 - 1 bytes), submits a call to it, and checks the
+    runtime rejects it with a bounded Overflow error. *)
+let test_concat_rejects_oversized_result =
+  register_tezosx_test
+    ~title:"Michelson CONCAT rejects an over-sized result with Overflow"
+    ~tags:["michelson"; "concat"; "overflow"; "oom"]
+    ~bootstrap_accounts:[Constant.bootstrap1]
+  @@ fun {sequencer; client; _} _protocol ->
+  let endpoint = tezlink_endpoint sequencer in
+  let check_overflow ~alias ~contract =
+    let* c =
+      Client.originate_contract
+        ~endpoint
+        ~amount:Tez.zero
+        ~alias
+        ~src:Constant.bootstrap1.public_key_hash
+        ~init:"Unit"
+        ~prg:contract
+        ~burn_cap:Tez.one
+        client
+    in
+    let*@ _ = Rpc.produce_block sequencer in
+    let process =
+      Client.spawn_transfer
+        ~endpoint
+        ~amount:Tez.zero
+        ~fee:(Tez.of_mutez_int 100_000)
+        ~gas_limit:660_000
+        ~storage_limit:0
+        ~giver:Constant.bootstrap1.alias
+        ~receiver:c
+        ~arg:"Unit"
+        ~burn_cap:Tez.one
+        client
+    in
+    let* err = Process.check_and_read_stderr ~expect_failure:true process in
+    Check.(err =~ rex "Overflow")
+      ~error_msg:"Expected a bounded Overflow error, got %L" ;
+    unit
+  in
+  (* List overload, bytes: 2048 copies of a 2^20 chunk concatenate to 2^31. *)
+  Log.info "Check overflow for CONCAT on bytes list" ;
+  let* () =
+    check_overflow
+      ~alias:"concat_bytes_list"
+      ~contract:
+        {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       # Build a list of 2048 copies of a 2^20-byte value; total = 2048 * 2^20 = 2^31 = isize::MAX + 1.
+       ## Build the 2^20-byte value.
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       ## Build the list of 2048 copies of the value.
+       NIL bytes ; PUSH int 2048 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ;
+       DIP { DROP } ;
+       CONCAT ;   # result is 2^31 > isize::MAX  =>  rejected with Overflow
+       DROP ; UNIT ; NIL operation ; PAIR
+     }|}
+  in
+  (* List overload, string: 2048 copies of a 2^20 chunk concatenate to 2^31. *)
+  Log.info "Check overflow for CONCAT on string list" ;
+  let* () =
+    check_overflow
+      ~alias:"concat_string_list"
+      ~contract:
+        {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       # Build a list of 2048 copies of a 2^20-character value; total = 2048 * 2^20 = 2^31 = isize::MAX + 1.
+       ## Build the 2^20-character value.
+       PUSH string "0" ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       ## Build the list of 2048 copies of the value.
+       NIL string ; PUSH int 2048 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ;
+       DIP { DROP } ;
+       CONCAT ;   # result is 2^31 > isize::MAX  =>  rejected with Overflow
+       DROP ; UNIT ; NIL operation ; PAIR
+     }|}
+  in
+  (* Pair overload, bytes: a 2^30 value concatenated with itself makes 2^31. *)
+  Log.info "Check overflow for CONCAT on bytes pair" ;
+  let* () =
+    check_overflow
+      ~alias:"concat_bytes_pair"
+      ~contract:
+        {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       # Build b1, a 2^30-byte value: 1024 copies of a 2^20-byte chunk, concatenated.
+       ## Build the 2^20-byte chunk.
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       ## Concatenate 1024 copies of the chunk into b1 (2^30 bytes, < isize::MAX).
+       NIL bytes ; PUSH int 1024 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ;      # b2 = b1, so |b1| + |b2| = 2^31 = isize::MAX + 1
+       CONCAT ;   # |b1| + |b2| = 2^31 > isize::MAX  =>  rejected with Overflow
+       DROP ; UNIT ; NIL operation ; PAIR
+     }|}
+  in
+  (* Pair overload, string: a 2^30 value concatenated with itself makes 2^31. *)
+  Log.info "Check overflow for CONCAT on string pair" ;
+  let* () =
+    check_overflow
+      ~alias:"concat_string_pair"
+      ~contract:
+        {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       # Build s1, a 2^30-character value: 1024 copies of a 2^20-character chunk, concatenated.
+       ## Build the 2^20-character chunk.
+       PUSH string "0" ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       ## Concatenate 1024 copies of the chunk into s1 (2^30 characters, < isize::MAX).
+       NIL string ; PUSH int 1024 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ;      # s2 = s1, so |s1| + |s2| = 2^31 = isize::MAX + 1
+       CONCAT ;   # |s1| + |s2| = 2^31 > isize::MAX  =>  rejected with Overflow
+       DROP ; UNIT ; NIL operation ; PAIR
+     }|}
+  in
+  unit
+
+(* Regression tests for the value-clone OOM class. *)
+module Oom_regression_tests = struct
+  let hard_gas_limit = 660_000
+
+  type outcome = Succeeds | Fails_with of string
+
+  let check ~sequencer ~client ~alias ?(init = "Unit") ?(arg = "Unit") ~outcome
+      contract =
+    let endpoint = tezlink_endpoint sequencer in
+    let* c =
+      Client.originate_contract
+        ~endpoint
+        ~amount:Tez.zero
+        ~alias
+        ~src:Constant.bootstrap1.public_key_hash
+        ~init
+        ~prg:contract
+        ~burn_cap:Tez.one
+        client
+    in
+    let*@ _ = Rpc.produce_block sequencer in
+    let process =
+      Client.spawn_transfer
+        ~endpoint
+        ~amount:Tez.zero
+        ~fee:(Tez.of_mutez_int 100_000)
+        ~gas_limit:hard_gas_limit
+        ~storage_limit:0
+        ~giver:Constant.bootstrap1.alias
+        ~receiver:c
+        ~arg
+        ~burn_cap:Tez.one
+        client
+    in
+    match outcome with
+    | Succeeds -> Process.check process
+    | Fails_with expected ->
+        let* err = Process.check_and_read_stderr ~expect_failure:true process in
+        Check.(err =~ rex expected)
+          ~error_msg:
+            (sf "%s: expected kernel error matching %S, got %%L" alias expected) ;
+        unit
+
+  let test_hashes =
+    let hash_contract ~op =
+      sf
+        {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP; CONCAT }; DUP; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP 2; CONS }; DUP; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP; CONCAT }; DUP; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP 2; CONS }; DUP; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ;
+       %s ;
+       DROP ; DROP ; DROP ; UNIT ; NIL operation ; PAIR
+     }|}
+        op
+    in
+    register_tezosx_test
+      ~title:
+        "Michelson hash instructions do not exhaust memory on a shared operand"
+      ~tags:["michelson"; "oom"; "hash"]
+      ~bootstrap_accounts:[Constant.bootstrap1]
+    @@ fun {sequencer; client; _} _protocol ->
+    let* () =
+      check
+        ~sequencer
+        ~client
+        ~alias:"blake2b"
+        ~outcome:(Fails_with client_out_of_gas)
+      @@ hash_contract ~op:"BLAKE2B"
+    in
+    let* () =
+      check
+        ~sequencer
+        ~client
+        ~alias:"keccak"
+        ~outcome:(Fails_with client_out_of_gas)
+      @@ hash_contract ~op:"KECCAK"
+    in
+    let* () =
+      check
+        ~sequencer
+        ~client
+        ~alias:"sha256"
+        ~outcome:(Fails_with client_out_of_gas)
+      @@ hash_contract ~op:"SHA256"
+    in
+    let* () =
+      check
+        ~sequencer
+        ~client
+        ~alias:"sha3"
+        ~outcome:(Fails_with client_out_of_gas)
+      @@ hash_contract ~op:"SHA3"
+    in
+    let* () =
+      check
+        ~sequencer
+        ~client
+        ~alias:"sha512"
+        ~outcome:(Fails_with client_out_of_gas)
+      @@ hash_contract ~op:"SHA512"
+    in
+    unit
+
+  let test_check_signature =
+    register_tezosx_test
+      ~title:
+        "Michelson CHECK_SIGNATURE does not exhaust memory on a shared operand"
+      ~tags:["michelson"; "oom"; "check_signature"]
+      ~bootstrap_accounts:[Constant.bootstrap1]
+    @@ fun {sequencer; client; _} _protocol ->
+    check
+      ~sequencer
+      ~client
+      ~alias:"checksignature"
+      ~outcome:(Fails_with client_out_of_gas)
+      {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP; CONCAT }; DUP; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP 2; CONS }; DUP; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP; CONCAT }; DUP; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP 2; CONS }; DUP; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ;
+       PUSH signature "edsigthTzJ8X7MPmNeEwybRAvdxS1pupqcM5Mk4uCuyZAe7uEk68YpuGDeViW8wSXMrCi5CwoNgqs8V2w8ayB5dMJzrYCHhD8C7" ;
+       PUSH key "edpkuBknW28nW72KG6RoHtYW7p12T6GKc7nAbwYX5m8Wd9sDVC9yav" ;
+       CHECK_SIGNATURE ;
+       DROP ; DROP ; DROP ; UNIT ; NIL operation ; PAIR
+     }|}
+
+  let test_unpack =
+    register_tezosx_test
+      ~title:"Michelson UNPACK does not exhaust memory on a shared operand"
+      ~tags:["michelson"; "oom"; "unpack"]
+      ~bootstrap_accounts:[Constant.bootstrap1]
+    @@ fun {sequencer; client; _} _protocol ->
+    check
+      ~sequencer
+      ~client
+      ~alias:"unpack"
+      ~outcome:Succeeds
+      {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP; CONCAT }; DUP; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP 2; CONS }; DUP; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP; CONCAT }; DUP; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP 2; CONS }; DUP; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ;
+       UNPACK nat ;
+       DROP ; DROP ; DROP ; UNIT ; NIL operation ; PAIR
+     }|}
+
+  let test_shift_bytes =
+    register_tezosx_test
+      ~title:"Michelson LSL/LSR bytes do not exhaust memory on a shared operand"
+      ~tags:["michelson"; "oom"; "shift"]
+      ~bootstrap_accounts:[Constant.bootstrap1]
+    @@ fun {sequencer; client; _} _protocol ->
+    let* () =
+      check
+        ~sequencer
+        ~client
+        ~alias:"lsl"
+        ~outcome:(Fails_with client_out_of_gas)
+        {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP; CONCAT }; DUP; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP 2; CONS }; DUP; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP; CONCAT }; DUP; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP 2; CONS }; DUP; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ;
+       DIP { PUSH nat 8 } ;
+       LSL ;
+       DROP ; DROP ; DROP ; UNIT ; NIL operation ; PAIR
+     }|}
+    in
+    let* () =
+      check
+        ~sequencer
+        ~client
+        ~alias:"lsr"
+        ~outcome:(Fails_with client_out_of_gas)
+        {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP; CONCAT }; DUP; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP 2; CONS }; DUP; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP; CONCAT }; DUP; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP 2; CONS }; DUP; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ;
+       PUSH nat 8 ;
+       SWAP ;
+       LSR ;
+       DROP ; DROP ; DROP ; UNIT ; NIL operation ; PAIR
+     }|}
+    in
+    unit
+
+  let test_concat_pair =
+    register_tezosx_test
+      ~title:
+        "Michelson CONCAT (two operands) does not exhaust memory on a shared \
+         operand"
+      ~tags:["michelson"; "oom"; "concat"]
+      ~bootstrap_accounts:[Constant.bootstrap1]
+    @@ fun {sequencer; client; _} _protocol ->
+    let* () =
+      check
+        ~sequencer
+        ~client
+        ~alias:"concatstring"
+        ~outcome:(Fails_with client_out_of_gas)
+        {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       PUSH string "0" ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       NIL string ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       SWAP ;
+       NIL string ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       PUSH string "0" ;
+       DUP 2 ;
+       CONCAT ;
+       DROP ; DROP ; DROP ; UNIT ; NIL operation ; PAIR
+     }
+|}
+    in
+    let* () =
+      check
+        ~sequencer
+        ~client
+        ~alias:"concatbytes"
+        ~outcome:(Fails_with client_out_of_gas)
+        {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       SWAP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ;
+       PUSH bytes 0x ;
+       CONCAT ;
+       DROP ; DROP ; DROP ; UNIT ; NIL operation ; PAIR
+     }
+|}
+    in
+    unit
+
+  let test_not_bytes =
+    register_tezosx_test
+      ~title:"Michelson NOT bytes does not exhaust memory on a shared operand"
+      ~tags:["michelson"; "oom"; "not"]
+      ~bootstrap_accounts:[Constant.bootstrap1]
+    @@ fun {sequencer; client; _} _protocol ->
+    check
+      ~sequencer
+      ~client
+      ~alias:"not"
+      ~outcome:(Fails_with client_out_of_gas)
+      {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP; CONCAT }; DUP; GT } ; DROP ;
+       NIL bytes ; PUSH int 450 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP 2; CONS }; DUP; GT } ; DROP ; CONCAT ;
+       SWAP ;
+       NIL bytes ; PUSH int 1900 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP 2; CONS }; DUP; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ;
+       NOT ;
+       DROP ; DROP ; DROP ; UNIT ; NIL operation ; PAIR
+     }|}
+
+  let test_bitwise_bytes =
+    let bitwise_contract ~op =
+      sf
+        {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP; CONCAT }; DUP; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1; SWAP; SUB; DIP { DUP 2; CONS }; DUP; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ;
+       %s ;
+       DROP ; UNIT ; NIL operation ; PAIR
+     }|}
+        op
+    in
+    register_tezosx_test
+      ~title:
+        "Michelson AND/OR/XOR bytes do not exhaust memory on a shared operand"
+      ~tags:["michelson"; "oom"; "bitwise"]
+      ~bootstrap_accounts:[Constant.bootstrap1]
+    @@ fun {sequencer; client; _} _protocol ->
+    let* () =
+      check
+        ~sequencer
+        ~client
+        ~alias:"and"
+        ~outcome:(Fails_with client_out_of_gas)
+      @@ bitwise_contract ~op:"AND"
+    in
+    let* () =
+      check
+        ~sequencer
+        ~client
+        ~alias:"or"
+        ~outcome:(Fails_with client_out_of_gas)
+      @@ bitwise_contract ~op:"OR"
+    in
+    let* () =
+      check
+        ~sequencer
+        ~client
+        ~alias:"xor"
+        ~outcome:(Fails_with client_out_of_gas)
+      @@ bitwise_contract ~op:"XOR"
+    in
+    unit
+
+  let test_slice =
+    register_tezosx_test
+      ~title:"Michelson SLICE does not exhaust memory on a full-length slice"
+      ~tags:["michelson"; "oom"; "slice"]
+      ~bootstrap_accounts:[Constant.bootstrap1]
+    @@ fun {sequencer; client; _} _protocol ->
+    check
+      ~sequencer
+      ~client
+      ~alias:"slice"
+      ~outcome:(Fails_with client_out_of_gas)
+      {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       DUP ; SIZE ; PUSH nat 0 ; SLICE ;
+       IF_NONE { PUSH string "slice out of bounds" ; FAILWITH } {} ;
+       DROP ; DROP ; UNIT ; NIL operation ; PAIR
+     }
+|}
+
+  let test_finalize_storage =
+    register_tezosx_test
+      ~title:
+        "Michelson storage finalization does not exhaust memory on a shared \
+         storage"
+      ~tags:["michelson"; "oom"; "finalize"]
+      ~bootstrap_accounts:[Constant.bootstrap1]
+    @@ fun {sequencer; client; _} _protocol ->
+    check
+      ~sequencer
+      ~client
+      ~alias:"finalizestorage"
+      ~init:"0x"
+      ~arg:"Pair 0x 0x"
+      ~outcome:(Fails_with client_out_of_gas)
+      {|
+parameter (pair bytes bytes) ;
+storage bytes ;
+code {
+       DROP ;
+       SENDER ; SELF_ADDRESS ; COMPARE ; EQ ;
+       IF { PUSH bytes 0x ; NIL operation ; PAIR }
+          {
+            PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+            NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+            DIP { DROP } ;
+            PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+            NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+            DIP { DROP } ;
+            DUP ;
+            DIP { PAIR } ;
+            SWAP ;
+            DIP { SELF ; PUSH mutez 0 } ;
+            TRANSFER_TOKENS ;
+            NIL operation ; SWAP ; CONS ;
+            PAIR }
+     }
+|}
+
+  let test_big_map_dump =
+    register_tezosx_test
+      ~title:"Michelson big-map dump does not exhaust memory on a shared value"
+      ~tags:["michelson"; "oom"; "big_map"]
+      ~bootstrap_accounts:[Constant.bootstrap1]
+    @@ fun {sequencer; client; _} _protocol ->
+    check
+      ~sequencer
+      ~client
+      ~alias:"bigmapdump"
+      ~init:"Pair {} 0x"
+      ~arg:"Unit"
+      ~outcome:(Fails_with client_out_of_gas)
+      {|
+parameter unit ;
+storage (pair (big_map bytes bytes) bytes) ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       EMPTY_BIG_MAP bytes bytes ;
+       SWAP ;
+       SOME ;
+       PUSH bytes 0x ;
+       UPDATE ;
+       PAIR ;
+       NIL operation ;
+       PAIR
+     }
+|}
+
+  let test_big_map_drop =
+    register_tezosx_test
+      ~title:"Michelson big-map drop does not exhaust memory on a shared value"
+      ~tags:["michelson"; "oom"; "big_map"]
+      ~bootstrap_accounts:[Constant.bootstrap1]
+    @@ fun {sequencer; client; _} _protocol ->
+    check
+      ~sequencer
+      ~client
+      ~alias:"bigmapdrop"
+      ~init:"Unit"
+      ~arg:"Unit"
+      ~outcome:Succeeds
+      {|
+parameter unit ;
+storage unit ;
+code {
+       DROP ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       PUSH bytes 0x00 ; PUSH int 20 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP ; CONCAT } ; DUP ; GT } ; DROP ;
+       NIL bytes ; PUSH int 1536 ; DUP ; GT ; LOOP { PUSH int 1 ; SWAP ; SUB ; DIP { DUP 2 ; CONS } ; DUP ; GT } ; DROP ; CONCAT ;
+       DIP { DROP } ;
+       EMPTY_BIG_MAP bytes bytes ;
+       SWAP ;
+       SOME ;
+       PUSH bytes 0x ;
+       UPDATE ;
+       DROP ;
+       DROP ;
+       UNIT ; NIL operation ; PAIR
+     }
+|}
+
+  let register () =
+    test_hashes [Alpha] ;
+    test_check_signature [Alpha] ;
+    test_unpack [Alpha] ;
+    test_shift_bytes [Alpha] ;
+    test_concat_pair [Alpha] ;
+    test_not_bytes [Alpha] ;
+    test_bitwise_bytes [Alpha] ;
+    test_slice [Alpha] ;
+    test_finalize_storage [Alpha] ;
+    test_big_map_dump [Alpha] ;
+    test_big_map_drop [Alpha]
+end
+
 let () =
   test_observer_starts [Alpha] ;
   test_describe_endpoint [Alpha] ;
@@ -4922,6 +7252,8 @@ let () =
   test_balance [Alpha] ;
   test_manager_key [Alpha] ;
   test_counter [Alpha] ;
+  test_submitted_counter [Alpha] ;
+  test_balance_too_low_error [Alpha] ;
   test_protocols [Alpha] ;
   test_genesis_block_arg [Alpha] ;
   test_expected_issuance [Alpha] ;
@@ -4932,6 +7264,9 @@ let () =
   test_block_metadata [Alpha] ;
   test_constants [Alpha] ;
   test_storage_rpc [Alpha] ;
+  test_used_space_rpc [Alpha] ;
+  test_paid_space_rpc [Alpha] ;
+  test_bootstrap_contract_storage_space [Alpha] ;
   test_produceBlock [Alpha] ;
   test_hash_rpc [Alpha] ;
   test_script_rpc [Alpha] ;
@@ -4950,6 +7285,9 @@ let () =
   test_execution [Alpha] ;
   test_bigmap_option [Alpha] ;
   test_bigmap_counter [Alpha] ;
+  test_lazy_storage_diff_order_l1_vs_tezosx [Alpha] ;
+  test_lazy_storage_diff_element_order_l1_vs_tezosx [Alpha] ;
+  test_big_map_dup_retention_l1_vs_tezosx [Alpha] ;
   test_bootstrap_kt1_is_executable [Alpha] ;
   test_bigmap_rpcs [Alpha] ;
   test_pack_data [Alpha] ;
@@ -4976,6 +7314,10 @@ let () =
   test_michelson_gas_backlog_on_failed_op [Alpha] ;
   test_michelson_execution_gas_fee [Alpha] ;
   test_michelson_gas_exhaustion [Alpha] ;
+  test_michelson_oom_concat [Alpha] ;
+  test_michelson_oom_pack [Alpha] ;
+  test_michelson_oom_failwith [Alpha] ;
+  test_michelson_oom_big_map_walk [Alpha] ;
   test_mempool_filter_fields [Alpha] ;
   test_gas_refund_on_transfer ~enable_refund:true [Alpha] ;
   test_gas_refund_on_transfer ~enable_refund:false [Alpha] ;
@@ -4991,6 +7333,16 @@ let () =
   test_delayed_deposit_is_included [Alpha] ;
   test_bridged_tez_transfer [Alpha] ;
   test_big_map_transfer [Alpha] ;
+  test_big_map_moved_out () ;
   test_upgrade_kernel_auto_sync [Alpha] ;
   test_entrypoints_originated [Alpha] ;
-  test_entrypoints_normalize_types [Alpha]
+  test_entrypoints_normalize_types [Alpha] ;
+  test_deep_pair_param [Alpha] ;
+  test_deep_if_code [Alpha] ;
+  test_deep_or_param [Alpha] ;
+  test_deep_container_lambda_storage [Alpha] ;
+  test_deep_container_lambda_storage_drop [Alpha] ;
+  test_recursive_lambda_exhausts_gas [Alpha] ;
+  test_deep_type_in_invalid_arg_error [Alpha] ;
+  test_concat_rejects_oversized_result [Alpha] ;
+  Oom_regression_tests.register ()

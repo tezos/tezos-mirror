@@ -424,7 +424,7 @@ check-opam-linting:
 fmt: fmt-ocaml fmt-python fmt-shell
 
 fmt-shell:
-	scripts/lint.sh --format-shell
+	scripts/lint.sh --format-scripts
 
 fmt-ocaml:
 	@dune build --profile=$(PROFILE) @fmt --auto-promote
@@ -440,14 +440,6 @@ dpkg: all
 	export CI_COMMIT_TAG=$$(git describe --exact-match --tags 2> /dev/null || git rev-parse --short HEAD) ; \
 	./scripts/dpkg/make_dpkg.sh scripts/dpkg/B && \
 	./scripts/dpkg/make_dpkg.sh scripts/dpkg/A
-
-.PHONY: rpm
-rpm: all
-	export TIMESTAMP=$$(date '+%Y%m%d%H%M') ; \
-	export CI_COMMIT_SHORT_SHA=$$(git rev-parse --short HEAD) ; \
-	export CI_COMMIT_REF_NAME=$$(git rev-parse --abbrev-ref HEAD) ; \
-	export CI_COMMIT_TAG=$$(git describe --exact-match --tags 2> /dev/null || git rev-parse --short HEAD) ; \
-  ./scripts/rpm/make_rpm.sh
 
 .PHONY: build-deps
 build-deps:
@@ -498,6 +490,10 @@ etherlink-outbox-monitor:
 build-unreleased: all
 	@echo 'Note: "make build-unreleased" is deprecated. Just use "make".'
 
+# The 'docker-image*' targets below build the Octez Docker distribution FROM
+# the alpine CI images, and default to the ones a local bake produces. Build
+# those first (see images/README.md):
+#   docker buildx bake -f images/ci/ci-images.hcl --load runtime build
 .PHONY: docker-image-build
 docker-image-build:
 	# Setting '--variants ""' creates only the build image.
@@ -540,12 +536,8 @@ pkg-common-clean:
 dpkg-clean: pkg-common-clean
 	@-rm -rf _dpkgstage *.deb
 
-.PHONY: rpm-clean
-rpm-clean: pkg-common-clean
-	@-rm -rf _rpmbuild *.rpm
-
 .PHONY: clean
-clean: coverage-clean clean-old-names dpkg-clean rpm-clean
+clean: coverage-clean clean-old-names dpkg-clean
 	@-dune clean
 	@-rm -f ${ALL_EXECUTABLES}
 	@-${MAKE} -C docs clean
@@ -586,12 +578,13 @@ clean-kernels:
 	$(MAKE) -f etherlink.mk clean
 	$(MAKE) -C src/riscv clean
 
-.PHONY: wasm_runtime_gen_files
-wasm_runtime_gen_files::
-	@echo 'Building etherlink/lib_wasm_runtime'
-	@cd etherlink/lib_wasm_runtime; cargo build
-
-octez-evm-node: wasm_runtime_gen_files
-
 evm-node-static:
 	@$(MAKE) PROFILE=static build OCTEZ_EXECUTABLES?="$(EVM_EXECUTABLES)"
+
+.PHONY: gen_wasm_runtime_bindings
+gen_wasm_runtime_bindings: BINDINGS_DIR := etherlink/lib_wasm_runtime/ocaml-api
+gen_wasm_runtime_bindings: BINDINGS_FILES := $(addprefix $(BINDINGS_DIR)/,wasm_runtime_gen.ml wasm_runtime_gen.mli)
+gen_wasm_runtime_bindings:
+	@rm -f $(BINDINGS_FILES)
+	@dune build $(BINDINGS_FILES)
+	@cp $(addprefix _build/default/,$(BINDINGS_FILES)) $(BINDINGS_DIR)/

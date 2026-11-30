@@ -125,6 +125,17 @@ val commitment_info_from_json : JSON.t -> commitment_info
     stored by the rollup node.  *)
 val get_global_last_stored_commitment : unit -> commitment_and_hash RPC_core.t
 
+type lcc_with_commitment = {
+  hash : string;
+  level : int;
+  commitment : RPC.smart_rollup_commitment option;
+}
+
+(** RPC: [GET global/last_cemented_commitment] gets the hash and level of the
+    last cemented commitment known to the rollup node, together with its
+    content when it is available in the node's storage. *)
+val get_global_last_cemented_commitment : unit -> lcc_with_commitment RPC_core.t
+
 (** RPC: [GET local/last_published_commitment] gets the last commitment published by the
     rollup node, with its hash and level when the commitment was first published
     and the level it was included. *)
@@ -187,6 +198,10 @@ val post_local_dal_batcher_injection : messages:string list -> unit RPC_core.t
 val post_dal_slot_indices : slot_indices:int list -> unit RPC_core.t
 
 val get_dal_injected_operations_statuses : unit -> JSON.t list RPC_core.t
+
+(** RPC: [POST local/dal/injection/<id>/forget] forgets information about the
+    DAL injection whose injector-operation hash is [id]. *)
+val post_dal_injection_id_forget : id:string -> unit RPC_core.t
 
 type outbox_proof = {commitment_hash : string; proof : string}
 

@@ -106,6 +106,23 @@ module Dune = struct
     | []
     | ( :: ) of s_expr * s_expr
 
+  (* %{workspace_root} in our case is [_build/default], that is the workspace
+     root is the build directory used by dune for the current context
+     ([default]). *)
+  let cargo_target_dir component =
+    S ("%{workspace_root}/../.cargo-target/%{context_name}/" ^ component)
+
+  let cargo_build ~root component =
+    [
+      S "run";
+      S "./build.sh";
+      cargo_target_dir component;
+      S "sh";
+      S ("%{dep:" ^ root ^ "/scripts/cargo-build.sh}");
+      S "%{profile}";
+      S "%{env:OCTEZ_RUST_INCREMENTAL=0}";
+    ]
+
   type language = C
 
   type foreign_stubs = {
@@ -1207,6 +1224,7 @@ module Target = struct
     bisect_ppx : bisect_ppx;
     time_measurement_ppx : bool;
     c_library_flags : string list option;
+    c_library_flags_include : string option;
     conflicts : t list;
     deps : t list;
     link_deps : Manifest_link_deps.t list;
@@ -1463,6 +1481,7 @@ module Target = struct
     ?all_modules_except:string list ->
     ?bisect_ppx:bisect_ppx ->
     ?c_library_flags:string list ->
+    ?c_library_flags_include:string ->
     ?conflicts:t option list ->
     ?dep_files:string list ->
     ?dep_globs:string list ->
@@ -1536,18 +1555,19 @@ module Target = struct
     t option
 
   let internal ~product make_kind ?all_modules_except ?bisect_ppx
-      ?c_library_flags ?(conflicts = []) ?(dep_files = []) ?(dep_globs = [])
-      ?(dep_globs_rec = []) ?(deps = []) ?(link_deps = []) ?(dune = Dune.[])
-      ?flags ?foreign_archives ?foreign_stubs ?ctypes ?implements ?inline_tests
-      ?inline_tests_deps ?inline_tests_link_flags ?inline_tests_libraries
-      ?wrapped ?documentation ?(link_flags = []) ?(linkall = false) ?modes
-      ?modules ?(modules_without_implementation = [])
-      ?(ocaml = default_ocaml_dependency) ?opam ?opam_bug_reports ?opam_doc
-      ?opam_homepage ?(opam_with_test = Always) ?opam_version
-      ?(optional = false) ?ppx_kind ?(ppx_runtime_libraries = [])
-      ?(preprocess = No_PPS) ?(preprocessor_deps = []) ?(private_modules = [])
-      ?profile ?(opam_only_deps = []) ?(release_status = Auto_opam) ?static
-      ?synopsis ?description ?(time_measurement_ppx = false)
+      ?c_library_flags ?c_library_flags_include ?(conflicts = [])
+      ?(dep_files = []) ?(dep_globs = []) ?(dep_globs_rec = []) ?(deps = [])
+      ?(link_deps = []) ?(dune = Dune.[]) ?flags ?foreign_archives
+      ?foreign_stubs ?ctypes ?implements ?inline_tests ?inline_tests_deps
+      ?inline_tests_link_flags ?inline_tests_libraries ?wrapped ?documentation
+      ?(link_flags = []) ?(linkall = false) ?modes ?modules
+      ?(modules_without_implementation = []) ?(ocaml = default_ocaml_dependency)
+      ?opam ?opam_bug_reports ?opam_doc ?opam_homepage
+      ?(opam_with_test = Always) ?opam_version ?(optional = false) ?ppx_kind
+      ?(ppx_runtime_libraries = []) ?(preprocess = No_PPS)
+      ?(preprocessor_deps = []) ?(private_modules = []) ?profile
+      ?(opam_only_deps = []) ?(release_status = Auto_opam) ?static ?synopsis
+      ?description ?(time_measurement_ppx = false)
       ?(available : available = Always) ?(virtual_modules = [])
       ?default_implementation ?(cram = false) ?license ?(extra_authors = [])
       ?(with_macos_security_framework = false) ?(with_cpp_stdlib = false)
@@ -1897,6 +1917,7 @@ module Target = struct
         bisect_ppx;
         time_measurement_ppx;
         c_library_flags;
+        c_library_flags_include;
         conflicts;
         deps;
         link_deps;
@@ -2463,6 +2484,7 @@ module Sub_lib = struct
        ?all_modules_except
        ?bisect_ppx
        ?c_library_flags
+       ?c_library_flags_include
        ?conflicts
        ?dep_files
        ?dep_globs
@@ -2556,6 +2578,7 @@ module Sub_lib = struct
       ?all_modules_except
       ?bisect_ppx
       ?c_library_flags
+      ?c_library_flags_include
       ?conflicts
       ?deps
       ?link_deps
@@ -2795,15 +2818,21 @@ let generate_dune (internal : Target.internal) =
     | link_flags -> Some (Dune.[S ":standard"] :: link_flags)
   in
   let c_library_flags_sexp =
-    if internal.with_cpp_stdlib && is_lib then
-      let include_flag =
-        Dune.[S ":include"; S "%{workspace_root}/c++-stdlib-link-flags.sexp"]
-      in
-      Some
-        (match internal.c_library_flags with
-        | None -> Dune.[include_flag]
-        | Some flags -> Dune.[of_atom_list flags; include_flag])
-    else Option.map Dune.of_atom_list internal.c_library_flags
+    let extra_includes =
+      (if internal.with_cpp_stdlib && is_lib then
+         [Dune.[S ":include"; S "%{workspace_root}/c++-stdlib-link-flags.sexp"]]
+       else [])
+      @
+      match internal.c_library_flags_include with
+      | Some path -> [Dune.[S ":include"; S path]]
+      | None -> []
+    in
+    match (internal.c_library_flags, extra_includes) with
+    | None, [] -> None
+    | None, includes -> Some (Dune.of_list includes)
+    | Some flags, [] -> Some (Dune.of_atom_list flags)
+    | Some flags, includes ->
+        Some (Dune.of_list (Dune.of_atom_list flags :: includes))
   in
   let open_flags : Dune.s_expr list =
     internal.opens |> List.map (fun m -> Dune.(H [S "-open"; S m]))
@@ -3762,32 +3791,52 @@ let generate_workspace env dune =
   Format.fprintf fmt "@." ;
   pp_do_not_edit ~comment_start:";" fmt ()
 
-let find_opam_and_dune_files =
-  let root = "." in
+let find_source_files ~keep =
   let rec loop acc dir =
-    let dir_contents = Sys.readdir (root // dir) in
+    let dir_contents = Sys.readdir ("." // dir) in
     let add_item acc filename =
       let full_filename = dir // filename in
       if
-        filename = "dune"
-        || Filename.extension filename = ".opam"
-        || filename = "dune-project"
-        || filename = "dune-workspace"
-      then String_set.add (canonicalize_path full_filename) acc
-      else if filename.[0] = '.' || filename.[0] = '_' then acc
-      else if
-        try Sys.is_directory (root // dir // filename)
-        with Sys_error _ -> false
-      then loop acc full_filename
-      else acc
+        filename.[0] = '.'
+        || filename.[0] = '_'
+        || filename = "target" || filename = "node_modules"
+      then acc
+      else
+        match (Unix.lstat full_filename).st_kind with
+        | Unix.S_DIR -> loop acc full_filename
+        | Unix.S_REG when keep filename -> String_set.add full_filename acc
+        | _ -> acc
     in
     Array.fold_left add_item acc dir_contents
   in
-  loop String_set.empty
+  loop String_set.empty ""
+
+let generate_cargo_exclusions () =
+  let files = find_source_files ~keep:(String.equal "Cargo.toml") in
+  write "script-inputs/cargo-dirs.sexp" @@ fun fmt ->
+  pp_do_not_edit ~comment_start:";" fmt () ;
+  String_set.iter
+    (fun cargo_manifest ->
+      let path = Filename.dirname cargo_manifest in
+      let dirs =
+        Dune.[S "dirs"; S ":standard"; S ".cargo"; S "\\"; S "target"]
+      in
+      let stanza =
+        if path = "." then dirs else Dune.[S "subdir"; S path; dirs]
+      in
+      Format.fprintf fmt "@.%a@." Dune.pp [stanza])
+    files
+
+let find_opam_and_dune_files () =
+  find_source_files ~keep:(fun filename ->
+      filename = "dune"
+      || Filename.extension filename = ".opam"
+      || filename = "dune-project"
+      || filename = "dune-workspace")
 
 let check_for_non_generated_files ~remove_extra_files
     ?(exclude = fun _ -> false) () =
-  let all_files = find_opam_and_dune_files "" in
+  let all_files = find_opam_and_dune_files () in
 
   let all_non_excluded_files =
     String_set.filter (fun x -> not (exclude x)) all_files

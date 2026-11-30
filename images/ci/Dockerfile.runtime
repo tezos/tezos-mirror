@@ -10,7 +10,7 @@
 
 ARG BUILD_IMAGE
 # hadolint ignore=DL3006
-FROM ${BUILD_IMAGE} as runtime
+FROM ${BUILD_IMAGE} AS runtime
 
 # We must re-introduce BUILD_IMAGE in the scope to use it in the label.
 ARG BUILD_IMAGE
@@ -46,7 +46,7 @@ RUN echo 'tezos:x:1000:tezos' >> /etc/group \
  && chmod 440 /etc/sudoers.d/tezos
 
 # Sapling parameters
-COPY ./zcash-params/sapling-output.params ./zcash-params/sapling-spend.params /usr/share/zcash-params/
+COPY images/ci/zcash-params/sapling-output.params images/ci/zcash-params/sapling-spend.params /usr/share/zcash-params/
 
 # hadolint ignore=DL3018
 RUN apk update \
@@ -62,6 +62,7 @@ RUN apk update \
     libffi \
     sudo \
     sqlite-libs \
+    zstd-libs \
     # Used by teztale
     openssl-libs-static \
     sqlite-dev \

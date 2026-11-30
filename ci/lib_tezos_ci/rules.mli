@@ -66,12 +66,6 @@ val schedule_extended_tests : If.t
     [TZ_SCHEDULE_KIND] set to [debian.daily]. *)
 val debian_daily : If.t
 
-(** A rule that is true for daily RPM test pipelines.
-
-    Such pipelines have [CI_PIPELINE_SOURCE] set to [scheduled] and
-    [TZ_SCHEDULE_KIND] set to [rpm.daily]. *)
-val rpm_daily : If.t
-
 (** A rule that is true for daily Homebrew test pipelines.
 
     Such pipelines have [CI_PIPELINE_SOURCE] set to [scheduled] and
@@ -83,6 +77,10 @@ val homebrew_daily : If.t
     Such pipelines have [CI_PIPELINE_SOURCE] set to [scheduled] and
     [TZ_SCHEDULE_KIND] set to [base_images.daily]. *)
 val base_images_daily : If.t
+
+(** Like {!base_images_daily}, but restricted to the [master-ci-images] branch:
+    the base-images refresh pipeline. *)
+val base_images_refresh : If.t
 
 (** A rule that is true for scheduled extended RPC test pipelines.
 
@@ -140,34 +138,6 @@ val schedule_test_release : If.t
     Such pipelines have [CI_PIPELINE_SOURCE] set to [scheduled] and
     [TZ_SCHEDULE_KIND] set to [SECURITY_SCANS]. *)
 val schedule_security_scans : If.t
-
-(** A rule that is true for scheduled pipelines that scan
-    `tezos/tezos:master` Docker image.
-
-    Such pipelines have [CI_PIPELINE_SOURCE] set to [scheduled] and
-    [TZ_SCHEDULE_KIND] set to [CONTAINER_SCANNING_MASTER]. *)
-val schedule_container_scanning_master : If.t
-
-(** A rule that is true for scheduled pipelines that scan
-    `tezos/tezos:latest` Docker image.
-
-    Such pipelines have [CI_PIPELINE_SOURCE] set to [scheduled] and
-    [TZ_SCHEDULE_KIND] set to [CONTAINER_SCANNING_OCTEZ_RELEASES]. *)
-val schedule_container_scanning_octez_releases : If.t
-
-(** A rule that is true for scheduled pipelines that scan
-    `tezos/tezos:octez-vX.Y-rcN` Docker image.
-
-    Such pipelines have [CI_PIPELINE_SOURCE] set to [scheduled] and
-    [TZ_SCHEDULE_KIND] set to [CONTAINER_SCANNING_OCTEZ_RC]. *)
-val schedule_container_scanning_octez_rc : If.t
-
-(** A rule that is true for scheduled pipelines that scan
-    `tezos/tezos:octez-evm-node-vX.Y` Docker image.
-
-    Such pipelines have [CI_PIPELINE_SOURCE] set to [scheduled] and
-    [TZ_SCHEDULE_KIND] set to [CONTAINER_SCANNING_EVM_NODE_RELEASES]. *)
-val schedule_container_scanning_evm_node_releases : If.t
 
 (** A rule that is true for scheduled documentation pipelines.
 

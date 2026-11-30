@@ -235,6 +235,16 @@ let run_new_observer_node ?(finalized_view = false) ?(patch_config = Fun.id)
        drift_monitor_ready event here is to prevent regressions on
        this. *)
     Evm_node.wait_for_drift_monitor_ready observer
+  and* () =
+    (* The prevalidator starts asynchronously and may not yet have
+       access to a usable state when the observer accepts its first
+       RPCs. Waiting on [prevalidator_is_ready] before returning the
+       observer guarantees that tests sending transactions right
+       after setup do not race on [No_worker]. Skipped in
+       [finalized_view] mode, where the observer only catches up to
+       finalized blocks and the prevalidator may never become ready. *)
+    if finalized_view then unit
+    else Evm_node.wait_for_prevalidator_is_ready observer
   in
   return observer
 
@@ -248,7 +258,8 @@ let setup_kernel ~l1_contracts ?max_delayed_inbox_blueprint_length
     ?max_blueprint_lookahead_in_seconds ?enable_fa_bridge
     ?enable_fast_withdrawal ?enable_fast_fa_withdrawal ~enable_dal ?dal_slots
     ?dal_publishers_whitelist ?evm_version ?with_runtimes
-    ?enable_michelson_gas_refund ~sequencer ~preimages_dir ~kernel protocol () =
+    ?enable_michelson_gas_refund ?enable_debug_precompiles ~sequencer
+    ~preimages_dir ~kernel protocol () =
   let output_config = Temp.file "config.yaml" in
   let tez_bootstrap_accounts =
     (* Tezos bootstrap accounts are only relevant if the runtime is activated *)
@@ -331,6 +342,7 @@ let setup_kernel ~l1_contracts ?max_delayed_inbox_blueprint_length
       ?enable_fa_bridge
       ?with_runtimes
       ?enable_michelson_gas_refund
+      ?enable_debug_precompiles
       ()
   in
   let*! () =
@@ -360,7 +372,7 @@ let setup_sequencer_internal ?max_delayed_inbox_blueprint_length
     ~(l2_chain : Evm_node.l2_setup) ?rpc_server ?websockets ?history_mode
     ?spawn_rpc ?periodic_snapshot_path ?(signatory = false) ?tx_queue
     ?(sequencer_sunset_sec = 0) ?with_runtimes ?enable_michelson_gas_refund
-    ?instant_confirmations protocol =
+    ?enable_debug_precompiles ?instant_confirmations protocol =
   let* node, client =
     setup_l1
       ?commitment_period
@@ -470,6 +482,7 @@ let setup_sequencer_internal ?max_delayed_inbox_blueprint_length
       ?evm_version
       ?with_runtimes
       ?enable_michelson_gas_refund
+      ?enable_debug_precompiles
       ~preimages_dir
       ~kernel
       protocol
@@ -572,7 +585,10 @@ let setup_sequencer_internal ?max_delayed_inbox_blueprint_length
   (* Launching the sequencer made it produced the first blueprint, we
      need to bake a block to include it in the inbox, which will
      trigger the installation of the kernel in the rollup. *)
-  let* _lvl = Rollup.next_rollup_node_level ~sc_rollup_node ~client in
+  let* l1_level = Client.bake_for_and_wait_level ~keys:[] client in
+  let* _ =
+    Sc_rollup_node.wait_for_level ~timeout:300. sc_rollup_node l1_level
+  in
   let evm_version = Kernel.select_evm_version kernel ?evm_version in
   return
     {
@@ -685,7 +701,8 @@ let register_test ~__FILE__ ?max_delayed_inbox_blueprint_length
     ?dal_publishers_whitelist ?rpc_server ?websockets ?history_mode ?tx_queue
     ?spawn_rpc ?periodic_snapshot_path ?signatory ?l2_setup
     ?sequencer_sunset_sec ?with_runtimes ?enable_michelson_gas_refund
-    ?instant_confirmations body ~title ~tags protocols =
+    ?enable_debug_precompiles ?instant_confirmations body ~title ~tags protocols
+    =
   let kernel_tag, kernel_use = Kernel.to_uses_and_tags kernel in
   let tags = kernel_tag :: tags in
   let additional_uses =
@@ -757,6 +774,7 @@ let register_test ~__FILE__ ?max_delayed_inbox_blueprint_length
         ?sequencer_sunset_sec
         ?with_runtimes
         ?enable_michelson_gas_refund
+        ?enable_debug_precompiles
         ?instant_confirmations
         protocol
     in

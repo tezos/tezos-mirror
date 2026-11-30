@@ -7,228 +7,61 @@
 (*****************************************************************************)
 open Tezos_types
 
-(* Root for Michelson block storage (indexes/blocks, blocks/{hash}).
-   Contracts and big_map live under a different keyspace,
-   [/tez/tez_accounts/...], see [Path] below. *)
-let root = Durable_storage_path.tezosx_tezos_blocks_root
+(** Thin readers on top of [Durable_storage] for the Michelson-runtime
+    implicit-account subtree (balance / manager / counter), the
+    address-registry index, plus the DA-fee mutez helper. The
+    Originated/Implicit dispatch and the encoding/decoding live in the
+    resolver of the underlying typed constructors. *)
 
-type implicit_account_data_model =
-  | Rlp
-      (** One entry per account, the value is RLP-encoded and contains
-          three fields: balance, nonce (aka. counter), and optional
-          pkh.
+let balance state c =
+  Durable_storage.read_or_default ~default:Tez.zero (Tezlink_balance c) state
 
-          This data model is used to reduce the number of IOs in the
-          kernel at the cost of Tezos compatibility. *)
-  | Path
-      (** One directory per account, the balance, counter, and manager
-          are stored at distinct subpaths. *)
-
-module Path = struct
-  (** [to_path encoding value] uses [encoding] to encode [value] in
-      hexadecimal *)
-  let to_path encoding value =
-    let raw_key = Data_encoding.Binary.to_bytes_exn encoding value in
-    let (`Hex s) = Hex.of_bytes raw_key in
-    s
-
-  let accounts_index = Durable_storage_path.michelson_contracts_index
-
-  let big_map = "/tez/tez_accounts/big_map"
-
-  let account contract =
-    accounts_index ^ "/" ^ to_path Contract.encoding contract
-
-  let balance contract = account contract ^ "/balance"
-
-  let manager contract = account contract ^ "/manager"
-
-  let counter contract = account contract ^ "/counter"
-
-  let storage contract = account contract ^ "/data/storage"
-
-  let code contract = account contract ^ "/data/code"
-
-  (** Path to a specific big_map: /tez/tez_accounts/big_map/{id} *)
-  let big_map_id id =
-    big_map ^ "/"
-    ^ Z.to_string (Tezlink_imports.Imported_context.Big_map.Id.unparse_to_z id)
-
-  (** Path to a big_map value:
-      /tez/tez_accounts/big_map/{id}/{key_hash_hex} where
-      key_hash_hex is the hex encoding of the raw Script_expr_hash bytes *)
-  let big_map_value id key_hash =
-    let raw_hash =
-      Tezlink_imports.Imported_protocol.Script_expr_hash.to_bytes key_hash
-    in
-    let (`Hex key_hex) = Hex.of_bytes raw_hash in
-    big_map_id id ^ "/" ^ key_hex
-
-  let big_map_key_type id = big_map_id id ^ "/key_type"
-
-  let big_map_value_type id = big_map_id id ^ "/value_type"
-end
-
-let contract_of_path = Contract.of_hex
-
-let balance state ~data_model (c : Contract.t) =
+let balance_z state c =
   let open Lwt_result_syntax in
-  match data_model with
-  | Rlp -> (
-      match c with
-      | Originated _ -> (
-          let path = Path.balance c in
-          let* bytes_opt = Durable_storage.read_opt (Raw_path path) state in
-          match bytes_opt with
-          | Some bytes -> (
-              match
-                Data_encoding.Binary.of_bytes Tezos_types.Tez.encoding bytes
-              with
-              | Ok balance -> return balance
-              | Error e ->
-                  failwith
-                    "Cannot decode KT1 balance: %a"
-                    Data_encoding.Binary.pp_read_error
-                    e)
-          | None -> return Tez.zero)
-      | Implicit pkh -> (
-          let* bytes_opt =
-            Durable_storage.read_opt
-              (Raw_path (Tezosx.Durable_storage_path.Accounts.Tezos.info pkh))
-              state
-          in
-          match bytes_opt with
-          | None -> return Tez.zero
-          | Some bytes ->
-              let*? info = Tezosx.Tezos_runtime.decode_account_info bytes in
-              return info.balance))
-  | Path ->
-      Durable_storage.inspect_durable_and_decode_default
-        ~default:Tezos_types.Tez.zero
-        state
-        (Path.balance c)
-        (Data_encoding.Binary.of_bytes_exn Tez.encoding)
+  let* b = balance state c in
+  return @@ Tez.to_mutez_z b
 
-let balance_z state ~data_model c =
-  let open Lwt_result_syntax in
-  let* b = balance state ~data_model c in
-  return @@ Tezos_types.Tez.to_mutez_z b
+let manager state pkh =
+  Durable_storage.read_or_default ~default:None (Tezlink_manager pkh) state
 
-let manager state ~data_model (c : Contract.t) =
-  let open Lwt_result_syntax in
-  match data_model with
-  | Rlp -> (
-      match c with
-      | Originated _ -> return_none
-      | Implicit pkh -> (
-          let* bytes_opt =
-            Durable_storage.read_opt
-              (Raw_path (Tezosx.Durable_storage_path.Accounts.Tezos.info pkh))
-              state
-          in
-          match bytes_opt with
-          | None -> return_none
-          | Some bytes -> (
-              let*? info = Tezosx.Tezos_runtime.decode_account_info bytes in
-              match info.public_key with
-              | None -> return_none
-              | Some public_key -> return_some (Manager.Public_key public_key)))
-      )
-  | Path ->
-      Durable_storage.inspect_durable_and_decode_opt
-        state
-        (Path.manager c)
-        (Data_encoding.Binary.of_bytes_exn Manager.encoding)
+let counter state pkh =
+  Durable_storage.read_or_default ~default:None (Tezlink_counter pkh) state
 
-let counter state ~data_model (c : Contract.t) =
-  let open Lwt_result_syntax in
-  match data_model with
-  | Rlp -> (
-      match c with
-      | Originated _ -> return_none
-      | Implicit pkh -> (
-          let* bytes_opt =
-            Durable_storage.read_opt
-              (Raw_path (Tezosx.Durable_storage_path.Accounts.Tezos.info pkh))
-              state
-          in
-          match bytes_opt with
-          | None -> return_none
-          | Some bytes ->
-              let*? info = Tezosx.Tezos_runtime.decode_account_info bytes in
-              return_some (Z.of_int64 info.nonce)))
-  | Path ->
-      Durable_storage.inspect_durable_and_decode_opt
-        state
-        (Path.counter c)
-        (Data_encoding.Binary.of_bytes_exn Data_encoding.n)
-
-let big_map_get state id key_hash =
-  let open Lwt_result_syntax in
-  let path = Path.big_map_value id key_hash in
-  let decode =
-    Data_encoding.Binary.of_bytes_opt
-      Tezlink_imports.Imported_context.Script.expr_encoding
-  in
-  let+ result =
-    Durable_storage.inspect_durable_and_decode_opt state path decode
-  in
-  Option.join result
-
-let big_map_key_type state id =
-  let open Lwt_result_syntax in
-  let path = Path.big_map_key_type id in
-  let decode =
-    Data_encoding.Binary.of_bytes_opt
-      Tezlink_imports.Imported_context.Script.expr_encoding
-  in
-  let+ result =
-    Durable_storage.inspect_durable_and_decode_opt state path decode
-  in
-  Option.join result
-
-let big_map_value_type state id =
-  let open Lwt_result_syntax in
-  let path = Path.big_map_value_type id in
-  let decode =
-    Data_encoding.Binary.of_bytes_opt
-      Tezlink_imports.Imported_context.Script.expr_encoding
-  in
-  let+ result =
-    Durable_storage.inspect_durable_and_decode_opt state path decode
-  in
-  Option.join result
-
-let nth_block state n =
-  let open Lwt_result_syntax in
-  let level = n in
-  let* block_hash_opt =
-    Durable_storage.inspect_durable_and_decode_opt
-      state
-      (Durable_storage_path.Indexes.block_by_number ~root (Nth level))
-      Ethereum_types.decode_block_hash
-  in
-  match block_hash_opt with
-  | None -> failwith "Block %a not found" Z.pp_print level
-  | Some block_hash -> (
-      let* block_opt =
-        Durable_storage.inspect_durable_and_decode_opt
-          state
-          (Durable_storage_path.Block.by_hash ~root block_hash)
-          L2_types.Tezos_block.block_from_kernel
-      in
-      match block_opt with
-      | None ->
-          raise
-          @@ Durable_storage.Invalid_block_structure "Couldn't decode bytes"
-      | Some block -> return block)
-
-let nth_block_hash state n =
-  let number = Durable_storage_path.Block.(Nth n) in
-  Durable_storage.inspect_durable_and_decode_opt
+let address_registry_index state destination =
+  Durable_storage.read_or_default
+    ~default:None
+    (Tezlink_address_registry_index destination)
     state
-    (Durable_storage_path.Indexes.block_by_number ~root number)
-    Ethereum_types.decode_block_hash
+
+(* Mirrors the kernel's genesis block hash ([TezBlock::genesis_block_hash]). *)
+let genesis_block_hash =
+  Block_hash.of_b58check_exn
+    "BLockGenesisGenesisGenesisGenesisGenesis1db77eJNeJ9"
+
+(* Number of recent blocks kept in the kernel's live_blocks window
+   ([BLOCKS_STORED] in revm-etherlink). *)
+let live_blocks_window = Z.of_int 256
+
+(* Whether [branch] is a valid branch for a native operation, mirroring the
+   kernel's [is_valid_tez_branch] so the prevalidator rejects exactly what the
+   kernel would drop at inclusion: it must be one of the recent blocks in the
+   [live_blocks] set, or the genesis hash while the chain is still within its
+   first [live_blocks_window] blocks (genesis is not stored in live_blocks). *)
+let is_valid_branch state branch =
+  let open Lwt_result_syntax in
+  let* live = Durable_storage.read_opt (Tezos_live_block branch) state in
+  if Option.is_some live then return true
+  else if Block_hash.equal branch genesis_block_hash then
+    let* block = Durable_storage.read_opt Tezosx_tezos_current_block state in
+    let current =
+      match block with
+      | Some b ->
+          let (Ethereum_types.Qty n) = L2_types.block_number b in
+          n
+      | None -> Z.zero
+    in
+    return Z.(lt current live_blocks_window)
+  else return false
 
 let da_fee_per_byte_mutez state =
   let open Lwt_result_syntax in

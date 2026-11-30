@@ -1311,6 +1311,7 @@ val originate_contract :
   ?endpoint:endpoint ->
   ?wait:string ->
   ?init:string ->
+  ?fee_cap:Tez.t ->
   ?burn_cap:Tez.t ->
   ?gas_limit:int ->
   ?dry_run:bool ->
@@ -1330,6 +1331,7 @@ val spawn_originate_contract :
   ?endpoint:endpoint ->
   ?wait:string ->
   ?init:string ->
+  ?fee_cap:Tez.t ->
   ?burn_cap:Tez.t ->
   ?gas_limit:int ->
   ?dry_run:bool ->
@@ -1859,11 +1861,23 @@ val spawn_normalize_type :
 
 (** Run [octez-client typecheck data ..]*)
 val typecheck_data :
-  data:string -> typ:string -> ?gas:int -> ?legacy:bool -> t -> unit Lwt.t
+  data:string ->
+  typ:string ->
+  ?gas:int ->
+  ?unlimited_gas:bool ->
+  ?legacy:bool ->
+  t ->
+  unit Lwt.t
 
 (** Same as [typecheck_data], but do not wait for the process to exit. *)
 val spawn_typecheck_data :
-  data:string -> typ:string -> ?gas:int -> ?legacy:bool -> t -> Process.t
+  data:string ->
+  typ:string ->
+  ?gas:int ->
+  ?unlimited_gas:bool ->
+  ?legacy:bool ->
+  t ->
+  Process.t
 
 (** Run [octez-client typecheck script ..]*)
 val typecheck_script :
@@ -1875,6 +1889,7 @@ val typecheck_script :
   ?emacs:bool ->
   ?no_print_source:bool ->
   ?gas:int ->
+  ?unlimited_gas:bool ->
   ?legacy:bool ->
   ?display_names:bool ->
   t ->
@@ -1890,6 +1905,7 @@ val spawn_typecheck_script :
   ?emacs:bool ->
   ?no_print_source:bool ->
   ?gas:int ->
+  ?unlimited_gas:bool ->
   ?legacy:bool ->
   ?display_names:bool ->
   t ->
@@ -3444,6 +3460,10 @@ val aggregate_bls_signatures :
 
 (** Run [octez-client create bls proof for <signer>]. *)
 val create_bls_proof : ?override_pk:string -> signer:string -> t -> string Lwt.t
+
+(** Same as [create_bls_proof], but do not wait for the process to exit. *)
+val spawn_create_bls_proof :
+  ?override_pk:string -> signer:string -> t -> Process.t
 
 (** Run [octez-client check bls proof <proof> for <pk>]. *)
 val check_bls_proof :

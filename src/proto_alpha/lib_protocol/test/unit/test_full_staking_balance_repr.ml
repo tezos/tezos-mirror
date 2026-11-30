@@ -29,86 +29,6 @@ let level_from_int ~cycle_eras l =
   let*?@ level = Level_repr.Internal_for_tests.level_from_int32 ~cycle_eras l in
   return level
 
-(* We duplicate the definition of the Full_staking_balance_repr module
-   from Oxford to test encoding compatibility. *)
-module Full_staking_balance_repr_oxford = struct
-  type t = {
-    own_frozen : Tez_repr.t;
-    staked_frozen : Tez_repr.t;
-    delegated : Tez_repr.t;
-  }
-
-  let make ~own_frozen ~staked_frozen ~delegated =
-    {own_frozen; staked_frozen; delegated}
-
-  let encoding =
-    let open Data_encoding in
-    conv
-      (fun {own_frozen; staked_frozen; delegated} ->
-        (own_frozen, staked_frozen, delegated))
-      (fun (own_frozen, staked_frozen, delegated) ->
-        {own_frozen; staked_frozen; delegated})
-      (obj3
-         (req "own_frozen" Tez_repr.encoding)
-         (req "staked_frozen" Tez_repr.encoding)
-         (req "delegated" Tez_repr.encoding))
-end
-
-(* We duplicate the definition of the Full_staking_balance_repr module
-   from Paris to test encoding compatibility. *)
-module Full_staking_balance_repr_paris = struct
-  type t = {
-    own_frozen : Tez_repr.t;
-    staked_frozen : Tez_repr.t;
-    delegated : Tez_repr.t;
-    min_delegated_in_cycle : Tez_repr.t;
-    level_of_min_delegated : Level_repr.t option;
-  }
-
-  let encoding =
-    let open Data_encoding in
-    (* This encoding is backward-compatible with the encoding used in Oxford, so
-       as to avoid a stitching in P. It will act as a lazy migration.
-       The case in which [added_in_p] is [None] happen only for pre-existing
-       values in the storage.
-       For them, using [(delegated, None)] and using Cycle_repr.root when no level
-       is set will behave correctly. *)
-    let added_in_p =
-      obj2
-        (req "min_delegated_in_cycle" Tez_repr.encoding)
-        (req "level_of_min_delegated" (option Level_repr.encoding))
-    in
-    conv
-      (fun {
-             own_frozen;
-             staked_frozen;
-             delegated;
-             min_delegated_in_cycle;
-             level_of_min_delegated;
-           }
-         ->
-        ( own_frozen,
-          staked_frozen,
-          delegated,
-          Some (min_delegated_in_cycle, level_of_min_delegated) ))
-      (fun (own_frozen, staked_frozen, delegated, added_in_p_opt) ->
-        let min_delegated_in_cycle, level_of_min_delegated =
-          added_in_p_opt |> Option.value ~default:(delegated, None)
-        in
-        {
-          own_frozen;
-          staked_frozen;
-          delegated;
-          min_delegated_in_cycle;
-          level_of_min_delegated;
-        })
-      (obj4
-         (req "own_frozen" Tez_repr.encoding)
-         (req "staked_frozen" Tez_repr.encoding)
-         (req "delegated" Tez_repr.encoding)
-         (varopt "min_delegated_in_cycle_and_level" added_in_p))
-end
-
 (* for [Level_repr.t], only [level] is checked *)
 let equal_full_staking_balance (a : Full_staking_balance_repr.t)
     (b : Full_staking_balance_repr.t) =
@@ -227,144 +147,7 @@ let test_encodings () =
   let staked_frozen = Tez_repr.(mul_exn one 2) in
   let delegated = Tez_repr.(mul_exn one 5) in
   let*? cycle_eras = cycle_eras_init ~blocks_per_cycle:10l in
-  let* level_32 = level_from_int ~cycle_eras 32l in
   let* level_52 = level_from_int ~cycle_eras 52l in
-  let* level_57 = level_from_int ~cycle_eras 57l in
-
-  let expected_when_reading_old_encodings =
-    Full_staking_balance_repr.Internal_for_tests_and_RPCs.init_raw
-      ~own_frozen
-      ~staked_frozen
-      ~delegated
-      ~last_modified_level:Level_repr.Internal_for_tests.root
-      ~previous_min:None
-      ~stez_frozen:Tez_repr.zero
-  in
-
-  (* Oxford encoding read with encoding_up_to_t *)
-  let staking_balance_to_serialize =
-    Full_staking_balance_repr_oxford.make ~own_frozen ~staked_frozen ~delegated
-  in
-  let* () =
-    check_encoding_compatibility
-      ~__LOC__
-      ~serialization_encoding:Full_staking_balance_repr_oxford.encoding
-      ~deserialization_encoding:Full_staking_balance_repr.encoding_up_to_t
-      ~staking_balance_to_serialize
-      ~expected:expected_when_reading_old_encodings
-      ()
-  in
-
-  (* Paris encoding when [level_of_min_delegated = Some _],
-     read with encoding_up_to_t *)
-  let staking_balance_to_serialize =
-    Full_staking_balance_repr_paris.
-      {
-        own_frozen;
-        staked_frozen;
-        delegated;
-        min_delegated_in_cycle = delegated;
-        level_of_min_delegated = Some level_52;
-      }
-  in
-  let* () =
-    check_encoding_compatibility
-      ~__LOC__
-      ~serialization_encoding:Full_staking_balance_repr_paris.encoding
-      ~deserialization_encoding:Full_staking_balance_repr.encoding_up_to_t
-      ~staking_balance_to_serialize
-      ~expected:expected_when_reading_old_encodings
-      ()
-  in
-
-  (* Paris encoding when [level_of_min_delegated = None],
-     read with encoding_up_to_t.
-
-     Note that in practice, Paris never encodes a staking balance
-     where [min_delegated_in_cycle] is [None], but we might as well
-     test it anyway. *)
-  let staking_balance_to_serialize =
-    Full_staking_balance_repr_paris.
-      {
-        own_frozen;
-        staked_frozen;
-        delegated;
-        min_delegated_in_cycle = delegated;
-        level_of_min_delegated = None;
-      }
-  in
-  let* () =
-    check_encoding_compatibility
-      ~__LOC__
-      ~serialization_encoding:Full_staking_balance_repr_paris.encoding
-      ~deserialization_encoding:Full_staking_balance_repr.encoding_up_to_t
-      ~staking_balance_to_serialize
-      ~expected:expected_when_reading_old_encodings
-      ()
-  in
-
-  (* Protocol Q encoding when [previous_min = None],
-     roundtrip with encoding_up_to_t *)
-  let staking_balance_to_serialize =
-    Full_staking_balance_repr.Internal_for_tests_and_RPCs.init_raw
-      ~own_frozen
-      ~staked_frozen
-      ~delegated
-      ~last_modified_level:level_52
-      ~previous_min:None
-      ~stez_frozen:Tez_repr.zero
-  in
-  let* () =
-    check_encoding_compatibility
-      ~__LOC__
-      ~serialization_encoding:Full_staking_balance_repr.encoding_up_to_t
-      ~deserialization_encoding:Full_staking_balance_repr.encoding_up_to_t
-      ~staking_balance_to_serialize
-      ~expected:staking_balance_to_serialize
-      ()
-  in
-
-  (* Protocol Q encoding when [previous_min = Some _], when the levels
-     are in the same cycle, roundtrip with encoding_up_to_t *)
-  let staking_balance_to_serialize =
-    Full_staking_balance_repr.Internal_for_tests_and_RPCs.init_raw
-      ~own_frozen
-      ~staked_frozen
-      ~delegated
-      ~last_modified_level:level_57
-      ~previous_min:(Some (Tez_repr.(mul_exn one 100), level_52))
-      ~stez_frozen:Tez_repr.zero
-  in
-  let* () =
-    check_encoding_compatibility
-      ~__LOC__
-      ~serialization_encoding:Full_staking_balance_repr.encoding_up_to_t
-      ~deserialization_encoding:Full_staking_balance_repr.encoding_up_to_t
-      ~staking_balance_to_serialize
-      ~expected:staking_balance_to_serialize
-      ()
-  in
-
-  (* Protocol Q encoding when [previous_min = Some _], when the levels
-     are in different cycles, roundtrip with encoding_up_to_t *)
-  let staking_balance_to_serialize =
-    Full_staking_balance_repr.Internal_for_tests_and_RPCs.init_raw
-      ~own_frozen
-      ~staked_frozen
-      ~delegated
-      ~last_modified_level:level_57
-      ~previous_min:(Some (Tez_repr.(mul_exn one 100), level_32))
-      ~stez_frozen:Tez_repr.zero
-  in
-  let* () =
-    check_encoding_compatibility
-      ~__LOC__
-      ~serialization_encoding:Full_staking_balance_repr.encoding_up_to_t
-      ~deserialization_encoding:Full_staking_balance_repr.encoding_up_to_t
-      ~staking_balance_to_serialize
-      ~expected:staking_balance_to_serialize
-      ()
-  in
 
   (* Alpha encoding with stez_frozen, roundtrip *)
   let staking_balance_to_serialize =
@@ -385,30 +168,6 @@ let test_encodings () =
       ~expected:staking_balance_to_serialize
       ()
   in
-
-  (* Migration path: encode with encoding_up_to_t, decode with
-     encoding_up_to_t, re-encode with encoding, decode with encoding.
-     Simulates what happens during protocol activation. *)
-  let q_balance =
-    Full_staking_balance_repr.Internal_for_tests_and_RPCs.init_raw
-      ~own_frozen
-      ~staked_frozen
-      ~delegated
-      ~last_modified_level:level_57
-      ~previous_min:(Some (Tez_repr.(mul_exn one 100), level_52))
-      ~stez_frozen:Tez_repr.zero
-  in
-  let bytes =
-    Binary.to_bytes_exn Full_staking_balance_repr.encoding_up_to_t q_balance
-  in
-  let migrated =
-    Binary.of_bytes_exn Full_staking_balance_repr.encoding_up_to_t bytes
-  in
-  let bytes2 =
-    Binary.to_bytes_exn Full_staking_balance_repr.encoding migrated
-  in
-  let final = Binary.of_bytes_exn Full_staking_balance_repr.encoding bytes2 in
-  let* () = equal_full_staking_balance final q_balance in
   return_unit
 
 (** Tests for add_delegated and remove_delegated *)
@@ -429,7 +188,8 @@ let originate_implicit_unrevealed_account b ?(amount = Tez_helpers.of_int 10)
     source =
   let open Lwt_result_syntax in
   let a = Account.new_account () in
-  let c = Contract.Implicit a.pkh in
+  (* FIXME-PA *)
+  let c = Contract.Implicit (Implicit_account_repr.Forbidden.of_pkh a.pkh) in
   let* operation = Op.transaction (B b) ~fee:Tez.zero source c amount in
   let* b = Block.bake b ~operation in
   return (b, c)
@@ -440,16 +200,22 @@ let get_min_delegated_in_current_cycle b ~(delegate : Contract.t) =
   let raw_ctxt = Alpha_context.Internal_for_tests.to_raw ctxt in
   let* delegate_account = Context.Contract.manager (B b) delegate in
   let*@ min_delegated_in_current_cycle =
+    (* FIXME-PA *)
     Delegate_storage.For_RPC.min_delegated_in_current_cycle
       raw_ctxt
-      delegate_account.pkh
+      (Implicit_account_repr.Forbidden.of_pkh delegate_account.pkh)
   in
   return min_delegated_in_current_cycle
 
 let get_delegated_balance b ~(delegate : Contract.t) =
   let open Lwt_result_syntax in
   let* delegate_account = Context.Contract.manager (B b) delegate in
-  let* info = Context.Delegate.info (B b) delegate_account.pkh in
+  (* FIXME-PA *)
+  let* info =
+    Context.Delegate.info
+      (B b)
+      (Implicit_account_repr.Forbidden.of_pkh delegate_account.pkh)
+  in
   return info.delegated_balance
 
 let check_delegated_balance_and_delegated b ~loc ~(delegator : Contract.t)
@@ -485,7 +251,10 @@ let get_staking_balance b ~(delegate : Contract.t) =
   let raw_ctxt = Alpha_context.Internal_for_tests.to_raw ctxt in
   let* delegate_account = Context.Contract.manager (B b) delegate in
   let*@ staking_balance =
-    Storage.Stake.Staking_balance.get raw_ctxt delegate_account.pkh
+    (* FIXME-PA *)
+    Storage.Stake.Staking_balance.get
+      raw_ctxt
+      (Implicit_account_repr.Forbidden.of_pkh delegate_account.pkh)
   in
   Log.info ~color:Log.Color.BG.green "Staking balance:" ;
   pp_staking_balance staking_balance ;
@@ -684,7 +453,12 @@ let test_min_delegated_in_cycle () =
   in
   let* delegate_account = Context.Contract.manager (B b) delegate in
   let* set_delegate =
-    Op.delegation ~force_reveal:true (B b) delegator (Some delegate_account.pkh)
+    (* FIXME-PA *)
+    Op.delegation
+      ~force_reveal:true
+      (B b)
+      delegator
+      (Some (Implicit_account_repr.Forbidden.of_pkh delegate_account.pkh))
   in
   let* b = Block.bake ~operation:set_delegate b in
   Log.info ~color:Log.Color.BG.blue "After setting delegate" ;
@@ -1519,6 +1293,114 @@ let test_add_remove_delegated_new_min_same_cycle () =
   in
   return_unit
 
+(* Regression test: a baker with no own frozen stake must not receive the
+   frozen rewards of its stakers, although its staking cap is zero. *)
+let test_distribution_ratios () =
+  let open Lwt_result_syntax in
+  let*? cycle_eras = cycle_eras_init ~blocks_per_cycle:10l in
+  let* level = level_from_int ~cycle_eras 52l in
+  let tez n = Tez_repr.of_mutez_exn (Int64.mul 1_000_000L (Int64.of_int n)) in
+  let check_with_limit ~limit ~loc ~own ~staked ~stez ~baker ~staker =
+    let balance =
+      Full_staking_balance_repr.Internal_for_tests_and_RPCs.init_raw
+        ~own_frozen:(tez own)
+        ~staked_frozen:(tez staked)
+        ~delegated:Tez_repr.zero
+        ~last_modified_level:level
+        ~previous_min:None
+        ~stez_frozen:(tez stez)
+    in
+    let Full_staking_balance_repr.
+          {baker_over_all_frozen; staker_over_external_frozen} =
+      Full_staking_balance_repr.distribution_ratios
+        ~adaptive_issuance_global_limit_of_staking_over_baking:5
+        ~delegate_limit_of_staking_over_baking_millionth:limit
+        balance
+    in
+    let check_ratio (num, den) (num', den') =
+      let* () = Assert.equal_int64 ~loc num num' in
+      Assert.equal_int64 ~loc den den'
+    in
+    let* () = check_ratio baker_over_all_frozen baker in
+    check_ratio staker_over_external_frozen staker
+  in
+  let check = check_with_limit ~limit:5_000_000l in
+  (* Empty balance: everything to the baker. *)
+  let* () =
+    check ~loc:__LOC__ ~own:0 ~staked:0 ~stez:0 ~baker:(1L, 1L) ~staker:(1L, 1L)
+  in
+  (* No own frozen stake: nothing to the baker. *)
+  let* () =
+    check
+      ~loc:__LOC__
+      ~own:0
+      ~staked:1_000
+      ~stez:0
+      ~baker:(0L, 1L)
+      ~staker:(1L, 1L)
+  in
+  let* () =
+    check ~loc:__LOC__ ~own:0 ~staked:0 ~stez:10 ~baker:(0L, 1L) ~staker:(0L, 1L)
+  in
+  let* () =
+    check
+      ~loc:__LOC__
+      ~own:0
+      ~staked:1_000
+      ~stez:10
+      ~baker:(0L, 1L)
+      ~staker:(0L, 1L)
+  in
+  (* No external stake: everything to the baker. *)
+  let* () =
+    check
+      ~loc:__LOC__
+      ~own:100
+      ~staked:0
+      ~stez:0
+      ~baker:(1L, 1L)
+      ~staker:(1L, 1L)
+  in
+  (* External stake capped at 5 times the own frozen stake. *)
+  let* () =
+    check
+      ~loc:__LOC__
+      ~own:100
+      ~staked:1_000
+      ~stez:0
+      ~baker:(100_000_000L, 600_000_000L)
+      ~staker:(1L, 1L)
+  in
+  (* Capped external stake and sTEZ. *)
+  let* () =
+    check
+      ~loc:__LOC__
+      ~own:100
+      ~staked:1_000
+      ~stez:10
+      ~baker:(100_000_000L, 610_000_000L)
+      ~staker:(500_000_000L, 510_000_000L)
+  in
+  (* A zero delegate limit: no staked tez counts. *)
+  let* () =
+    check_with_limit
+      ~limit:0l
+      ~loc:__LOC__
+      ~own:100
+      ~staked:1_000
+      ~stez:0
+      ~baker:(1L, 1L)
+      ~staker:(1L, 1L)
+  in
+  check_with_limit
+    ~limit:0l
+    ~loc:__LOC__
+    ~own:100
+    ~staked:1_000
+    ~stez:10
+    ~baker:(100_000_000L, 110_000_000L)
+    ~staker:(0L, 1L)
+
 let tests =
   Tztest.
     [
@@ -1557,6 +1439,7 @@ let tests =
         "add/remove delegated with new min (same cycle)"
         `Quick
         test_add_remove_delegated_new_min_same_cycle;
+      tztest "distribution ratios" `Quick test_distribution_ratios;
     ]
 
 let () =

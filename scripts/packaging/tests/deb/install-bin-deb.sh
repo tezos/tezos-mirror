@@ -21,19 +21,26 @@ export DEBIAN_FRONTEND=noninteractive
 apt_get update
 apt_get install -y sudo gpg curl apt-utils debconf-utils procps jq
 
-sudo curl "$REPO_FETCH_URL/octez.asc" | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/octez.gpg
+# Bootstrap: download the signing key to set up the repository
+sudo mkdir -p /etc/apt/keyrings
+sudo curl -fsSL "$REPO_FETCH_URL/octez.asc" |
+  sudo gpg --dearmor -o /etc/apt/keyrings/octez.gpg
 
-# [add next repository]
-repository="deb $REPO_URL $RELEASE main"
-echo "$repository" | sudo tee /etc/apt/sources.list.d/octez-next.list
+repository="deb [signed-by=/etc/apt/keyrings/octez.gpg] $REPO_URL $RELEASE main"
+echo "$repository" | sudo tee /etc/apt/sources.list.d/octez.list
+apt_get update
+
+# Install keyring package and switch APT to managed keyring
+apt_get install -y octez-archive-keyring
+sudo sed -i 's|signed-by=/etc/apt/keyrings/octez.gpg|signed-by=/usr/share/keyrings/octez-archive-keyring.gpg|' \
+  /etc/apt/sources.list.d/octez.list
 apt_get update
 
 apt_get install -y \
   octez-client \
   octez-node \
   octez-dal-node \
-  octez-baker \
-  octez-smart-rollup-node
+  octez-baker
 
 systemctl list-unit-files --type=service | grep "octez"
 
@@ -41,7 +48,6 @@ octez-node --version
 octez-client --version
 octez-dal-node --version
 octez-baker --version
-octez-smart-rollup-node --version
 
 apt_get autopurge -y \
   octez-client \

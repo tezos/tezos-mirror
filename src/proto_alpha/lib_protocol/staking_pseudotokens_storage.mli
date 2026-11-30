@@ -34,6 +34,13 @@
     {!stake} in this case. *)
 type error += Cannot_stake_on_fully_slashed_delegate
 
+(** Raised when an external staker's stake amount is too small to mint any
+    staking pseudotoken at the delegate's current conversion rate (the
+    down-rounded pseudotoken credit would be zero). Without this check the tez
+    would be transferred into the delegate's frozen deposits while the staker
+    receives no pseudotoken in exchange. *)
+type error += Stake_amount_too_small of Tez_repr.t
+
 (** [stake ctxt ~contract ~delegate amount] credits the [contract]'s
     staking pseudotokens and the [delegate]'s frozen deposits pseudotokens by
     an amount of pseudotokens corresponding to [amount] using [delegate]'s
@@ -46,7 +53,7 @@ type error += Cannot_stake_on_fully_slashed_delegate
 val stake :
   Raw_context.t ->
   contract:Contract_repr.t ->
-  delegate:Signature.Public_key_hash.t ->
+  delegate:Implicit_account_repr.t ->
   Tez_repr.t ->
   (Raw_context.t * Receipt_repr.balance_updates) tzresult Lwt.t
 
@@ -63,7 +70,7 @@ val stake :
 val request_unstake :
   Raw_context.t ->
   contract:Contract_repr.t ->
-  delegate:Signature.Public_key_hash.t ->
+  delegate:Implicit_account_repr.t ->
   Tez_repr.t ->
   (Raw_context.t * Tez_repr.t * Receipt_repr.balance_updates) tzresult Lwt.t
 
@@ -79,7 +86,7 @@ module For_RPC : sig
   val staked_balance :
     Raw_context.t ->
     contract:Contract_repr.t ->
-    delegate:Signature.Public_key_hash.t ->
+    delegate:Implicit_account_repr.t ->
     Tez_repr.t tzresult Lwt.t
 
   val staking_pseudotokens_balance :
@@ -89,11 +96,11 @@ module For_RPC : sig
 
   val get_frozen_deposits_pseudotokens :
     Raw_context.t ->
-    delegate:Signature.public_key_hash ->
+    delegate:Implicit_account_repr.t ->
     Staking_pseudotoken_repr.t tzresult Lwt.t
 
   val get_frozen_deposits_staked_tez :
     Raw_context.t ->
-    delegate:Signature.public_key_hash ->
+    delegate:Implicit_account_repr.t ->
     Tez_repr.t tzresult Lwt.t
 end

@@ -16,6 +16,41 @@
 # On non-protected branches:
 #   Embedded test keys from ./scripts/packaging/ are used.
 #
+# Key set selection:
+#
+#   Callers set GPG_KEY_SET before sourcing this file to name the set of
+#   CI/CD variables their key material comes from (default: LINUX_PACKAGES).
+#   It must be one of the sets mapped in the case statement below --
+#   LINUX_PACKAGES or GITLAB_RELEASE -- and an unknown value is an error.
+#   For a set named <SET>, the key material comes from two independent groups
+#   of <SET>-scoped variables:
+#
+#     GCP_SECRET_PATH_GPG_<SET>_PRIVATE_KEY
+#     GCP_SECRET_PATH_GPG_<SET>_PASSPHRASE
+#     GCP_BUCKET_GPG_<SET>_PUBLIC_KEY_URL
+#
+#     GPG_<SET>_FALLBACK_PRIVATE_KEY
+#     GPG_<SET>_FALLBACK_PASSPHRASE
+#     GPG_<SET>_FALLBACK_PUBLIC_KEY
+#
+#   A group is taken from the <SET>-scoped variables when its private key is
+#   defined, and from the LINUX_PACKAGES ones otherwise; the other two
+#   variables of that group are then required.
+#
+#   One exception to the pattern: the LINUX_PACKAGES public key URL is the
+#   unscoped GCP_BUCKET_GPG_PUBLIC_KEY_URL, not
+#   GCP_BUCKET_GPG_LINUX_PACKAGES_PUBLIC_KEY_URL, which does not exist. That
+#   variable predates key sets and never carried a set segment. Naming it
+#   symmetrically would mean introducing a new variable and keeping the
+#   unscoped one as a deprecated fallback: worth doing when a set is actually
+#   given its own key, not before.
+#
+#   This decouples the signing jobs at the configuration layer only: until a
+#   set is given its own secrets it signs with exactly the same keys as before.
+#   It exists so the APT repository and the GitLab release assets can later be
+#   moved onto separate keys -- with separate rotation schedules -- without
+#   touching this script again.
+#
 # Expected GitLab CI/CD variables:
 #
 # - These variables must be protected, but can be unmasked:
@@ -38,7 +73,11 @@
 # Exports:
 #   GPG_KEY_ID, GPG_KEY_ID_BIS,
 #   GPG_PASSPHRASE, GPG_PASSPHRASE_BIS,
-#   GPG_PUBLIC_KEY (merged public key content),
+#   GPG_PUBLIC_KEY (merged public key content, used to sign/serve the APT repo),
+#   GPG_PUBLIC_KEY_1, GPG_PUBLIC_KEY_2 (the individual public keys, kept
+#     separate so build-keyring-deb.sh can write one active-keys/*.asc entry
+#     per key; the keyring then ships both keys, which the keyring verification
+#     test scripts/packaging/tests/deb/test-keyring-ci-checks.sh checks for),
 #   GPG_DUAL_SIGNING ("true" or "false")
 #
 # Side effects:
@@ -211,6 +250,11 @@ fetch_public_key_from_bucket() {
     key_latest=$(fetch_gcs_object "${token}" "${bucket}" "${object}" "${gen_1}") || return 1
     key_prev=$(fetch_gcs_object "${token}" "${bucket}" "${object}" "${gen_2}") || return 1
 
+    # GPG_PUBLIC_KEY_1/_2 keep the two keys separate (consumed by
+    # build-keyring-deb.sh, one active-keys/*.asc entry per key);
+    # GPG_PUBLIC_KEY is the merged blob used to sign/serve the APT repo.
+    GPG_PUBLIC_KEY_1="${key_latest}"
+    GPG_PUBLIC_KEY_2="${key_prev}"
     GPG_PUBLIC_KEY="${key_latest}
 ${key_prev}"
     echo "Merged public keys from generations ${gen_1} and ${gen_2}." >&2
@@ -218,11 +262,13 @@ ${key_prev}"
   elif [ -n "${gen_1}" ]; then
     echo "WARNING: Only one generation in bucket." >&2
     GPG_PUBLIC_KEY=$(fetch_gcs_object "${token}" "${bucket}" "${object}" "${gen_1}") || return 1
+    GPG_PUBLIC_KEY_1="${GPG_PUBLIC_KEY}"
 
   else
     # Versioning may be disabled — fetch the live object directly
     echo "WARNING: No generations listed (versioning may be disabled) — fetching live object." >&2
     GPG_PUBLIC_KEY=$(fetch_gcs_object "${token}" "${bucket}" "${object}") || return 1
+    GPG_PUBLIC_KEY_1="${GPG_PUBLIC_KEY}"
   fi
 
   return 0
@@ -414,12 +460,63 @@ fetch_gcp_secrets() {
 # Main                                       #
 ##############################################
 
+GPG_KEY_SET="${GPG_KEY_SET:-LINUX_PACKAGES}"
+echo "GPG key set: ${GPG_KEY_SET}" >&2
+
+# Map the key set onto the canonical variables the rest of this script reads.
+#
+# Spelled out per set rather than composed from ${GPG_KEY_SET}. An unknown
+# value is an error rather than a silent no-op.
+#
+# A set takes effect only once it has its own secrets, so adding one changes
+# nothing until the CI/CD variables are created. The switch is all or nothing:
+# a half-configured set -- new private key, old passphrase -- would fail at
+# signing time with an error pointing nowhere near the cause.
+case "${GPG_KEY_SET}" in
+LINUX_PACKAGES)
+  # The canonical variables already name this set: nothing to remap.
+  ;;
+GITLAB_RELEASE)
+  if [ -n "${GCP_SECRET_PATH_GPG_GITLAB_RELEASE_PRIVATE_KEY:-}" ]; then
+    echo "  using the GITLAB_RELEASE GCP secrets" >&2
+    GCP_SECRET_PATH_GPG_LINUX_PACKAGES_PRIVATE_KEY="${GCP_SECRET_PATH_GPG_GITLAB_RELEASE_PRIVATE_KEY}"
+    GCP_SECRET_PATH_GPG_LINUX_PACKAGES_PASSPHRASE="${GCP_SECRET_PATH_GPG_GITLAB_RELEASE_PASSPHRASE:?GITLAB_RELEASE private key is set but GCP_SECRET_PATH_GPG_GITLAB_RELEASE_PASSPHRASE is not}"
+    GCP_BUCKET_GPG_PUBLIC_KEY_URL="${GCP_BUCKET_GPG_GITLAB_RELEASE_PUBLIC_KEY_URL:?GITLAB_RELEASE private key is set but GCP_BUCKET_GPG_GITLAB_RELEASE_PUBLIC_KEY_URL is not}"
+  else
+    echo "  GITLAB_RELEASE has no GCP secrets: using the LINUX_PACKAGES ones" >&2
+  fi
+
+  # The emergency keys -- used only when GCP is unavailable -- are chosen
+  # independently of the GCP secrets above, so a set can bring its own secrets
+  # without having to bring its own fallback, and vice versa. Each of the two
+  # messages therefore states which group it is about.
+  if [ -n "${GPG_GITLAB_RELEASE_FALLBACK_PRIVATE_KEY:-}" ]; then
+    echo "  using the GITLAB_RELEASE fallback keys" >&2
+    GPG_LINUX_PACKAGES_FALLBACK_PRIVATE_KEY="${GPG_GITLAB_RELEASE_FALLBACK_PRIVATE_KEY}"
+    GPG_LINUX_PACKAGES_FALLBACK_PASSPHRASE="${GPG_GITLAB_RELEASE_FALLBACK_PASSPHRASE:?GITLAB_RELEASE fallback key is set but GPG_GITLAB_RELEASE_FALLBACK_PASSPHRASE is not}"
+    GPG_LINUX_PACKAGES_FALLBACK_PUBLIC_KEY="${GPG_GITLAB_RELEASE_FALLBACK_PUBLIC_KEY:?GITLAB_RELEASE fallback key is set but GPG_GITLAB_RELEASE_FALLBACK_PUBLIC_KEY is not}"
+  else
+    echo "  GITLAB_RELEASE has no fallback keys: using the LINUX_PACKAGES ones" >&2
+  fi
+  ;;
+*)
+  echo "ERROR: unknown GPG_KEY_SET '${GPG_KEY_SET}'." >&2
+  echo "       Known sets: LINUX_PACKAGES, GITLAB_RELEASE." >&2
+  exit 1
+  ;;
+esac
+
 # Flush the output variables to avoid any injection during the process
 export GPG_KEY_ID=""
 export GPG_KEY_ID_BIS=""
 export GPG_PASSPHRASE=""
 export GPG_PASSPHRASE_BIS=""
 export GPG_PUBLIC_KEY=""
+# GPG_PUBLIC_KEY_1/_2 hold the individual public keys (vs the merged
+# GPG_PUBLIC_KEY); build-keyring-deb.sh writes one active-keys/*.asc per key
+# and the keyring verification tests check both are present in the keyring.
+export GPG_PUBLIC_KEY_1=""
+export GPG_PUBLIC_KEY_2=""
 export GPG_DUAL_SIGNING="false"
 
 ##############################################
@@ -481,6 +578,12 @@ if [ "${CI_COMMIT_REF_PROTECTED}" = "true" ]; then
     GPG_KEY_ID=$(import_gpg_key "${GPG_LINUX_PACKAGES_FALLBACK_PRIVATE_KEY}")
     GPG_PASSPHRASE="${GPG_LINUX_PACKAGES_FALLBACK_PASSPHRASE}"
     GPG_PUBLIC_KEY="${GPG_LINUX_PACKAGES_FALLBACK_PUBLIC_KEY}"
+    # Also expose the fallback public key individually, so build-keyring-deb.sh
+    # embeds it in the keyring. Without this, GPG_PUBLIC_KEY_1 stays empty and
+    # the keyring would ship the in-repo test keys while the repository is
+    # signed with the fallback key (the keyring would not match the repo). The
+    # fallback is a single key, so GPG_PUBLIC_KEY_2 stays unset.
+    GPG_PUBLIC_KEY_1="${GPG_LINUX_PACKAGES_FALLBACK_PUBLIC_KEY}"
 
     echo "Fallback key imported - key ID: ${GPG_KEY_ID}" >&2
   fi
@@ -541,6 +644,8 @@ export GPG_KEY_ID_BIS
 export GPG_PASSPHRASE
 export GPG_PASSPHRASE_BIS
 export GPG_PUBLIC_KEY
+export GPG_PUBLIC_KEY_1
+export GPG_PUBLIC_KEY_2
 export GPG_DUAL_SIGNING
 
 echo "GPG keys configured (dual_signing=${GPG_DUAL_SIGNING})." >&2

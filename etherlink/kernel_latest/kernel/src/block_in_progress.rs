@@ -7,7 +7,7 @@
 
 use crate::apply::{
     CrossRuntimeEffect, EthereumExecutionInfo, EvmCracEffect, RuntimeExecutionInfo,
-    TransactionReceiptInfo,
+    TezosExecutionInfo, TransactionReceiptInfo,
 };
 use crate::block_storage;
 use crate::blueprint_storage::{
@@ -15,7 +15,7 @@ use crate::blueprint_storage::{
 };
 use crate::chains::{
     TezosXBlockConstants, TezosXTransaction, ETHERLINK_SAFE_STORAGE_ROOT_PATH,
-    TEZ_BLOCKS_PATH,
+    TEZ_SAFE_STORAGE_ROOT_PATH,
 };
 use crate::error::Error;
 use crate::error::TransferError::CumulativeGasUsedOverflow;
@@ -26,13 +26,8 @@ use alloy_consensus::proofs::ordered_trie_root_with_encoder;
 use alloy_consensus::EMPTY_ROOT_HASH;
 use anyhow::Context;
 use primitive_types::{H160, H256, U256};
+use revm::primitives::hardfork::SpecId;
 use revm_etherlink::helpers::legacy::alloy_to_log;
-use revm_etherlink::inspectors::call_tracer::CallTrace;
-use revm_etherlink::inspectors::storage::{
-    flush_call_traces, store_return_value, store_trace_failed, store_trace_gas,
-};
-use revm_etherlink::inspectors::TracerInput;
-use revm_etherlink::precompiles::constants::TEZOSX_CALLER_H160;
 use rlp::{Decodable, DecoderError, Encodable};
 use std::collections::VecDeque;
 use tezos_ethereum::block::{BlockConstants, BlockFees, EthBlock};
@@ -44,8 +39,10 @@ use tezos_ethereum::transaction::{
 use tezos_ethereum::Bloom;
 use tezos_evm_logging::{log, tracing::instrument, Level::*};
 use tezos_evm_runtime::extensions::WithGas;
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
 use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezos_tezlink::block::{OperationsWithReceipts, TezBlock};
 use tezos_tezlink::protocol::TARGET_TEZOS_PROTOCOL;
 
@@ -324,6 +321,7 @@ impl BlockInProgress {
 
     /// Derive `BlockConstants` based on current block in progress.
     /// Number and timestamp are taken from `self`.
+    #[allow(clippy::too_many_arguments)]
     pub fn constants(
         &self,
         chain_id: U256,
@@ -332,6 +330,7 @@ impl BlockInProgress {
         gas_limit: u64,
         coinbase: H160,
         tezos_experimental_features: bool,
+        spec_id: SpecId,
     ) -> BlockConstants {
         let timestamp = U256::from(self.timestamp.as_u64());
         let block_fees = BlockFees::new(
@@ -348,6 +347,7 @@ impl BlockInProgress {
             chain_id,
             tezos_experimental_features,
             prevrandao: None,
+            spec_id,
         }
     }
 
@@ -400,12 +400,11 @@ impl BlockInProgress {
     pub fn register_valid_transaction<Host>(
         &mut self,
         execution_info: RuntimeExecutionInfo,
-        host: &mut Host,
+        rk: &mut RuntimeKeyspaces<'_, Host>,
         michelson_to_evm_gas_multiplier: u64,
-        tracer_input: Option<TracerInput>,
     ) -> Result<(), anyhow::Error>
     where
-        Host: WithGas + StorageV1,
+        Host: WithGas + StorageV1 + KeySpaceLoader,
     {
         match execution_info {
             RuntimeExecutionInfo::Ethereum(EthereumExecutionInfo {
@@ -415,7 +414,7 @@ impl BlockInProgress {
             }) => {
                 let execution_gas_used = receipt_info.execution_outcome.result.gas_used();
                 // account for gas
-                host.add_execution_gas(execution_gas_used);
+                rk.host_mut().add_execution_gas(execution_gas_used);
                 self.add_gas(receipt_info.overall_gas_used)?;
                 // keep track of execution gas used
                 self.cumulative_execution_gas += execution_gas_used.into();
@@ -440,17 +439,23 @@ impl BlockInProgress {
                     .list
                     .extend(pending_crac_receipts);
             }
-            RuntimeExecutionInfo::Tezos {
-                op: operation_and_receipt,
-                cross_runtime_effects,
-                consumed_milligas,
-            } => {
+            RuntimeExecutionInfo::Tezos(info) => {
+                let status = if info.is_success() {
+                    TransactionStatus::Success
+                } else {
+                    TransactionStatus::Failure
+                };
+                let TezosExecutionInfo {
+                    op: operation_and_receipt,
+                    cross_runtime_effects,
+                    consumed_milligas,
+                } = info;
                 let cumulative_execution_gas =
                     crate::chains::michelson_milligas_to_evm_gas(
                         consumed_milligas,
                         michelson_to_evm_gas_multiplier,
                     );
-                host.add_execution_gas(cumulative_execution_gas);
+                rk.host_mut().add_execution_gas(cumulative_execution_gas);
                 self.cumulative_execution_gas += U256::from(cumulative_execution_gas);
                 self.cumulative_tezos_operation_receipts
                     .list
@@ -460,11 +465,7 @@ impl BlockInProgress {
                 for effect in cross_runtime_effects {
                     match effect {
                         CrossRuntimeEffect::Evm(evm_effect) => {
-                            self.register_crac_evm_transaction(
-                                host,
-                                evm_effect,
-                                tracer_input,
-                            )?;
+                            self.register_crac_evm_transaction(evm_effect, status)?;
                         }
                     }
                 }
@@ -502,12 +503,12 @@ impl BlockInProgress {
     #[cfg_attr(feature = "benchmark", inline(never))]
     pub fn finalize_and_store<Host>(
         self,
-        host: &mut Host,
+        rk: &mut RuntimeKeyspaces<'_, Host>,
         block_constants: &TezosXBlockConstants,
         enable_tezos_runtime: bool,
     ) -> Result<L2Block, anyhow::Error>
     where
-        Host: StorageV1,
+        Host: StorageV1 + KeySpaceLoader,
     {
         let michelson_commitment = crate::state_hash::michelson_ops_commitment(
             &self.cumulative_tezos_operation_receipts.list,
@@ -518,21 +519,22 @@ impl BlockInProgress {
             &michelson_commitment,
             self.timestamp,
         );
-        let state_root = crate::state_hash::evm_state_hash(host, &blueprint_hash);
+        let state_root =
+            crate::state_hash::evm_state_hash(rk.eth_accounts(), &blueprint_hash);
         let receipts_root = self.receipts_root();
         block_storage::store_current_transactions_receipts(
-            host,
+            rk.host_mut(),
             &ETHERLINK_SAFE_STORAGE_ROOT_PATH,
             &self.cumulative_receipts,
         )?;
         let transactions_root = self.transactions_root();
         block_storage::store_current_transactions_objects(
-            host,
+            rk.host_mut(),
             &ETHERLINK_SAFE_STORAGE_ROOT_PATH,
             &self.cumulative_tx_objects,
         )?;
         let base_fee_per_gas = base_fee_per_gas(
-            host,
+            rk.host(),
             self.timestamp,
             block_constants
                 .evm_runtime_block_constants
@@ -541,16 +543,22 @@ impl BlockInProgress {
         );
 
         if enable_tezos_runtime {
-            let protocol = match read_current_tez_block_header(host) {
+            let protocol = match read_current_tez_block_header(rk.host()) {
                 Ok(previous_header) => previous_header.next_protocol,
                 Err(_) => TARGET_TEZOS_PROTOCOL,
             };
             let mut tezos_ops = self.cumulative_tezos_operation_receipts.list;
-            crate::apply::renumber_nonces(&mut tezos_ops);
-            let tez_state_root =
-                crate::state_hash::tez_accounts_state_hash(host, &blueprint_hash)
-                    .try_into()
-                    .expect("tez_accounts_state_hash must be 32 bytes");
+            crate::apply::renumber_nonces(&mut tezos_ops).map_err(|e| {
+                anyhow::anyhow!(
+                    "failed to assign block-wide internal-operation nonces: {e}"
+                )
+            })?;
+            let tez_state_root = crate::state_hash::tez_accounts_state_hash(
+                rk.tez_accounts(),
+                &blueprint_hash,
+            )
+            .try_into()
+            .expect("tez_accounts_state_hash must be 32 bytes");
             let tez_block = TezBlock::new(
                 protocol,
                 TARGET_TEZOS_PROTOCOL,
@@ -565,9 +573,15 @@ impl BlockInProgress {
                 next_protocol: tez_block.next_protocol,
             };
             let tez_block = L2Block::Tezlink(tez_block);
-            block_storage::store_current(host, &TEZ_BLOCKS_PATH, &tez_block)
-                .context("Failed to store the Tezos block")?;
-            store_current_tez_block_header(host, &new_header)
+            // Maintain the live_blocks set for the Michelson runtime (branch validation).
+            block_storage::store_current(
+                rk.host_mut(),
+                &TEZ_SAFE_STORAGE_ROOT_PATH,
+                &tez_block,
+                true, // maintain_live_blocks
+            )
+            .context("Failed to store the Tezos block")?;
+            store_current_tez_block_header(rk.host_mut(), &new_header)
                 .context("Failed to store the current TezBlockHeader")?;
         }
 
@@ -585,8 +599,13 @@ impl BlockInProgress {
             base_fee_per_gas,
         );
         let new_block = L2Block::Etherlink(Box::new(new_block));
-        block_storage::store_current(host, &ETHERLINK_SAFE_STORAGE_ROOT_PATH, &new_block)
-            .context("Failed to store the current block")?;
+        block_storage::store_current(
+            rk.host_mut(),
+            &ETHERLINK_SAFE_STORAGE_ROOT_PATH,
+            &new_block,
+            false, // maintain_live_blocks
+        )
+        .context("Failed to store the current block")?;
 
         Ok(new_block)
     }
@@ -652,33 +671,21 @@ impl BlockInProgress {
     /// execution data. This transaction appears in the EVM block as if
     /// it were a regular transaction, carrying all logs emitted during
     /// cross-runtime calls from a foreign runtime.
-    fn register_crac_evm_transaction<Host>(
+    fn register_crac_evm_transaction(
         &mut self,
-        host: &mut Host,
         effect: EvmCracEffect,
-        tracer_input: Option<TracerInput>,
-    ) -> Result<(), anyhow::Error>
-    where
-        Host: StorageV1,
-    {
-        use revm::primitives::B256;
-        use sha3::{Digest, Keccak256};
+        status: TransactionStatus,
+    ) -> Result<(), anyhow::Error> {
+        let hash_bytes = effect.tx_hash;
 
-        // Compute deterministic tx hash from block number and CRAC-ID.
-        // The block number is included to ensure uniqueness across blocks,
-        // since the CRAC-ID only contains the transaction index within a
-        // block.
-        let mut hasher = Keccak256::new();
-        hasher.update(b"CRAC-TX");
-        let mut block_number_bytes = [0u8; 32];
-        self.number.to_big_endian(&mut block_number_bytes);
-        hasher.update(block_number_bytes);
-        hasher.update(effect.crac_id.as_bytes());
-        let hash_bytes: [u8; 32] = hasher.finalize().into();
-
-        // The handler address is the constant TezosX caller, not the
-        // originator. `to` is the alias of the top-level originator.
-        let from = TEZOSX_CALLER_H160;
+        // Neutral envelope: `from == to == originator alias`, carrying no
+        // value. The originator (`X-Tezos-Source`) is the only invariant,
+        // top-level-meaningful identity across the op's crossings. The
+        // per-crossing sender/target/amount — which vary and are held by
+        // the senders, not the originator — are NOT collapsed into these
+        // fields; they live in the `CrossRuntimeCallReceived` logs. A self-addressed,
+        // zero-value tx asserts no spurious transfer edge (L2-1408).
+        let from = effect.source;
         let to = Some(effect.source);
         let index = self.index;
         let block_number = self.number;
@@ -699,87 +706,11 @@ impl BlockInProgress {
         let logs_bloom = TransactionReceipt::logs_to_bloom(&logs);
         self.logs_bloom.accrue_bloom(&logs_bloom);
 
-        // If a tracer is active and targets this CRAC fake tx hash
-        // (or traces all txs in the block), write a synthetic trace to
-        // durable storage.
-        //
-        // Returns Some(trace_hash) when tracing is needed (inner Option
-        // is None for block-level tracing, Some(h) for per-tx tracing),
-        // or None when no tracing should happen.
-        let target_hash = match &tracer_input {
-            Some(TracerInput::CallTracer(input)) => Some(input.transaction_hash),
-            Some(TracerInput::StructLogger(input)) => Some(input.transaction_hash),
-            None => None,
-        };
-        let trace_target = match target_hash {
-            Some(None) => Some(None),
-            Some(Some(h)) if h == B256::from_slice(&hash_bytes) => Some(Some(h)),
-            Some(Some(_)) => None,
-            None => None,
-        };
-        if let Some(trace_hash) = trace_target {
-            let gas_used_u64 = gas_used.as_u64();
-            match &tracer_input {
-                Some(TracerInput::CallTracer(input)) => {
-                    let alloy_from =
-                        revm::primitives::Address::from_slice(from.as_bytes());
-                    let alloy_to = to.map(|addr| {
-                        revm::primitives::Address::from_slice(addr.as_bytes())
-                    });
-                    let alloy_value = revm::primitives::U256::from_limbs(effect.amount.0);
-                    let mut trace = CallTrace::new_minimal_trace(
-                        b"CALL".to_vec(),
-                        alloy_from,
-                        alloy_value,
-                        Vec::new(), // CRAC fake txs have empty input
-                        0,          // depth 0 = top-level call
-                    );
-                    trace.add_to(alloy_to);
-                    trace.add_gas(Some(gas_used_u64));
-                    trace.add_gas_used(gas_used_u64);
-                    trace.add_output(Some(Vec::new()));
-                    if input.config.with_logs {
-                        trace.add_logs(Some(effect.logs.clone()));
-                    }
-                    if let Err(e) = flush_call_traces(host, &[trace], &trace_hash) {
-                        log!(Debug, "Failed to flush call traces for CRAC tx: {:?}", e);
-                    }
-                }
-                Some(TracerInput::StructLogger(_)) => {
-                    // Write minimal StructLogger output (gas, failed,
-                    // return_value) with no opcode logs -- CRAC fake
-                    // txs have no EVM opcodes to trace.
-                    macro_rules! log_store_err {
-                        ($op:expr, $result:expr) => {
-                            if let Err(e) = $result {
-                                log!(Debug, "Failed to {} for CRAC tx: {:?}", $op, e);
-                            }
-                        };
-                    }
-                    log_store_err!(
-                        "store trace gas",
-                        store_trace_gas(host, gas_used_u64, &trace_hash)
-                    );
-                    // CRAC txs that reach this point are always
-                    // successful (failures are not registered).
-                    // Note: the parameter is `is_success`, not `failed`.
-                    log_store_err!(
-                        "store trace failed",
-                        store_trace_failed(host, true, &trace_hash)
-                    );
-                    log_store_err!(
-                        "store return value",
-                        store_return_value(host, &[], &trace_hash)
-                    );
-                }
-                None => {}
-            }
-            log!(
-                Debug,
-                "Wrote synthetic trace for CRAC fake tx {}",
-                hex::encode(hash_bytes)
-            );
-        }
+        // Account for the CRAC's gas *before* building the receipt so that
+        // `cumulative_gas_used` reflects the post-transaction block total, as
+        // required by EIP-658 / the Yellow Paper. This matches the ordering in
+        // `register_valid_transaction`.
+        self.add_gas(gas_used)?;
 
         let receipt = TransactionReceipt {
             hash: hash_bytes,
@@ -794,7 +725,7 @@ impl BlockInProgress {
             logs_bloom,
             logs,
             type_: TransactionType::Legacy,
-            status: TransactionStatus::Success,
+            status,
         };
 
         let tx_object = TransactionObject {
@@ -807,12 +738,12 @@ impl BlockInProgress {
             nonce: 0,
             to,
             index,
-            value: effect.amount,
+            // Neutral envelope: see `from`/`to` above. Per-crossing
+            // values are in the `CrossRuntimeCallReceived` logs, not here (L2-1408).
+            value: U256::zero(),
             signature: None,
         };
 
-        self.add_gas(gas_used)?;
-        self.cumulative_execution_gas += gas_used;
         self.valid_txs.push(hash_bytes);
         self.index += 1;
         self.cumulative_receipts.push(receipt);
@@ -992,6 +923,104 @@ mod tests {
         let decoder = Rlp::new(&bytes);
         let decoded =
             BlockInProgress::decode(&decoder).expect("Should have decoded data");
+        assert_eq!(decoded, bip);
+    }
+
+    fn dummy_crac_effect(gas_used: u64) -> crate::apply::EvmCracEffect {
+        crate::apply::EvmCracEffect {
+            tx_hash: [0u8; TRANSACTION_HASH_SIZE],
+            logs: Vec::new(),
+            source: H160::zero(),
+            gas_used: U256::from(gas_used),
+        }
+    }
+
+    /// A CRAC synthetic receipt must report the *post-transaction* block gas
+    /// accumulator in `cumulative_gas_used`, as required by EIP-658 / the
+    /// Yellow Paper. This is a regression test for the bug where the
+    /// accumulator was stamped into the receipt *before* the CRAC's own gas
+    /// was added (L2-1478).
+    #[test]
+    fn test_crac_fake_receipt_cumulative_gas_includes_own_gas() {
+        let mut bip =
+            BlockInProgress::new(U256::from(1), Default::default(), U256::one());
+
+        // Pre-existing block gas (as if a prior transaction had run).
+        bip.cumulative_gas = U256::from(100u64);
+        // Pre-existing execution gas, including the gas of the Michelson
+        // operation these CRACs belong to: the Michelson arm of
+        // `register_valid_transaction` accounts for it before dispatching the
+        // effects.
+        bip.cumulative_execution_gas = U256::from(50u64);
+
+        bip.register_crac_evm_transaction(
+            dummy_crac_effect(7),
+            super::TransactionStatus::Success,
+        )
+        .expect("CRAC registration should succeed");
+
+        assert_eq!(
+            bip.cumulative_receipts[0].cumulative_gas_used,
+            U256::from(107u64),
+            "CRAC receipt must include its own gas in cumulative_gas_used"
+        );
+
+        // A second CRAC must keep the staircase monotonic.
+        bip.register_crac_evm_transaction(
+            dummy_crac_effect(13),
+            super::TransactionStatus::Success,
+        )
+        .expect("CRAC registration should succeed");
+
+        assert_eq!(
+            bip.cumulative_receipts[1].cumulative_gas_used,
+            U256::from(120u64),
+            "consecutive CRAC receipts must accumulate gas monotonically"
+        );
+
+        assert_eq!(bip.cumulative_gas, U256::from(120u64));
+
+        // The base-fee accumulator must be left untouched: the CRAC's gas is
+        // the Michelson operation's own gas, already accounted for by the
+        // caller. Re-adding it here would double-count it and inflate the
+        // chain-wide base fee (L2-1873).
+        assert_eq!(
+            bip.cumulative_execution_gas,
+            U256::from(50u64),
+            "CRAC registration must not add to cumulative_execution_gas"
+        );
+    }
+
+    /// A BiP holding a `None`-signature transaction object must round-trip, or
+    /// a mid-block reboot in a block carrying a deposit or a cross-runtime call
+    /// can never be resumed: the BiP is deleted only on the `Finished` path, so
+    /// a decode failure on reload repeats on every run and wedges the rollup.
+    ///
+    /// The object is produced through the real CRAC path rather than built by
+    /// hand, so the test stays honest if that path changes. Note that the
+    /// existing `test_encode_bip_*` cases all leave `cumulative_tx_objects`
+    /// empty, which is why they never caught this.
+    #[test]
+    fn bip_with_none_signature_object_should_reload() {
+        let mut bip =
+            BlockInProgress::new(U256::from(1), Default::default(), U256::one());
+
+        bip.register_crac_evm_transaction(
+            dummy_crac_effect(7),
+            super::TransactionStatus::Success,
+        )
+        .expect("CRAC registration should succeed");
+
+        assert!(
+            bip.cumulative_tx_objects
+                .iter()
+                .any(|obj| obj.signature.is_none()),
+            "the CRAC envelope should have produced a None-signature object"
+        );
+
+        let encoded = bip.rlp_bytes();
+        let decoded = BlockInProgress::decode(&Rlp::new(&encoded))
+            .expect("BiP with a None-signature tx object should be decodable");
         assert_eq!(decoded, bip);
     }
 }

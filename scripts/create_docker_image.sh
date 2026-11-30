@@ -6,26 +6,32 @@ script_dir="$(cd "$(dirname "$0")" && echo "$(pwd -P)/")"
 src_dir="$(dirname "$script_dir")"
 cd "$src_dir"
 
-# shellcheck source=scripts/version.sh
-. "$script_dir"/version.sh
-
 # defaults
 image_name="tezos-"
 image_version="latest"
-# shellcheck disable=SC2154
-arch=${ARCH:-amd64}
-# Use the version of the CI images that corresponds to the state of the repo.
-# The image will be fetched from 'ci_image_name' from 'scripts/version.sh'.
-ci_image_version=${arch}--$(./images/image_tag.sh images/ci)
+# Default references for the alpine CI images the distribution builds FROM: the
+# ones produced by a local bake of images/ci/ci-images.hcl, i.e.
+#   docker buildx bake -f images/ci/ci-images.hcl --load runtime build
+# REGISTRY and TAG are that bake's own variables, so setting them in the
+# environment points the bake and this script at the same images (see
+# images/README.md). The CI distribution jobs never rely on these defaults:
+# they pass the protected-registry references explicitly through
+# --runtime-image / --build-deps-image.
+local_ci_registry="${REGISTRY:-octez-local-ci}"
+local_ci_tag="${TAG:-latest}"
 executables=$(cat script-inputs/released-executables)
 commit_short_sha=$(git rev-parse --short HEAD)
 variants="debug bare minimal"
-docker_target="without-evm-artifacts"
-rust_toolchain_image_name="us-central1-docker.pkg.dev/nl-gitlab-runner/protected-registry/tezos/tezos/rust-toolchain"
-rust_toolchain_image_tag="master"
 commit_datetime=$(git show -s --pretty=format:%ci HEAD)
 commit_tag=$(git describe --tags --always)
 sccache_bucket=""
+cargo_mirror=""
+# Full image references (name:tag) for the runtime and build-dependencies images
+# the distribution builds FROM; overridable via --runtime-image /
+# --build-deps-image (the distribution jobs pass them explicitly).
+runtime_image="${local_ci_registry}/alpine-runtime:${local_ci_tag}"
+build_deps_image="${local_ci_registry}/alpine-build:${local_ci_tag}"
+push="false"
 
 # usage and help
 usage() {
@@ -33,17 +39,16 @@ usage() {
 Usage:  $(basename "$0") [-h|--help]
   [--image-name <IMAGE_NAME> ]
   [--image-version <IMAGE_TAG> ]
-  [--ci-image-name <IMAGE_NAME> ]
-  [--ci-image-version <IMAGE_TAG> ]
+  [--runtime-image <IMAGE> ]
+  [--build-deps-image <IMAGE> ]
   [--variants VARIANTS]
-  [--docker-target <TARGET> ]
-  [--rust-toolchain-image-name <IMAGE_NAME> ]
-  [--rust-toolchain-image-tag <IMAGE_TAG> ]
   [--executables <EXECUTABLES> ]
   [--commit-short-sha <COMMIT_SHA> ]
   [--commit-datetime <DATETIME> ]
   [--commit-tag <COMMIT_TAG> ]
   [--sccache-bucket <BUCKET> ]
+  [--cargo-mirror]
+  [--push]
 
 DESCRIPTION
     Builds the Octez Docker distribution.
@@ -57,23 +62,11 @@ DESCRIPTION
     of the distribution are documented at
     https://hub.docker.com/r/tezos/tezos.
 
-    The build uses following images from the CI image suite:
-     - CI_IMAGE_NAME/runtime:CI_IMAGE_VERSION
-     - CI_IMAGE_NAME/build:CI_IMAGE_VERSION
-    The CI images are defined in images/ci,
-    and by default, CI_IMAGE_NAME refers to the images build from
-    directory in the tezos/tezos CI. CI_IMAGE_VERSION is set using
-    images/image_tag.sh such that a version corresponding to the local checkout
-    is used.
-
-    If TARGET is 'with-evm-artifacts' then EVM artifacts are
-    included. The image rust-toolchain is used to build these
-    artifacts, and is pulled from
-    RUST_TOOLCHAIN_IMAGE_NAME:RUST_TOOLCHAIN_IMAGE_TAG. By default,
-    RUST_TOOLCHAIN_IMAGE_NAME:RUST_TOOLCHAIN_IMAGE_TAG points to a
-    rust-toolchain image built from the latest commit on master. To
-    rebuild the rust-toolchain image locally, see ./images/README.md
-    and ./images/create_rust_toolchain_image.sh.
+    The build starts FROM a runtime image (base of the variants) and a
+    build-dependencies image (build environment). By default these are the
+    alpine CI images produced by a local bake of images/ci/ci-images.hcl (see
+    images/README.md); they can be overridden with --runtime-image and
+    --build-deps-image.
 
     The built distribution includes the set of executables defined by
     EXECUTABLES: for a set of valid values, see
@@ -92,17 +85,14 @@ OPTIONS
             Tag of built images.
 
     Base image location
-        --ci-image-name CI_IMAGE_NAME
-            Name of the CI image.
+        --runtime-image IMAGE
+            Full reference (name:tag) of the runtime image the variants are
+            built FROM. Default: the locally baked alpine-runtime image.
 
-        --ci-image-version CI_IMAGE_VERSION
-            Version of the CI image.
-
-        --rust-toolchain-image-name RUST_TOOLCHAIN_IMAGE_NAME
-            Name of the rust-toolchain image.
-
-        --rust-toolchain-image-tag RUST_TOOLCHAIN_IMAGE_TAG
-            Tag of the rust-toolchain image.
+        --build-deps-image IMAGE
+            Full reference (name:tag) of the build-dependencies image (build
+            environment, also used by the stripper stage). Default: the
+            locally baked alpine-build image.
 
     Image contents
         --executables EXECUTABLES
@@ -111,13 +101,13 @@ OPTIONS
         --variants VARIANTS
             Distribution variants to build. A space-separated list of
             values from: "debug", "bare" and "minimal". If empty
-            (i.e. '--variants ""'), then only the "build image" of
-            'build.Dockerfile' is built. Default: "debug bare
-            minimal". The minimal variant is tagged IMAGE_NAME:IMAGE_TAG
-            whereas the others are tagged IMAGE_NAME-VARIANT:IMAGE_TAG.
-
-        --docker-target TARGET
-            'without-evm-artifacts' (default) or 'with-evm-artifacts'.
+            (i.e. '--variants ""'), then no variant image is produced:
+            only the intermediate build stage of 'build.Dockerfile' is
+            computed into the build cache (it is exported as
+            'type=cacheonly', so nothing is loaded into the local image
+            store). Default: "debug bare minimal". The minimal variant
+            is tagged IMAGE_NAME:IMAGE_TAG whereas the others are tagged
+            IMAGE_NAME-VARIANT:IMAGE_TAG.
 
     Image metadata
         --commit-short-sha COMMIT_SHA
@@ -133,20 +123,37 @@ OPTIONS
             RUSTC_WRAPPER=sccache is activated in build.Dockerfile,
             caching Rust artifacts in GCS across builds.
 
+        --cargo-mirror
+            Route crates.io through the CI mirror proxy. The proxy is an
+            in-cluster service, so this is for CI builds only; without it
+            cargo fetches from crates.io directly.
+
+    Output
+        --push
+            Push the built variants to the registry instead of loading
+            them into the local image store.
+
 CURRENT VALUES
     IMAGE_NAME: $image_name
     IMAGE_VERSION: $image_version
-    CI_IMAGE_NAME: $ci_image_name
-    CI_IMAGE_VERSION: $ci_image_version
+    RUNTIME_IMAGE: $runtime_image
+    BUILD_DEPS_IMAGE: $build_deps_image
     VARIANTS: $variants
-    DOCKER_TARGET: $docker_target
-    RUST_TOOLCHAIN_IMAGE_NAME: $rust_toolchain_image_name
-    RUST_TOOLCHAIN_IMAGE_TAG: $rust_toolchain_image_tag
     EXECUTABLES: $(echo "$executables" | tr "\n" " ")
     COMMIT_SHORT_SHA: $commit_short_sha
     COMMIT_DATETIME: $commit_datetime
     COMMIT_TAG: $commit_tag
     SCCACHE_BUCKET: $sccache_bucket
+    CARGO_MIRROR: $cargo_mirror
+    PUSH: $push
+
+ENVIRONMENT
+    REGISTRY, TAG
+        The bake variables of images/ci/ci-images.hcl, read here as well so
+        that one environment drives both the bake and this script. They set
+        the default runtime and build-dependencies references
+        (\$REGISTRY/alpine-{runtime,build}:\$TAG); --runtime-image and
+        --build-deps-image override them. Default: octez-local-ci, latest.
 
 SEE ALSO
     For more information, see 'images/README.md' and
@@ -155,7 +162,7 @@ EOF
 }
 
 options=$(getopt -o h \
-  -l help,image-name:,image-version:,ci-image-name:,ci-image-version:,executables:,commit-short-sha:,variants:,docker-target:,rust-toolchain-image-name:,rust-toolchain-image-tag:,commit-datetime:,commit-tag:,sccache-bucket: -- "$@")
+  -l help,image-name:,image-version:,runtime-image:,build-deps-image:,executables:,commit-short-sha:,variants:,commit-datetime:,commit-tag:,sccache-bucket:,cargo-mirror,push -- "$@")
 eval set - "$options"
 # parse options and flags
 while true; do
@@ -167,14 +174,6 @@ while true; do
   --image-version)
     shift
     image_version="$1"
-    ;;
-  --ci-image-name)
-    shift
-    ci_image_name="$1"
-    ;;
-  --ci-image-version)
-    shift
-    ci_image_version="$1"
     ;;
   --executables)
     shift
@@ -198,17 +197,13 @@ while true; do
     done
 
     ;;
-  --docker-target)
+  --runtime-image)
     shift
-    docker_target="$1"
+    runtime_image="$1"
     ;;
-  --rust-toolchain-image-name)
+  --build-deps-image)
     shift
-    rust_toolchain_image_name="$1"
-    ;;
-  --rust-toolchain-image-tag)
-    shift
-    rust_toolchain_image_tag="$1"
+    build_deps_image="$1"
     ;;
   --commit-datetime)
     shift
@@ -221,6 +216,12 @@ while true; do
   --sccache-bucket)
     shift
     sccache_bucket="$1"
+    ;;
+  --cargo-mirror)
+    cargo_mirror="true"
+    ;;
+  --push)
+    push="true"
     ;;
   -h | --help)
     usage
@@ -244,123 +245,99 @@ while true; do
   shift
 done
 
-build_image_name="${image_name}build"
-
 echo "Executables to include in Docker images:"
 for executable in $executables; do
   echo "- $executable"
 done
 
-image_test="${ci_image_name}/build:${ci_image_version}"
+image_test="${build_deps_image}"
 if ! docker inspect --type=image "$image_test" > /dev/null 2>&1; then
-  echo "CI image $image_test does not exist locally, attempt pull."
+  # 'octez-local-ci' is the built-in name of a local bake. It carries no
+  # registry host, so Docker resolves it to Docker Hub, where it will never
+  # exist: pulling it only costs a round trip, and hangs when offline. Report
+  # instead of probing.
+  if [ "$image_test" = "octez-local-ci/alpine-build:${local_ci_tag}" ]; then
+    cat >&2 << EOF
+Image $image_test is not in the local image store, and being the local-bake
+default there is nothing to pull.
+Build the alpine CI images locally with:
+  docker buildx bake -f images/ci/ci-images.hcl --load runtime build
+or pass existing references with --runtime-image / --build-deps-image.
+EOF
+    exit 1
+  fi
+  echo "Image $image_test does not exist locally, attempt pull."
   # This pull is just to check whether the image exists
   # remotely. Although costly, it would've been pulled regardless in
   # the docker builds below.
   if ! docker pull "$image_test" > /dev/null 2>&1; then
-    echo "Failed to pull CI image $image_test."
-    echo "If you have modified any inputs to the CI images, then you have to rebuild them locally through ./images/create_ci_images.sh."
+    cat >&2 << EOF
+Failed to pull image $image_test.
+Build the alpine CI images locally with:
+  docker buildx bake -f images/ci/ci-images.hcl --load runtime build
+or pass existing references with --runtime-image / --build-deps-image.
+EOF
     exit 1
   else
     echo "Pull of $image_test succeeded"
   fi
 fi
 
-# ${BASE_IMAGE}/${BASE_IMAGE_VERSION} is the CI image that is built on master
-# using the latest tag from ./images/image_tag.sh images/ci  that corresponds
-# to the state of the repo specified in version.sh .
+# The whole distribution is built by a single `docker buildx bake` invocation
+# (see docker-bake.hcl). The intermediate build image (build.Dockerfile) is
+# computed once and consumed in-graph by the variant builds (Dockerfile) via a
+# build context, so it never round-trips through a registry. bake reads its
+# inputs from the environment, one variable per `variable` block.
 #
-# $GIT_SHORTREF / $GIT_DATETIME / $GIT_VERSION are used by libversion to assign
-# the correct version to the octez binaries at compile time
-#
-# ${RUST_TOOLCHAIN_IMAGE_NAME}:${RUST_TOOLCHAIN_IMAGE_TAG} is the master image
-# to build L2 binaries.
-#
-# [--allow network.host] is unconditional even though it is only
-# needed for [sccache]. Indeed build.Dockerfile has [RUN
-# --network=host]. Cf. also the matching comment in build.Dockerfile
-# for more details.
-#
-echo "### Building tezos..."
+# Notes:
+# - $GIT_SHORTREF / $GIT_DATETIME / $GIT_VERSION are used by libversion to
+#   assign the correct version to the octez binaries at compile time.
+# - [--allow network.host] is needed because build.Dockerfile has
+#   [RUN --network=host] (for sccache). Cf. the matching comment in
+#   build.Dockerfile.
+# - CI_PIPELINE_ID / CI_PIPELINE_URL / CI_JOB_ID / CI_JOB_URL / CI_COMMIT_SHA
+#   are exported by GitLab CI and picked up by bake automatically.
 
-docker buildx build \
-  --build-arg "BASE_IMAGE=$ci_image_name" \
-  --build-arg "BASE_IMAGE_VERSION=build:$ci_image_version" \
-  --build-arg "OCTEZ_EXECUTABLES=${executables}" \
-  --build-arg "GIT_SHORTREF=${commit_short_sha}" \
-  --build-arg "GIT_DATETIME=${commit_datetime}" \
-  --build-arg "GIT_VERSION=${commit_tag}" \
-  --build-arg "RUST_TOOLCHAIN_IMAGE_NAME=$rust_toolchain_image_name" \
-  --build-arg "RUST_TOOLCHAIN_IMAGE_TAG=$rust_toolchain_image_tag" \
-  ${sccache_bucket:+--build-arg "SCCACHE_GCS_BUCKET=${sccache_bucket}"} \
+# Map the requested variants to bake targets. With no variants
+# (--variants ""), only the intermediate "build" target is computed; it is
+# exported as type=cacheonly, so no image is loaded into the local store.
+if [ -z "$variants" ]; then
+  bake_targets="build"
+else
+  bake_targets="$variants"
+fi
+
+echo "### Building tezos via docker buildx bake (targets: ${bake_targets})..."
+
+# The attestation and push exporters require the docker-container buildx
+# driver, which the default builder does not provide. The entitlement is for
+# build.Dockerfile's [RUN --network=host] (sccache).
+builder_arg=""
+if [ "$push" = "true" ]; then
+  docker buildx inspect octez-bake > /dev/null 2>&1 ||
+    docker buildx create --name octez-bake --driver docker-container \
+      --buildkitd-flags "--allow-insecure-entitlement network.host" > /dev/null
+  builder_arg="--builder octez-bake"
+fi
+
+# shellcheck disable=SC2086
+IMAGE_NAME="$image_name" \
+  MINIMAL_IMAGE_NAME="${image_name%?}" \
+  IMAGE_VERSION="$image_version" \
+  RUNTIME_IMAGE="$runtime_image" \
+  BUILD_DEPS_IMAGE="$build_deps_image" \
+  OCTEZ_EXECUTABLES="$executables" \
+  GIT_SHORTREF="$commit_short_sha" \
+  GIT_DATETIME="$commit_datetime" \
+  GIT_VERSION="$commit_tag" \
+  COMMIT_SHORT_SHA="$commit_short_sha" \
+  SCCACHE_GCS_BUCKET="$sccache_bucket" \
+  CARGO_MIRROR="$cargo_mirror" \
+  PUSH="$push" \
+  docker buildx bake \
+  $builder_arg \
   --allow network.host \
-  --target "$docker_target" \
-  --tag "$build_image_name:$image_version" \
-  -f build.Dockerfile \
-  "$src_dir"
+  -f "$src_dir/docker-bake.hcl" \
+  $bake_targets
 
-echo "### Successfully built docker image: $build_image_name:$image_version"
-
-for variant in $variants; do
-  case "$variant" in
-  debug)
-    docker buildx build \
-      --build-arg "BASE_IMAGE=$ci_image_name" \
-      --build-arg "BASE_IMAGE_VERSION=runtime:$ci_image_version" \
-      --build-arg "BASE_IMAGE_VERSION_NON_MIN=build:$ci_image_version" \
-      --build-arg "BUILD_IMAGE=${build_image_name}" \
-      --build-arg "BUILD_IMAGE_VERSION=${image_version}" \
-      --build-arg "COMMIT_SHORT_SHA=${commit_short_sha}" \
-      --label "com.tezos.build-pipeline-id"="${CI_PIPELINE_ID}" \
-      --label "com.tezos.build-pipeline-url"="${CI_PIPELINE_URL}" \
-      --label "com.tezos.build-job-id"="${CI_JOB_ID}" \
-      --label "com.tezos.build-job-url"="${CI_JOB_URL}" \
-      --label "com.tezos.build-tezos-revision"="${CI_COMMIT_SHA}" \
-      --target=debug \
-      --tag "${image_name}debug:$image_version" \
-      "$src_dir"
-
-    echo "### Successfully built docker image: ${image_name}debug:$image_version"
-    ;;
-
-  bare)
-    docker buildx build \
-      --build-arg "BASE_IMAGE=$ci_image_name" \
-      --build-arg "BASE_IMAGE_VERSION=runtime:$ci_image_version" \
-      --build-arg "BASE_IMAGE_VERSION_NON_MIN=build:$ci_image_version" \
-      --build-arg "BUILD_IMAGE=${build_image_name}" \
-      --build-arg "BUILD_IMAGE_VERSION=${image_version}" \
-      --build-arg "COMMIT_SHORT_SHA=${commit_short_sha}" \
-      --label "com.tezos.build-pipeline-id"="${CI_PIPELINE_ID}" \
-      --label "com.tezos.build-pipeline-url"="${CI_PIPELINE_URL}" \
-      --label "com.tezos.build-job-id"="${CI_JOB_ID}" \
-      --label "com.tezos.build-job-url"="${CI_JOB_URL}" \
-      --label "com.tezos.build-tezos-revision"="${CI_COMMIT_SHA}" \
-      --target=bare \
-      --tag "${image_name}bare:$image_version" \
-      "$src_dir"
-
-    echo "### Successfully built docker image: ${image_name}bare:$image_version"
-    ;;
-
-  minimal)
-    docker buildx build \
-      --build-arg "BASE_IMAGE=$ci_image_name" \
-      --build-arg "BASE_IMAGE_VERSION=runtime:$ci_image_version" \
-      --build-arg "BASE_IMAGE_VERSION_NON_MIN=build:$ci_image_version" \
-      --build-arg "BUILD_IMAGE=${build_image_name}" \
-      --build-arg "BUILD_IMAGE_VERSION=${image_version}" \
-      --build-arg "COMMIT_SHORT_SHA=${commit_short_sha}" \
-      --label "com.tezos.build-pipeline-id"="${CI_PIPELINE_ID}" \
-      --label "com.tezos.build-pipeline-url"="${CI_PIPELINE_URL}" \
-      --label "com.tezos.build-job-id"="${CI_JOB_ID}" \
-      --label "com.tezos.build-job-url"="${CI_JOB_URL}" \
-      --label "com.tezos.build-tezos-revision"="${CI_COMMIT_SHA}" \
-      --target=minimal \
-      --tag "${image_name%?}:$image_version" \
-      "$src_dir"
-
-    echo "### Successfully built docker image: ${image_name%?}:$image_version"
-    ;;
-  esac
-done
+echo "### Successfully ran docker buildx bake (targets: ${bake_targets})"

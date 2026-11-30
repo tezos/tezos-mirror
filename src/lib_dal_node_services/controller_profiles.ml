@@ -58,6 +58,9 @@ let observer_slot_out_of_bounds number_of_slots t =
 let is_observed_slot slot_index {observers; _} =
   Slot_set.mem slot_index observers
 
+let is_operator_slot slot_index {operators; _} =
+  Slot_set.mem slot_index operators
+
 let can_publish_on_slot_index slot_index {observers; operators; _} =
   Slot_set.mem slot_index observers || Slot_set.mem slot_index operators
 
@@ -85,6 +88,24 @@ let merge ?(on_new_attester = fun _ -> ()) t1 t2 =
     attesters = t1.attesters @. t2.attesters;
     observers = t1.observers @ t2.observers;
   }
+
+let pp fmt {operators; observers; attesters} =
+  let pp_elements pp_elt fmt = function
+    | [] -> Format.pp_print_string fmt "none"
+    | l ->
+        Format.(
+          pp_print_list ~pp_sep:(fun fmt () -> fprintf fmt ",@ ") pp_elt fmt l)
+  in
+  Format.fprintf
+    fmt
+    "@[<hov 2>operators: @[<hov>%a@];@ observers: @[<hov>%a@];@ attesters: \
+     @[<hov>%a@]@]"
+    (pp_elements Format.pp_print_int)
+    (Slot_set.elements operators)
+    (pp_elements Format.pp_print_int)
+    (Slot_set.elements observers)
+    (pp_elements Signature.Public_key_hash.pp)
+    (Pkh_set.elements attesters)
 
 let encoding =
   let open Data_encoding in

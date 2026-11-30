@@ -128,6 +128,9 @@ type error +=
           the sections in the current dissection. *)
   | Proof_unexpected_section_size of Z.t
         (** Invalid proof step because there is more than one tick. *)
+  | Proof_on_missing_start_state of Sc_rollup_tick_repr.t
+        (** Invalid proof step because the agreed state at the section's start
+            tick is absent: no proof can start from it. *)
   | Proof_start_state_hash_mismatch of {
       start_state_hash : Sc_rollup_repr.State_hash.t option;
       start_proof : Sc_rollup_repr.State_hash.t;
@@ -316,8 +319,8 @@ val initial :
   start_level:Raw_level_repr.t ->
   parent_commitment:Sc_rollup_commitment_repr.t ->
   defender_commitment:Sc_rollup_commitment_repr.t ->
-  refuter:Signature.public_key_hash ->
-  defender:Signature.public_key_hash ->
+  refuter:Implicit_account_repr.t ->
+  defender:Implicit_account_repr.t ->
   default_number_of_sections:int ->
   t
 

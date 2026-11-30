@@ -2,7 +2,7 @@
 
 usage() {
   cat >&2 << EOF
-usage: $0 [<action>] [FILES] [--ignore FILES]
+usage: $0 <action>
 
 Where <action> can be:
 
@@ -12,7 +12,6 @@ Where <action> can be:
 * --format-scripts: format shell scripts inplace using shfmt
 * --check-scripts: shellcheck and check formatting of the .sh files
 * --check-redirects: check docs/_build/_redirects.
-* --check-coq-attributes: check the presence of coq attributes.
 * --check-rust-toolchain: check the contents of rust-toolchain files
 * --check-licenses-git-new: check license headers of added OCaml .ml(i) files.
 * --check-jsonnet-format: checks that the jsonnet files are formatted.
@@ -21,8 +20,6 @@ Where <action> can be:
 * --help: display this and return 0.
 EOF
 }
-
-shopt -s extglob
 
 ## Testing for dependencies
 if ! type find > /dev/null 2>&-; then
@@ -121,6 +118,9 @@ check_scripts() {
   # Gather scripts
   scripts=$(find "${source_directories[@]}" scripts docs -name "*.sh" -type f -print)
   exit_code=0
+  passed_count=0
+  failed_count=0
+  skipped_count=0
 
   # Check scripts do not contain the tab character
   tab="$(printf '%b' '\t')"
@@ -128,6 +128,7 @@ check_scripts() {
     if grep -q "$tab" "$f"; then
       say "$f has tab character(s) ❌️"
       exit_code=1
+      failed_count=$((failed_count + 1))
     fi
   done
 
@@ -145,23 +146,24 @@ check_scripts() {
       if shellcheck_script "${script}" > /dev/null; then
         say "$script shellcheck marked as SKIPPED but actually pass: update shellcheck_skips ❌️"
         exit_code=1
+        failed_count=$((failed_count + 1))
       else
-        # script is skipped, we leave a log however, to incite
-        # devs to enhance the scripts
-        say "$script shellcheck SKIPPED ⚠️"
+        skipped_count=$((skipped_count + 1))
       fi
     else
       # script is not skipped, let's shellcheck it
       if shellcheck_script "${script}"; then
-        say "$script shellcheck PASSED ✅"
+        passed_count=$((passed_count + 1))
       else
         say "$script shellcheck FAILED ❌"
         exit_code=1
+        failed_count=$((failed_count + 1))
       fi
     fi
     if ! shfmt_script "${script}"; then
       say "$script shfmt FAILED ❌"
       exit_code=1
+      failed_count=$((failed_count + 1))
     fi
   done
   # Check that shellcheck_skips doesn't contain a deprecated value
@@ -170,9 +172,11 @@ check_scripts() {
       say "$shellcheck_skip is mentioned in shellcheck_skips, but doesn't exist anymore"
       say "please delete it from shellcheck_skips"
       exit_code=1
+      failed_count=$((failed_count + 1))
     fi
   done
   # Done executing shellcheck
+  say "check-scripts: ${passed_count} passed, ${skipped_count} skipped, ${failed_count} failed"
 
   exit $exit_code
 }
@@ -205,17 +209,54 @@ check_redirects() {
 }
 
 check_rust_toolchain_files() {
-  authorized_version=("1.88.0")
+  authorized_version="1.94.0"
 
+  # A pin is exempt when it is deliberately not on the authorized version.
+  # Keep the reason next to the pattern: an exemption without one is how a
+  # stale toolchain hides.
+  is_exempt_toolchain() {
+    case "$1" in
+    # Built through its own set of CI images, which ship an older toolchain.
+    contrib/sdk-bindings/*) return 0 ;;
+    # The live kernel, and the only etherlink/kernel_* that tracks the bump.
+    etherlink/kernel_latest/*) return 1 ;;
+    # Frozen kernel snapshots: pinned to the toolchain they were released
+    # with, like frozen protocols.
+    etherlink/kernel_*) return 0 ;;
+    *) return 1 ;;
+    esac
+  }
+
+  # Every pin in the tree, both bare `rust-toolchain` files and
+  # `rust-toolchain.toml` ones, wherever they live. Scoping this to
+  # `src/**/rust-toolchain` used to leave the repository root, etherlink/ and
+  # every .toml pin unchecked, so a partial version bump passed silently.
   declare -a rust_toolchain_files
-  mapfile -t rust_toolchain_files <<< "$(find src/ -name rust-toolchain)"
+  mapfile -t rust_toolchain_files < <(
+    find . \
+      \( -path ./_build -o -path ./_opam -o -path ./vendors \) -prune -o \
+      \( -name rust-toolchain -o -name rust-toolchain.toml \) -print |
+      sed 's|^\./||' | sort
+  )
 
+  if [ "${#rust_toolchain_files[@]}" -eq 0 ]; then
+    say "found no rust-toolchain file at all: the search is broken"
+    return 1
+  fi
+
+  toolchain_exit_code=0
   for file in "${rust_toolchain_files[@]}"; do
-    if [[ ! "${authorized_version[*]}" =~ $(cat "${file}") ]]; then
-      say "in ${file}: version $(cat "${file}") is not authorized"
-      exit 1
+    if is_exempt_toolchain "${file}"; then
+      continue
+    fi
+    # Bare files hold the version alone; .toml files hold `channel = "x.y.z"`.
+    version=$(sed -n -e 's/^channel *= *"\(.*\)"/\1/p' -e '/^[0-9]/p' "${file}" | head -n 1)
+    if [ "${version}" != "${authorized_version}" ]; then
+      say "in ${file}: version '${version}' is not authorized (expected ${authorized_version})"
+      toolchain_exit_code=1
     fi
   done
+  return $toolchain_exit_code
 }
 
 check_licenses_git_new() {
@@ -352,7 +393,6 @@ fi
 
 check_clean=false
 commit=
-on_files=false
 
 case "$action" in
 "--update-ocamlformat")
@@ -398,45 +438,12 @@ case "$action" in
   ;;
 esac
 
-if $on_files; then
-  declare -a input_files files ignored_files
-  input_files=()
-  while [ $# -gt 0 ]; do
-    if [ "$1" = "--ignore" ]; then
-      shift
-      break
-    fi
-    input_files+=("$1")
-    shift
-  done
-
-  if [ ${#input_files[@]} -eq 0 ]; then
-    mapfile -t input_files <<< "$(find "${source_directories[@]}" \( -name "*.ml" -o -name "*.mli" -o -name "*.mlt" \) -type f -print)"
-  fi
-
-  ignored_files=("$@")
-
-  # $input_files may contain `*.pp.ml{i}` files which can't be linted. They
-  # are filtered by the following loop.
-  #
-  # Note: another option would be to filter them before calling the script
-  # but it was more convenient to do it here.
-  files=()
-  for file in "${input_files[@]}"; do
-    if [[ "$file" == *.pp.ml?(i) ]]; then continue; fi
-    for ignored_file in "${ignored_files[@]}"; do
-      if [[ "$file" =~ ^(.*/)?"$ignored_file"$ ]]; then continue 2; fi
-    done
-    files+=("$file")
-  done
-  $action "${files[@]}"
-else
-  if [ $# -gt 0 ]; then
-    usage
-    exit 1
-  fi
-  $action
+if [ $# -gt 0 ]; then
+  usage
+  exit 1
 fi
+
+$action
 
 if [ -n "$commit" ]; then
   git commit -m "$commit"

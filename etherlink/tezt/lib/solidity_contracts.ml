@@ -118,6 +118,14 @@ let simple_storage =
     ~label:"simpleStorage"
     ~contract:"SimpleStorage"
 
+(** The info for the "malleable_replay_vault.sol" contract: a voucher vault
+    whose naive per-signature anti-replay is defeated by ECDSA malleability. *)
+let malleable_replay_vault =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/malleable_replay_vault.sol")
+    ~label:"malleableReplayVault"
+    ~contract:"MalleableReplayVault"
+
 (* The info for the "even_block_gas_consumer.sol" contract. *)
 let even_block_gas_consumer =
   compile_contract
@@ -258,12 +266,28 @@ let transient_storage_multiplier =
     ~label:"transient_storage_multiplier"
     ~contract:"TransientStorageMultiplier"
 
+(** The info for the "storage_crac.sol" contract. *)
+let storage_crac =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/storage_crac.sol")
+    ~label:"storage_crac"
+    ~contract:"StorageCrac"
+
 (** The info for the "recursive.sol" contract. *)
 let recursive =
   compile_contract
     ~source:(solidity_contracts_path ^ "/recursive.sol")
     ~label:"recursive"
     ~contract:"Recursive"
+
+(** The info for the "deep_recurse_then_michelson.sol" contract.
+    Recurses to a configurable EVM depth then invokes a Michelson
+    contract via the CRAC gateway precompile. *)
+let deep_recurse_then_michelson =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/deep_recurse_then_michelson.sol")
+    ~label:"deep_recurse_then_michelson"
+    ~contract:"DeepRecurseThenMichelson"
 
 (** The info for the "error.sol" contract. *)
 let error =
@@ -353,6 +377,12 @@ let simple_logger =
     ~label:"simple_logger"
     ~contract:"SimpleLogger"
 
+let logger_nested =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/logger_nested.sol")
+    ~label:"logger_nested"
+    ~contract:"LoggerA"
+
 let call_tracer_depth =
   compile_contract
     ~source:(solidity_contracts_path ^ "/call_tracer_depth.sol")
@@ -370,6 +400,15 @@ let call_revert =
     ~source:(solidity_contracts_path ^ "/call_revert.sol")
     ~label:"call_revert"
     ~contract:"CallRevert"
+
+(** The info for the "call_tracer_revert_logs.sol" [RevertSwallower] contract,
+    used to check that the node drops a reverted sub-frame's trace logs.
+    See [etherlink/kernel_latest/solidity_examples/call_tracer_revert_logs.sol] *)
+let call_tracer_revert_logs_swallower =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/call_tracer_revert_logs.sol")
+    ~label:"call_tracer_revert_logs_swallower"
+    ~contract:"RevertSwallower"
 
 let precompiles =
   compile_contract
@@ -455,6 +494,30 @@ let gateway_catch_revert =
     ~label:"gateway_catch_revert"
     ~contract:"GatewayCatchRevert"
 
+let gateway_call_then_revert =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/gateway_call_then_revert.sol")
+    ~label:"gateway_call_then_revert"
+    ~contract:"GatewayCallThenRevert"
+
+let crac_store_then_revert =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/crac_store_then_revert.sol")
+    ~label:"crac_store_then_revert"
+    ~contract:"CracStoreThenRevert"
+
+let cross_runtime_store_evm =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/cross_runtime_store_evm.sol")
+    ~label:"cross_runtime_store_evm"
+    ~contract:"CrossRuntimeStoreEvm"
+
+let gateway_chain_two_aliases =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/gateway_chain_two_aliases.sol")
+    ~label:"gateway_chain_two_aliases"
+    ~contract:"GatewayChainTwoAliases"
+
 let nested_delegatecalls_A =
   compile_contract
     ~source:(solidity_contracts_path ^ "/nested_delegatecalls.sol")
@@ -503,6 +566,12 @@ let cross_runtime_run_tez =
     ~label:"cross_runtime_run_tez"
     ~contract:"CrossRuntimeRunTez"
 
+let crac_michelson_view_staticcall =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/crac_michelson_view_staticcall.sol")
+    ~label:"crac_michelson_view_staticcall"
+    ~contract:"CracMichelsonViewStaticcall"
+
 let crac_http_call =
   compile_contract
     ~source:(solidity_contracts_path ^ "/crac_http_call.sol")
@@ -514,6 +583,12 @@ let crac_http_call_evm =
     ~source:(solidity_contracts_path ^ "/crac_http_call_evm.sol")
     ~label:"crac_http_call_evm"
     ~contract:"CracHttpCallEvm"
+
+let crac_oog_then_drain =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/crac_oog_then_drain.sol")
+    ~label:"crac_oog_then_drain"
+    ~contract:"CracOogThenDrain"
 
 let crac_collect_result =
   compile_contract
@@ -527,11 +602,74 @@ let store_and_return =
     ~label:"store_and_return"
     ~contract:"StoreAndReturn"
 
+let crac_identity_recorder =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/crac_identity_recorder.sol")
+    ~label:"crac_identity_recorder"
+    ~contract:"IdentityRecorder"
+
+(* Re-entrant EVM leaves whose [run()] performs a single inner call of a
+   given type (DELEGATECALL / STATICCALL), so the callTracer tree captured
+   under a cross-runtime crossing exercises those frame types. Used by the
+   [crac_trace] outgoing-NAC tezt suite (cross_runtime.ml). *)
+let crac_call_tracer_delegate_lib =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/crac_call_tracer_runners.sol")
+    ~label:"crac_call_tracer_delegate_lib"
+    ~contract:"DelegateLib"
+
+let crac_call_tracer_delegate_runner =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/crac_call_tracer_runners.sol")
+    ~label:"crac_call_tracer_delegate_runner"
+    ~contract:"DelegateRunner"
+
+let crac_call_tracer_static_view =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/crac_call_tracer_runners.sol")
+    ~label:"crac_call_tracer_static_view"
+    ~contract:"StaticView"
+
+let crac_call_tracer_static_runner =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/crac_call_tracer_runners.sol")
+    ~label:"crac_call_tracer_static_runner"
+    ~contract:"StaticRunner"
+
+(* Re-entrant EVM leaf whose [run()] drives a log-emitting child then reverts
+   with a known string; used by the [crac_trace] failure-matrix tezts to
+   exercise the reverted-subtree trace-log accounting (cross_runtime.ml). *)
+let crac_trace_reverter =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/crac_trace_revert_runners.sol")
+    ~label:"crac_trace_reverter"
+    ~contract:"CracReverter"
+
+let crac_trace_reverter_child =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/crac_trace_revert_runners.sol")
+    ~label:"crac_trace_reverter_child"
+    ~contract:"CracReverterChild"
+
 let gas_burner =
   compile_contract
     ~source:(solidity_contracts_path ^ "/gas_burner.sol")
     ~label:"gas_burner"
     ~contract:"GasBurner"
+
+let gas_burner_large =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/gas_burner_large.sol")
+    ~label:"gas_burner_large"
+    ~contract:"GasBurnerLarge"
+
+(** The info for the "selfdestruct_to.sol" contract: strands its balance at
+    an arbitrary target address via SELFDESTRUCT. *)
+let selfdestruct_to =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/selfdestruct_to.sol")
+    ~label:"selfdestruct_to"
+    ~contract:"SelfdestructTo"
 
 module Precompile = struct
   let xtz_bridge = "0xff00000000000000000000000000000000000001"
@@ -539,4 +677,6 @@ module Precompile = struct
   let fa_bridge = "0xff00000000000000000000000000000000000002"
 
   let sequencer_key_change = "0xff00000000000000000000000000000000000006"
+
+  let panic = "0xffff000000000000000000000000000000000001"
 end

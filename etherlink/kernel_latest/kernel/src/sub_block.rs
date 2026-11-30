@@ -14,15 +14,14 @@ use crate::{
     block_in_progress::BlockInProgress,
     block_storage,
     chains::{
-        ChainConfigTrait, EvmChainConfig, TezlinkBlockConstants, TezosXBlockConstants,
-        TezosXTransaction, TransactionTrait, ETHERLINK_SAFE_STORAGE_ROOT_PATH,
-        TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH,
+        TezlinkBlockConstants, TezosXBlockConstants, TezosXChainConfig,
+        TezosXTransaction, ETHERLINK_SAFE_STORAGE_ROOT_PATH,
     },
-    configuration::{fetch_configuration, fetch_pure_evm_config},
+    configuration::{fetch_configuration, fetch_tezosx_configuration},
     error::{Error, StorageError},
     fees::DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER,
     gas_price::base_fee_per_gas,
-    retrieve_chain_id, retrieve_da_fee,
+    retrieve_da_fee,
     storage::{self, read_michelson_to_evm_gas_multiplier, read_sequencer_pool_address},
     upgrade,
 };
@@ -39,22 +38,25 @@ use tezos_ethereum::{
 };
 use tezos_evm_logging::__trace_kernel_add_attrs;
 use tezos_evm_runtime::extensions::WithGas;
-use tezos_evm_runtime::runtime::IsEvmNode;
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_evm_runtime::safe_storage::SafeStorage;
-use tezos_execution::context::Context;
 use tezos_smart_rollup::{host::RuntimeError, outbox::OutboxQueue, types::Timestamp};
-use tezos_smart_rollup_host::path::{OwnedPath, RefPath};
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
+use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceLoader};
 use tezos_tezlink::block::OperationsWithReceipts;
 use tezos_tracing::trace_kernel;
-use tezosx_tezos_runtime::context::TezosRuntimeContext;
+use tezosx_types::Wei;
 
-const SINGLE_TX_EXECUTION_INPUT: RefPath =
-    RefPath::assert_from(b"/base/instant_confirmation/input_tx");
+// Key to the single-transaction execution input, inside the `/base` keyspace.
+// Resolves to the durable path `/base/instant_confirmation/input_tx`.
+const SINGLE_TX_EXECUTION_INPUT_KEY: Key =
+    Key::from_static(b"/instant_confirmation/input_tx");
 
-const ASSEMBLE_BLOCK_INPUT: RefPath =
-    RefPath::assert_from(b"/base/instant_confirmation/assemble_block/input");
+// Key to the assemble-block input, inside the `/base` keyspace. Resolves to the
+// durable path `/base/instant_confirmation/assemble_block/input`.
+const ASSEMBLE_BLOCK_INPUT_KEY: Key =
+    Key::from_static(b"/instant_confirmation/assemble_block/input");
 
 pub struct SingleTxExecutionInput {
     pub tx: TezosXTransaction,
@@ -117,44 +119,34 @@ impl Decodable for AssembleBlockInput {
 }
 
 pub fn read_assemble_block_input(
-    host: &mut impl StorageV1,
+    base: &mut impl KeySpace,
 ) -> Result<Option<AssembleBlockInput>, Error> {
-    match host.store_read_all(&ASSEMBLE_BLOCK_INPUT) {
-        Ok(bytes) => {
+    match base.get(&ASSEMBLE_BLOCK_INPUT_KEY) {
+        Some(bytes) => {
             let input = AssembleBlockInput::from_rlp_bytes(&bytes)?;
-            host.store_delete(&ASSEMBLE_BLOCK_INPUT)?;
+            base.delete(&ASSEMBLE_BLOCK_INPUT_KEY);
             Ok(Some(input))
         }
-        Err(RuntimeError::PathNotFound) => Ok(None),
-        Err(err) => Err(err.into()),
+        None => Ok(None),
     }
 }
 
 pub fn read_single_tx_execution_input(
-    host: &mut impl StorageV1,
+    base: &mut impl KeySpace,
 ) -> Result<Option<SingleTxExecutionInput>, Error> {
-    match host.store_read_all(&SINGLE_TX_EXECUTION_INPUT) {
-        Ok(bytes) => {
+    match base.get(&SINGLE_TX_EXECUTION_INPUT_KEY) {
+        Some(bytes) => {
             let input = SingleTxExecutionInput::from_rlp_bytes(&bytes)?;
-            host.store_delete(&SINGLE_TX_EXECUTION_INPUT)?;
+            base.delete(&SINGLE_TX_EXECUTION_INPUT_KEY);
             Ok(Some(input))
         }
-        Err(RuntimeError::PathNotFound) => Ok(None),
-        Err(err) => Err(err.into()),
+        None => Ok(None),
     }
-}
-
-fn get_evm_config<Host>(host: &mut Host) -> Result<EvmChainConfig, Error>
-where
-    Host: StorageV1,
-{
-    let chain_id = retrieve_chain_id(host)?;
-    Ok(fetch_pure_evm_config(host, chain_id))
 }
 
 fn block_constants<Host>(
     host: &mut Host,
-    config: &EvmChainConfig,
+    config: &TezosXChainConfig,
     timestamp: Timestamp,
     number: U256,
 ) -> Result<TezosXBlockConstants, Error>
@@ -167,20 +159,15 @@ where
     let base_fee_per_gas = base_fee_per_gas(host, timestamp, minimum_base_fee_per_gas);
     let block_fees =
         BlockFees::new(minimum_base_fee_per_gas, base_fee_per_gas, da_fee_per_byte);
-    let da_fee_per_byte_mutez = tezos_ethereum::wei::mutez_from_wei(da_fee_per_byte)
-        .map_err(|_| Error::InvalidConversion)?;
+    let da_fee_per_byte_mutez = Wei::from_u256(da_fee_per_byte)
+        .to_mutez_exact()
+        .map_err(|_| Error::InvalidConversion)?
+        .as_u64();
     let michelson_to_evm_gas_multiplier = read_michelson_to_evm_gas_multiplier(host)
         .unwrap_or(DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER);
-    let safe_roots = config
-        .storage_root_paths(number)
-        .iter()
-        .map(OwnedPath::from)
-        .collect();
+    let safe_roots = config.world_states(number);
     let michelson_runtime_block_constants = TezlinkBlockConstants {
         level: number.try_into()?,
-        context: TezosRuntimeContext::from_root(
-            &TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH,
-        )?,
         da_fee_per_byte_mutez,
         michelson_to_evm_gas_multiplier,
         safe_roots,
@@ -193,8 +180,9 @@ where
             gas_limit: GAS_LIMIT,
             tezos_experimental_features: config.is_tezos_runtime_enabled(number),
             block_fees,
-            chain_id: config.get_chain_id(),
+            chain_id: config.get_evm_chain_id(),
             prevrandao: None,
+            spec_id: config.spec_id,
         },
         michelson_runtime_block_constants,
     })
@@ -203,10 +191,11 @@ where
 #[trace_kernel]
 pub fn handle_run_transaction<Host>(
     host: &mut Host,
+    base: impl KeySpace,
     input_data: SingleTxExecutionInput,
 ) -> Result<(), anyhow::Error>
 where
-    Host: StorageV1 + WithGas,
+    Host: StorageV1 + WithGas + KeySpaceLoader,
 {
     let __attrs = [
         (
@@ -229,7 +218,7 @@ where
     ];
     __trace_kernel_add_attrs!(__attrs);
 
-    let config = get_evm_config(host)?;
+    let config = fetch_tezosx_configuration(host, &base);
     let block_constants =
         block_constants(host, &config, input_data.timestamp, input_data.block_number)?;
     let sequencer_pool_address = (block_constants.evm_runtime_block_constants.coinbase
@@ -238,15 +227,11 @@ where
 
     // Read the HTTP-trace replay flag before wrapping the host in
     // [SafeStorage] — see [block::produce] for the rationale.
-    let http_trace_enabled = crate::storage::is_http_trace_enabled(host);
+    let http_trace_enabled = crate::storage::is_http_trace_enabled(&base);
 
     let mut safe_host = SafeStorage {
         host,
-        world_states: config
-            .storage_root_paths(input_data.block_number)
-            .into_iter()
-            .map(OwnedPath::from)
-            .collect(),
+        world_states: config.world_states(input_data.block_number),
     };
     let registry = config.init_registry();
     let outbox_queue = OutboxQueue::new(&WITHDRAWAL_OUTBOX_QUEUE, u32::MAX)?;
@@ -285,7 +270,7 @@ where
                 cumulative_tezos_operation_receipts: OperationsWithReceipts::default(),
                 tezos_parent_hash: crate::block_storage::read_current_hash(
                     &safe_host,
-                    &crate::chains::TEZ_BLOCKS_PATH,
+                    &crate::chains::TEZ_SAFE_STORAGE_ROOT_PATH,
                 )
                 .unwrap_or_else(|_| {
                     H256(*tezos_tezlink::block::TezBlock::genesis_block_hash())
@@ -296,31 +281,45 @@ where
 
     block_in_progress.repush_tx(input_data.tx);
 
-    let result = compute(
-        &mut safe_host,
-        &registry,
-        &config,
-        &outbox_queue,
-        &mut block_in_progress,
-        &block_constants,
-        sequencer_pool_address,
-        None,
-        http_trace_enabled,
-    )?;
+    drop(base);
+    let computed = RuntimeKeyspaces::init(&mut safe_host)
+        .map_err(anyhow::Error::from)
+        .and_then(|mut rk| {
+            compute(
+                &mut rk,
+                &registry,
+                &config,
+                &outbox_queue,
+                &mut block_in_progress,
+                &block_constants,
+                sequencer_pool_address,
+                None,
+                http_trace_enabled,
+            )
+        });
 
-    match result {
-        BlockInProgressComputationResult::RebootNeeded => Err(anyhow!(
-            "Critical: Reboot is required by a single transaction execution"
-        )),
-        BlockInProgressComputationResult::Finished { .. } => {
+    let err = match computed {
+        Ok(BlockInProgressComputationResult::Finished { .. }) => {
             storage::store_block_in_progress(&mut safe_host, &block_in_progress)?;
             block_storage::store_current_transactions_receipts(
                 &mut safe_host,
                 &ETHERLINK_SAFE_STORAGE_ROOT_PATH,
                 &block_in_progress.cumulative_receipts,
             )?;
-            Ok(())
+            return Ok(());
         }
+        Ok(BlockInProgressComputationResult::RebootNeeded) => {
+            anyhow!("Critical: Reboot is required by a single transaction execution")
+        }
+        Err(err) => err,
+    };
+
+    // A transaction that fails takes the whole block with it: the mirror
+    // holds the block in progress and every write since its start.
+    match safe_host.revert() {
+        // The transaction's own error is the one the caller asked about.
+        Ok(()) => Err(err),
+        Err(why) => Err(err.context(why)),
     }
 }
 
@@ -337,10 +336,11 @@ fn read_current_block_hash(host: &impl StorageV1) -> Result<H256, Error> {
 #[trace_kernel]
 pub fn assemble_block<Host>(
     host: &mut Host,
+    mut base: impl KeySpace,
     input_data: AssembleBlockInput,
 ) -> Result<(), anyhow::Error>
 where
-    Host: StorageV1 + WasmHost + IsEvmNode,
+    Host: StorageV1 + KeySpaceLoader + WasmHost,
 {
     let __attrs = [
         (
@@ -356,18 +356,14 @@ where
     ];
     __trace_kernel_add_attrs!(__attrs);
 
-    let config = get_evm_config(host)?;
+    let config = fetch_tezosx_configuration(host, &base);
     let block_constants =
         block_constants(host, &config, input_data.timestamp, input_data.block_number)?;
 
-    let mut configuration = fetch_configuration(host);
+    let mut configuration = fetch_configuration(host, &base);
     let mut safe_host = SafeStorage {
         host,
-        world_states: config
-            .storage_root_paths(input_data.block_number)
-            .into_iter()
-            .map(OwnedPath::from)
-            .collect(),
+        world_states: config.world_states(input_data.block_number),
     };
     let outbox_queue = OutboxQueue::new(&WITHDRAWAL_OUTBOX_QUEUE, u32::MAX)?;
     let block_in_progress = crate::storage::read_block_in_progress(&safe_host)?
@@ -380,22 +376,24 @@ where
         block_in_progress.queue_length(),
     )?;
     let number = block_in_progress.number;
+    let mut rk = RuntimeKeyspaces::init(&mut safe_host)?;
     let block = block_in_progress.finalize_and_store(
-        &mut safe_host,
+        &mut rk,
         &block_constants,
         config.is_tezos_runtime_enabled(number),
     )?;
 
     let timestamp = block.timestamp();
     promote_block(
-        &mut safe_host,
+        rk.host_mut(),
+        &mut base,
         &outbox_queue,
         &BlockInProgressProvenance::Storage,
         block.header(),
         &mut configuration,
         delayed_hashes,
     )?;
-    upgrade::possible_sequencer_key_change(safe_host.host, timestamp)?;
+    upgrade::possible_sequencer_key_change(rk.host_mut().host, &mut base, timestamp)?;
 
     Ok(())
 }

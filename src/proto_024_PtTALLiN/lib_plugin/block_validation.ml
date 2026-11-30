@@ -317,6 +317,57 @@ let reject_if_duplicate_slashed_delegate raw_ctxt state action =
              {source; current_delegate; action = action_name action})
       else return (Delegate_set.add current_delegate state)
 
+let game_key_equal (rollup1, stakers1) (rollup2, stakers2) =
+  Sr.Address.equal rollup1 rollup2
+  && Sr.Staker.equal stakers1.Game.Index.alice stakers2.Game.Index.alice
+  && Sr.Staker.equal stakers1.Game.Index.bob stakers2.Game.Index.bob
+
+(* Reject the operation if [seen_games] already contains an operation for the
+   game [stakers] on [rollup] in the current block; otherwise record it. *)
+let check_game_not_seen seen_games rollup stakers :
+    (Sr.Address.t * Game.Index.t) list Environment.Error_monad.shell_tzresult
+    Lwt.t =
+  if List.exists (game_key_equal (rollup, stakers)) seen_games then
+    shell_fail
+      (Sc_rollup_multiple_operations_for_game_in_block {rollup; stakers})
+  else Lwt_result_syntax.return ((rollup, stakers) :: seen_games)
+
+let find_section_around_choice dissection choice =
+  let rec traverse = function
+    | curr :: (next :: _ as rest) ->
+        if Sr.Tick.equal curr.Sr.Dissection_chunk.tick choice then
+          Ok (curr, next)
+        else traverse rest
+    | _ -> Error `Choice_not_found
+  in
+  traverse dissection
+
+let check_refute_proof context rollup stakers choice :
+    unit Environment.Error_monad.shell_tzresult Lwt.t =
+  let open Lwt_result_syntax in
+  let* _ctxt, game_opt =
+    Sr.Refutation_storage.find_game context rollup stakers
+    |> Lwt.map Environment.wrap_tzresult
+  in
+  match game_opt with
+  | None -> return_unit
+  | Some game -> (
+      match game.Game.game_state with
+      | Game.Dissecting {dissection; _} -> (
+          match find_section_around_choice dissection choice with
+          | Error `Choice_not_found -> return_unit
+          | Ok (start_chunk, stop_chunk) ->
+              let dist =
+                Sr.Tick.distance
+                  start_chunk.Sr.Dissection_chunk.tick
+                  stop_chunk.Sr.Dissection_chunk.tick
+              in
+              if Z.compare dist Z.one > 0 then
+                shell_fail
+                  (Sc_rollup_proof_on_multi_tick_section_during_dissecting dist)
+              else return_unit)
+      | Game.Final_move _ -> return_unit)
+
 (* A smart-rollup refutation [Proof] move whose DAL page proof references a
    [published_level] greater than the level at which the operation is processed
    cannot correspond to a published slot (a legitimate proof references a slot
@@ -416,57 +467,6 @@ let find_future_dal_refute ~level
           manager_op_future_dal ~level operation
       | Contents _ -> None)
     (Operation.to_list (Contents_list contents))
-
-let game_key_equal (rollup1, stakers1) (rollup2, stakers2) =
-  Sr.Address.equal rollup1 rollup2
-  && Sr.Staker.equal stakers1.Game.Index.alice stakers2.Game.Index.alice
-  && Sr.Staker.equal stakers1.Game.Index.bob stakers2.Game.Index.bob
-
-(* Reject the operation if [seen_games] already contains an operation for the
-   game [stakers] on [rollup] in the current block; otherwise record it. *)
-let check_game_not_seen seen_games rollup stakers :
-    (Sr.Address.t * Game.Index.t) list Environment.Error_monad.shell_tzresult
-    Lwt.t =
-  if List.exists (game_key_equal (rollup, stakers)) seen_games then
-    shell_fail
-      (Sc_rollup_multiple_operations_for_game_in_block {rollup; stakers})
-  else Lwt_result_syntax.return ((rollup, stakers) :: seen_games)
-
-let find_section_around_choice dissection choice =
-  let rec traverse = function
-    | curr :: (next :: _ as rest) ->
-        if Sr.Tick.equal curr.Sr.Dissection_chunk.tick choice then
-          Ok (curr, next)
-        else traverse rest
-    | _ -> Error `Choice_not_found
-  in
-  traverse dissection
-
-let check_refute_proof context rollup stakers choice :
-    unit Environment.Error_monad.shell_tzresult Lwt.t =
-  let open Lwt_result_syntax in
-  let* _ctxt, game_opt =
-    Sr.Refutation_storage.find_game context rollup stakers
-    |> Lwt.map Environment.wrap_tzresult
-  in
-  match game_opt with
-  | None -> return_unit
-  | Some game -> (
-      match game.Game.game_state with
-      | Game.Dissecting {dissection; _} -> (
-          match find_section_around_choice dissection choice with
-          | Error `Choice_not_found -> return_unit
-          | Ok (start_chunk, stop_chunk) ->
-              let dist =
-                Sr.Tick.distance
-                  start_chunk.Sr.Dissection_chunk.tick
-                  stop_chunk.Sr.Dissection_chunk.tick
-              in
-              if Z.compare dist Z.one > 0 then
-                shell_fail
-                  (Sc_rollup_proof_on_multi_tick_section_during_dissecting dist)
-              else return_unit)
-      | Game.Final_move _ -> return_unit)
 
 let check_block_operation {context; delegates; seen_games}
     ({protocol_data = Operation_data {contents; _}; _} as packed_op :

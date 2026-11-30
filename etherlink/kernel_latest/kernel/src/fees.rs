@@ -26,7 +26,10 @@ use revm_etherlink::{storage::world_state_handler::StorageAccount, EvmKernelErro
 use tezos_ethereum::access_list::AccessListItem;
 use tezos_ethereum::block::BlockFees;
 use tezos_ethereum::tx_common::EthereumTransactionCommon;
+use tezos_ethereum::wei::{ceil_div, gas_from_wei};
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
 use std::mem::size_of;
 
@@ -43,12 +46,8 @@ use std::mem::size_of;
 /// Minimum base fee per gas, set to 1 Gwei.
 pub const MINIMUM_BASE_FEE_PER_GAS: u64 = 10_u64.pow(9);
 
-/// Naive conversion factor from Michelson gas to EVM gas.
-/// In the Michelson runtime, a native transfer typically costs approximately
-/// 2_100 gas while an equivalent EVM transfer costs 21_000 gas. Until a more
-/// precise calibration is done, we use this 10x multiplier.
-/// TODO: L2-1007
-pub const DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER: u64 = 10;
+/// Conversion factor from Michelson gas to EVM gas as evaluated by macro-benchmarks.
+pub const DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER: u64 = 45;
 
 // We assume a tx (with empty data) consumes roughly 150 bytes in the inbox.
 //
@@ -158,7 +157,7 @@ impl FeeUpdates {
 
         let gas_price = block_fees.base_fee_per_gas();
 
-        let gas_used = cdiv(initial_total_fees, gas_price);
+        let gas_used = ceil_div(initial_total_fees, gas_price);
 
         let total_fees = gas_price * gas_used;
 
@@ -181,12 +180,12 @@ impl FeeUpdates {
 
     pub fn apply<Host>(
         &self,
-        host: &mut Host,
+        rk: &mut RuntimeKeyspaces<'_, Host>,
         caller: H160,
         sequencer_pool_address: Option<H160>,
     ) -> Result<(), anyhow::Error>
     where
-        Host: StorageV1,
+        Host: StorageV1 + KeySpaceLoader,
     {
         tezos_evm_logging::log!(
             tezos_evm_logging::Level::Debug,
@@ -199,19 +198,20 @@ impl FeeUpdates {
                     .burn_amount
                     .saturating_add(self.compensate_sequencer_amount);
 
-                crate::storage::update_burned_fees(host, burned_fee)?;
+                crate::storage::update_burned_fees(rk.host_mut(), burned_fee)?;
                 return Ok(());
             }
             Some(sequencer) => {
-                crate::storage::update_burned_fees(host, self.burn_amount)?;
+                crate::storage::update_burned_fees(rk.host_mut(), self.burn_amount)?;
                 sequencer
             }
         };
 
         let mut account = StorageAccount::from_address(&h160_to_alloy(&sequencer))?;
-        if let Err(e) =
-            account.add_balance(host, u256_to_alloy(&self.compensate_sequencer_amount))
-        {
+        if let Err(e) = account.add_balance(
+            rk.eth_accounts_mut(),
+            u256_to_alloy(&self.compensate_sequencer_amount),
+        ) {
             return Err(anyhow::anyhow!(
                 "Failed to compensate sequencer {sequencer} of {}: {}",
                 self.compensate_sequencer_amount,
@@ -294,8 +294,7 @@ pub(crate) fn gas_for_fees(
         authorization_list_len,
     );
 
-    let gas_for_fees = cdiv(fees, gas_price);
-    gas_as_u64(gas_for_fees)
+    gas_from_wei(fees, gas_price).ok_or(EvmKernelError::GasForFeesOverflow)
 }
 
 // Size of a single EIP-7702 authorization entry:
@@ -328,21 +327,9 @@ pub(crate) fn da_fee(
         .saturating_mul(da_fee_per_byte)
 }
 
-fn cdiv(l: U256, r: U256) -> U256 {
-    match l.div_mod(r) {
-        (res, rem) if rem.is_zero() => res,
-        (res, _) => res.saturating_add(U256::one()),
-    }
-}
-
-fn gas_as_u64(gas_for_fees: U256) -> Result<u64, EvmKernelError> {
-    gas_for_fees
-        .try_into()
-        .map_err(|_| EvmKernelError::GasForFeesOverflow)
-}
-
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::disallowed_methods)]
     use super::*;
     use alloy_primitives::Bytes;
     use primitive_types::{H160, U256};
@@ -350,6 +337,8 @@ mod tests {
     use revm_etherlink::helpers::legacy::alloy_to_u256;
     use revm_etherlink::ExecutionOutcome;
     use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_evm_runtime::runtime_keyspaces::MockRuntimeKeyspaces;
+    use tezos_smart_rollup_keyspace::KeySpace;
 
     use proptest::prelude::*;
 
@@ -401,10 +390,11 @@ mod tests {
     fn apply_updates_balances_no_sequencer() {
         // Arrange
         let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
 
         let address = address_from_str("af1276cbb260bb13deddb4209ae99ae6e497f446");
         let balance = U256::from(1000);
-        set_balance(&mut host, address, balance);
+        set_balance(rk.eth_accounts_mut(), address, balance);
 
         let burn_amount = balance / 3;
         let compensate_sequencer_amount = balance / 4;
@@ -418,15 +408,19 @@ mod tests {
         };
 
         // Act
-        mock_charge_inclusion_fees(&mut host, address, fee_updates.charge_user_amount);
-        let result = fee_updates.apply(&mut host, address, None);
+        mock_charge_inclusion_fees(
+            rk.eth_accounts_mut(),
+            address,
+            fee_updates.charge_user_amount,
+        );
+        let result = fee_updates.apply(&mut rk, address, None);
 
         // Assert
         assert!(result.is_ok());
-        let new_balance = get_balance(&mut host, address);
+        let new_balance = get_balance(rk.eth_accounts_mut(), address);
         assert_eq!(balance / 2, new_balance);
 
-        let burned = crate::storage::read_burned_fees(&mut host);
+        let burned = crate::storage::read_burned_fees(rk.host_mut());
 
         // no sequencer reward address set - so everything is burned
         assert_eq!(burn_amount + compensate_sequencer_amount, burned);
@@ -436,15 +430,16 @@ mod tests {
     fn apply_updates_balances_with_sequencer() {
         // Arrange
         let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
         let sequencer_address =
             address_from_str("0123456789ABCDEF0123456789ABCDEF01234567");
 
         let address = address_from_str("af1276cbb260bb13deddb4209ae99ae6e497f446");
         let balance = U256::from(1000);
-        set_balance(&mut host, address, balance);
+        set_balance(rk.eth_accounts_mut(), address, balance);
 
         let sequencer_balance = U256::from(500);
-        set_balance(&mut host, sequencer_address, sequencer_balance);
+        set_balance(rk.eth_accounts_mut(), sequencer_address, sequencer_balance);
 
         let burn_amount = balance / 3;
         let compensate_sequencer_amount = balance / 4;
@@ -458,18 +453,22 @@ mod tests {
         };
 
         // Act
-        mock_charge_inclusion_fees(&mut host, address, fee_updates.charge_user_amount);
-        let result = fee_updates.apply(&mut host, address, Some(sequencer_address));
+        mock_charge_inclusion_fees(
+            rk.eth_accounts_mut(),
+            address,
+            fee_updates.charge_user_amount,
+        );
+        let result = fee_updates.apply(&mut rk, address, Some(sequencer_address));
 
         // Assert
         assert!(result.is_ok());
-        let new_balance = get_balance(&mut host, address);
+        let new_balance = get_balance(rk.eth_accounts_mut(), address);
         assert_eq!(balance / 2, new_balance);
 
-        let burned = crate::storage::read_burned_fees(&mut host);
+        let burned = crate::storage::read_burned_fees(rk.host_mut());
         assert_eq!(burn_amount, burned);
 
-        let sequencer_new_balance = get_balance(&mut host, sequencer_address);
+        let sequencer_new_balance = get_balance(rk.eth_accounts_mut(), sequencer_address);
         assert_eq!(
             sequencer_new_balance,
             sequencer_balance + compensate_sequencer_amount
@@ -482,13 +481,14 @@ mod tests {
         // The inclusion fee deduction (now in apply.rs) should fail
         // when the charge exceeds the caller's balance.
         let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
 
         let address = address_from_str("af1276cbb260bb13deddb4209ae99ae6e497f446");
         let balance = U256::from(1000);
-        set_balance(&mut host, address, balance);
+        set_balance(rk.eth_accounts_mut(), address, balance);
 
         // This panics because sub_balance fails and the helper unwraps
-        mock_charge_inclusion_fees(&mut host, address, balance * 2);
+        mock_charge_inclusion_fees(rk.eth_accounts_mut(), address, balance * 2);
     }
 
     #[test]
@@ -518,30 +518,30 @@ mod tests {
         H160::from_slice(data)
     }
 
-    fn get_balance(host: &mut MockKernelHost, address: H160) -> U256 {
+    fn get_balance(eth_accounts: &mut impl KeySpace, address: H160) -> U256 {
         let account = StorageAccount::from_address(&h160_to_alloy(&address)).unwrap();
-        let info = account.info(host).unwrap();
+        let info = account.info(eth_accounts).unwrap();
         alloy_to_u256(&info.balance)
     }
 
-    fn set_balance(host: &mut MockKernelHost, address: H160, balance: U256) {
+    fn set_balance(eth_accounts: &mut impl KeySpace, address: H160, balance: U256) {
         let mut account = StorageAccount::from_address(&h160_to_alloy(&address)).unwrap();
-        let mut info = account.info(host).unwrap();
+        let mut info = account.info(eth_accounts).unwrap();
         assert!(info.balance.is_zero());
         info.balance = info.balance.saturating_add(u256_to_alloy(&balance));
-        account.set_info(host, info).unwrap();
+        account.set_info(eth_accounts, info).unwrap();
     }
 
     /// Mock the inclusion fee deduction that now happens in apply.rs
     /// before FeeUpdates::apply is called.
     fn mock_charge_inclusion_fees(
-        host: &mut MockKernelHost,
+        eth_accounts: &mut impl KeySpace,
         address: H160,
         charge_amount: U256,
     ) {
         let mut account = StorageAccount::from_address(&h160_to_alloy(&address)).unwrap();
         account
-            .sub_balance(host, u256_to_alloy(&charge_amount))
+            .sub_balance(eth_accounts, u256_to_alloy(&charge_amount))
             .unwrap();
     }
 

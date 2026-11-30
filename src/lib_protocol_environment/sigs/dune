@@ -153,3 +153,12 @@
   (with-stdout-to
    %{targets}
    (run %{dep:../ppinclude/ppinclude.exe} v17.in.ml))))
+
+(rule
+ (targets v18.ml)
+ (mode promote)
+ (deps v18.in.ml (glob_files v18/*.mli))
+ (action
+  (with-stdout-to
+   %{targets}
+   (run %{dep:../ppinclude/ppinclude.exe} v18.in.ml))))

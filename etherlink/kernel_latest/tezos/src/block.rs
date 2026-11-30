@@ -23,15 +23,6 @@ pub struct AppliedOperation {
     pub op_and_receipt: OperationDataAndMetadata,
 }
 
-impl Encodable for AppliedOperation {
-    fn rlp_append(&self, stream: &mut rlp::RlpStream) {
-        match self.to_bytes() {
-            Ok(bytes) => bytes.rlp_append(stream),
-            Err(_err) => (),
-        }
-    }
-}
-
 #[derive(PartialEq, Debug, Default, BinWriter, NomReader)]
 pub struct OperationsWithReceipts {
     pub list: Vec<AppliedOperation>,
@@ -45,7 +36,10 @@ impl Encodable for OperationsWithReceipts {
             // convert to bytes.
             operations.to_bytes().unwrap()
         });
-        s.append_internal(&bytes);
+        // Use `bytes.rlp_append(s)` (not `s.append(&bytes)`) so we don't
+        // double-count this value in the surrounding list: the outer
+        // `stream.append(&ops)` already calls `note_appended(1)`.
+        bytes.rlp_append(s);
     }
 }
 
@@ -152,9 +146,11 @@ mod tests {
     use crate::lazy_storage_diff::*;
     use crate::operation::*;
     use crate::operation_result::*;
+    use crate::protocol::{INITIAL_PROTOCOL, TARGET_TEZOS_PROTOCOL};
     use mir::ast::annotations::NO_ANNS;
     use mir::ast::micheline::Micheline;
     use mir::ast::Entrypoint;
+    use mir::gas::Gas;
     use mir::lexer::Prim;
     use primitive_types::H256;
     use tezos_crypto_rs::hash::{ContractKt1Hash, UnknownSignature};
@@ -169,10 +165,12 @@ mod tests {
         let number: BlockNumber = 1u32.into();
         let ts = tezos_smart_rollup::types::Timestamp::from(1_700_000_000i64);
         let parent = H256::zero();
+        let previous_protocol = INITIAL_PROTOCOL;
+        let current_protocol = TARGET_TEZOS_PROTOCOL;
 
         let a = TezBlock::new(
-            Protocol::S023,
-            Protocol::S023,
+            previous_protocol,
+            current_protocol,
             number,
             ts,
             parent,
@@ -181,8 +179,8 @@ mod tests {
         )
         .expect("TezBlock::new with fixed state_root");
         let b = TezBlock::new(
-            Protocol::S023,
-            Protocol::S023,
+            previous_protocol,
+            current_protocol,
             number,
             ts,
             parent,
@@ -211,8 +209,14 @@ mod tests {
 
         // CRAC event payload
         let crac_id_str = "1-0";
-        let ty = Micheline::App(Prim::string, &[], NO_ANNS).encode().unwrap();
-        let payload = Micheline::from(crac_id_str.to_string()).encode().unwrap();
+        let ty = Micheline::App(Prim::string, &[], NO_ANNS)
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let payload = Micheline::from(crac_id_str.to_string())
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
 
         let transfer_internal =
             InternalOperationSum::Transfer(InternalContentWithMetadata {
@@ -230,7 +234,9 @@ mod tests {
 
         let event_internal = InternalOperationSum::Event(InternalContentWithMetadata {
             content: EventContent {
-                tag: Some(Entrypoint::from_string_unchecked("crac".into())),
+                tag: Some(Entrypoint::from_string_unchecked(
+                    "cross_runtime_call".into(),
+                )),
                 payload: Some(payload.into()),
                 ty: ty.into(),
             },
@@ -308,6 +314,41 @@ mod tests {
     }
 
     #[test]
+    fn operations_with_receipts_rlp_is_a_byte_string() {
+        let ops = OperationsWithReceipts::default();
+        let bytes = ops
+            .to_bytes()
+            .expect("BinWriter for OperationsWithReceipts");
+
+        let encoded = rlp::encode(&ops);
+        let rlp = rlp::Rlp::new(&encoded);
+        assert_eq!(
+            rlp.data().expect("RLP data item"),
+            bytes.as_slice(),
+            "OperationsWithReceipts must be stored as one RLP byte string"
+        );
+
+        let mut stream = rlp::RlpStream::new_list(2);
+        stream.append(&ops);
+        stream.append(&1u8);
+        let nested = stream.out();
+        let list = rlp::Rlp::new(&nested);
+        let decoded: OperationsWithReceipts = list
+            .at(0)
+            .expect("first list item")
+            .as_val()
+            .expect("OperationsWithReceipts in nested RLP");
+        assert_eq!(decoded, ops);
+        assert_eq!(
+            list.at(1)
+                .expect("second list item")
+                .as_val::<u8>()
+                .expect("u8 in nested RLP"),
+            1
+        );
+    }
+
+    #[test]
     fn transfer_success_with_storage_round_trip() {
         let storage_bytes =
             hex::decode("0a0000001601dce4a60cb714ccae99f6af1cf74331c56dc594da00")
@@ -369,8 +410,14 @@ mod tests {
                 .unwrap();
 
         // -- Micheline expressions ----------------------------------------
-        let storage_expr = Micheline::App(Prim::pair, &[], NO_ANNS).encode().unwrap();
-        let param_value = Micheline::Int(42u64.into()).encode().unwrap();
+        let storage_expr = Micheline::App(Prim::pair, &[], NO_ANNS)
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let param_value = Micheline::Int(42u64.into())
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
 
         // -- lazy storage diff: two big maps (copy + remove) ---------------
         let lazy_diff = LazyStorageDiffList {
@@ -423,8 +470,14 @@ mod tests {
 
         // -- CRAC event payload -------------------------------------------
         let crac_id_str = "42-3";
-        let ty = Micheline::App(Prim::string, &[], NO_ANNS).encode().unwrap();
-        let payload = Micheline::from(crac_id_str.to_string()).encode().unwrap();
+        let ty = Micheline::App(Prim::string, &[], NO_ANNS)
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let payload = Micheline::from(crac_id_str.to_string())
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
 
         // -- internal operations ------------------------------------------
         let transfer_internal =
@@ -472,7 +525,9 @@ mod tests {
 
         let event_internal = InternalOperationSum::Event(InternalContentWithMetadata {
             content: EventContent {
-                tag: Some(Entrypoint::from_string_unchecked("crac".into())),
+                tag: Some(Entrypoint::from_string_unchecked(
+                    "cross_runtime_call".into(),
+                )),
                 payload: Some(payload.into()),
                 ty: ty.into(),
             },
@@ -617,7 +672,10 @@ mod tests {
     fn transfer_success_elaborate_round_trip() {
         let ts = TransferSuccess {
             storage: Some(MichelineExpr(
-                Micheline::App(Prim::pair, &[], NO_ANNS).encode().unwrap(),
+                Micheline::App(Prim::pair, &[], NO_ANNS)
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
             )),
             balance_updates: vec![
                 BalanceUpdate {

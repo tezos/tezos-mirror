@@ -95,6 +95,10 @@ module type PROTOCOL_V17 = functor
   (Env : Tezos_protocol_environment_sigs.V17.T)
   -> Env.Updater.PROTOCOL
 
+module type PROTOCOL_V18 = functor
+  (Env : Tezos_protocol_environment_sigs.V18.T)
+  -> Env.Updater.PROTOCOL
+
 type proto_env =
   | V0 of (module PROTOCOL_V0)
   | V1 of (module PROTOCOL_V1)
@@ -114,6 +118,7 @@ type proto_env =
   | V15 of (module PROTOCOL_V15)
   | V16 of (module PROTOCOL_V16)
   | V17 of (module PROTOCOL_V17)
+  | V18 of (module PROTOCOL_V18)
 
 val register : string -> proto_env -> unit
 

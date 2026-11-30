@@ -3,8 +3,10 @@
    You can adapt this file completely to your liking, but it should at least
    contain the root ``toctree`` directive.
 
-.. TODO https://gitlab.com/tezos/tezos/-/issues/2170:
-   search shifted protocol name/number & adapt
+.. TODO #2170:
+   search shifted protocol name/number & adapt:
+   - remove the protocol pages index for the old protocol
+   - move the home page of the old protocol into the history page
 
 Welcome to the Octez and Protocol Documentation!
 ================================================
@@ -149,7 +151,7 @@ Platform developers are also provided reference materials for internal APIs of O
 
     </div></details><br/>
 
-You may also access this whole documentation as a single `text file <https://octez.tezos.com/docs/octezdoc.txt>`__.
+You may also access this whole documentation (for the stable release) as a single `text file <https://octez.tezos.com/docs/octezdoc.txt>`__.
 
 .. toctree::
    :maxdepth: 2
@@ -158,10 +160,10 @@ You may also access this whole documentation as a single `text file <https://oct
 
    introduction/tezos
    introduction/howtoget
+   introduction/linux_support
    introduction/howtouse
    introduction/howtorun
    introduction/services
-   introduction/serokell
    introduction/versioning
    BREAKING CHANGES <introduction/breaking_changes>
 
@@ -196,8 +198,8 @@ You may also access this whole documentation as a single `text file <https://oct
    :caption: Protocol Reference Manuals
    :hidden:
 
-   Tallinn Protocol Reference <active/index>
-   U025 Protocol Reference <u025/index>
+   Ushuaia Protocol Reference <active/index>
+   Ushuaia2 Protocol Reference <ushuaia2/index>
    Alpha Dev Protocol Reference <alpha/index>
 
 .. toctree::
@@ -217,7 +219,6 @@ You may also access this whole documentation as a single `text file <https://oct
    releases/releases
    releases/packaging_revisions
    releases/version-25
-   releases/version-24
    releases/history
 
 .. toctree::
@@ -226,8 +227,8 @@ You may also access this whole documentation as a single `text file <https://oct
    :hidden:
 
    protocols/naming
-   protocols/024_tallinn
-   protocols/025_u025
+   protocols/025_ushuaia
+   protocols/026_ushuaia2
    protocols/alpha
    protocols/history
 

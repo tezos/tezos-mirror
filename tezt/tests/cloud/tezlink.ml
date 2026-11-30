@@ -497,10 +497,13 @@ let init_faucet_backend ~agent ~sequencer_endpoint ~faucet_private_key
       (sf "%s/.env" faucet_backend_dir)
       (List.map (fun (arg, param) -> (arg, Some param)) config)
   in
+  (* Upstream ships a [package-lock.json], so [npm ci] installs exactly the
+     pinned dependency tree and fails loudly if [package.json] drifts from the
+     lockfile. [npm ci] installs dev dependencies (including [typescript],
+     needed by [npm run build]) by default, so the previous explicit
+     [npm install typescript] is no longer required. *)
   let* () =
-    run_cmd
-      agent
-      (sf "cd %s && npm install typescript && npm run build" faucet_backend_dir)
+    run_cmd agent (sf "cd %s && npm ci && npm run build" faucet_backend_dir)
   in
   let runner = Agent.runner agent in
   Faucet_backend_process.run ?runner ~path:faucet_backend_dir ()
@@ -528,6 +531,11 @@ let init_bridge_frontend ~agent ~network ~l1_endpoint ~bridge_contract
         ("VITE_NETWORK", network);
       ]
   in
+  (* [bridge-tezlink] (luciano-fs/tezlink_deposit) ships no lockfile and its
+     [package.json] is internally inconsistent (e.g. [ws@7.5.11] vs
+     [ws@8.21.0]), so [npm ci] cannot be used: it requires a [package-lock.json]
+     and rejects any lockfile generated from this [package.json]. Keep
+     [npm install] until the upstream defect is fixed. Tracked in #8303. *)
   let* () =
     run_cmd agent (sf "cd %s && npm install && npm run build" bridge_dir)
   in
@@ -596,12 +604,14 @@ let init_faucet_frontend ~faucet_api_proxy ~agent ~sequencer_endpoint
       faucet_pkh
       viewer
   in
+  (* Upstream ships a [package-lock.json] that resolves cleanly; [npm ci]
+     installs exactly that tree. *)
   let* () =
     run_cmd
       agent
       (sf
-         "cd %s && npm install && npm run build && npm run check-config && \
-          mkdir -p build && cp public/config.json build/"
+         "cd %s && npm ci && npm run build && npm run check-config && mkdir -p \
+          build && cp public/config.json build/"
          faucet_frontend_dir)
   in
   Faucet_frontend_process.run
@@ -746,16 +756,18 @@ let init_tezlink_sequencer (cloud : Cloud.t) (name : string)
     (time_between_blocks : Evm_node.time_between_blocks) agent =
   let chain_id = 1 in
   let () = toplog "Initializing the tezlink scenario" in
-  let tezlink_config = Temp.file "l2-tezlink-config.yaml" in
+  let tezlink_config = Temp.file "tezlink-config.yaml" in
   let tez_bootstrap_accounts = Account.Bootstrap.keys |> Array.to_list in
-  let*! () =
-    Evm_node.make_l2_kernel_installer_config
+  let kernel_setup =
+    Evm_node.make_kernel_setup
       ~chain_id
-      ~chain_family:"Michelson"
       ~eth_bootstrap_accounts:[]
       ~tez_bootstrap_accounts
-      ~output:tezlink_config
+      ~with_runtimes:[Tezos]
       ()
+  in
+  let*! () =
+    Evm_node.make_kernel_installer_config kernel_setup ~output:tezlink_config ()
   in
   let* () = Process.spawn "cat" [tezlink_config] |> Process.check in
   let () = toplog "Configuring the kernel" in
@@ -781,15 +793,24 @@ let init_tezlink_sequencer (cloud : Cloud.t) (name : string)
     }
   in
   let mode =
-    Evm_node.Tezlink_sandbox {sequencer_config; funded_addresses = []; verbose}
+    Evm_node.Sandbox
+      {
+        sequencer_config;
+        network = None;
+        funded_addresses = [];
+        sequencer_keys = [];
+        michelson_hard_gas_limit_per_block = None;
+      }
   in
-  let () = toplog "Launching the sandbox L2 node" in
+  let () = toplog "Launching the TezosX sandbox node with Michelson runtime" in
   let rpc_port = proxy_internal_port sequencer_proxy in
+  let extra_arguments = if verbose then ["--verbose"] else [] in
   let* evm_node =
     Tezos.Evm_node.Agent.init
       ~initial_kernel:output
       ~preimages_dir
       ~private_rpc_port
+      ~extra_arguments
       ~patch_config:(fun json ->
         JSON.update
           "public_rpc"
@@ -809,14 +830,6 @@ let init_tezlink_sequencer (cloud : Cloud.t) (name : string)
              ~blueprints_publisher_order_enabled:true
              ~rpc_server:Resto
              ~spawn_rpc
-             ~l2_chains:
-               [
-                 {
-                   (Evm_node.default_l2_setup ~l2_chain_id:chain_id) with
-                   l2_chain_family = "Michelson";
-                   tez_bootstrap_accounts = Some tez_bootstrap_accounts;
-                 };
-               ]
              ())
       ~name:"tezlink-sandboxed-sequencer"
       ~mode

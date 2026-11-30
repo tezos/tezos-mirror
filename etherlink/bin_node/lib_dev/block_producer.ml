@@ -10,6 +10,11 @@ type parameters = {
   maximum_number_of_chunks : int;
   sequencer_sunset_sec : int64;
   preconfirmation_stream_enabled : bool;
+  michelson_hard_gas_limit_per_block : int option;
+      (** Sandbox-only override for the Michelson runtime's per-block gas
+          cap. Resolved into the validation state's Michelson constants when
+          [init_validation_state] builds it, so [gas_limit_could_fit]
+          consults the same effective cap as the prevalidator. *)
 }
 
 (* The size of a delayed transaction is overapproximated to the maximum size
@@ -84,6 +89,7 @@ module Types = struct
     signer : Signer.map;
     maximum_number_of_chunks : int;
     sequencer_sunset_sec : int64;
+    michelson_hard_gas_limit_per_block : int option;
     mutable sunset : bool;
     mutable locked : bool;
     mutable preconfirmation_state : preconfirmation;
@@ -267,17 +273,12 @@ let produce_block_with_transactions ~signer ~timestamp ~transactions_and_objects
     (Blueprint_events.blueprint_production
        head_info.Evm_context.next_blueprint_number)
   @@ fun () ->
-  let storage_version = head_info.storage_version in
-  let tezosx_runtimes = head_info.tezosx_runtimes in
-  let blueprint_version : Sequencer_blueprint.blueprint_version =
-    if storage_version >= 48 && not (List.is_empty tezosx_runtimes) then V1
-    else Legacy
-  in
+  let version = Evm_context.blueprint_version head_info in
   let chunks =
     Sequencer_blueprint.make_blueprint_chunks
       ~number:head_info.next_blueprint_number
       {
-        version = blueprint_version;
+        version;
         parent_hash = head_info.current_block_hash;
         delayed_transactions = delayed_hashes;
         transactions;
@@ -321,11 +322,16 @@ let produce_empty_block ~signer ~timestamp head_info =
   (* (Seq.length hashes) is always zero, this is only to be "future" proof *)
   return (`Block_produced (Seq.length hashes))
 
-let validate_etherlink_tx ~maximum_cumulative_size
+let validate_etherlink_tx ~version ~maximum_cumulative_size
     (validation_state : Validation_types.validation_state) raw_tx
     (tx_object : Transaction_object.t) =
   let open Lwt_result_syntax in
-  let new_size = validation_state.current_size + String.length raw_tx in
+  let new_size =
+    validation_state.current_size
+    + Sequencer_blueprint.encoded_transaction_size
+        ~version
+        (Broadcast.Evm raw_tx)
+  in
   if new_size > maximum_cumulative_size then return `Stop
   else
     let* validation_state_res =
@@ -341,11 +347,16 @@ let validate_etherlink_tx ~maximum_cumulative_size
         let*! () = Block_producer_events.transaction_rejected hash msg in
         return (`Drop msg)
 
-let validate_tezlink_op ~maximum_cumulative_size
+let validate_tezlink_op ~version ~maximum_cumulative_size
     (state : Validation_types.validation_state) raw_op
     (operation : Tezos_types.Operation.t) =
   let open Lwt_result_syntax in
-  let new_size = state.current_size + String.length raw_op in
+  let new_size =
+    state.current_size
+    + Sequencer_blueprint.encoded_transaction_size
+        ~version
+        (Broadcast.Michelson raw_op)
+  in
   if new_size > maximum_cumulative_size then return `Stop
   else if not (Tezlink_prevalidation.gas_limit_could_fit state operation) then
     return `Stop
@@ -358,18 +369,23 @@ let validate_tezlink_op ~maximum_cumulative_size
         let*! () = Block_producer_events.operation_rejected hash msg in
         return (`Drop msg)
 
-let init_validation_state (head_info : Evm_context.head) =
+let init_validation_state ?michelson_hard_gas_limit_per_block
+    (head_info : Evm_context.head) =
   let open Lwt_result_syntax in
   let state = head_info.evm_state in
-  let data_model =
-    if List.mem ~equal:( = ) Tezosx.Tezos head_info.tezosx_runtimes then
-      Tezlink_durable_storage.Rlp
-    else Tezlink_durable_storage.Path
-  in
   let michelson_config =
-    let get_counter = Tezlink_durable_storage.counter state ~data_model in
-    let get_balance = Tezlink_durable_storage.balance_z state ~data_model in
-    Validation_types.{get_balance; get_counter}
+    let get_counter pkh = Tezlink_durable_storage.counter state pkh in
+    let get_balance pkh =
+      Tezlink_durable_storage.balance_z
+        state
+        (Tezos_types.Contract.of_implicit pkh)
+    in
+    let constants =
+      Tezlink_constants.all_constants
+        ?hard_gas_limit_per_block:michelson_hard_gas_limit_per_block
+        ()
+    in
+    Validation_types.{get_balance; get_counter; constants}
   in
   let* minimum_base_fee_per_gas =
     Etherlink_durable_storage.minimum_base_fee_per_gas_opt state
@@ -385,7 +401,7 @@ let init_validation_state (head_info : Evm_context.head) =
    Using optional values for [minimum_base_fee_per_gas] and [base_fee_per_gas]
    is a temporary work around. In the context of Tezlink, no EVM block
    exists yet so reading these values from the block header raises
-   [Invalid_block_structure]. Once the kernel writes an initial EVM block for
+   [Block_not_found]. Once the kernel writes an initial EVM block for
    all chain families, this fallback can be removed. *)
   let evm_config =
     Validation_types.
@@ -407,7 +423,8 @@ let init_validation_state (head_info : Evm_context.head) =
   in
   return (Validation_types.empty_validation_state ~michelson_config ~evm_config)
 
-let pop_valid_tx (head_info : Evm_context.head) ~maximum_cumulative_size =
+let pop_valid_tx ?michelson_hard_gas_limit_per_block
+    (head_info : Evm_context.head) ~maximum_cumulative_size =
   let open Lwt_result_syntax in
   (* Low key optimization to avoid even checking the txpool if there is not
      enough space for the smallest transaction. *)
@@ -418,7 +435,10 @@ let pop_valid_tx (head_info : Evm_context.head) ~maximum_cumulative_size =
          Tezos_types.Operation.minimum_operation_size
   then return_nil
   else
-    let* initial_validation_state = init_validation_state head_info in
+    let* initial_validation_state =
+      init_validation_state ?michelson_hard_gas_limit_per_block head_info
+    in
+    let version = Evm_context.blueprint_version head_info in
     let* l =
       Tx_queue.pop_transactions
         ~maximum_cumulative_size
@@ -426,12 +446,14 @@ let pop_valid_tx (head_info : Evm_context.head) ~maximum_cumulative_size =
           match tx_object with
           | Tx_queue_types.Evm tx_object ->
               validate_etherlink_tx
+                ~version
                 ~maximum_cumulative_size
                 validation_state
                 raw_tx
                 tx_object
           | Tx_queue_types.Michelson operation ->
               validate_tezlink_op
+                ~version
                 ~maximum_cumulative_size
                 validation_state
                 raw_tx
@@ -458,12 +480,38 @@ let produce_block_if_needed ~signer ~timestamp ~delayed_hashes
   let n = List.length transactions_and_objects + List.length delayed_hashes in
   if n > 0 then
     let* confirmed_txs =
-      produce_block_with_transactions
-        ~signer
-        ~timestamp
-        ~transactions_and_objects
-        ~delayed_hashes
-        head_info
+      protect
+        ~on_error:(fun errs ->
+          (* The transactions selected by [pop_valid_tx] were optimistically
+             moved to the tx_queue's pending pool. If block production fails
+             (e.g. the kernel rejects a blueprint that exceeds the maximum
+             number of chunks), sweep the pending pool so the offending batch
+             does not stay pending forever and permanently stall block
+             production. *)
+          let open Lwt_syntax in
+          let* sweep_result =
+            Tx_queue.confirm_transactions
+              ~clear_pending_queue_after:true
+              ~confirmed_txs:Seq.empty
+          in
+          let* () =
+            match sweep_result with
+            | Ok () -> return_unit
+            | Error sweep_errs ->
+                (* The sweep is the liveness safeguard: if it fails the
+                   pending pool is left untouched and the sequencer may stall.
+                   Surface it before re-raising the original error. *)
+                Block_producer_events.pending_pool_sweep_failed
+                  (Format.asprintf "%a" pp_print_trace sweep_errs)
+          in
+          Lwt.return_error errs)
+        (fun () ->
+          produce_block_with_transactions
+            ~signer
+            ~timestamp
+            ~transactions_and_objects
+            ~delayed_hashes
+            head_info)
     in
     let* () =
       Tx_queue.confirm_transactions ~clear_pending_queue_after ~confirmed_txs
@@ -707,6 +755,8 @@ let produce_block (state : Types.state) ~force ~with_delayed_transactions =
             in
             let* transactions_and_hashes =
               pop_valid_tx
+                ?michelson_hard_gas_limit_per_block:
+                  state.michelson_hard_gas_limit_per_block
                 head_info
                 ~maximum_cumulative_size:remaining_cumulative_size
             in
@@ -773,14 +823,15 @@ let preconfirm_delayed_transactions
   in
   return (remaining_cumulative_size, preconfirmation_state)
 
-let preconfirm_transaction ~maximum_cumulative_size validation_state ~raw_tx
-    transaction_object =
+let preconfirm_transaction ~version ~maximum_cumulative_size validation_state
+    ~raw_tx transaction_object =
   let open Lwt_result_syntax in
   let* res, tx_hash, wrapped_raw_tx =
     match transaction_object with
     | Tx_queue_types.Evm tx_object ->
         let* res =
           validate_etherlink_tx
+            ~version
             ~maximum_cumulative_size
             validation_state
             raw_tx
@@ -790,6 +841,7 @@ let preconfirm_transaction ~maximum_cumulative_size validation_state ~raw_tx
     | Tx_queue_types.Michelson operation ->
         let* res =
           validate_tezlink_op
+            ~version
             ~maximum_cumulative_size
             validation_state
             raw_tx
@@ -809,7 +861,7 @@ let preconfirm_transaction ~maximum_cumulative_size validation_state ~raw_tx
       return (tx_hash, `Continue (wrapped_raw_tx, validation_state))
   | `Stop -> return (tx_hash, `Stop)
 
-let preconfirm_transactions
+let preconfirm_transactions ?michelson_hard_gas_limit_per_block
     (preconfirmation_state : Types.preconfirmation_state)
     ~maximum_number_of_chunks ~transactions =
   let open Lwt_result_syntax in
@@ -819,6 +871,7 @@ let preconfirm_transactions
       maximum_number_of_chunks
   in
   let*! head_info = Evm_context.head_info () in
+  let version = Evm_context.blueprint_version head_info in
   Octez_telemetry.Trace.add_attrs (fun () ->
       [Telemetry.Attributes.Block.number head_info.next_blueprint_number]) ;
   let* validation_state, preconfirmation_state =
@@ -830,7 +883,9 @@ let preconfirm_transactions
             (head_info : Evm_context.head)
             ~maximum_number_of_chunks
         in
-        let* validation_state = init_validation_state head_info in
+        let* validation_state =
+          init_validation_state ?michelson_hard_gas_limit_per_block head_info
+        in
         return
           ( {
               validation_state with
@@ -839,7 +894,9 @@ let preconfirm_transactions
             },
             preconfirmation_state )
     | Selecting_delayed_txs {current_size; _} ->
-        let* validation_state = init_validation_state head_info in
+        let* validation_state =
+          init_validation_state ?michelson_hard_gas_limit_per_block head_info
+        in
         return ({validation_state with current_size}, preconfirmation_state)
     | Validating_txs {validation_state; _} ->
         return (validation_state, preconfirmation_state)
@@ -848,6 +905,7 @@ let preconfirm_transactions
       (raw_tx, transaction_object) =
     let* hash, res =
       preconfirm_transaction
+        ~version
         ~maximum_cumulative_size
         validation_state
         ~raw_tx
@@ -930,6 +988,8 @@ module Handlers = struct
           | Enabled preconfirmation_state ->
               let* preconfirmation_state, selected_txns_hashes =
                 preconfirm_transactions
+                  ?michelson_hard_gas_limit_per_block:
+                    state.michelson_hard_gas_limit_per_block
                   ~maximum_number_of_chunks:state.maximum_number_of_chunks
                   ~transactions
                   preconfirmation_state
@@ -953,6 +1013,7 @@ module Handlers = struct
          maximum_number_of_chunks;
          sequencer_sunset_sec;
          preconfirmation_stream_enabled;
+         michelson_hard_gas_limit_per_block;
        } :
         Types.parameters) =
     Lwt_result_syntax.return
@@ -963,6 +1024,7 @@ module Handlers = struct
           signer;
           maximum_number_of_chunks;
           sequencer_sunset_sec;
+          michelson_hard_gas_limit_per_block;
           preconfirmation_state =
             (if preconfirmation_stream_enabled then Awaiting_first_timestamp
              else Disabled);

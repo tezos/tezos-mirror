@@ -2,17 +2,46 @@
 
 set -eu
 
-# Read environment variables written by 'docker_registry_auth.sh' in
-# 'before_script'.
+# Read environment variables written by 'docker_image_names.sh'
+# (via docker_initialize.sh --image-names) in 'before_script'.
 . scripts/ci/docker.env
 
-# Note: 'ci_image_name' is set in the variables section
-# of the top-level .gitlab-ci.yml.
-ci_image_name=${ci_image_name:?"ci_image_name: is unset"}
-# Note: 'ci_image_tag' is dynamically set by an incoming
-# dotenv file from the job that produces the CI images
-# (currently: 'oc.docker:ci:*')
-ci_image_version=${ci_image_tag:?"ci_image_tag: is unset"}
+# Full image references (name:tag) for the runtime and build-dependencies images
+# the Octez distribution is built FROM. The distribution jobs pass them
+# explicitly via --runtime-image / --build-deps-image; both are required. This
+# script only runs in CI (docker.env, CI_PROJECT_DIR, DOCKER_IMAGE_NAME,
+# EXECUTABLE_FILES are all CI-provided), so there is no local-invocation
+# default: for local builds, see scripts/create_docker_image.sh.
+runtime_image=""
+build_deps_image=""
+
+options=$(getopt -o '' \
+  -l runtime-image:,build-deps-image: -- "$@")
+eval set - "$options"
+while true; do
+  case "$1" in
+  --runtime-image)
+    shift
+    runtime_image="$1"
+    ;;
+  --build-deps-image)
+    shift
+    build_deps_image="$1"
+    ;;
+  --)
+    shift
+    break
+    ;;
+  *)
+    echo "Unknown option: $1" >&2
+    exit 1
+    ;;
+  esac
+  shift
+done
+
+runtime_image=${runtime_image:?"--runtime-image is required"}
+build_deps_image=${build_deps_image:?"--build-deps-image is required"}
 
 cd "${CI_PROJECT_DIR}" || exit 1
 
@@ -24,35 +53,46 @@ or to 'script-inputs/released-executables script-inputs/experimental-executables
 OCTEZ_EXECUTABLES="$(cat $EXECUTABLE_FILES)"
 
 # Build minimal, bare and debug images
+#
+# Note the publish-before-test inversion: [create_docker_image.sh --push]
+# pushes each per-arch image to the registry *during* the bake build, so the
+# smoke test below runs against the already-published per-arch tag. A
+# smoke-test failure therefore leaves an unsigned per-arch tag live in the
+# registry. This is bounded: the user-facing multi-arch tags are only
+# assembled later by [docker:merge_manifests] on success, and nothing is
+# signed until [docker_sign.sh] runs -- so a consumer verifying the cosign
+# signature never trusts a tag that failed the smoke test.
 
+# --cargo-mirror is unconditional: this script only runs in the CI, where the
+# crates-io mirror proxy resolves. Local builds call create_docker_image.sh
+# directly and leave it off.
 # Disable the quote-warning from shellcheck so that we can pass the
-# optional arguments rust_toolchain_image_{name,tag}
+# optional --sccache-bucket argument.
 # shellcheck disable=SC2046
 ./scripts/create_docker_image.sh \
+  --push \
   --image-name "${DOCKER_IMAGE_NAME}" \
   --image-version "${DOCKER_IMAGE_TAG}" \
-  --ci-image-name "${ci_image_name}" \
-  --ci-image-version "${ci_image_version}" \
+  --runtime-image "${runtime_image}" \
+  --build-deps-image "${build_deps_image}" \
   --executables "${OCTEZ_EXECUTABLES}" \
   --commit-short-sha "${CI_COMMIT_SHORT_SHA}" \
-  --docker-target "${DOCKER_BUILD_TARGET}" \
-  $(if [ -n "${rust_toolchain_image_name:-}" ]; then echo "--rust-toolchain-image-name ${rust_toolchain_image_name}"; fi) \
-  $(if [ -n "${rust_toolchain_image_tag:-}" ]; then echo "--rust-toolchain-image-tag ${rust_toolchain_image_tag}"; fi) \
+  --cargo-mirror \
   $(
     # GCP_SCCACHE_BUCKET is defined in the GitLab CI/CD settings.
     if [ -n "${GCP_SCCACHE_BUCKET:-}" ]; then echo "--sccache-bucket ${GCP_SCCACHE_BUCKET}"; fi
   )
 
-# auth gitlab or dockerhub registry
-# notice the different namespace for gitlab and that we remove the `-`
-# Test bare image
+# Test bare image. [create_docker_image.sh --push] already published it to
+# the registry, so [docker run] auto-pulls it when absent locally.
 REQUIRED_EXECUTABLES="$OCTEZ_EXECUTABLES" ./scripts/ci/docker_smoke_test.sh "${DOCKER_IMAGE_NAME}bare:${DOCKER_IMAGE_TAG}" "${CI_COMMIT_SHORT_SHA}" version
-
-# Push minimal, bare and debug images
-./scripts/ci/docker_push_all.sh
 
 # Sign images
 ./scripts/ci/docker_sign.sh
 
 # Verify signature
 ./scripts/ci/docker_verify_signature.sh
+
+# Verify the SLSA provenance + SBOM attestations on every pushed image.
+# Exits non-zero if any of them is missing or malformed.
+./scripts/ci/docker_verify_attestation.sh

@@ -500,15 +500,6 @@ let lib_rustzcash =
          Dune.
            [
              [
-               S "dirs";
-               S ":standard";
-               (* We need this stanza to ensure .cargo can be used as a
-                  dependency via source_tree. *)
-               S ".cargo";
-               (* Do not track Cargo output directory. *)
-               [S "not"; S "target"];
-             ];
-             [
                S "rule";
                [
                  S "targets";
@@ -517,6 +508,7 @@ let lib_rustzcash =
                ];
                [
                  S "deps";
+                 [S "sandbox"; S "none"];
                  [S "file"; S "build.sh"];
                  [S "file"; S "Cargo.toml"];
                  [S "file"; S "Cargo.lock"];
@@ -526,7 +518,10 @@ let lib_rustzcash =
                  [S "source_tree"; S "include"];
                  [S "source_tree"; S "src"];
                ];
-               [S "action"; [S "no-infer"; [S "system"; S "./build.sh"]]];
+               [
+                 S "action";
+                 [S "no-infer"; cargo_build ~root:"../.." "rustzcash"];
+               ];
              ];
            ])
 
@@ -543,26 +538,18 @@ let octez_rust_deps, lib_wasmer_riscv =
         Dune.
           [
             [
-              S "dirs";
-              S ":standard";
-              (* We need this stanza to ensure .cargo can be used as a
-                 dependency via source_tree. *)
-              S ".cargo";
-              (* Do not track Cargo output directory. *)
-              [S "not"; S "target"];
-            ];
-            [
               S "rule";
               [S "targets"; S "liboctez_rust_deps.a"; S "dlloctez_rust_deps.so"];
               [
                 S "deps";
+                [S "sandbox"; S "none"];
                 [S "file"; S "build.sh"];
                 [S "file"; S "Cargo.toml"];
                 [S "file"; S "Cargo.lock"];
                 [S "file"; S "../../rust-toolchain"];
                 [S "source_tree"; S ".cargo"];
                 [S "source_tree"; S "../rustzcash_deps"];
-                [S "source_tree"; S "wasmer-3.3.0"];
+                [S "source_tree"; S "wasmer-7.2.1"];
                 [S "source_tree"; S "rust_igd_next"];
                 [S "source_tree"; S "rust_tezos_context"];
                 [S "source_tree"; S "src"];
@@ -570,7 +557,9 @@ let octez_rust_deps, lib_wasmer_riscv =
                 [S "source_tree"; S "../kernel_sdk"];
                 [S "source_tree"; S "../../sdk/rust"];
               ];
-              [S "action"; [S "no-infer"; [S "system"; S "./build.sh"]]];
+              [
+                S "action"; [S "no-infer"; cargo_build ~root:"../.." "rust-deps"];
+              ];
             ];
           ]
   in
@@ -871,35 +860,15 @@ let octez_libcrux_ml_dsa =
             ];
             [
               S "deps";
+              [S "sandbox"; S "none"];
+              [S "file"; S "build.sh"];
               [S "glob_files"; S "*.rs"];
               [S "file"; S "../Cargo.toml"];
               [S "file"; S "../Cargo.lock"];
               [S "file"; S "../../../rust-toolchain"];
               [S "source_tree"; S "../.cargo"];
             ];
-            [
-              S "action";
-              [
-                S "progn";
-                [S "run"; S "sh"; S "-c"; S "cargo build --release"];
-                [
-                  S "run";
-                  S "sh";
-                  S "-c";
-                  S
-                    "mv ../target/release/liboctez_libcrux_ml_dsa.so \
-                     ./dlloctez_libcrux_ml_dsa.so 2> /dev/null || mv \
-                     ../target/release/liboctez_libcrux_ml_dsa.dylib \
-                     ./dlloctez_libcrux_ml_dsa.so";
-                ];
-                [
-                  S "run";
-                  S "mv";
-                  S "../target/release/liboctez_libcrux_ml_dsa.a";
-                  S "liboctez_libcrux_ml_dsa.a";
-                ];
-              ];
-            ];
+            [S "action"; [S "no-infer"; cargo_build ~root:"../../.." "libcrux"]];
           ];
         ]
 
@@ -1608,6 +1577,7 @@ let octez_stdlib_unix =
 let _octez_stdlib_unix_test =
   tezt
     [
+      "test_atomic_write";
       "test_key_value_store";
       "test_key_value_store_fuzzy";
       "test_log_config_rules";
@@ -2615,6 +2585,38 @@ let octez_riscv_nds_common =
     ~path:"src/lib_riscv_nds/common"
     ~deps:[octez_base |> open_ ~m:"TzPervasives"]
 
+let octez_riscv_durable_storage_in_memory_api =
+  public_lib
+    "octez-riscv-nds-memory-api"
+    ~path:"src/lib_riscv_nds/memory/api"
+    ~synopsis:
+      "OCaml API of the RISC-V durable storage in-memory Rust components"
+    ~flags:(Flags.standard ~disable_warnings:[9; 27; 66] ())
+    ~dep_globs_rec:["../../../riscv/*"]
+    ~link_deps:lib_wasmer_riscv
+    ~modules:["octez_riscv_durable_storage_in_memory_api"]
+    ~dune:
+      Dune.
+        [
+          [
+            S "copy_files";
+            S
+              "../../../riscv/durable-in-memory/octez_riscv_durable_storage_in_memory_api.*";
+          ];
+        ]
+
+let octez_riscv_nds_memory =
+  octez_lib
+    "riscv-nds-memory"
+    ~internal_name:"octez_riscv_nds_memory"
+    ~path:"src/lib_riscv_nds/memory"
+    ~deps:
+      [
+        octez_base |> open_ ~m:"TzPervasives";
+        octez_riscv_nds_common |> open_;
+        octez_riscv_durable_storage_in_memory_api;
+      ]
+
 let lazy_containers =
   octez_lib
     "lazy-containers"
@@ -3083,7 +3085,7 @@ let octez_wasmer =
     ~synopsis:"Wasmer bindings for SCORU WASM"
     ~deps:[ctypes; ctypes_foreign; lwt; lwt_unix]
     ~link_deps:lib_wasmer_riscv
-    ~dep_globs_rec:["../rust_deps/wasmer-3.3.0/*"]
+    ~dep_globs_rec:["../rust_deps/wasmer-7.2.1/*"]
     ~preprocess:(pps ppx_deriving_show)
     ~flags:(Flags.standard ~disable_warnings:[9; 27] ())
     ~ctypes:
@@ -3091,7 +3093,7 @@ let octez_wasmer =
         {
           external_library_name = "octez_rust_deps";
           include_header = "wasmer.h";
-          extra_search_dir = "../rust_deps/wasmer-3.3.0/lib/c-api";
+          extra_search_dir = "../rust_deps/wasmer-7.2.1/lib/c-api";
           type_description = {instance = "Types"; functor_ = "Api_types_desc"};
           function_description =
             {instance = "Functions"; functor_ = "Api_funcs_desc"};
@@ -3101,8 +3103,8 @@ let octez_wasmer =
           c_library_flags = [];
           deps =
             [
-              "../rust_deps/wasmer-3.3.0/lib/c-api/wasmer.h";
-              "../rust_deps/wasmer-3.3.0/lib/c-api/wasm.h";
+              "../rust_deps/wasmer-7.2.1/lib/c-api/wasmer.h";
+              "../rust_deps/wasmer-7.2.1/lib/c-api/wasm.h";
             ];
         }
 
@@ -3236,6 +3238,59 @@ let octez_smart_rollup_wasm_in_memory =
         octez_merkle_proof_encoding;
       ]
 
+let octez_smart_rollup_wasm_dual_state =
+  octez_lib
+    "smart-rollup-wasm-dual-state"
+    ~internal_name:"tezos_smart_rollup_wasm_dual_state"
+    ~path:"src/lib_smart_rollup_wasm_dual_state"
+    ~deps:
+      [
+        octez_base |> open_ ~m:"TzPervasives";
+        octez_scoru_wasm;
+        octez_riscv_nds_common;
+        lazy_containers;
+      ]
+
+(* In-memory NDS instantiation of [octez_smart_rollup_wasm_dual_state].
+   Kept in a separate library so the RISC-V in-memory NDS FFI
+   ([octez_riscv_nds_memory]) is linked only by binaries that exercise
+   NDS activation — not transitively by [octez_protocol_environment]
+   (and hence every node binary, including octez-evm-node). *)
+let octez_smart_rollup_wasm_in_memory_dual =
+  octez_lib
+    "smart-rollup-wasm-in-memory-dual"
+    ~internal_name:"tezos_smart_rollup_wasm_in_memory_dual"
+    ~path:"src/lib_smart_rollup_wasm_in_memory_dual"
+    ~deps:
+      [
+        octez_base |> open_ ~m:"TzPervasives";
+        octez_scoru_wasm;
+        octez_smart_rollup_wasm_in_memory;
+        octez_smart_rollup_wasm_dual_state;
+        octez_riscv_nds_common;
+        octez_riscv_nds_memory;
+      ]
+
+let _octez_smart_rollup_wasm_in_memory_tests =
+  tezt
+    ["test_dual_state"]
+    ~path:"src/lib_smart_rollup_wasm_in_memory/test"
+    ~opam:"octez-libs"
+    ~deps:
+      [
+        octez_base |> open_ ~m:"TzPervasives";
+        octez_base_test_helpers |> open_;
+        octez_test_helpers |> open_;
+        octez_scoru_wasm;
+        octez_smart_rollup_wasm_in_memory;
+        octez_smart_rollup_wasm_dual_state;
+        octez_smart_rollup_wasm_in_memory_dual;
+        octez_riscv_nds_memory;
+        octez_webassembly_interpreter;
+        qcheck_alcotest;
+        alcotezt;
+      ]
+
 let octez_scoru_wasm_fast =
   octez_l2_lib
     "scoru-wasm-fast"
@@ -3249,6 +3304,7 @@ let octez_scoru_wasm_fast =
         octez_webassembly_interpreter;
         lazy_containers;
         octez_scoru_wasm;
+        octez_riscv_nds_common;
         octez_wasmer;
       ]
 
@@ -3829,38 +3885,6 @@ let octez_riscv_api =
     ~modules:["octez_riscv_api"]
     ~dune:Dune.[[S "copy_files"; S "../../riscv/api/octez_riscv_api.*"]]
 
-let octez_riscv_durable_storage_in_memory_api =
-  public_lib
-    "octez-riscv-nds-memory-api"
-    ~path:"src/lib_riscv_nds/memory/api"
-    ~synopsis:
-      "OCaml API of the RISC-V durable storage in-memory Rust components"
-    ~flags:(Flags.standard ~disable_warnings:[9; 27; 66] ())
-    ~dep_globs_rec:["../../../riscv/*"]
-    ~link_deps:lib_wasmer_riscv
-    ~modules:["octez_riscv_durable_storage_in_memory_api"]
-    ~dune:
-      Dune.
-        [
-          [
-            S "copy_files";
-            S
-              "../../../riscv/durable-in-memory/octez_riscv_durable_storage_in_memory_api.*";
-          ];
-        ]
-
-let octez_riscv_nds_memory =
-  public_lib
-    "octez-riscv-nds.memory"
-    ~path:"src/lib_riscv_nds/memory"
-    ~synopsis:"RISC-V new durable storage"
-    ~deps:
-      [
-        octez_base |> open_ ~m:"TzPervasives";
-        octez_riscv_nds_common |> open_;
-        octez_riscv_durable_storage_in_memory_api;
-      ]
-
 (* Rustzcash is not used by the rollup node directly but
    octez_client_base depends on octez_sapling which declares
    RustDep Rustzcash; the archive must cover the full
@@ -3883,13 +3907,6 @@ let lib_rollup_node_rust_deps =
          Dune.
            [
              [
-               S "dirs";
-               S ":standard";
-               S ".cargo";
-               (* Do not track Cargo output directory. *)
-               [S "not"; S "target"];
-             ];
-             [
                S "rule";
                [
                  S "targets";
@@ -3898,6 +3915,7 @@ let lib_rollup_node_rust_deps =
                ];
                [
                  S "deps";
+                 [S "sandbox"; S "none"];
                  [S "file"; S "build.sh"];
                  [S "file"; S "Cargo.toml"];
                  [S "file"; S "Cargo.lock"];
@@ -3906,13 +3924,16 @@ let lib_rollup_node_rust_deps =
                  [S "source_tree"; S "src"];
                  [S "source_tree"; S "../riscv"];
                  [S "source_tree"; S "../rustzcash_deps"];
-                 [S "source_tree"; S "../rust_deps/wasmer-3.3.0"];
+                 [S "source_tree"; S "../rust_deps/wasmer-7.2.1"];
                  [S "source_tree"; S "../rust_deps/rust_igd_next"];
                  [S "source_tree"; S "../rust_deps/rust_tezos_context"];
                  [S "source_tree"; S "../kernel_sdk"];
                  [S "source_tree"; S "../../sdk/rust"];
                ];
-               [S "action"; [S "no-infer"; [S "system"; S "./build.sh"]]];
+               [
+                 S "action";
+                 [S "no-infer"; cargo_build ~root:"../.." "rollup-node"];
+               ];
              ];
            ])
 
@@ -3950,6 +3971,20 @@ let octez_riscv_nds_disk =
         octez_riscv_durable_storage_on_disk_api;
       ]
 
+let octez_smart_rollup_nds_on_disk =
+  octez_l2_lib
+    "smart-rollup-nds-on-disk"
+    ~internal_name:"tezos_smart_rollup_nds_on_disk"
+    ~path:"src/lib_smart_rollup_nds_on_disk"
+    ~synopsis:"On-disk NDS backend for the dual-state WASM PVM"
+    ~deps:
+      [
+        octez_base |> open_ ~m:"TzPervasives";
+        octez_smart_rollup_wasm_dual_state;
+        octez_riscv_nds_common;
+        octez_riscv_nds_disk;
+      ]
+
 let _octez_riscv_nds_test =
   tezt
     ["test_nds_pbt"; "helpers"; "model"]
@@ -3978,7 +4013,6 @@ let octez_riscv_kernels =
     ~dune:
       Dune.
         [
-          [S "dirs"; S ":standard"; S ".cargo"; [S "not"; S "target"]];
           [
             S "rule";
             S "targets" :: targets;
@@ -3987,6 +4021,7 @@ let octez_riscv_kernels =
             [S "mode"; [S "fallback"]];
             [
               S "deps";
+              [S "sandbox"; S "none"];
               [S "source_tree"; S ".cargo"];
               [S "source_tree"; S "echo"];
               [S "file"; S "Cargo.toml"];
@@ -3994,7 +4029,22 @@ let octez_riscv_kernels =
               [S "file"; S "Makefile"];
               [S "file"; S "rust-toolchain.toml"];
             ];
-            [S "action"; [S "progn"; [S "run"; S "sh"; S "-c"; S "make build"]]];
+            [
+              S "action";
+              [
+                S "setenv";
+                S "CARGO_TARGET_DIR";
+                cargo_target_dir "riscv-kernels";
+                [
+                  S "run";
+                  S "make";
+                  S "build";
+                  S "CARGO_BUILD_SCRIPT=%{dep:../../../scripts/cargo-build.sh}";
+                  S "DUNE_PROFILE=%{profile}";
+                  S "OCTEZ_RUST_INCREMENTAL=%{env:OCTEZ_RUST_INCREMENTAL=0}";
+                ];
+              ];
+            ];
           ];
           [S "alias"; [S "name"; S "default"]; S "deps" :: targets];
         ]
@@ -4041,7 +4091,7 @@ let tezos_protocol_environment_sigs =
                  ];
                ])
        in
-       let latest_environment_number = 17 in
+       let latest_environment_number = 18 in
        List.init (latest_environment_number + 1) gen |> Dune.of_list)
 
 let octez_protocol_environment_structs =
@@ -4978,6 +5028,20 @@ let octez_signer_services =
       ]
     ~linkall:true
 
+let _octez_signer_services_tests =
+  tezt
+    ["test_signer_messages"]
+    ~path:"src/lib_signer_services/test"
+    ~opam:"octez-shell-libs"
+    ~with_macos_security_framework:true
+    ~deps:
+      [
+        octez_base |> open_ ~m:"TzPervasives";
+        octez_crypto;
+        octez_signer_services |> open_;
+        alcotezt;
+      ]
+
 let octez_signer_backends =
   octez_shell_lib
     "signer-backends"
@@ -5665,6 +5729,75 @@ let octez_sqlite =
     ~linkall:true
     ~conflicts:[Conflicts.checkseum]
 
+let octez_sqlite_zstd =
+  octez_l2_lib
+    "sqlite_zstd"
+    ~path:"src/lib_sqlite_zstd"
+    ~synopsis:
+      "SQLite static extension exposing zstd_compress / zstd_decompress scalar \
+       functions"
+    ~deps:[sqlite3; conf_zstd]
+    ~c_library_flags:["-lzstd"]
+    ~foreign_stubs:
+      {
+        language = C;
+        flags =
+          [
+            S "-Wall";
+            S "-Wextra";
+            S ":standard";
+            [S ":include"; S "c_flags_zstd.sexp"];
+          ];
+        include_dirs = [];
+        names = ["zstd"; "zstd_stub"];
+      }
+    ~c_library_flags_include:"c_libs_zstd.sexp"
+    ~dune:
+      Dune.
+        [
+          [
+            S "rule";
+            [S "targets"; S "c_flags_zstd.sexp"; S "c_libs_zstd.sexp"];
+            [
+              S "action";
+              [
+                S "progn";
+                [
+                  S "with-stdout-to";
+                  S "c_flags_zstd.sexp";
+                  [
+                    S "system";
+                    S "echo \"($(pkg-config --cflags libzstd 2>/dev/null))\"";
+                  ];
+                ];
+                [
+                  S "with-stdout-to";
+                  S "c_libs_zstd.sexp";
+                  [
+                    S "system";
+                    S
+                      "echo \"($(pkg-config --libs-only-L libzstd \
+                       2>/dev/null))\"";
+                  ];
+                ];
+              ];
+            ];
+          ];
+        ]
+
+let _octez_sqlite_zstd_tests =
+  tezt
+    ~path:"src/lib_sqlite_zstd/test"
+    ~opam:"octez-l2-libs"
+    ~with_macos_security_framework:true
+    ~deps:
+      [
+        octez_base |> open_ ~m:"TzPervasives";
+        tezt_lib |> open_ |> open_ ~m:"Base";
+        octez_sqlite_zstd;
+      ]
+    ["test_sqlite_zstd"]
+
 let _gen_migrations =
   public_exe
     "gen-migrations"
@@ -5967,6 +6100,8 @@ let rollup_node_sqlite_migrations =
 let octez_smart_rollup_node_store_lib_modules =
   ["store_version"; "sql_store"; "store_sig"; "store"]
 
+let octez_smart_rollup_node_dual_lib_modules = ["wasm_2_0_0_dual_state"]
+
 let octez_smart_rollup_node_store_lib =
   octez_l2_lib
     "octez-smart-rollup-node-lib.store"
@@ -5992,7 +6127,9 @@ let octez_smart_rollup_node_lib =
     ~internal_name:"octez_smart_rollup_node"
     ~path:"src/lib_smart_rollup_node"
     ~synopsis:"Octez: library for Smart Rollup node"
-    ~all_modules_except:octez_smart_rollup_node_store_lib_modules
+    ~all_modules_except:
+      (octez_smart_rollup_node_store_lib_modules
+     @ octez_smart_rollup_node_dual_lib_modules)
     ~deps:
       [
         octez_base |> open_ ~m:"TzPervasives" |> open_;
@@ -6018,6 +6155,31 @@ let octez_smart_rollup_node_lib =
         octez_scoru_wasm_fast;
         opentelemetry_lwt;
         octez_telemetry;
+      ]
+
+(* Dual-storage WASM PVM backend ([Irmin + on-disk NDS]). Kept in a separate
+   library so the rocksdb NDS FFI ([octez_smart_rollup_nds_on_disk]) is linked
+   only by binaries that exercise dual-state activation, not by every consumer
+   of [octez_smart_rollup_node]. *)
+let octez_smart_rollup_node_dual_lib =
+  public_lib
+    "octez-smart-rollup-node-lib.dual"
+    ~internal_name:"octez_smart_rollup_node_dual"
+    ~path:"src/lib_smart_rollup_node"
+    ~modules:octez_smart_rollup_node_dual_lib_modules
+    ~deps:
+      [
+        octez_base |> open_ ~m:"TzPervasives" |> open_;
+        octez_stdlib_unix |> open_;
+        octez_layer2_store |> open_;
+        octez_layer2_irmin_context |> open_;
+        octez_smart_rollup_node_lib |> open_;
+        octez_scoru_wasm;
+        octez_scoru_wasm_fast;
+        octez_smart_rollup_wasm_dual_state;
+        octez_smart_rollup_nds_on_disk;
+        octez_riscv_nds_common;
+        octez_riscv_nds_disk;
       ]
 
 let wasm_helpers_intf_modules = ["wasm_utils_intf"]
@@ -6166,7 +6328,9 @@ let _octez_scoru_wasm_tests =
       "test_get_set";
       "test_hash_consistency";
       "test_host_functions_ticks";
+      "test_nds_activation";
       "test_nds_host_func_crash";
+      "test_nds_verify_uncovered_read";
       "test_init";
       "test_input";
       "test_output";
@@ -6194,6 +6358,7 @@ let _octez_scoru_wasm_tests =
         qcheck_alcotest;
         alcotezt;
         octez_scoru_wasm_helpers |> open_;
+        octez_scoru_wasm_helpers_functor |> open_;
         octez_scoru_wasm_tests_helpers |> open_;
         octez_webassembly_interpreter_extra |> open_;
         octez_riscv_nds_memory;
@@ -6208,6 +6373,7 @@ let _octez_scoru_wasm_fast_tests =
       "qcheck_helpers";
       "test_fast_cache";
       "test_fast";
+      "test_fast_nds";
       "test_memory_access";
     ]
     ~path:"src/lib_scoru_wasm/fast/test"
@@ -6223,6 +6389,9 @@ let _octez_scoru_wasm_fast_tests =
         octez_test_helpers |> open_;
         octez_scoru_wasm;
         octez_scoru_wasm_fast;
+        octez_scoru_wasm_helpers_functor;
+        octez_smart_rollup_wasm_in_memory_dual;
+        octez_riscv_nds_memory;
         qcheck_alcotest;
         alcotezt;
       ]
@@ -6591,6 +6760,12 @@ end = struct
 
   let only_if condition make = if condition then Some (make ()) else None
 
+  (* The protocols whose plugin and rollup node handle inbox index proofs
+     ([Inbox_index_proof]). *)
+  let has_inbox_index_proof name =
+    let number = Name.number name in
+    N.(number == 025) || N.(number == 026)
+
   let conditional_list =
     List.filter_map (fun (x, b) -> if b then Some x else None)
 
@@ -6816,12 +6991,15 @@ end = struct
             ("test_scenario_slashing", N.(number >= 019));
             ("test_scenario_slashing_stakers", N.(number >= 019));
             ("test_scenario_deactivation", N.(number >= 019));
+            ( "test_scenario_staking_generated",
+              String.equal name_dash "026-PtUSHuai" );
             ("test_liquidity_baking", true);
             ("test_storage_functions", true);
             ("test_storage", true);
             ("test_token", true);
             ("test_native_contracts", N.(number >= 025));
             ("test_clst", N.(number >= 025));
+            ("test_swrr", String.equal name_dash "alpha");
           ]
           |> conditional_list
         in
@@ -6908,6 +7086,7 @@ end = struct
       let _unit =
         let modules =
           [
+            ("test_alpha_context", N.(number >= 026));
             ("test_bond_id_repr", true);
             ("test_consensus_key", true);
             ("test_contract_repr", true);
@@ -6921,6 +7100,7 @@ end = struct
             ("test_merkle_list", N.(number <= 023));
             ("test_operation_repr", true);
             ("test_qty", true);
+            ("test_raw_level_repr", N.(number >= 026));
             ("test_receipt", true);
             ("test_round_repr", true);
             ("test_saturation", true);
@@ -6979,8 +7159,10 @@ end = struct
                  protocol number. *)
               plugin |> if_some |> if_ N.(number >= 025) |> open_;
               (* The inbox unit tests check the index proofs of
-                 [Inbox_index_proof], which only 025 defines. *)
-              octez_sc_rollup |> if_some |> if_ N.(number == 025) |> open_;
+                 [Inbox_index_proof], which only 025 and 026 define. *)
+              octez_sc_rollup |> if_some
+              |> if_ (has_inbox_index_proof name)
+              |> open_;
               octez_test_helpers |> open_;
               test_helpers |> if_some |> open_;
               alcotezt;
@@ -7662,11 +7844,11 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
              [dune_client_keys_version_rule; dune_signatures_version_rule]
            else [])
     in
-    (* Seoul (023) test_helpers is kept even when frozen because
-       Etherlink's tezlink uses it at runtime (tezlink_mock.ml).
-       Remove this exception when Etherlink migrates to TALLiN. *)
+    (* Seoul (023) and Tallinn (024) test_helpers are kept even when frozen
+       because Etherlink's tezlink uses them at runtime (tezlink_mock.ml).
+       Remove these exceptions when Etherlink migrates to newer protocols. *)
     let test_helpers =
-      only_if (active || N.(number == 023)) @@ fun () ->
+      only_if (active || N.(number == 023) || N.(number == 024)) @@ fun () ->
       octez_protocol_lib
         "test-helpers"
         ~path:(path // "lib_protocol/test/helpers")
@@ -7729,7 +7911,9 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
            "test_fee_needed_to_overtake";
            "test_fee_needed_to_replace_by_fee";
          ]
-        @ if N.(number == 025) then ["test_relabelled_inbox_proof"] else [])
+        @
+        if has_inbox_index_proof name then ["test_relabelled_inbox_proof"]
+        else [])
         ~path:(path // "lib_plugin/test")
         ~with_macos_security_framework:true
         ~opam:(sf "octez-protocol-%s-libs" name_dash)
@@ -7749,8 +7933,8 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
             parameters |> if_some |> open_;
             test_helpers |> open_;
             (* [test_relabelled_inbox_proof] builds the index proofs of
-               [Inbox_index_proof], which only 025 defines. *)
-            octez_sc_rollup |> if_some |> if_ N.(number == 025);
+               [Inbox_index_proof], which only 025 and 026 define. *)
+            octez_sc_rollup |> if_some |> if_ (has_inbox_index_proof name);
           ]
     in
     let _client_tests =
@@ -7996,13 +8180,13 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
       only_if active @@ fun () ->
       tezt
         (["test_scenario"]
-        @
-        if N.(number >= 025) then
-          [
-            "test_dal_included_attestations_cache";
-            "test_preattestation_quorum_amplification";
-          ]
-        else [])
+        @ (if N.(number >= 025) then
+             [
+               "test_dal_included_attestations_cache";
+               "test_preattestation_quorum_amplification";
+             ]
+           else [])
+        @ if N.(number >= 026) then ["test_late_attestation_lock"] else [])
         ~path:(path // "lib_delegate/test")
         ~with_macos_security_framework:true
         ~opam:(sf "octez-protocol-%s-libs" name_dash)
@@ -8311,6 +8495,7 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
             octez_smart_rollup_node_lib |> open_;
             octez_scoru_wasm;
             octez_scoru_wasm_fast;
+            octez_smart_rollup_node_dual_lib |> if_ N.(number >= 025) |> open_;
             octez_riscv_pvm |> if_ N.(number >= 021);
             octez_crypto_dal |> if_ N.(number >= 016) |> open_;
             octez_version_value;
@@ -8322,7 +8507,8 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
       only_if (active && N.(number >= 016)) @@ fun () ->
       tezt
         (["serialized_proofs"; "test_octez_conversions"]
-        @ if N.(number == 025) then ["test_sc_rollup_injector"] else [])
+        @ if has_inbox_index_proof name then ["test_sc_rollup_injector"] else []
+        )
         ~path:(path // "lib_sc_rollup_node/test")
         ~opam:"tezos-sc-rollup-node-test"
         ~synopsis:"Tests for the smart rollup node library"
@@ -8336,8 +8522,8 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
             octez_sc_rollup_layer2 |> if_some |> open_;
             octez_sc_rollup_node |> if_some |> open_;
             (* [test_sc_rollup_injector] reads the statuses the injector
-               reports, which only 025 collapses. *)
-            octez_injector_lib |> if_ N.(number == 025) |> open_;
+               reports, which only 025 and 026 collapse. *)
+            octez_injector_lib |> if_ (has_inbox_index_proof name) |> open_;
             alcotezt;
           ]
     in
@@ -8621,9 +8807,11 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
 
   let _023_PtSeouLo = frozen (Name.v "PtSeouLo" 023)
 
-  let _024_PtTALLiN = active (Name.v "PtTALLiN" 024)
+  let _024_PtTALLiN = frozen (Name.v "PtTALLiN" 024)
 
   let _025_PsUshuai = active (Name.v "PsUshuai" 025)
+
+  let _026_PtUSHuai = active (Name.v "PtUSHuai" 026)
 
   let alpha = active (Name.dev "alpha")
 
@@ -9718,7 +9906,8 @@ let _octez_smart_rollup_node =
     ~internal_name:"main_smart_rollup_node"
     ~path:"src/bin_smart_rollup_node"
     ~synopsis:"Octez: Smart rollup node"
-    ~release_status:Released
+      (* Released on its own dated tags, outside the Octez suite. *)
+    ~release_status:Experimental
     ~linkall:true
     ~with_macos_security_framework:true
     ~deps:
@@ -9774,7 +9963,13 @@ let _octez_smart_rollup_node_lib_tests =
         @ protocol_deps)
   in
   tezt
-    ["canary"; "test_context_gc"; "test_store"]
+    [
+      "canary";
+      "test_context_gc";
+      "test_operation_priority";
+      "test_store";
+      "test_wasm_2_0_0_dual_state";
+    ]
     ~path:"src/lib_smart_rollup_node/test/"
     ~opam:"tezos-smart-rollup-node-lib-test"
     ~synopsis:"Tests for the smart rollup node library"
@@ -9790,6 +9985,8 @@ let _octez_smart_rollup_node_lib_tests =
         octez_smart_rollup_lib |> open_;
         octez_smart_rollup_node_store_lib |> open_;
         octez_smart_rollup_node_lib |> open_;
+        octez_smart_rollup_node_dual_lib |> open_;
+        octez_riscv_nds_common;
         helpers |> open_;
         alcotezt;
       ]

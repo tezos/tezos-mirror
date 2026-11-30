@@ -10,18 +10,18 @@ license: "MIT"
 depends: [
   "dune" { >= "3.11.1" }
   "ocaml" { >= "4.14" }
-  "octez-rust-deps" {with-test}
+  "octez-rollup-node-rust-deps" {with-test}
   "tezt" { with-test & >= "4.1.0" & < "5.0.0" }
   "bls12-381" {with-test}
   "octez-libs" {with-test}
-  "tezos-protocol-024-PtTALLiN" {with-test}
-  "octez-protocol-024-PtTALLiN-libs" {with-test}
-  "octez-smart-rollup-node-PtTALLiN" {with-test}
-  "octez-alcotezt" {with-test}
   "tezos-protocol-025-PsUshuai" {with-test}
   "octez-protocol-025-PsUshuai-libs" {with-test}
   "octez-smart-rollup-node-PsUshuai" {with-test}
   "octez-injector" {with-test}
+  "octez-alcotezt" {with-test}
+  "tezos-protocol-026-PtUSHuai" {with-test}
+  "octez-protocol-026-PtUSHuai-libs" {with-test}
+  "octez-smart-rollup-node-PtUSHuai" {with-test}
   "tezos-protocol-alpha" {with-test}
   "octez-protocol-alpha-libs" {with-test}
   "octez-smart-rollup-node-alpha" {with-test}

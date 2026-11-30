@@ -22,7 +22,7 @@ let job_sanity_ci =
     ~__POS__
     ~description:
       "Check that generated dune, .opam and .yml files are up-to-date."
-    ~image:Tezos_ci.Images.CI.build_master
+    ~image:Tezos_ci.Images.Base_images.alpine_build
     ~stage:Test
     ~only_if_changed:
       [
@@ -32,6 +32,7 @@ let job_sanity_ci =
         "**/ci/**/*";
         ".gitlab-ci.yml";
         ".gitlab/ci/pipelines/*.yml";
+        "script-inputs/**/*";
       ]
     ~script:
       [
@@ -59,7 +60,7 @@ let job_oc_ocaml_fmt =
     ~description:
       "Check that .ocamlformat files are all the same, and check that OCaml \
        source files are correctly formatted using ocamlformat."
-    ~image:Tezos_ci.Images.CI.build_master
+    ~image:Tezos_ci.Images.Base_images.alpine_build
     ~stage:Test
     ~only_if_changed:["**/.ocamlformat"; "**/*.ml"; "**/*.mli"]
     ~dune_cache:true
@@ -99,7 +100,7 @@ let job_oc_misc_checks =
       "Perform miscellaneous checks: lint, check WASM PVM regressions, check \
        EVM store migrations, check rollup node SQL migrations, check DAL store \
        migrations, check licences."
-    ~image:Tezos_ci.Images.CI.test_master
+    ~image:Tezos_ci.Images.Base_images.alpine_test
     ~stage:Test
     ~only_if_changed:
       [
@@ -193,7 +194,7 @@ let job_commit_titles =
     "commit_titles"
     ~__POS__
     ~description:"Check that commit titles match the developer guidelines."
-    ~image:Tezos_ci.Images.CI.prebuild_master
+    ~image:Tezos_ci.Images.Base_images.alpine_prebuild
     ~stage:Test
     ~force:true
     ~allow_failure:
@@ -218,8 +219,70 @@ let job_commit_titles =
         "./scripts/ci/check_commit_messages.sh || exit $?";
       ]
 
-let register () =
-  Cacio.register_merge_request_jobs
+(* In MR pipelines, the script audits only directories whose
+   package-lock.json was modified.  In scheduled pipelines, [--all]
+   makes it discover and audit every package-lock.json in the tree. *)
+let job_npm_audit =
+  Cacio.parameterize @@ fun mode ->
+  CI.job
+    "npm_audit"
+    ~__POS__
+    ~description:
+      "Run npm audit on package-lock.json files to detect known \
+       vulnerabilities."
+    ~image:Tezos_ci.Images.node_alpine
+    ~stage:Test
+    ~allow_failure:(With_exit_codes [2])
+    ~only_if_changed:["**/package-lock.json"; "**/package.json"]
+    ~script:
+      (* [|| exit $?] preserves the script's exit code;
+         GitLab otherwise masks any failure as 1,
+         which would defeat the [With_exit_codes [2]] gate above. *)
+      (List.flatten
+         [
+           ["apk add --no-cache git jq"];
+           (match mode with
+           | `mr ->
+               [
+                 "./scripts/ci/npm_stale_lockfile_check.sh";
+                 "./scripts/ci/npm_audit.sh || exit $?";
+               ]
+           | `all -> ["./scripts/ci/npm_audit.sh --all || exit $?"]);
+         ])
+
+(* TODO: Remove [~allow_failure] once existing known
+   vulnerabilities have been fixed in all Cargo.lock files.
+   Tracked in https://gitlab.com/tezos/tezos/-/issues/8331.
+
+   In MR pipelines, the script audits only the directories whose
+   Cargo.lock changed in the merge request.  In scheduled pipelines,
+   [--all] makes the script discover and audit every Cargo.lock found
+   in the repository (i.e. all workspaces, not just changed ones). *)
+let job_cargo_audit =
+  Cacio.parameterize @@ fun mode ->
+  CI.job
+    "cargo_audit"
+    ~__POS__
+    ~description:
+      "Run cargo audit on Cargo.lock files to detect known vulnerabilities."
+    ~image:Tezos_ci.Images.Base_images.debian_rust_trixie
+    ~stage:Test
+      (* Exit 2 (only lower-severity / unrated advisories) is tolerated;
+         exit 1 (a critical/high advisory) blocks. See
+         scripts/ci/cargo_audit.sh for the tiering. *)
+    ~allow_failure:(With_exit_codes [2])
+    ~only_if_changed:["**/Cargo.lock"; "**/Cargo.toml"; "**/.cargo/audit.toml"]
+    ~script:
+      (* [|| exit $?] preserves the script's exit code (1 = critical/high,
+         2 = warnings only); GitLab otherwise masks any failure as 1, which
+         would defeat the [With_exit_codes [2]] gate above. Same trick as
+         [job_commit_titles]. *)
+      (match mode with
+      | `mr -> ["./scripts/ci/cargo_audit.sh || exit $?"]
+      | `all -> ["./scripts/ci/cargo_audit.sh --all || exit $?"])
+
+let () =
+  Tezos_ci_pipelines.register_merge_request_jobs
     [
       (Immediate, job_sanity_ci);
       (Immediate, job_docker_hadolint);
@@ -229,11 +292,17 @@ let register () =
       (Immediate, job_check_jsonnet);
       (Immediate, job_check_rust_fmt);
       (Immediate, job_nix);
+      (Immediate, job_npm_audit `mr);
+      (Immediate, job_cargo_audit `mr);
     ] ;
-  Cacio.register_jobs Before_merging [(Immediate, job_commit_titles `lenient)] ;
-  Cacio.register_jobs Merge_train [(Immediate, job_commit_titles `strict)] ;
   Cacio.register_jobs
-    Schedule_extended_test
+    Tezos_ci_pipelines.before_merging
+    [(Immediate, job_commit_titles `lenient)] ;
+  Cacio.register_jobs
+    Tezos_ci_pipelines.merge_train
+    [(Immediate, job_commit_titles `strict)] ;
+  Cacio.register_jobs
+    Tezos_ci_pipelines.schedule_extended_test
     [
       (Immediate, job_sanity_ci);
       (Immediate, job_docker_hadolint);
@@ -243,5 +312,7 @@ let register () =
       (Immediate, job_check_jsonnet);
       (Immediate, job_check_rust_fmt);
       (Immediate, job_nix);
+      (Immediate, job_npm_audit `all);
+      (Immediate, job_cargo_audit `all);
     ] ;
   ()

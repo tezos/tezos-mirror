@@ -224,7 +224,7 @@ let test_json_roundtrip_err name e () =
     e
 
 let error_encoding_tests =
-  let contract_zero = Contract.Implicit Signature.Public_key_hash.zero in
+  let contract_zero = Contract.Implicit Implicit_account_repr.zero in
   let script_expr_int = Micheline.strip_locations (Micheline.Int (0, Z.zero)) in
   List.map
     (fun (name, e) ->
@@ -401,6 +401,130 @@ let test_store_and_reload path ~init_storage ~entrypoint_str_1 ~param_1
           (Expr.to_string real.storage))
     ~ko:fail_with_trace
 
+(** Regression test for [OPEN_CHEST] with a time bound of [0].
+
+    Up to environment V16, [Timelock.open_chest] raises [Invalid_argument] on a
+    non-positive time bound. The exception escapes at application time, so a
+    block including such an operation fails to apply.
+
+    This test bakes a block including a call to a contract that opens a
+    well-formed chest with a time bound of [0], and checks that the opening is
+    rejected: [OPEN_CHEST] returns [None], so the contract overwrites its
+    [0xaa] storage with [0x00]. *)
+let test_open_chest_null_time () =
+  let open Lwt_result_syntax in
+  let* b, (src, baker_contract) =
+    Context.init2 ~consensus_threshold_size:0 ()
+  in
+  let baker = Context.Contract.pkh baker_contract in
+  let script =
+    "storage bytes; parameter (pair chest_key chest); code { CAR ; UNPAIR ; \
+     DIP 2 { PUSH nat 0 } ; OPEN_CHEST ; IF_SOME {} { PUSH bytes 0x00 } ; NIL \
+     operation ; PAIR }"
+  in
+  let* dst, _script, b =
+    Contract_helpers.originate_contract_from_string_hash
+      ~script
+      ~storage:"0xaa"
+      ~source_contract:src
+      ~baker
+      b
+  in
+  (* The chest and chest key are well-formed: only the time bound of [0]
+     pushed by the contract is invalid. *)
+  let chest, chest_key =
+    Tezos_crypto.Timelock.chest_sampler
+      ~rng_state:(Random.State.make [|0|])
+      ~plaintext_size:10
+      ~time:10
+  in
+  let to_hex encoding v =
+    Hex.show (Hex.of_bytes (Data_encoding.Binary.to_bytes_exn encoding v))
+  in
+  let parameters =
+    Script.lazy_expr
+      (Expr.from_string
+         (Printf.sprintf
+            "Pair 0x%s 0x%s"
+            (to_hex Tezos_crypto.Timelock.chest_key_encoding chest_key)
+            (to_hex Tezos_crypto.Timelock.chest_encoding chest)))
+  in
+  let* operation =
+    Op.transaction
+      ~fee:(Tez_helpers.of_int 10)
+      ~parameters
+      (B b)
+      src
+      (Contract.Originated dst)
+      Tez.zero
+  in
+  let* b = Block.bake ~policy:(By_account baker) ~operation b in
+  let* storage = Context.Contract.storage (B b) dst in
+  Alcotest.(check string)
+    "OPEN_CHEST with a null time bound should return None"
+    (Expr.to_string (Expr.from_string "0x00"))
+    (Expr.to_string storage) ;
+  return_unit
+
+(* Regression test for a forged chest key.
+
+   A chest key with [unlocked_value = 0] and [vdf_proof = 0] (with nonce 1 and
+   the chest's own locked value) satisfies the Wesolowski equation for any
+   chest, without the sequential work. [OPEN_CHEST] must reject it as a
+   malicious key ([None]) instead of opening the chest as malformed ([Some
+   0x]). *)
+let test_open_chest_forged_key () =
+  let open Lwt_result_syntax in
+  let open Tezos_crypto.Timelock in
+  let* ctx = test_context () in
+  let time = 10 in
+  let chest, chest_key =
+    chest_sampler ~rng_state:(Random.State.make [|0|]) ~plaintext_size:10 ~time
+  in
+  let forged_key =
+    {
+      vdf_tuple =
+        Internal_for_tests.to_vdf_tuple_unsafe
+          (Internal_for_tests.locked_value_to_z chest.locked_value)
+          Z.zero
+          Z.zero;
+      nonce = Z.one;
+    }
+  in
+  let to_hex encoding v =
+    "0x"
+    ^ Hex.show (Hex.of_bytes (Data_encoding.Binary.to_bytes_exn encoding v))
+  in
+  let script =
+    Printf.sprintf
+      "{ parameter (pair chest_key chest); storage (option bytes); code { CAR \
+       ; UNPAIR ; DIP 2 { PUSH nat %d } ; OPEN_CHEST ; NIL operation ; PAIR } \
+       }"
+      time
+  in
+  let open_with key =
+    let+ res, _ =
+      Contract_helpers.run_script
+        ctx
+        script
+        ~storage:"None"
+        ~parameter:
+          (Printf.sprintf
+             "Pair %s %s"
+             (to_hex chest_key_encoding key)
+             (to_hex chest_encoding chest))
+        ()
+    in
+    Expr.to_string res.storage
+  in
+  let none = Expr.to_string (Expr.from_string "None") in
+  let* honest = open_with chest_key in
+  if honest = none then
+    Alcotest.fail "OPEN_CHEST with the honest key should succeed" ;
+  let* forged = open_with forged_key in
+  Alcotest.(check string) "OPEN_CHEST with the forged key" none forged ;
+  return_unit
+
 let path = project_root // Filename.dirname __FILE__
 
 let tests =
@@ -415,6 +539,14 @@ let tests =
       "multiplication no illegitimate overflow"
       `Quick
       test_multiplication_close_to_overflow_passes;
+    Tztest.tztest
+      "open_chest with a null time bound"
+      `Quick
+      test_open_chest_null_time;
+    Tztest.tztest
+      "open_chest with a forged chest key"
+      `Quick
+      test_open_chest_forged_key;
     Tztest.tztest "stack overflow error" `Slow test_stack_overflow;
     Tztest.tztest_qcheck2
       ~name:"map instr against options"

@@ -149,7 +149,7 @@ module Tenderbake = struct
       (struct
         let name = ["forbidden_delegates"]
       end)
-      (Signature.Public_key_hash.Set)
+      (Implicit_account_repr.Set)
 end
 
 (** Contracts handling *)
@@ -234,7 +234,7 @@ module Unstake_request = struct
 
   type requests = request list
 
-  type t = {delegate : Signature.Public_key_hash.t; requests : requests}
+  type t = {delegate : Implicit_account_repr.t; requests : requests}
 
   let request_encoding =
     let open Data_encoding in
@@ -363,7 +363,7 @@ module Contract = struct
       (struct
         let name = ["delegate"]
       end)
-      (Signature.Public_key_hash)
+      (Implicit_account_repr)
 
   module Inactive_delegate =
     Indexed_context.Make_set
@@ -388,18 +388,6 @@ module Contract = struct
            let name = ["delegated"]
          end))
          (Make_index (Contract_repr.Index))
-
-  module SWRR_credit =
-    Indexed_context.Make_map
-      (Registered)
-      (struct
-        let name = ["swrr_credit"]
-      end)
-      (struct
-        type t = Z.t
-
-        let encoding = Data_encoding.z
-      end)
 
   module Counter =
     Indexed_context.Make_map
@@ -1200,7 +1188,7 @@ module Delegates =
        (struct
          let name = ["delegates"]
        end))
-       (Public_key_hash_index)
+       (Make_index (Implicit_account_repr.Index))
 
 module Consensus_keys =
   Make_data_set_storage
@@ -1216,7 +1204,7 @@ module Pending_denunciations =
        (struct
          let name = ["denunciations"]
        end))
-       (Public_key_hash_index)
+       (Make_index (Implicit_account_repr.Index))
     (Denunciations_repr)
 
 module Slashed_deposits =
@@ -1225,7 +1213,7 @@ module Slashed_deposits =
        (struct
          let name = ["slashed_deposits"]
        end))
-       (Public_key_hash_index)
+       (Make_index (Implicit_account_repr.Index))
     (Slashed_deposits_history)
 
 (** Per cycle storage *)
@@ -1263,7 +1251,7 @@ module Cycle = struct
                (Make_index
                   (Raw_level_repr.Index))
                   (Make_index (Round_repr.Index)))
-               (Public_key_hash_index))
+               (Make_index (Implicit_account_repr.Index)))
       (struct
         type t = denounced
 
@@ -1299,7 +1287,7 @@ module Cycle = struct
                (Make_index
                   (Raw_level_repr.Index))
                   (Make_index (Dal_slot_index_repr.Index)))
-               (Public_key_hash_index))
+               (Make_index (Implicit_account_repr.Index)))
       (struct
         type t = unit
 
@@ -1313,13 +1301,13 @@ module Cycle = struct
         let name = ["selected_stake_distribution"]
       end)
       (struct
-        type t = (Signature.Public_key_hash.t * Stake_repr.t) list
+        type t = (Implicit_account_repr.t * Stake_repr.t) list
 
         let encoding =
           Data_encoding.(
             Variable.list
               (obj2
-                 (req "baker" Signature.Public_key_hash.encoding)
+                 (req "baker" Implicit_account_repr.encoding)
                  (req "active_stake" Stake_repr.encoding)))
       end)
 
@@ -1342,41 +1330,6 @@ module Cycle = struct
         let name = ["total_active_stake"]
       end)
       (Stake_repr)
-
-  type consensus_pk_in_R = {
-    delegate : Signature.Public_key_hash.t;
-    consensus_pk : Signature.Public_key.t;
-    consensus_pkh : Signature.Public_key_hash.t;
-  }
-
-  let consensus_pk_encoding_in_R =
-    let open Data_encoding in
-    conv
-      (fun {delegate; consensus_pk; consensus_pkh} ->
-        if Signature.Public_key_hash.equal consensus_pkh delegate then
-          (consensus_pk, None)
-        else (consensus_pk, Some delegate))
-      (fun (consensus_pk, delegate) ->
-        let consensus_pkh = Signature.Public_key.hash consensus_pk in
-        let delegate =
-          match delegate with None -> consensus_pkh | Some del -> del
-        in
-        {delegate; consensus_pk; consensus_pkh})
-      (obj2
-         (req "consensus_pk" Signature.Public_key.encoding)
-         (opt "delegate" Signature.Public_key_hash.encoding))
-
-  module Delegate_sampler_state_up_to_R =
-    Indexed_context.Make_map
-      (Ghost)
-      (struct
-        let name = ["delegate_sampler_state"]
-      end)
-      (struct
-        type t = consensus_pk_in_R Sampler.t
-
-        let encoding = Sampler.encoding consensus_pk_encoding_in_R
-      end)
 
   module Delegate_sampler_state =
     Indexed_context.Make_map
@@ -1434,7 +1387,7 @@ module Cycle = struct
 
   type unrevealed_nonce = {
     nonce_hash : Nonce_hash.t;
-    delegate : Signature.Public_key_hash.t;
+    delegate : Implicit_account_repr.t;
   }
 
   type nonce_status =
@@ -1448,7 +1401,7 @@ module Cycle = struct
         case
           (Tag 0)
           ~title:"Unrevealed"
-          (tup2 Nonce_hash.encoding Signature.Public_key_hash.encoding)
+          (tup2 Nonce_hash.encoding Implicit_account_repr.encoding)
           (function
             | Unrevealed {nonce_hash; delegate} -> Some (nonce_hash, delegate)
             | _ -> None)
@@ -1540,22 +1493,8 @@ module Stake = struct
          (struct
            let name = ["staking_balance"]
          end))
-         (Public_key_hash_index)
+         (Make_index (Implicit_account_repr.Index))
       (Full_staking_balance_repr)
-
-  (* TODO: Remove after next protocol *)
-  module Staking_balance_up_to_T =
-    Make_indexed_data_storage
-      (Make_subcontext (Ghost) (Raw_context)
-         (struct
-           let name = ["staking_balance"]
-         end))
-         (Public_key_hash_index)
-      (struct
-        type t = Full_staking_balance_repr.t
-
-        let encoding = Full_staking_balance_repr.encoding_up_to_t
-      end)
 
   module Active_delegates_with_minimal_stake =
     Make_data_set_storage
@@ -1563,11 +1502,27 @@ module Stake = struct
          (struct
            let name = ["active_delegates_with_minimal_stake"]
          end))
-         (Public_key_hash_index)
+         (Make_index (Implicit_account_repr.Index))
 
   module Selected_distribution_for_cycle = Cycle.Selected_stake_distribution
   module Total_active_stake = Cycle.Total_active_stake
   module Selected_bakers = Cycle.Selected_bakers
+
+  module SWRR_credits =
+    Make_single_data_storage (Registered) (Raw_context)
+      (struct
+        let name = ["swrr_credits"]
+      end)
+      (struct
+        type t = (Implicit_account_repr.t * Z.t) list
+
+        let encoding =
+          Data_encoding.(
+            Variable.list
+              (obj2
+                 (req "delegate" Implicit_account_repr.encoding)
+                 (req "credit" z)))
+      end)
 end
 
 module Clst = struct
@@ -1616,13 +1571,6 @@ module Clst = struct
   module Pending_delegate_parameters = Cycle.Pending_CLST_delegate_parameters
 end
 
-type consensus_pk_in_R = Cycle.consensus_pk_in_R = {
-  delegate : Signature.Public_key_hash.t;
-  consensus_pk : Signature.Public_key.t;
-  consensus_pkh : Signature.Public_key_hash.t;
-}
-
-module Delegate_sampler_state_up_to_R = Cycle.Delegate_sampler_state_up_to_R
 module Delegate_sampler_state = Cycle.Delegate_sampler_state
 module Delegate_stake_info = Cycle.Delegate_stake_info
 module Issuance_bonus = Cycle.Issuance_bonus
@@ -1686,7 +1634,7 @@ module Vote = struct
          (struct
            let name = ["listings"]
          end))
-         (Public_key_hash_index)
+         (Make_index (Implicit_account_repr.Index))
       (Encoding.Int64)
 
   module Proposals =
@@ -1698,7 +1646,7 @@ module Vote = struct
          (Pair
             (Make_index
                (Protocol_hash_with_path_encoding))
-               (Public_key_hash_index))
+               (Make_index (Implicit_account_repr.Index)))
 
   module Proposals_count =
     Make_indexed_data_storage
@@ -1706,7 +1654,7 @@ module Vote = struct
          (struct
            let name = ["proposals_count"]
          end))
-         (Public_key_hash_index)
+         (Make_index (Implicit_account_repr.Index))
       (Encoding.UInt16)
 
   module Ballots =
@@ -1715,7 +1663,7 @@ module Vote = struct
          (struct
            let name = ["ballots"]
          end))
-         (Public_key_hash_index)
+         (Make_index (Implicit_account_repr.Index))
       (struct
         type t = Vote_repr.ballot
 
@@ -1761,7 +1709,7 @@ module Seed_status =
 module Seed = struct
   type unrevealed_nonce = Cycle.unrevealed_nonce = {
     nonce_hash : Nonce_hash.t;
-    delegate : Signature.Public_key_hash.t;
+    delegate : Implicit_account_repr.t;
   }
 
   type nonce_status = Cycle.nonce_status =
@@ -2221,7 +2169,7 @@ module Sc_rollup = struct
          (struct
            let name = ["staker_index"]
          end))
-         (Public_key_hash_index)
+         (Make_index (Implicit_account_repr.Index))
       (Sc_rollup_staker_index_repr)
 
   module Stakers =
@@ -2328,7 +2276,7 @@ module Sc_rollup = struct
          (struct
            let name = ["game"]
          end))
-         (Public_key_hash_index)
+         (Make_index (Implicit_account_repr.Index))
 
   module Game =
     Make_indexed_carbonated_data_storage
@@ -2336,7 +2284,7 @@ module Sc_rollup = struct
          (struct
            let name = ["opponents"]
          end))
-         (Public_key_hash_index)
+         (Make_index (Implicit_account_repr.Index))
       (struct
         type t = Sc_rollup_game_repr.Index.t
 
@@ -2424,7 +2372,7 @@ module Sc_rollup = struct
          (struct
            let name = ["whitelist"]
          end))
-         (Public_key_hash_index)
+         (Make_index (Implicit_account_repr.Index))
 
   module Whitelist_paid_storage_space =
     Indexed_context.Make_map
@@ -2537,7 +2485,7 @@ module Dal = struct
          (struct
            let name = ["dal_denounced_delegates"]
          end))
-         (Public_key_hash_index)
+         (Make_index (Implicit_account_repr.Index))
       (struct
         type t = unit
 

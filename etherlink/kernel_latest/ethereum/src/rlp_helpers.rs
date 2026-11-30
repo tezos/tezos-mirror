@@ -38,7 +38,7 @@ pub fn decode_field<T: Decodable>(
     decoder: &Rlp<'_>,
     field_name: &'static str,
 ) -> Result<T, DecoderError> {
-    let custom_err = |_: DecoderError| (DecoderError::Custom(field_name));
+    let custom_err = |_: DecoderError| DecoderError::Custom(field_name);
     decoder.as_val().map_err(custom_err)
 }
 
@@ -71,7 +71,7 @@ pub fn decode_list<T: Decodable>(
     decoder: &Rlp<'_>,
     field_name: &'static str,
 ) -> Result<Vec<T>, DecoderError> {
-    let custom_err = |_: DecoderError| (DecoderError::Custom(field_name));
+    let custom_err = |_: DecoderError| DecoderError::Custom(field_name);
     decoder.as_list().map_err(custom_err)
 }
 
@@ -80,6 +80,9 @@ pub fn decode_array(
     size: usize,
     vec: &mut [u8],
 ) -> Result<(), DecoderError> {
+    if !item.is_data() {
+        return Err(DecoderError::RlpExpectedToBeData);
+    }
     let list = item.data()?;
     if list.len() != size {
         return Err(DecoderError::RlpIncorrectListLen);
@@ -129,24 +132,45 @@ pub fn append_compressed_h256(s: &mut rlp::RlpStream, h256: H256) -> &mut RlpStr
 
 /// Decode H256 compressed must be used for signatures only.
 pub fn decode_compressed_h256(decoder: &Rlp<'_>) -> Result<H256, DecoderError> {
-    let length = decoder.data()?.len();
-    if length == 32 {
-        Ok(H256::from_slice(decoder.data()?))
-    } else if length < 32 && length > 0 {
-        // there were missing 0 that encoding deleted
-        let missing = 32 - length;
-        let mut full = [0u8; 32];
-        full[missing..].copy_from_slice(decoder.data()?);
-        Ok(H256::from(full))
-    } else if decoder.data()?.is_empty() {
-        // considering the case empty allows to decode unsigned transactions
-        Ok(H256::zero())
-    } else {
-        Err(DecoderError::RlpInvalidLength)
+    // A signature scalar is a byte-string, never a list. Guarding against the
+    // list shape prevents `data()` from returning a list's payload verbatim,
+    // which would make the encoding malleable (same scalar, different bytes).
+    if !decoder.is_data() {
+        return Err(DecoderError::RlpExpectedToBeData);
     }
+    let data = decoder.data()?;
+    let length = data.len();
+    if length > 32 {
+        return Err(DecoderError::RlpInvalidLength);
+    }
+    if length == 0 {
+        // considering the case empty allows to decode unsigned transactions
+        return Ok(H256::zero());
+    }
+    // Canonical RLP strips the leading zeros of a scalar, so a non-empty payload
+    // whose first byte is zero is a non-minimal (malleable) encoding of the same
+    // value: reject it so a scalar has a single valid encoding. The remaining
+    // shorter-than-32 payloads are the canonical form of a scalar whose high
+    // bytes were zero, and are zero-extended back below.
+    if data[0] == 0 {
+        // Exception: `rlp_append_opt` writes a `None` signature's `r`/`s` as 32
+        // zero bytes, and those bytes are hashed into `transactions_root`, so
+        // they cannot be canonicalized away. Safe: `TxSignature::new` rejects a
+        // zero `r`/`s`, so no valid signature gains a second encoding.
+        if length == 32 && data.iter().all(|byte| *byte == 0) {
+            return Ok(H256::zero());
+        }
+        return Err(DecoderError::RlpInvalidLength);
+    }
+    let mut full = [0u8; 32];
+    full[32 - length..].copy_from_slice(data);
+    Ok(H256::from(full))
 }
 
 pub fn decode_tx_hash(item: rlp::Rlp<'_>) -> Result<TransactionHash, DecoderError> {
+    if !item.is_data() {
+        return Err(DecoderError::RlpExpectedToBeData);
+    }
     let list = item.data()?;
     if list.len() != TRANSACTION_HASH_SIZE {
         return Err(DecoderError::RlpIncorrectListLen);
@@ -173,6 +197,13 @@ pub fn decode_field_u256_le(
     field_name: &'static str,
 ) -> Result<U256, DecoderError> {
     let bytes: Vec<u8> = decode_field(decoder, field_name)?;
+    // `U256::from_little_endian` asserts `bytes.len() <= 32` and panics
+    // otherwise. Reject oversized fields with a clean `DecoderError` so the
+    // caller's `from_rlp_bytes(..).ok()` turns it into a parse failure instead
+    // of trapping the kernel. Mirrors the `_u16`/`_u32`/`_u64_le` helpers.
+    if bytes.len() > 32 {
+        return Err(DecoderError::Custom("Field is more than 32 bytes"));
+    }
     Ok(U256::from_little_endian(&bytes))
 }
 
@@ -238,7 +269,7 @@ pub fn decode_transaction_hash_list(
     decoder: &Rlp<'_>,
     field_name: &'static str,
 ) -> Result<Vec<TransactionHash>, DecoderError> {
-    let custom_err = |_: DecoderError| (DecoderError::Custom(field_name));
+    let custom_err = |_: DecoderError| DecoderError::Custom(field_name);
     decoder
         .iter()
         .map(|rlp| rlp.as_val::<H256>().map(|h| h.into()))
@@ -250,7 +281,7 @@ pub fn decode_transaction_type(
 ) -> Result<TransactionType, DecoderError> {
     let tag: u8 = decode_field(decoder, "transaction_type")?;
     TransactionType::try_from(&tag)
-        .map_err(|_| (DecoderError::Custom("Transaction type cannot be decoded")))
+        .map_err(|_| DecoderError::Custom("Transaction type cannot be decoded"))
 }
 
 pub fn decode_transaction_status(
@@ -258,7 +289,7 @@ pub fn decode_transaction_status(
 ) -> Result<TransactionStatus, DecoderError> {
     let tag: u8 = decode_field(decoder, "transaction_status")?;
     TransactionStatus::try_from(&tag)
-        .map_err(|_| (DecoderError::Custom("Transaction status cannot be decoded")))
+        .map_err(|_| DecoderError::Custom("Transaction status cannot be decoded"))
 }
 
 pub trait FromRlpBytes: Decodable {
@@ -397,5 +428,38 @@ pub struct IgnoredField();
 impl Decodable for IgnoredField {
     fn decode(_decoder: &rlp::Rlp) -> Result<Self, DecoderError> {
         Ok(Self())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_field_u256_le;
+    use primitive_types::U256;
+    use rlp::Rlp;
+
+    // Encode `bytes` as a single RLP string and decode it as a little-endian
+    // U256 field, mimicking how `number`/`chain_id` blueprint fields are read.
+    fn decode_u256_le_of(bytes: &[u8]) -> Result<U256, rlp::DecoderError> {
+        let encoded = rlp::encode(&bytes.to_vec());
+        decode_field_u256_le(&Rlp::new(encoded.as_ref()), "number")
+    }
+
+    // Regression test for L2-1747: a U256 field longer than 32 bytes used to
+    // panic the kernel via `U256::from_little_endian`'s internal `assert!`,
+    // upstream of any signature check. It must now return a clean
+    // `DecoderError` so `from_rlp_bytes(..).ok()` maps it to a parse failure.
+    #[test]
+    fn decode_field_u256_le_rejects_oversized_field() {
+        let oversized = [0xffu8; 33];
+        assert!(decode_u256_le_of(&oversized).is_err());
+    }
+
+    // Fields of 32 bytes or fewer must keep decoding (LE, zero-padded for
+    // shorter inputs) so currently-valid blueprints are unaffected.
+    #[test]
+    fn decode_field_u256_le_accepts_up_to_32_bytes() {
+        assert_eq!(decode_u256_le_of(&[]).unwrap(), U256::zero());
+        assert_eq!(decode_u256_le_of(&[1u8]).unwrap(), U256::one());
+        assert_eq!(decode_u256_le_of(&[0xffu8; 32]).unwrap(), U256::max_value());
     }
 }

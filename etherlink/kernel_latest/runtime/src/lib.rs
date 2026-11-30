@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 pub mod extensions;
-pub mod keyspace;
 pub mod runtime;
+pub mod runtime_keyspaces;
 pub mod safe_storage;
+pub mod snapshot;

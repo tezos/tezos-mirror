@@ -8,12 +8,15 @@ use crate::{
 };
 use revm::{
     context::{result::ExecutionResult, transaction::AccessList},
-    primitives::{Address, HashMap, U256},
+    primitives::{hardfork::SpecId, Address, HashMap, U256},
     state::AccountInfo,
 };
 use revm_etherlink::{
-    run_transaction, storage::world_state_handler::StorageAccount, ExecutionOutcome,
-    GasData, TransactionOrigin,
+    run_transaction,
+    storage::world_state_handler::{
+        AccountInfo as EtherlinkAccountInfo, AccountOrigin, StorageAccount,
+    },
+    ExecutionOutcome, GasData, TransactionOrigin,
 };
 use std::{
     ffi::OsStr,
@@ -23,11 +26,11 @@ use std::{
 };
 use structopt::StructOpt;
 use tezos_ethereum::block::{BlockConstants, BlockFees};
-use tezos_smart_rollup_host::storage::StorageV1;
-use tezosx_journal::TezosXJournal;
+use tezos_evm_runtime::runtime_keyspaces::MockRuntimeKeyspaces;
+use tezos_smart_rollup_keyspace::KeySpace;
+use tezosx_journal::{RuntimeId, TezosXJournal};
 
 mod deserializer;
-mod evalhost;
 mod fixture;
 mod helpers;
 
@@ -199,18 +202,30 @@ fn read_all_fixtures<P: AsRef<Path>>(fixtures_dir: P, report: &mut Report) -> Fi
     fixtures
 }
 
-fn fill_state(host: &mut impl StorageV1, state: HashMap<Address, Account>) {
+// Test harness: writes the balances an Ethereum-spec fixture declares.
+fn fill_state(eth_accounts: &mut impl KeySpace, state: HashMap<Address, Account>) {
     for (address, info) in state {
         let mut storage_account = StorageAccount::from_address(&address).unwrap();
         for (index, value) in &info.storage {
-            storage_account.set_storage(host, index, value).unwrap();
+            storage_account
+                .set_storage(eth_accounts, index, value)
+                .unwrap();
         }
-        storage_account.set_info(host, info.into()).unwrap();
+        #[allow(clippy::disallowed_methods)]
+        storage_account
+            .set_info(
+                eth_accounts,
+                EtherlinkAccountInfo::with_origin(
+                    info.into(),
+                    AccountOrigin::Unclassified,
+                ),
+            )
+            .unwrap();
     }
 }
 
 fn check_result(
-    host: &mut impl StorageV1,
+    eth_accounts: &mut impl KeySpace,
     state: HashMap<Address, Account>,
     output_file: &mut Option<File>,
     total_gas_refunded: U256,
@@ -221,14 +236,18 @@ fn check_result(
 
         let mut storage_error = String::new();
         for (index, expected_value) in &info.storage {
-            let commited_value = storage_account.get_storage(host, index).unwrap();
+            let commited_value =
+                storage_account.get_storage(eth_accounts, index).unwrap();
             if expected_value != &commited_value {
                 storage_error.push_str(&format!("==> Storage mismatch, for index {index}, got {commited_value} instead of {expected_value}.\n"));
             }
         }
 
         let mut expected_info: AccountInfo = info.into();
-        let commited_info = storage_account.info(host).unwrap();
+        // Compare on the revm view: the expected fixtures know nothing
+        // about the origin classification the commit may have recorded.
+        let commited_info: AccountInfo =
+            storage_account.info(eth_accounts).unwrap().into();
 
         // ==> HACK
         // A few tests falsely expect the balance to not contain the refunded gas which
@@ -292,7 +311,11 @@ fn check_result(
 // TODO: These conversions will be droppped once we remove
 // previous evm execution. The API to run transaction should
 // not depend on BlockConstants anymore.
-fn get_block_constants(env: &Env, chain_id: primitive_types::U256) -> BlockConstants {
+fn get_block_constants(
+    env: &Env,
+    chain_id: primitive_types::U256,
+    spec_id: SpecId,
+) -> BlockConstants {
     BlockConstants {
         number: primitive_types::U256::from(env.current_number.to_le_bytes()),
         coinbase: primitive_types::H160::from(Into::<[u8; 20]>::into(
@@ -310,6 +333,7 @@ fn get_block_constants(env: &Env, chain_id: primitive_types::U256) -> BlockConst
         prevrandao: Some(primitive_types::H256::from(
             env.current_difficulty.to_le_bytes(),
         )),
+        spec_id,
     }
 }
 
@@ -352,7 +376,6 @@ pub fn main() {
         )
     };
 
-    let mut host;
     let registry = kernel::registry_impl::RegistryImpl::default();
 
     for NamedFixture { path, fixtures } in fixtures {
@@ -385,12 +408,13 @@ pub fn main() {
 
             for (spec_name, post_entrys) in post {
                 for PostEntry { state, indexes, .. } in post_entrys {
-                    host = prepare_host();
-                    fill_state(&mut host, pre.clone());
+                    let mut host = prepare_host();
+                    let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+                    fill_state(rk.eth_accounts_mut(), pre.clone());
                     let spec_id = spec_name.clone().into();
                     write_out!(output_file, "EVM spec: {spec_name:?}");
                     let block_constants =
-                        get_block_constants(&env, config.chainid.into());
+                        get_block_constants(&env, config.chainid.into(), spec_id);
                     let effective_gas_price = transaction.derive_gas_price(u256_to_u128(
                         block_constants.base_fee_per_gas(),
                     ));
@@ -404,12 +428,11 @@ pub fn main() {
                             .collect(),
                     );
 
-                    let mut journal = TezosXJournal::default();
+                    let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
                     let execution_result = run_transaction(
-                        &mut host,
+                        &mut rk,
                         &registry,
                         &mut journal,
-                        spec_id,
                         &block_constants,
                         None,
                         transaction.sender,
@@ -422,7 +445,6 @@ pub fn main() {
                         ),
                         transaction.value[indexes.value],
                         transaction.authorization_list.clone(),
-                        None,
                         false,
                         TransactionOrigin::UserInput {
                             access_list: access_lists,
@@ -437,7 +459,7 @@ pub fn main() {
                             .unwrap();
 
                     let final_result = check_result(
-                        &mut host,
+                        rk.eth_accounts_mut(),
                         state,
                         &mut output_file,
                         total_gas_refunded,

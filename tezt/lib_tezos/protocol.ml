@@ -25,13 +25,19 @@
 (*****************************************************************************)
 
 (* Declaration order must respect the version order. *)
-type t = U025 | T024 | S023 | Alpha
+type t = U026 | U025 | T024 | S023 | Alpha
 
-let all = [U025; T024; Alpha]
+let all = [U026; U025; Alpha]
 
 let encoding =
   Data_encoding.string_enum
-    [("alpha", Alpha); ("u025", U025); ("t024", T024); ("s023", S023)]
+    [
+      ("alpha", Alpha);
+      ("u026", U026);
+      ("u025", U025);
+      ("t024", T024);
+      ("s023", S023);
+    ]
 
 type constants =
   | Constants_sandbox
@@ -48,14 +54,21 @@ let constants_to_string = function
 let name = function
   | Alpha -> "Alpha"
   | U025 -> "U025"
+  | U026 -> "U026"
   | T024 -> "T024"
   | S023 -> "S023"
 
-let number = function S023 -> 023 | T024 -> 024 | U025 -> 025 | Alpha -> 026
+let number = function
+  | S023 -> 023
+  | T024 -> 024
+  | U025 -> 025
+  | U026 -> 026
+  | Alpha -> 027
 
 let directory = function
   | Alpha -> "proto_alpha"
   | U025 -> "proto_025_PsUshuai"
+  | U026 -> "proto_026_PtUSHuai"
   | T024 -> "proto_024_PtTALLiN"
   | S023 -> "proto_023_PtSeouLo"
 
@@ -67,6 +80,7 @@ let hash = function
   | S023 -> "PtSeouLouXkxhg39oWzjxDWaCydNfR3RxCUrNe4Q9Ro8BTehcbh"
   | T024 -> "PtTALLiNtPec7mE7yY4m3k26J8Qukef3E3ehzhfXgFZKGtDdAXu"
   | U025 -> "PsUshuai9QapM5TGj1JpuVGkdxz5GykdnEvS6Rh8SUVrARvZLCY"
+  | U026 -> "PtUSHuaiA2pg9vB3Lruk6qkuvu55J41qxECxUuNRXj3HDFmykQy"
 (* DO NOT REMOVE, AUTOMATICALLY ADD STABILISED PROTOCOL HASH HERE *)
 
 let short_hash protocol_hash =
@@ -322,8 +336,9 @@ let parameters_with_custom_consensus_rights_delay ~protocol
   else parameters
 
 let previous_protocol = function
-  | Alpha -> Some U025
-  | U025 -> Some T024
+  | Alpha -> Some U026
+  | U026 -> Some U025
+  | U025 -> None
   | T024 -> None
   | S023 -> None
 

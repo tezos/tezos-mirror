@@ -7,8 +7,14 @@
   gitlab_ci
   tezos_ci
   cacio
+  tezos_ci_pipelines
   sdk_bindings_ci
-  tezt.core)
+  tezt.core
+  release_site_ci
+  grafazos_ci
+  teztale_ci
+  rollup_node_ci)
+ (library_flags (:standard -linkall))
  (flags
   (:standard)
   -open Gitlab_ci.Base))

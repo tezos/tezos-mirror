@@ -1,7 +1,7 @@
 .. _howtoget:
 
-Installing Octez
-================
+Installing Octez, the reference implementation of Tezos
+=======================================================
 
 In this how-to we explain how to get up-to-date binaries to run Tezos
 (more precisely, the "Octez" implementation of Tezos software)
@@ -100,20 +100,27 @@ Using the official Deb packages offers several advantages:
 Ubuntu and Debian Octez packages
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+.. warning::
+
+   Starting from Octez version 26, Nomadic Labs no longer publishes Debian and
+   Ubuntu packages for Octez. Packages built along the same lines, called
+   Tzinit packages, are available instead. See :doc:`tzinit-packages` for
+   instructions on how to migrate.
+
 If you're using Ubuntu or Debian, you can install the Debian packages
 using ``apt`` directly from our APT repository.
 
 We support the following distribution/releases:
 
 - ``debian/trixie``
-- ``debian/bookworm``
-- ``ubuntu/noble`` (Up to Octez version 24 included)
-- ``ubuntu/jammy`` (Up to Octez version 24 included)
-- ``ubuntu/22.04`` (Starting from Octez version 25)
-- ``ubuntu/24.04`` (Starting from Octez version 25)
-- ``ubuntu/26.04`` (Starting from Octez version 25)
+- ``ubuntu/jammy`` (up to Octez version 24 included), becoming ``ubuntu/22.04`` (starting from Octez version 25)
+- ``ubuntu/noble`` (up to Octez version 24 included), becoming ``ubuntu/24.04`` (starting from Octez version 25)
+- ``ubuntu/26.04`` (starting from Octez version 25)
 
 both on ``amd64`` and ``arm64`` architectures.
+
+For the full support matrix, the support policy, and the planned end-of-support
+dates, see :doc:`linux_support`.
 
 In order to set the Tezos package repository to your machine, do:
 
@@ -133,6 +140,22 @@ Now add the Tezos package repository:
    :start-after: [add repository]
    :end-before: [end add repository]
 
+The above commands download a bootstrap signing key, configure the repository,
+and then install the ``octez-archive-keyring`` package which ships the signing
+keys at ``/usr/share/keyrings/octez-archive-keyring.gpg``. The ``sed`` command
+switches APT to use the managed keyring. Once set up, signing key rotations are
+handled automatically through normal package updates -- there is no need to
+manually download keys when they are rotated.
+
+If you already have Octez packages installed with a manually downloaded key,
+you can migrate to the managed keyring by running::
+
+  sudo apt-get update
+  sudo apt-get install octez-archive-keyring
+  sudo sed -i 's|signed-by=[^ ]*.gpg|signed-by=/usr/share/keyrings/octez-archive-keyring.gpg|' \
+    /etc/apt/sources.list.d/octez.list
+  sudo apt-get update
+
 Then, to install the binaries, run the following command to install the octez-baker and all its dependencies:
 
 ::
@@ -148,82 +171,32 @@ To remove the Octez packages you can simply run the following command.
 
   sudo apt-get autopurge -y octez-baker
 
-If migrating from Serokell packages you can check out migration documentation
-:doc:`./serokell`.
-
 To upgrade packages, use ``apt-get update`` and ``apt-get upgrade``.
 If runnning Octez as services, see also how to :ref:`restart them <services_upgrade>`.
 
-.. _installing_rpm:
-
-RPM Octez packages
-~~~~~~~~~~~~~~~~~~
-
 .. warning::
 
-	RPM packages are no longer provided starting with Octez version 24.
-	Please choose another installation method.
+	If you installed Ubuntu packages for Octez v24 (or earlier) from the APT repository, the old
+	codename-based path is no longer updated. Running ``apt-get update`` and
+	``apt-get upgrade`` will therefore not upgrade you to v25 until you repoint the
+	repository to the new version-number-based path.
 
-If you're using Fedora or Rocky Linux, you can install RPM packages with Octez binaries from the
-Octez from our DNF repository. Currently we support the latest LTS release for
-Fedora and for RockyLinux :
+	To upgrade, set the ``release`` to your Ubuntu version number and re-add the
+	repository:
 
-- ``rockylinux/9.3``
-- ``fedora/39``
-- ``fedora/42``
+	::
 
-both on ``amd64`` and ``arm64`` architectures.
+	  export distribution=ubuntu
+	  export release=24.04  # or 22.04, 26.04
 
-In order to add the Tezos package repository to your machine, do:
+	then follow the install instructions above to refresh
+	``/etc/apt/sources.list.d/octez.list``, and finally run::
 
-::
+	  sudo apt-get update
+	  sudo apt-get upgrade
 
-  export distribution=rockylinux
-  export release=9.3
-
-and run:
-
-.. literalinclude:: install-bin-rpm.sh
-   :language: shell
-   :start-after: [add repository]
-   :end-before: [end add repository]
-
-For ``rockylinux`` user you also need to add the ``devel`` repository
-
-::
-
-  dnf -y config-manager --set-enabled devel
-
-To update the local dnf registry run:
-
-::
-
-  dnf update
-
-We also maintain a separate repository for release candidates. To install
-the last release candidate or Beta simply prepend ``RC/`` or ``BETA/`` to the distribution name
-as in ``export distribution=RC/rockylinux``
-
-Then, to install the binaries, run the following commands:
-
-::
-
-  dnf -y install octez-node
-  dnf -y install octez-client
-  dnf -y install octez-baker
-  dnf -y install octez-dal-node
-  dnf -y install octez-smart-rollup-node
-
-To remove the Octez packages you can simply run the following command.
-
-::
-
-  dnf -y remove octez-node octez-client octez-baker \
-                octez-dal-node octez-smart-rollup-node
-
-To upgrade packages, use ``dnf update``.
-If running Octez as services, see also how to :ref:`restart them <services_upgrade>`.
-
+	Debian users are not affected: the Debian repository keeps using codenames
+	(``debian/trixie``).
 
 .. _getting_static_binaries:
 
@@ -345,32 +318,13 @@ Docker compose files
 ~~~~~~~~~~~~~~~~~~~~
 
 Another way to run those Docker images is with `docker-compose <https://docs.docker.com/compose>`_.
-A working example of a simple Docker compose file is available at :src:`scripts/docker/bake.yml`.
-The compose file is able to launch services for an Octez node, a DAL node, a baker, and an accuser.
-
-First, you have to make some choices:
-
-- choose a :doc:`network <../user/multinetwork>` to connect to (a testnet name, ``sandbox``,  or ``mainnet``)
-- choosing the desired :doc:`history mode <../user/history_modes>` (``rolling``, ``full``, or ``archive``)
-- specify a vote for the :doc:`liquidity baking <../active/liquidity_baking>` feature (``on``, ``pass``, or ``off``)
-
-For instance, to configure and run the node on the active protocol on :ref:`currentnet <network_aliases>` from a snapshot, in Rolling history mode::
+A predefined Docker compose file is available at :src:`scripts/docker/bake.yml`.
+It aims at helping you launch **a testnet** baker quickly, providing services for an Octez node, a DAL node, a baker, and an accuser.
+You may copy the compose file in the directory where you want to run the baker::
 
     wget https://gitlab.com/tezos/tezos/-/raw/master/scripts/docker/bake.yml
-    export LIQUIDITY_BAKING_VOTE=pass
-    docker compose -f bake.yml run --rm -it node octez-node config init \
-       --network https://teztnets.com/currentnet --history-mode rolling \
-       --data-dir /var/run/tezos/node/data \
-       --rpc-addr '[::]:8732' --allow-all-rpc '[::]:8732'
-    wget -O $HOME/rolling https://snapshots.tzinit.org/currentnet/rolling
-    docker compose -f bake.yml run --rm -it -v "$HOME/rolling:/snapshot:ro" \
-      node octez-node snapshot import --data-dir /var/run/tezos/node/data /snapshot
-    docker compose -f bake.yml up node
 
-Note in the commands above that ``node`` is the name of the service running the ``octez-node`` executable.
-You may ignore possible warnings about environment variable ``BAKER_ADDRESS``, that we will set later on for the DAL node.
-
-The client and node data are stored in local subdirectories of your current directory, respectively ``./client_data/`` and ``./node_data/``.
+The client, node, and DAL data are stored in the following subdirectories of your current directory, respectively: ``./client_data/``, ``./node_data/``, and ``./dal_data/``.
 You may want to start with empty (or non-existent) directories in the beginning, then reuse them to restart the services.
 
 .. note::
@@ -381,37 +335,149 @@ You may want to start with empty (or non-existent) directories in the beginning,
 
         rm ./node_data/data/config.json
 
-You may check when your node is bootstrapped by running ``octez-client`` inside the node's container::
+First, you have to make some choices:
 
-    docker compose -f bake.yml exec node octez-client bootstrapped
+- choose a :doc:`network <../user/multinetwork>` to connect to (by default, ``shadownet``)
+- specify a vote for the :doc:`liquidity baking <../active/liquidity_baking>` feature (``on``, ``off``, or ``pass``)
 
-You may stop and restart the node as needed. For instance if the Octez version you are using requires to upgrade the version of the storage, you can restart the node after upgrading the storage::
+Create an environment file called ``.env`` in your current directory with a content of the following form::
+
+    LIQUIDITY_BAKING_VOTE='pass'
+    NETWORK='ushuaianet'
+
+and build the compose file::
+
+    docker compose --file bake.yml build
+
+Note that you must have already:
+
+- a ``baker`` key on the network you chose, which is sufficiently funded, staked enough tez, and is registered as a delegate,
+- optionally but recommended, a consensus key named ``signing-key`` and a ``companion-key`` associated with the baker key.
+
+This is the case, for instance, if you had already run the baker using this compose file.
+
+.. note::
+
+	If you don't have yet configured the baker keys, you can first do this::
+
+		docker compose -f bake.yml up manual-config -d
+
+	wait until the node is bootstraped from the snapshot, and then do::
+
+		docker compose -f bake.yml exec manual-config sh
+
+	and in the shell set up the baker keys::
+
+		octez-client gen keys baker
+		octez-client show address baker
+		# Fund baker with > 6000 tez, e.g. at https://faucet.shadownet.teztnets.com
+		octez-client register key baker as delegate
+		octez-client stake 6000 for baker
+		# Define auxiliary consensus and companion keys (recommended):
+		octez-client gen keys signing-key -s bls
+		octez-client set consensus key for baker to signing-key
+		octez-client gen keys companion-key -s bls
+		octez-client set companion key for baker to companion-key
+		exit
+
+	Alternatively, if you already have the baker and auxiliary keys, but you never ran this compose file, you can import them by rather doing this in the above shell::
+
+		octez-client import secret key baker unencrypted:<secret-key>
+		octez-client import secret key consensus-key unencrypted:<secret-key>
+		octez-client import secret key companion-key unencrypted:<secret-key>
+		# if your baker was deactivated, reactivate it:
+		octez-client register key baker as delegate
+
+	You can arbitrarily combine the two methods above, at your convenience.
+	For example, if you have a baker key but not auxiliary keys, you can import the baker key and create the auxiliary keys.
+
+Now, you just have to start all the services::
+
+    docker compose --file bake.yml up -d
+
+You can see the logs by doing in another terminal (in the same directory)::
+
+    docker compose --file bake.yml logs -f
+
+(add a service such as ``node`` or ``baker`` at the end of the command line to see only its log).
+
+You should have now running together: the node, the DAL node, the baker and the accuser.
+
+You can stop the services with::
+
+    docker compose --file bake.yml down
+
+Alternatively, you may stop and restart only one service. For instance if the Octez version you are using requires to upgrade the version of the storage, you can restart the node after upgrading the storage::
 
     docker compose -f bake.yml stop node
     docker compose -f bake.yml run --rm node octez-node upgrade storage --data-dir /var/run/tezos/node/data
     docker compose -f bake.yml up node
 
-To run the baker, you must configure a baking key (if you have one you may skip this step.
-While the node is running, do (in another window if needed)::
+Further customization
+^^^^^^^^^^^^^^^^^^^^^
 
-    docker compose -f bake.yml exec node sh
+Beyond the common usage shown above, you can use the following variables in the environment file to customize the behavior of the compose file, grouped by category.
 
-and in the shell do::
+Configuration:
 
-    export TEZOS_CLIENT_DIR=/var/run/tezos/client
-    octez-client gen keys mybaker
-    octez-client show address mybaker
-    # Note down the address of mybaker
-    # Fund mybaker with > 6000 tez, e.g. at https://faucet.currentnet.teztnets.com
-    octez-client register key mybaker as delegate
-    octez-client stake 6000 for mybaker
+- LIQUIDITY_BAKING_VOTE (mandatory): value to pass to the baker daemon in mandatory flag ``--liquidity-baking-toggle-vote``
+- NETWORK (default: shadownet): network to connect to
+- NETWORK_URL (default: ``https://teztnets.com/$NETWORK``): URL to get the network configuration
+- HISTORY_MODE (default: rolling): set the :doc:`history mode <../user/history_modes>` of your node
+- TEZOS_NODE_OPTIONS (default: none): extra options to be passed to the node
 
-Once the baking key is configured, stop the node and then run all the services::
+Snapshot management:
 
-    export BAKER_ADDRESS=tz...
-    docker compose -f bake.yml up
+- IMPORT_SNAPSHOT (default: true): if false, don't import a snapshot, bootstrap from origin; if true, import a snapshot unless the node has recent data (but see FORCE_IMPORT_SNAPSHOT)
+- FORCE_IMPORT_SNAPSHOT (default: false): import the snapshot even if the node has recent data (same day); has no effect when IMPORT_SNAPSHOT is false
+- FORCE_DOWNLOAD_SNAPSHOT (default: false): if true, download the snapshot even if it has been found localy (see SNAPSHOT_URL)
+- CHECK_SNAPSHOT (default: false): if false, import the snapshot with option --no-check
+- SNAPSHOT_URL (default: use teztnet server): URL where download the snapshot if not found localy (see SNAPSHOT_NAME)
+- SNAPSHOT_NAME (default: no local file): name of a local snapshot file
 
-Now you should have running together: the node, the DAL node, the baker and the accuser.
+Baking keys management:
+
+- BAKER_ADDRESS: the ``tz...`` address of the baker manager account (not needed if the key ``baker`` has been configured manually)
+- SIGNING_KEY: the name of the signing key (defaults to ``signing-key``)
+- COMPANION_KEY: the name of the companion key (defaults to ``companion-key``; optional, unless the signing key is a tz4 address)
+- BAKER_SECRET_KEY: secret key of the baker (not needed if a baker or signing key has been configured manually, or if CONSENSUS_SECRET_KEY is defined)
+- CONSENSUS_SECRET_KEY: secret key of the consensus key (not needed if a baker or signing key has been configured manually, or if BAKER_SECRET_KEY is defined)
+- COMPANION_SECRET_KEY: secret key of the companion address (optional, unless a baker or signing key has been configured manually as a tz4 address or CONSENSUS_SECRET_KEY is defined as a tz4 address)
+
+.. note::
+
+	If you want to manually configure the node, use the same ``manual-config`` service as for configuring the baker keys::
+
+		docker compose -f bake.yml exec manual-config sh
+
+	then in the shell interact with the node directly::
+
+		octez-node config show
+		octez-node config update ...
+
+Smart rollup node
+^^^^^^^^^^^^^^^^^
+
+The compose file :src:`scripts/docker/smart-rollup-node.yml` runs an Octez smart rollup node, in observer mode, next to an Octez node.
+It pairs the latest Octez suite image with the latest standalone rollup node image (``tezos/tezos-bare:octez-smart-rollup-node-latest``).
+The node data is stored in ``./node_data/`` and the rollup node data in ``./rollup_data/``.
+The RPC ports of both nodes listen on ``127.0.0.1`` only.
+
+A rollup node that starts without a rollup snapshot needs an archive L1 node.
+With the rolling L1 node of this compose file, start the L1 node from an L1 snapshot, and import a rollup snapshot before you start the rollup node::
+
+    wget https://gitlab.com/tezos/tezos/-/raw/master/scripts/docker/smart-rollup-node.yml
+    export ROLLUP_ADDRESS=sr1... SNAPSHOT_URL=<L1 snapshot URL>
+    docker compose -f smart-rollup-node.yml up -d node
+    docker compose -f smart-rollup-node.yml exec node octez-client bootstrapped
+    docker compose -f smart-rollup-node.yml run --rm --no-deps rollup-node \
+      octez-smart-rollup-node --endpoint http://node:8732 \
+      snapshot import <rollup snapshot URL>
+    docker compose -f smart-rollup-node.yml up -d
+
+The import checks the snapshot against the L1 node.
+If the L1 node does not keep the block at the head level of the snapshot, give an archive L1 node to ``--endpoint``.
+``NETWORK`` defaults to ``mainnet`` and ``HISTORY_MODE`` to ``rolling``.
 
 Building Docker Images Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -422,6 +488,10 @@ build one locally and reference it. Run the following command to build the image
 ::
 
     ./scripts/create_docker_image.sh
+
+The distribution is built FROM base images that the script expects to find first. If they are
+missing, it stops and prints how to obtain them; see ``images/README.md`` and
+``./scripts/create_docker_image.sh --help`` for the details.
 
 
 And then update the docker-compose file (e.g., ``alpha.yml``) with the docker tag::
@@ -489,7 +559,6 @@ There are several packages:
 - ``octez-client``: the client for manipulating wallets and signing items
 - ``octez-node``: the Octez node
 - ``octez-baker``: the Octez baking and VDF daemons
-- ``octez-smartrollup``: the Octez Smart Rollup daemons
 - ``octez-signer``: the remote signer, to hold keys on (and sign from) a different machine from the baker or client
 
 Appendix
@@ -499,5 +568,6 @@ Appendix
    :maxdepth: 2
 
    howtobuild
+   tzinit-packages
    cosign-verify
    get_troubleshooting

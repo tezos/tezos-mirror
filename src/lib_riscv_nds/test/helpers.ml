@@ -3,6 +3,7 @@
 (* SPDX-License-Identifier: MIT                                              *)
 (* SPDX-FileCopyrightText: 2026 Functori <contact@functori.com>              *)
 (* SPDX-FileCopyrightText: 2026 Nomadic Labs <contact@nomadic-labs.com>      *)
+(* SPDX-FileCopyrightText: 2026 Trilitech <contact@trili.tech>               *)
 (*                                                                           *)
 (*****************************************************************************)
 
@@ -15,19 +16,13 @@ open Intf
 (** {1 Backend abstraction} *)
 
 (** Module type satisfied by both memory and disk backends for Normal mode,
-    extended with a creation helper. Both backends share the common
-    {!Nds_errors.invalid_argument_error} type in their results. *)
+    extended with a creation helper. *)
 module type BACKEND = sig
   val name : string
 
-  module Registry :
-    REGISTRY
-      with type invalid_argument_error := Nds_errors.invalid_argument_error
+  module Registry : REGISTRY
 
-  module Database :
-    DATABASE
-      with type registry := Registry.t
-       and type invalid_argument_error := Nds_errors.invalid_argument_error
+  module Database : DATABASE with type registry := Registry.t
 
   val create_registry_with_dbs : int -> Registry.t
 end
@@ -54,6 +49,37 @@ module Memory_backend = struct
     r
 end
 
+module Memory_prove_backend = struct
+  let name = "memory_prove"
+
+  include Octez_riscv_nds_memory.Prove
+
+  let create_registry_with_dbs n =
+    let r = Memory_backend.create_registry_with_dbs n in
+    start_proof r
+end
+
+(** Divergence free - as all operations are played from
+    an empty verify backend. *)
+module Memory_verify_backend : BACKEND = struct
+  let name = "memory_verify"
+
+  module Registry = Octez_riscv_nds_memory.Verify.Registry
+  module Database = Octez_riscv_nds_memory.Verify.Database
+
+  let create_registry_with_dbs n =
+    let empty = Octez_riscv_nds_memory.Normal.Registry.create () in
+    let prove = Octez_riscv_nds_memory.Prove.start_proof empty in
+    (* Read the (empty) registry layout in Prove mode so the proof records it;
+       otherwise the untouched proof is fully blinded and Verify diverges on
+       the very first [size]/[resize] (as registry length = 0 is missing). *)
+    let _ = Octez_riscv_nds_memory.Prove.Registry.size prove in
+    let proof = Octez_riscv_nds_memory.Prove.produce_proof prove in
+    let verify = Octez_riscv_nds_memory.Verify.start_verify proof in
+    grow_registry Octez_riscv_nds_memory.Verify.Registry.resize verify n ;
+    verify
+end
+
 (** Create a fresh disk repo in a Tezt-managed temporary directory. *)
 let get_disk_repo () =
   let path = Tezt.Temp.dir "nds_disk_test" in
@@ -71,6 +97,127 @@ module Disk_backend = struct
     r
 end
 
+module Disk_prove_backend = struct
+  let name = "disk_prove"
+
+  include Octez_riscv_nds_disk.Prove
+
+  let create_registry_with_dbs n =
+    let r = Disk_backend.create_registry_with_dbs n in
+    start_proof r
+end
+
+(** Divergence free - as all operations are played from
+    an empty verify backend. *)
+module Disk_verify_backend : BACKEND = struct
+  let name = "disk_verify"
+
+  module Registry = Octez_riscv_nds_disk.Verify.Registry
+  module Database = Octez_riscv_nds_disk.Verify.Database
+
+  let create_registry_with_dbs n =
+    let repo = get_disk_repo () in
+    let empty = Octez_riscv_nds_disk.Normal.Registry.create repo in
+    let prove = Octez_riscv_nds_disk.Prove.start_proof empty in
+    (* Read the (empty) registry layout in Prove mode so the proof records it;
+       otherwise the untouched proof is fully blinded and Verify diverges on
+       the very first [size]/[resize] (as registry length = 0 is missing). *)
+    let _ = Octez_riscv_nds_disk.Prove.Registry.size prove in
+    let proof = Octez_riscv_nds_disk.Prove.produce_proof prove in
+    let verify = Octez_riscv_nds_disk.Verify.start_verify proof in
+    grow_registry Octez_riscv_nds_disk.Verify.Registry.resize verify n ;
+    verify
+end
+
+(** Backend abstraction for proof-API tests.  Unlike {!BACKEND}, which
+    only exposes a single mode, this bundles the whole prove-mode
+    lifecycle: a Normal-mode registry to set up and hash the state right
+    before it is wrapped into prove mode, the {!Intf.PROVE.start_proof}
+    /{!Intf.PROVE.produce_proof} transitions, and the resulting
+    {!Intf.PROOF}.  It lets the proof tests run against both the memory
+    and disk backends. *)
+module type PROOF_LIFECYCLE_BACKEND = sig
+  val name : string
+
+  module Normal : NORMAL
+
+  module Prove : PROVE with type normal_registry := Normal.Registry.t
+
+  (** Create a fresh Normal-mode registry with [n] databases. *)
+  val create_normal_with_dbs : int -> Normal.Registry.t
+end
+
+module Memory_proof_lifecycle : PROOF_LIFECYCLE_BACKEND = struct
+  let name = "memory_proof_lifecycle"
+
+  module Normal = Octez_riscv_nds_memory.Normal
+  module Prove = Octez_riscv_nds_memory.Prove
+
+  let create_normal_with_dbs n =
+    let r = Normal.Registry.create () in
+    grow_registry Normal.Registry.resize r n ;
+    r
+end
+
+module Disk_proof_lifecycle : PROOF_LIFECYCLE_BACKEND = struct
+  let name = "disk_proof_lifecycle"
+
+  module Normal = Octez_riscv_nds_disk.Normal
+  module Prove = Octez_riscv_nds_disk.Prove
+
+  let create_normal_with_dbs n =
+    let repo = get_disk_repo () in
+    let r = Normal.Registry.create repo in
+    grow_registry Normal.Registry.resize r n ;
+    r
+end
+
+(** Backend abstraction for verify-API tests.  Extends
+    {!PROOF_LIFECYCLE_BACKEND} with the {!Intf.VERIFY} mode, so a test can
+    drive the full proof round-trip: set up Normal state, record a step in
+    Prove mode, {!Intf.PROOF.serialise}/{!Intf.PROOF.deserialise} the proof,
+    and replay the step in Verify mode against it.  Lets the verify tests
+    run against both the memory and disk backends. *)
+module type VERIFY_LIFECYCLE_BACKEND = sig
+  val name : string
+
+  module Normal : NORMAL
+
+  module Prove : PROVE with type normal_registry := Normal.Registry.t
+
+  module Verify : VERIFY with type proof := Prove.Proof.t
+
+  (** Create a fresh Normal-mode registry with [n] databases. *)
+  val create_normal_with_dbs : int -> Normal.Registry.t
+end
+
+module Memory_verify_lifecycle : VERIFY_LIFECYCLE_BACKEND = struct
+  let name = "memory"
+
+  module Normal = Octez_riscv_nds_memory.Normal
+  module Prove = Octez_riscv_nds_memory.Prove
+  module Verify = Octez_riscv_nds_memory.Verify
+
+  let create_normal_with_dbs n =
+    let r = Normal.Registry.create () in
+    grow_registry Normal.Registry.resize r n ;
+    r
+end
+
+module Disk_verify_lifecycle : VERIFY_LIFECYCLE_BACKEND = struct
+  let name = "disk"
+
+  module Normal = Octez_riscv_nds_disk.Normal
+  module Prove = Octez_riscv_nds_disk.Prove
+  module Verify = Octez_riscv_nds_disk.Verify
+
+  let create_normal_with_dbs n =
+    let repo = get_disk_repo () in
+    let r = Normal.Registry.create repo in
+    grow_registry Normal.Registry.resize r n ;
+    r
+end
+
 (** Force finalization of Rust-side RocksDB handles at the end of the
     test, before Tezt removes the temporary directory; otherwise the
     cleanup emits "Failed to remove" warnings.  Scoped per-test rather
@@ -83,8 +230,8 @@ let with_disk_gc body () =
       Lwt.return_unit)
 
 (** Like [Qcheck_tezt.register] but wraps the test body with
-    [with_disk_gc].  The GC runs once at the end of the Tezt test, not
-    after each QCheck iteration. *)
+    [with_disk_gc].  The GC runs once at the end of each QCheck iteration,
+    to avoid excessive file-handle accumulation. *)
 let register_pbt_with_disk_gc ~__FILE__ ?title ~tags ?long ?seed
     (t : QCheck2.Test.t) =
   let (QCheck2.Test.Test cell) = t in
@@ -94,8 +241,9 @@ let register_pbt_with_disk_gc ~__FILE__ ?title ~tags ?long ?seed
   let tags = "qcheck" :: tags in
   Test.register ~__FILE__ ~title ~tags ?seed
   @@ with_disk_gc (fun () ->
+         let disk_gc _name _cell _content _res = Gc.full_major () in
          let rand = Random.get_state () in
-         QCheck2.Test.check_cell_exn ?long ~rand cell ;
+         QCheck2.Test.check_cell_exn ?long ~rand ~step:disk_gc cell ;
          unit)
 
 (** {1 Error matching helpers} *)
@@ -142,24 +290,24 @@ let ( let^? ) r f = f (get_ok r)
 
 (** {1 QCheck2 generators} *)
 
-(** Generate a valid key: 0 to 256 bytes of random content. *)
+(** Generate a valid key: 0 to 255 bytes of random content. *)
 let gen_valid_key =
   let open QCheck2.Gen in
   let* len =
-    frequency [(1, pure 0); (5, 1 -- 10); (3, 11 -- 100); (1, pure 256)]
+    frequency [(1, pure 0); (5, 1 -- 10); (3, 11 -- 100); (1, pure 255)]
   in
   map Bytes.of_string (string_size (pure len))
 
 (** Generate a small value (for faster tests). *)
 let gen_small_value =
   let open QCheck2.Gen in
-  let* len = frequency [(1, pure 0); (5, 1 -- 32); (3, 33 -- 256)] in
+  let* len = frequency [(1, pure 0); (5, 1 -- 32); (3, 33 -- 255)] in
   map Bytes.of_string (string_size (pure len))
 
 (** Generate a non-empty small value. *)
 let gen_nonempty_value =
   let open QCheck2.Gen in
-  let* len = frequency [(5, 1 -- 32); (3, 33 -- 256)] in
+  let* len = frequency [(5, 1 -- 32); (3, 33 -- 255)] in
   map Bytes.of_string (string_size (pure len))
 
 (** Generate a valid database index for a registry of given size. *)
@@ -282,6 +430,38 @@ let apply_ops (type r) (module B : BACKEND with type Registry.t = r) (r : r) ops
     =
   List.iter (fun (Any op) -> ignore (apply_op (module B) r op)) ops
 
+(** Apply operations on a Normal-mode registry of a {!PROOF_LIFECYCLE_BACKEND},
+    ignoring results and errors. *)
+let apply_normal_ops (type r)
+    (module B : PROOF_LIFECYCLE_BACKEND with type Normal.Registry.t = r) (r : r)
+    ops =
+  let module Backend : BACKEND with type Registry.t = B.Normal.Registry.t =
+  struct
+    let name = B.name
+
+    module Registry = B.Normal.Registry
+    module Database = B.Normal.Database
+
+    let create_registry_with_dbs _ = assert false
+  end in
+  apply_ops (module Backend) r ops
+
+(** Apply operations on a Prove-mode registry of a {!PROOF_LIFECYCLE_BACKEND},
+    ignoring results and errors. *)
+let apply_prove_ops (type r)
+    (module B : PROOF_LIFECYCLE_BACKEND with type Prove.Registry.t = r) (r : r)
+    ops =
+  let module Backend : BACKEND with type Registry.t = B.Prove.Registry.t =
+  struct
+    let name = B.name
+
+    module Registry = B.Prove.Registry
+    module Database = B.Prove.Database
+
+    let create_registry_with_dbs _ = assert false
+  end in
+  apply_ops (module Backend) r ops
+
 (** Pretty-print a [result] for bisimulation violation messages. *)
 let pp_result (type a) (op : a op)
     (r : (a, Nds_errors.invalid_argument_error) result) =
@@ -296,8 +476,8 @@ let pp_result (type a) (op : a op)
     the model, because the DATABASE interface has no key enumeration. *)
 let check_state_full (type r) (model_reg : Model.registry)
     (module Nds : BACKEND with type Registry.t = r) (nds : r) _idx _op =
-  let^? nds_size = Nds.Registry.size nds in
-  let^? model_size = Model.Registry.size model_reg in
+  let nds_size = Nds.Registry.size nds in
+  let model_size = Model.Registry.size model_reg in
   if not (Int64.equal nds_size model_size) then
     Test.fail
       "State check: registry size mismatch: model=%Ld nds=%Ld"
@@ -334,8 +514,8 @@ let check_state_full (type r) (model_reg : Model.registry)
 let check_state_hash (type r1) (type r2)
     (module Nds1 : BACKEND with type Registry.t = r1) (nds1 : r1)
     (module Nds2 : BACKEND with type Registry.t = r2) (nds2 : r2) idx op =
-  let^? size1 = Nds1.Registry.size nds1 in
-  let^? size2 = Nds2.Registry.size nds2 in
+  let size1 = Nds1.Registry.size nds1 in
+  let size2 = Nds2.Registry.size nds2 in
   if not (Int64.equal size1 size2) then
     Test.fail
       "Hash state check: registry size mismatch at op %d: %a (%Ld vs %Ld)"
@@ -429,7 +609,7 @@ let gen_op ~num_dbs ~keys =
         let* offset =
           map Int64.of_int (frequency [(5, pure 0); (3, 0 -- 64)])
         in
-        let* len = map Int64.of_int (1 -- 256) in
+        let* len = map Int64.of_int (1 -- 255) in
         return (Any (Read {db; key; offset; len})) );
       ( 10,
         let* db = gen_db in

@@ -5,8 +5,6 @@
 (*                                                                           *)
 (*****************************************************************************)
 
-let data_model = Tezlink_durable_storage.Path
-
 let make (ctxt : Evm_ro_context.t) =
   (module struct
     type block_param =
@@ -57,6 +55,14 @@ let make (ctxt : Evm_ro_context.t) =
           @@ Ethereum_types.Block_parameter.Block_parameter
                (Number (Ethereum_types.quantity_of_z (Z.of_int32 num)))
 
+    let constants chain (_block : block_param) =
+      let open Lwt_result_syntax in
+      let `Main = chain in
+      return
+        (Tezlink_constants.all_constants
+           ?hard_gas_limit_per_block:ctxt.michelson_hard_gas_limit_per_block
+           ())
+
     let current_level chain block ~offset =
       let open Lwt_result_syntax in
       let `Main = chain in
@@ -69,7 +75,7 @@ let make (ctxt : Evm_ro_context.t) =
 
       let* block_number = shell_block_param_to_block_number block in
 
-      let constants = Tezlink_constants.all_constants in
+      let* constants = constants chain block in
       let level = Int32.add block_number offset in
       return
         Tezos_types.
@@ -80,11 +86,6 @@ let make (ctxt : Evm_ro_context.t) =
             cycle_position =
               Int32.(rem (sub level 1l) constants.parametric.blocks_per_cycle);
           }
-
-    let constants chain (_block : block_param) =
-      let open Lwt_result_syntax in
-      let `Main = chain in
-      return Tezlink_constants.all_constants
 
     let get_state ~block =
       let open Lwt_result_syntax in
@@ -100,7 +101,7 @@ let make (ctxt : Evm_ro_context.t) =
       let open Lwt_result_syntax in
       let `Main = chain in
       let* state = get_state ~block in
-      Tezlink_durable_storage.balance state ~data_model c
+      Tezlink_durable_storage.balance state c
 
     let list_contracts chain block =
       let open Lwt_result_syntax in
@@ -119,12 +120,7 @@ let make (ctxt : Evm_ro_context.t) =
          Support unparsing_mode argument. *)
       let `Main = chain in
       let* state = get_state ~block in
-      Lwt_result.map (Option.value ~default:None)
-      @@ Durable_storage.inspect_durable_and_decode_opt
-           state
-           (Tezlink_durable_storage.Path.storage c)
-           (Data_encoding.Binary.of_bytes_opt
-              Tezlink_imports.Imported_context.Script.expr_encoding)
+      Durable_storage.read_opt (Tezos_contract_storage c) state
 
     let get_code chain block c =
       let open Lwt_result_syntax in
@@ -132,12 +128,10 @@ let make (ctxt : Evm_ro_context.t) =
          Support unparsing_mode argument. *)
       let `Main = chain in
       let* state = get_state ~block in
-      Lwt_result.map (Option.value ~default:None)
-      @@ Durable_storage.inspect_durable_and_decode_opt
-           state
-           (Tezlink_durable_storage.Path.code c)
-           (Data_encoding.Binary.of_bytes_opt
-              Tezlink_imports.Imported_context.Script.expr_encoding)
+      (* Resolves a code-less Tezos X alias to the shared implementation
+         (mirrors the kernel), so [/script], [/storage] and [/entrypoints]
+         return the resolved forwarder rather than an empty result. *)
+      Durable_storage.read_contract_code c state
 
     let get_script chain block c =
       let open Lwt_result_syntax in
@@ -151,46 +145,89 @@ let make (ctxt : Evm_ro_context.t) =
                  {code = lazy_expr code; storage = lazy_expr storage}
       | _ -> return_none
 
-    let manager_key chain block c =
+    let manager_key chain block (c : Tezos_types.Contract.t) =
       let open Lwt_result_syntax in
       (* TODO: #7831 !17664
          Support non-default chain and block parameters. *)
       let `Main = chain in
-      let* state = get_state ~block in
-      let* manager_opt = Tezlink_durable_storage.manager state ~data_model c in
-      match manager_opt with
-      | Some (Public_key k) -> return_some k
-      | _ -> return_none
+      match c with
+      | Implicit source -> (
+          let* state = get_state ~block in
+          let* manager_opt = Tezlink_durable_storage.manager state source in
+          match manager_opt with
+          | Some (Public_key k) -> return_some k
+          | _ -> return_none)
+      | Originated _ -> return_none
 
-    let counter chain block c =
+    let counter chain block (c : Tezos_types.Contract.t) =
       let open Lwt_result_syntax in
       (* TODO: #7831 !17664
          Support non-default chain and block parameters. *)
       let `Main = chain in
+      match c with
+      | Implicit source ->
+          let* state = get_state ~block in
+          Tezlink_durable_storage.counter state source
+      | Originated _ -> return_none
+
+    let used_storage_space chain block (c : Tezos_types.Contract.t) =
+      let open Lwt_result_syntax in
+      let `Main = chain in
+      match c with
+      | Implicit _ -> return_none
+      | Originated _ ->
+          let* state = get_state ~block in
+          let* used =
+            Durable_storage.michelson_contract_used_storage_space c state
+          in
+          return_some used
+
+    let paid_storage_space chain block (c : Tezos_types.Contract.t) =
+      let open Lwt_result_syntax in
+      let `Main = chain in
+      match c with
+      | Implicit _ -> return_none
+      | Originated _ ->
+          let* state = get_state ~block in
+          let* paid =
+            Durable_storage.michelson_contract_paid_storage_space c state
+          in
+          return_some paid
+
+    let address_registry_index chain block destination =
+      let open Lwt_result_syntax in
+      let `Main = chain in
       let* state = get_state ~block in
-      Tezlink_durable_storage.counter state ~data_model c
+      Tezlink_durable_storage.address_registry_index state destination
 
     let big_map_get chain block id key_hash =
       let open Lwt_result_syntax in
       let `Main = chain in
       let* state = get_state ~block in
-      Tezlink_durable_storage.big_map_get state id key_hash
+      Durable_storage.read_opt (Tezos_big_map_value (id, key_hash)) state
 
     let big_map_raw_info chain block id =
       let open Lwt_result_syntax in
       let `Main = chain in
       let* state = get_state ~block in
-      let* key_type = Tezlink_durable_storage.big_map_key_type state id in
-      let* value_type = Tezlink_durable_storage.big_map_value_type state id in
+      let* key_type =
+        Durable_storage.read_opt (Tezos_big_map_key_type id) state
+      in
+      let* value_type =
+        Durable_storage.read_opt (Tezos_big_map_value_type id) state
+      in
+      let* total_bytes =
+        Durable_storage.read_opt (Tezos_big_map_total_bytes id) state
+      in
       match (key_type, value_type) with
       | Some kt, Some vt ->
-          (* TODO: https://gitlab.com/tezos/tezos/-/issues/8229
-             - total_bytes:
-               Not yet implemented, requires kernel-side tracking
-               (L1 stores this at /big_maps/index/<id>/total_bytes)
-             - contents: intentionally empty, consistent with L1 raw context
-               behavior (L1 never returns big_map contents in this RPC) *)
-          return_some (kt, vt, Z.zero, [])
+          (* [total_bytes] defaults to zero when the counter path is absent,
+             which only happens for a big-map predating the kernel-side counter
+             and not written since (the kernel migrates it lazily on write; this
+             read-only RPC cannot trigger that migration).
+             contents: intentionally empty, consistent with L1 raw context
+             behavior (L1 never returns big_map contents in this RPC). *)
+          return_some (kt, vt, Option.value ~default:Z.zero total_bytes, [])
       | _ -> return_none
 
     let block chain block =
@@ -285,4 +322,12 @@ let make (ctxt : Evm_ro_context.t) =
       match code with
       | None -> return_none
       | Some code -> Tezlink_mock.list_entrypoints code normalize_types
+
+    (* Served through the kernel's `tezosx_run_code` entrypoint, which
+       only the Tezos X Michelson runtime exposes. The directory is
+       shared, so the route must answer here too — as unsupported. *)
+    let run_script_view _chain _block ~contract:_ ~view:_ ~input:_ ~chain_id:_
+        ~unlimited_gas:_ ~gas:_ ~payer:_ ~sender:_ ~now:_ ~level:_
+        ~unparsing_mode:_ =
+      failwith "run_script_view is unsupported in this backend"
   end : Tezlink_backend_sig.S)

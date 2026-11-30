@@ -373,7 +373,7 @@ struct
   end
 
   module Timelock = Tezos_crypto.Timelock
-  module Vdf = Class_group_vdf.Vdf_self_contained
+  module Vdf = Environment_vdf
 
   module S = struct
     module type T = Tezos_base.S.T
@@ -869,6 +869,32 @@ struct
   module Operation_list_hash = Operation_list_hash
   module Operation_list_list_hash = Operation_list_list_hash
   module Context_hash = Context_hash
+
+  module Account_hash = struct
+    include Account_hash
+
+    type Error_core.error += Account_hash_invalid_notation of string
+
+    let () =
+      let open Data_encoding in
+      Error_core.register_error_kind
+        `Permanent
+        ~id:"env.account_hash_invalid_notation"
+        ~title:"Account hash invalid notation"
+        ~description:"Account hash invalid notation"
+        ~pp:(fun ppf s ->
+          Format.fprintf ppf "Account hash invalid notation: %s" s)
+        (obj1 (req "hash" (string Plain)))
+        (function Account_hash_invalid_notation s -> Some s | _ -> None)
+        (fun s -> Account_hash_invalid_notation s)
+
+    (* redefines [of_b58check] with an environment error instead of a shell error *)
+    let of_b58check s =
+      match of_b58check_opt s with
+      | Some v -> Ok v
+      | None -> Error [Account_hash_invalid_notation s]
+  end
+
   module Protocol_hash = Protocol_hash
   module Blake2B = Tezos_crypto.Blake2B
   module Fitness = Fitness
@@ -1267,7 +1293,7 @@ struct
 
     type version = Tezos_scoru_wasm.Wasm_pvm_state.version
 
-    let v6 = Tezos_scoru_wasm.Wasm_pvm_state.V6
+    let v7 = Tezos_scoru_wasm.Wasm_pvm_state.V7
 
     module type WASM_PVM_MACHINE = sig
       type state
@@ -1763,7 +1789,7 @@ struct
       Backend.state_of_output_proof output_proof
 
     let verify_output_proof output_proof =
-      Backend.verify_output_proof_res output_proof
+      Backend.verify_output_proof output_proof
 
     let output_proof_to_bytes output_proof =
       Backend.serialise_output_proof output_proof

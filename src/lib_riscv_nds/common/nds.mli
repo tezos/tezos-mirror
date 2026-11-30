@@ -11,14 +11,51 @@
     existential type so that callers can work with NDS generically.
     Since all backends share the common
     {!Nds_errors.invalid_argument_error} type in their results, no error
-    conversion is required. *)
+    conversion is required.
+
+    Each wrap also carries an extensible {!tag} that lets backend-aware
+    callers recover the concrete registry value via a backend-defined
+    {!unpack} pattern match.  The tag taxonomy lives in each backend
+    (e.g. memory's [Normal_tag | Prove_tag | Verify_tag]) so the common
+    layer never names backend-specific types. *)
+
+(** Extensible tag carrying type equality between the tag and the
+    wrapped registry.  Backends extend this type with their own
+    constructors that refine ['a] to a concrete [Registry.t]. *)
+type 'a tag = ..
 
 (** Opaque NDS handle that erases the concrete backend type. *)
 type t
 
-(** [wrap impl value] packages a concrete NDS backend [impl] and its
-    state [value] into an opaque {!t} handle. *)
-val wrap : (module Intf.NORMAL with type Registry.t = 'a) -> 'a -> t
+(** [wrap tag impl value] packages a concrete NDS backend [impl] and its
+    state [value] into an opaque {!t} handle, carrying the [tag] that
+    identifies the concrete backend mode.
+
+    The [tag], [impl] and [value] are constrained to share the same
+    [Registry.t], so a pattern match on [tag] inside the owning backend
+    refines the type of [value] back to the concrete registry type. *)
+val wrap : 'a tag -> (module Intf.NORMAL with type Registry.t = 'a) -> 'a -> t
+
+(** Existential view of a wrapped handle, re-exposing the three
+    components ([tag], [impl], [value]) for a pattern match in the
+    owning backend.  This is the type-safe alternative to a direct
+    [unwrap : 'a tag -> t -> 'a option], which cannot be written in the
+    common layer because matching extensible-tag constructors here
+    would force the common layer to enumerate every backend's mode. *)
+type packed =
+  | Packed : {
+      tag : 'a tag;
+      impl : (module Intf.NORMAL with type Registry.t = 'a);
+      value : 'a;
+    }
+      -> packed
+
+(** [unpack t] re-exposes the three components of [t] for a typed
+    pattern match in the owning backend.  Within a [match] on the
+    returned [tag], OCaml refines the existentially-bound type
+    variable, so [value] becomes usable at its concrete registry
+    type. *)
+val unpack : t -> packed
 
 (** {2 Dispatchers}
 
@@ -26,7 +63,7 @@ val wrap : (module Intf.NORMAL with type Registry.t = 'a) -> 'a -> t
     wrapped backend. *)
 
 (** [size t] returns the number of databases in the registry. *)
-val size : t -> (int64, Nds_errors.invalid_argument_error) result
+val size : t -> int64
 
 (** [resize t n] adjusts the registry to contain exactly [n] databases. *)
 val resize : t -> int64 -> (unit, Nds_errors.invalid_argument_error) result
@@ -49,7 +86,15 @@ val move_database :
 val clear : t -> int64 -> (unit, Nds_errors.invalid_argument_error) result
 
 (** [registry_hash t] returns the Merkle root hash of the registry. *)
-val registry_hash : t -> (bytes, Nds_errors.invalid_argument_error) result
+val registry_hash : t -> bytes
+
+(** [copy t] is an independent handle over a duplicate of [t]'s registry
+    ({!Intf.REGISTRY.duplicate}): mutations to either are invisible to the
+    other, and both stay backed by the same store.  A live handle usually
+    holds unshared state, so the copy happens at once: on disk, it writes a
+    RocksDB checkpoint of every database.  Raises [Invalid_argument] on a
+    [Prove]- or [Verify]-mode handle. *)
+val copy : t -> t
 
 (** [exists t ~db_index ~key] checks whether [key] exists in database
     [db_index]. *)
@@ -109,3 +154,16 @@ val value_length :
     [db_index]. *)
 val hash :
   t -> db_index:int64 -> (bytes, Nds_errors.invalid_argument_error) result
+
+(** {2 Verify-mode boundary} *)
+
+(** [with_verification t f] runs [f t] catching
+    {!Nds_errors.Verification_failed}.  For Normal- and Prove-backed
+    [t] the [Error] arm is structurally unreachable but the return
+    type stays uniform.  The intended use is wrapping a kernel-step
+    replay so a mid-step proof mismatch becomes a clean
+    [Error verification_error] at a single, well-defined boundary,
+    rather than each call site needing to install its own
+    [Lwt.catch]. *)
+val with_verification :
+  t -> (t -> 'a Lwt.t) -> ('a, Nds_errors.verification_error) result Lwt.t

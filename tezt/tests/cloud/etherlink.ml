@@ -76,7 +76,13 @@ let setup_sequencer_sandbox (cloud : Cloud.t) ~name network kernel
   in
   let mode =
     Evm_node.Sandbox
-      {sequencer_config; network; funded_addresses; sequencer_keys = []}
+      {
+        sequencer_config;
+        network;
+        funded_addresses;
+        sequencer_keys = [];
+        michelson_hard_gas_limit_per_block = None;
+      }
   in
   let () = toplog "Launching the sandbox L2 node" in
   let add_cors rpc =
@@ -229,7 +235,7 @@ let send_sampled_benchmark_metrics (module Cli : Scenarios_cli.Etherlink)
   |> Datadog.send |> Runnable.run
 
 let export_datadog_metrics (module Cli : Scenarios_cli.Etherlink)
-    {median : float; p90 : float; wall : float; gasometer} =
+    {median : float; p90 : float; wall : float; gasometer; _} =
   let* () =
     send_capacity_metric
       (module Cli)

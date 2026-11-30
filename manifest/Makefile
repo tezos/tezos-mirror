@@ -20,6 +20,7 @@ SOURCE=JSON_AST.ml JSON_parser.mli JSON_parser.ml JSON_lexer.ml \
        product_teztale.ml \
        product_tezt_cloud_tests.ml \
        product_ciao.ml \
+       product_release_site.ml \
        product_tobi.ml \
        main.mli main.ml
 
@@ -43,7 +44,7 @@ _build/%: %
 
 manifest: $(foreach file, $(SOURCE), _build/$(file))
 	ocamlc -bin-annot -g -w @1..3@5..28@30..39@43@46..47@49..57@61..62 \
-		-I _build -I +str str.cma $^ -o manifest
+		-I _build -I +str -I +unix str.cma unix.cma $^ -o manifest
 
 # Running 'make -C manifest l1-deps.svg' produces
 # the dependency graph of the main Layer 1 executables

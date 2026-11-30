@@ -15,6 +15,7 @@
   octez-libs.tezos-workers
   octez-connpool
   octez-libs.rpc-http-client-unix
+  octez-libs.version
   octez-version.value
   octez-libs.stdlib-unix
   octez-evm-node-libs.evm_node_lib_dev_encoding
@@ -45,7 +46,8 @@
   octez-libs.octez-telemetry
   octez-lwt-domain
   octez-l2-libs.layer2_shell
-  octez-evm-node-libs.sqlite_receipt_bloom)
+  octez-evm-node-libs.sqlite_receipt_bloom
+  octez-l2-libs.sqlite_zstd)
  (flags
   (:standard)
   -open Tezos_base.TzPervasives

@@ -128,6 +128,11 @@ and ``sapling-output.params``. Here is where you should expect to find those fil
    Some operating systems may not be covered by the list of directories above.
    If Zcash is located elsewhere on your system (typically, on MacOS X), you may try creating a symbolic link such as: ``ln -s ~/Library/Application\ Support/ZcashParams ~/.zcash-params``.
 
+   Also on MacOS X, the script may complain if you have BSD-compatible tools installed such as ``sha256sum``. In this case, a solution is to install GNU-compatible tools and use them instead when running the script::
+
+        brew install coreutils
+        PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH" ./fetch-params.sh
+
 Note that the script ``fetch-params.sh`` downloads a third file containing parameters for Sprout (currently called ``sprout-groth16.params``), which is not loaded by Sapling and can be deleted to save a significant amount of space (this file is *much* bigger than the two other files).
 
 .. _setup_dal_crypto_params:
@@ -190,6 +195,14 @@ command instead:
      on. On most systems, it is able to suggest a call to the system
      package manager but it currently does not handle version checking.
 
+   * Building the smart rollup node compiles RocksDB, whose ``bindgen``
+     step needs ``libclang`` and clang's builtin headers. The package list
+     above installs them as ``libclang-dev``. On Fedora, RHEL and Rocky it
+     is ``clang-devel``. On macOS the Xcode command line tools or the
+     Homebrew ``llvm`` formula provide them. If the build fails with
+     ``Unable to find libclang``, set ``LIBCLANG_PATH`` to the directory
+     holding it.
+
    * As a last resort, removing the ``_opam`` folder (as part of a ``git
      clean -dxf`` for example) allows to restart in a fresh environment.
 
@@ -224,6 +237,17 @@ You may also activate Bash autocompletion by executing::
 
   Note that if your shell is ``zsh``, you may need extra configuration to customize shell
   completion (refer to the ``zsh`` documentation).
+
+Incremental Rust builds
+^^^^^^^^^^^^^^^^^^^^^^^
+
+You can enable incremental Rust compilation for development builds with::
+
+  OCTEZ_RUST_INCREMENTAL=1 make
+
+This speeds up rebuilds after Rust code changes, at the cost of extra disk space
+for cached compilation results. Run ``dune clean`` to reclaim that space;
+the next build will rebuild everything.
 
 .. _update_from_sources:
 

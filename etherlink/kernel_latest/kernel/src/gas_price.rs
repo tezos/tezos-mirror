@@ -161,18 +161,15 @@ fn f64_to_u64(f: F64) -> u64 {
 mod test {
     use super::*;
     use crate::block_in_progress::BlockInProgress;
-    use crate::chains::{
-        TezlinkBlockConstants, TezosXBlockConstants,
-        TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH,
-    };
+    use crate::chains::{TezlinkBlockConstants, TezosXBlockConstants};
     use primitive_types::H160;
     use proptest::prelude::*;
+    use revm::primitives::hardfork::SpecId;
     use std::collections::VecDeque;
     use tezos_ethereum::block::BlockConstants;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_execution::context::Context;
+    use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_smart_rollup_host::storage::StorageV1;
-    use tezosx_tezos_runtime::context::TezosRuntimeContext;
 
     proptest! {
         #[test]
@@ -203,8 +200,9 @@ mod test {
     #[test]
     fn gas_price_responds_to_load() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let timestamp = 0_i64;
-        let block_fees = crate::retrieve_block_fees(&mut host).unwrap();
+        let block_fees = crate::retrieve_block_fees(rk.host_mut()).unwrap();
         let dummy_block_constants = TezosXBlockConstants {
             evm_runtime_block_constants: BlockConstants::first_block(
                 timestamp.into(),
@@ -212,13 +210,10 @@ mod test {
                 block_fees,
                 crate::block::GAS_LIMIT,
                 H160::zero(),
+                &SpecId::default(),
             ),
             michelson_runtime_block_constants: TezlinkBlockConstants {
                 level: 0.into(),
-                context: TezosRuntimeContext::from_root(
-                    &TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH,
-                )
-                .unwrap(),
                 da_fee_per_byte_mutez: 0,
                 michelson_to_evm_gas_multiplier: 0,
                 safe_roots: vec![],
@@ -237,20 +232,20 @@ mod test {
         bip.cumulative_execution_gas = U256::from(TOLERANCE);
 
         register_block(
-            &mut host,
+            rk.host_mut(),
             bip.cumulative_execution_gas,
             bip.timestamp,
             bip.queue_length(),
         )
         .unwrap();
-        bip.finalize_and_store(&mut host, &dummy_block_constants, false)
+        bip.finalize_and_store(&mut rk, &dummy_block_constants, false)
             .unwrap();
 
         // At tolerance, gas price should be min.
-        let (min, gas_price) = load_gas_price(&mut host);
+        let (min, gas_price) = load_gas_price(rk.host_mut());
         assert_eq!(min, crate::fees::MINIMUM_BASE_FEE_PER_GAS.into());
         assert_eq!(gas_price, crate::fees::MINIMUM_BASE_FEE_PER_GAS.into());
-        let gas_price_now = base_fee_per_gas(&host, timestamp.into(), min);
+        let gas_price_now = base_fee_per_gas(rk.host(), timestamp.into(), min);
         assert_eq!(gas_price, gas_price_now);
 
         // register more blocks - now double tolerance
@@ -265,22 +260,23 @@ mod test {
         bip.cumulative_execution_gas = U256::from(TOLERANCE);
         bip.number = 1.into();
         register_block(
-            &mut host,
+            rk.host_mut(),
             bip.cumulative_execution_gas,
             bip.timestamp,
             bip.queue_length(),
         )
         .unwrap();
-        bip.finalize_and_store(&mut host, &dummy_block_constants, false)
+        bip.finalize_and_store(&mut rk, &dummy_block_constants, false)
             .unwrap();
-        let gas_price_now = base_fee_per_gas(&host, timestamp.into(), min);
+        let gas_price_now = base_fee_per_gas(rk.host(), timestamp.into(), min);
 
-        let (min, gas_price) = load_gas_price(&mut host);
+        let (min, gas_price) = load_gas_price(rk.host_mut());
         assert!(gas_price > min);
         assert_eq!(gas_price, gas_price_now);
 
         // after 10 seconds, reduces back to tolerance
-        let gas_price_after_10 = base_fee_per_gas(&host, (timestamp + 10).into(), min);
+        let gas_price_after_10 =
+            base_fee_per_gas(rk.host(), (timestamp + 10).into(), min);
         assert_eq!(
             gas_price_after_10,
             crate::fees::MINIMUM_BASE_FEE_PER_GAS.into()

@@ -32,7 +32,7 @@ type history_mode = Archive | Rolling of int | Full of int | Seed of int
 
 type tez_contract = {address : string; path : string; initial_storage : string}
 
-(** Configuration shared by Sequencer, Sandbox, and Tezlink_sandbox modes. *)
+(** Configuration shared by Sequencer and Sandbox modes. *)
 type sequencer_config = {
   time_between_blocks : time_between_blocks option;
   genesis_timestamp : Client.timestamp option;
@@ -99,11 +99,7 @@ type mode =
       network : string option;
       funded_addresses : string list;
       sequencer_keys : string list;
-    }
-  | Tezlink_sandbox of {
-      sequencer_config : sequencer_config;
-      funded_addresses : string list;
-      verbose : bool;
+      michelson_hard_gas_limit_per_block : int option;
     }
   | Rpc of mode
 
@@ -166,8 +162,10 @@ type kernel_setup = {
   enable_fast_withdrawal : bool option;
   enable_fast_fa_withdrawal : bool option;
   enable_michelson_gas_refund : bool option;
+  enable_debug_precompiles : bool option;
   evm_version : Evm_version.t option;
   with_runtimes : Tezosx_runtime.t list option;
+  tezosx_target_sunrise_levels : (Tezosx_runtime.t * int) list option;
   michelson_runtime_chain_id : string option;
 }
 
@@ -184,8 +182,9 @@ let make_kernel_setup ?kernel ?l2_chain_ids ?max_delayed_inbox_blueprint_length
     ?set_account_code ?enable_fa_bridge ?enable_revm ?enable_dal ?dal_slots
     ?dal_publishers_whitelist ?disable_legacy_dal_signals
     ?enable_fast_withdrawal ?enable_fast_fa_withdrawal
-    ?enable_michelson_gas_refund ?evm_version ?with_runtimes
-    ?michelson_runtime_chain_id () =
+    ?enable_michelson_gas_refund ?enable_debug_precompiles ?evm_version
+    ?with_runtimes ?tezosx_target_sunrise_levels ?michelson_runtime_chain_id ()
+    =
   let tez_bootstrap_accounts =
     match tez_bootstrap_accounts with
     | Some _ -> tez_bootstrap_accounts
@@ -233,8 +232,10 @@ let make_kernel_setup ?kernel ?l2_chain_ids ?max_delayed_inbox_blueprint_length
     enable_fast_withdrawal;
     enable_fast_fa_withdrawal;
     enable_michelson_gas_refund;
+    enable_debug_precompiles;
     evm_version;
     with_runtimes;
+    tezosx_target_sunrise_levels;
     michelson_runtime_chain_id;
   }
 
@@ -286,19 +287,19 @@ let mode t = t.persistent_state.mode
 
 let is_sequencer t =
   match t.persistent_state.mode with
-  | Sequencer _ | Sandbox _ | Tezlink_sandbox _ -> true
+  | Sequencer _ | Sandbox _ -> true
   | Observer _ | Rpc _ -> false
 
 let is_observer t =
   match t.persistent_state.mode with
-  | Sequencer _ | Sandbox _ | Tezlink_sandbox _ | Rpc _ -> false
+  | Sequencer _ | Sandbox _ | Rpc _ -> false
   | Observer _ -> true
 
 let initial_kernel t = t.persistent_state.initial_kernel
 
 let can_apply_blueprint t =
   match t.persistent_state.mode with
-  | Sequencer _ | Sandbox _ | Tezlink_sandbox _ | Observer _ -> true
+  | Sequencer _ | Sandbox _ | Observer _ -> true
   | Rpc _ -> false
 
 let connection_arguments ?rpc_addr ?rpc_port ?runner () =
@@ -445,6 +446,15 @@ let wait_for_blueprint_finalized ?timeout evm_node level =
   | Not_running | Running {session_state = {ready = false; _}; _} ->
       failwith "EVM node is not ready"
 
+let wait_for_observer_finalized_level ?timeout evm_node level =
+  wait_for_event
+    ?timeout
+    evm_node
+    ~event:"evm_context_observer_applied_finalized_levels.v0"
+  @@ fun json ->
+  let found_level = JSON.(json |> as_string |> int_of_string) in
+  if found_level >= level then Some () else None
+
 let wait_for_blueprint_injected ?timeout evm_node level =
   match evm_node.status with
   | Running {session_state = {ready = true; _}; _} when is_sequencer evm_node ->
@@ -549,6 +559,18 @@ let wait_for_predownload_kernel_failed ?timeout evm_node ~root_hash =
   let event_root_hash = JSON.(json |-> "version" |> as_string) in
   if root_hash = event_root_hash then Some () else None
 
+let wait_for_kernel_activation_dry_run ?timeout evm_node ~root_hash =
+  wait_for_event ?timeout evm_node ~event:"kernel_activation_dry_run.v0"
+  @@ fun json ->
+  json |> JSON.as_string |> fun hash ->
+  if root_hash = hash then Some () else None
+
+let wait_for_kernel_activation_dry_run_failed ?timeout evm_node ~root_hash =
+  wait_for_event ?timeout evm_node ~event:"kernel_activation_dry_run_failed.v0"
+  @@ fun json ->
+  json |> JSON.as_string |> fun hash ->
+  if root_hash = hash then Some () else None
+
 let wait_for_pending_upgrade ?timeout evm_node =
   wait_for_event ?timeout evm_node ~event:"pending_upgrade.v0"
   @@ JSON.(
@@ -580,6 +602,10 @@ let wait_for_spawn_rpc_ready ?timeout evm_node =
 
 let wait_for_drift_monitor_ready ?timeout evm_node =
   wait_for_event ?timeout evm_node ~event:"drift_monitor_is_ready.v0"
+  @@ Fun.const (Some ())
+
+let wait_for_prevalidator_is_ready ?timeout evm_node =
+  wait_for_event ?timeout evm_node ~event:"prevalidator_is_ready.v0"
   @@ Fun.const (Some ())
 
 let wait_for_import_finished ?timeout evm_node =
@@ -925,7 +951,6 @@ let create ?(node_setup = make_setup ()) ~mode () =
     match mode with
     | Sequencer _ -> "sequencer_"
     | Sandbox _ -> "sandbox_"
-    | Tezlink_sandbox _ -> "tezlink_sandbox_"
     | Observer _ -> "observer_"
     | Rpc _ -> "rpc_"
   in
@@ -1012,7 +1037,14 @@ let run_args evm_node =
         ["run"; "sequencer"]
         @ Cli_arg.optional_arg "initial-kernel" Fun.id initial_kernel
         @ sequencer_args sequencer_config
-    | Sandbox {sequencer_config; network; funded_addresses; sequencer_keys} ->
+    | Sandbox
+        {
+          sequencer_config;
+          network;
+          funded_addresses;
+          sequencer_keys;
+          michelson_hard_gas_limit_per_block;
+        } ->
         let sequencer_keys =
           List.map (fun s -> ["--sequencer-key"; s]) sequencer_keys
           |> List.flatten
@@ -1023,12 +1055,10 @@ let run_args evm_node =
         @ sequencer_keys
         @ sequencer_args sequencer_config
         @ fund_args funded_addresses
-    | Tezlink_sandbox {sequencer_config; funded_addresses; verbose} ->
-        ["run"; "tezlink"; "sandbox"]
-        @ Cli_arg.optional_arg "kernel" Fun.id initial_kernel
-        @ sequencer_args sequencer_config
-        @ fund_args funded_addresses
-        @ Cli_arg.optional_switch "verbose" verbose
+        @ Cli_arg.optional_arg
+            "michelson-hard-gas-limit-per-block"
+            string_of_int
+            michelson_hard_gas_limit_per_block
     | Observer _ ->
         ["run"; "observer"]
         @ Cli_arg.optional_arg "initial-kernel" Fun.id initial_kernel
@@ -1301,17 +1331,6 @@ let spawn_init_config ?(extra_arguments = []) evm_node =
             "http://dummyvalue:8932";
           ]
         @ sequencer_args sequencer_config
-    | Tezlink_sandbox {sequencer_config; verbose; _} ->
-        [
-          (* These two fields are not necessary for the sandbox mode, however,
-           the init configuration needs them. *)
-          "--sequencer-key";
-          "unencrypted:edsk3tNH5Ye6QaaRQev3eZNcXgcN6sjCJRXChYFz42L6nKfRVwuL1n";
-          "--rollup-node-endpoint";
-          "http://dummyvalue:8932";
-        ]
-        @ sequencer_args sequencer_config
-        @ Cli_arg.optional_switch "verbose" verbose
     | Observer {rollup_node_endpoint; evm_node_endpoint} ->
         ["--evm-node-endpoint"; evm_node_endpoint]
         @ (match rollup_node_endpoint with
@@ -1568,6 +1587,11 @@ let reset evm_node ~l2_level =
   let process = Process.spawn evm_node.path @@ args in
   Process.check process
 
+let spawn_compress_store evm_node =
+  spawn_command evm_node (["compress"; "store"] @ data_dir_arg evm_node)
+
+let compress_store evm_node = Process.check (spawn_compress_store evm_node)
+
 let sequencer_upgrade_payload ?client ~public_key ~pool_address
     ~activation_timestamp () =
   let args =
@@ -1764,8 +1788,18 @@ let make_kernel_installer_config (kernel_setup : kernel_setup) ~output () =
       (Option.value ~default:[] kernel_setup.l2_chain_ids)
   in
   let with_runtimes =
+    let target_levels =
+      Option.value ~default:[] kernel_setup.tezosx_target_sunrise_levels
+    in
     List.concat_map
-      (fun runtime -> ["--with-runtime"; Tezosx_runtime.to_string runtime])
+      (fun runtime ->
+        let arg =
+          match List.assoc_opt runtime target_levels with
+          | None -> Tezosx_runtime.to_string runtime
+          | Some level ->
+              Format.sprintf "%s:%d" (Tezosx_runtime.to_string runtime) level
+        in
+        ["--with-runtime"; arg])
       (Option.value ~default:[] kernel_setup.with_runtimes)
   in
   let cmd =
@@ -1907,6 +1941,9 @@ let make_kernel_installer_config (kernel_setup : kernel_setup) ~output () =
         "michelson-runtime-chain-id"
         Fun.id
         kernel_setup.michelson_runtime_chain_id
+    @ Cli_arg.optional_switch
+        "enable-debug-precompiles"
+        (Option.value ~default:false kernel_setup.enable_debug_precompiles)
     @ with_runtimes
   in
   let process = Process.spawn (Uses.path Constant.octez_evm_node) cmd in
@@ -2038,6 +2075,20 @@ let trace_block evm_node block_number =
     return (JSON.parse ~origin:"trace block CLI" stdout |> JSON.as_list)
   in
   Runnable.{value = process; run = parse}
+
+let flush_delayed_inbox ?config_file ?wallet_dir ?sequencer_key ?(exclude = [])
+    ?(force = false) evm_node =
+  let process =
+    spawn_command
+      evm_node
+      (["flush"; "delayed"; "inbox"; "--data-dir"; data_dir evm_node]
+      @ Cli_arg.optional_arg "config-file" Fun.id config_file
+      @ Cli_arg.optional_arg "wallet-dir" Fun.id wallet_dir
+      @ Cli_arg.optional_arg "sequencer-key" Fun.id sequencer_key
+      @ List.concat_map (fun hash -> ["--exclude"; hash]) exclude
+      @ Cli_arg.optional_switch "force" force)
+  in
+  Runnable.{value = process; run = Process.check}
 
 let trace_transaction ?tracer evm_node tx_hash =
   let tracer_args =

@@ -7,6 +7,11 @@
 
 (** Pipeline stages.
 
+    [Start] jobs are for internal use only.
+    The [Start] stage is meant to contain either the manual [trigger] job
+    or [datadog_pipeline_trace], i.e. what needs to be done before anything else.
+    Jobs defined with Cacio outside of Cacio itself should thus not use this stage.
+
     The purpose of [Build] jobs is to produce artifacts for other jobs.
     They can depend on other build jobs.
     If there is no job that uses the artifacts of a build job,
@@ -41,7 +46,7 @@
     include the relevant build jobs that they depend on.
     This reflects the fact that the purpose of build jobs is only to
     make artifacts for other jobs. *)
-type stage = Build | Test | Publish | Test_publication
+type stage = Start | Build | Test | Publish | Test_publication
 
 (** Dependency relationships.
 
@@ -57,7 +62,10 @@ type sccache_config
 
 (** Make an sccache configuration.
 
-    See {!Tezos_ci.Cache.enable_sccache}. *)
+    [error_log]: value of the [SCCACHE_ERROR_LOG] environment variable.
+    [log]: value of the [SCCACHE_LOG] environment variable.
+    [policy]: influences the value of the [SCCACHE_GCS_RW_MODE] environment variable
+    ([READ_WRITE] for push and pull-push policies, [READ_ONLY] otherwise). *)
 val sccache :
   ?error_log:string ->
   ?log:string ->
@@ -106,7 +114,7 @@ type trigger = Auto | Immediate | Manual
         job ~stage ~image ...
     ]}
     then the risk of duplicating jobs by mistake would be really high.
-    For instance, if you wrote [~needs: [my_job Build fedora_37]]
+    For instance, if you wrote [~needs: [my_job Build debian_trixie]]
     in two places to include this job as a dependency of two jobs in the same pipeline,
     this dependency would be included twice, since each application of [my_job]
     would return a different job (even if those different jobs had the same name).
@@ -172,25 +180,20 @@ module type COMPONENT_API = sig
       [only_if_changed] can include glob patterns such as [dir/**/*.ml].
       Its default value is the [paths] of the current component.
 
-      The job will not start before all [needs] and [needs_legacy] jobs succeed.
+      The job will not start before all [needs] jobs succeed.
       Additionally, [needs] are automatically added to pipelines in which the job
       is present if they are not already present.
-      [needs_legacy] allows to make an incremental transition to Cacio,
-      but [needs_legacy] jobs are not automatically added to pipelines,
-      contrary to [needs] jobs.
 
-      If [cargo_cache] is [true], the resulting job is modified with
-      {!Tezos_ci.Cache.enable_cargo_cache}. Default is [false].
+      If [cargo_cache] is [true], the resulting job caches some subdirectories
+      of [.cargo] using GitLab's cache. It also allows cargo to access the network.
+      Default is [false].
 
-      If [sccache] is specified, the resulting job is modified with
-      {!Tezos_ci.Cache.enable_sccache}.
+      If [sccache] is specified, the resulting job use sccache.
+      This does not use GitLab's cache.
+      Using sccache also forces incremental build in cargo.
 
-      If [dune_cache] is [true], the resulting job is modified with
-      {!Tezos_ci.Cache.enable_dune_cache}. Default is [false].
-
-      [?image_dependencies] is temporary,
-      it will be removed once the image feature is implemented in Cacio.
-      See the Future work section for more details.
+      If [dune_cache] is [true], the resulting job uses dune's cache,
+      stored in GitLab's cache. The cache is per job name. Default is [false].
 
       [?script] is used to specify the job's script.
 
@@ -213,7 +216,6 @@ module type COMPONENT_API = sig
     ?force:bool ->
     ?force_if_label:string list ->
     ?needs:(need * job) list ->
-    ?needs_legacy:(need * Tezos_ci.tezos_job) list ->
     ?parallel:Gitlab_ci.Types.parallel ->
     ?environment:Gitlab_ci.Types.environment ->
     ?variables:Gitlab_ci.Types.variables ->
@@ -226,7 +228,6 @@ module type COMPONENT_API = sig
     ?allow_failure:Gitlab_ci.Types.allow_failure_job ->
     ?retry:Gitlab_ci.Types.retry ->
     ?timeout:Gitlab_ci.Types.time_interval ->
-    ?image_dependencies:Tezos_ci.Image.t list ->
     ?services:Gitlab_ci.Types.service list ->
     ?id_tokens:Gitlab_ci.Types.id_tokens ->
     ?script:string list ->
@@ -247,7 +248,7 @@ module type COMPONENT_API = sig
       - [tezt_exe] is the path to the Tezt executable, relative to [_build/default/].
         It defaults to [tezt/tests/main.exe]. This executable is assumed to have been
         built by another job, which you must specify as a dependency with an [Artifacts]
-        [~needs] or [~needs_legacy].
+        [~needs].
       - [before_script] is prepended to the job's script.
 
       Timeouts:
@@ -302,7 +303,6 @@ module type COMPONENT_API = sig
     ?tag:Tezos_ci.Runner.Tag.t ->
     ?only_if_changed:string list ->
     ?needs:(need * job) list ->
-    ?needs_legacy:(need * Tezos_ci.tezos_job) list ->
     ?disable_datadog:bool ->
     ?allow_failure:Gitlab_ci.Types.allow_failure_job ->
     ?tezt_exe:string ->
@@ -329,17 +329,9 @@ module type COMPONENT_API = sig
       This does not actually register the pipeline in GitLab.
       The pipeline must manually be set up in GitLab
       to run with variable [TZ_SCHEDULE_KIND] equal to the name of the pipeline
-      (including the prefix, which is the component's name).
-
-      Use [legacy_jobs] to include jobs that were not migrated to Cacio yet.
-      Cacio does not add them automatically for you even if they are dependencies
-      of Cacio jobs. *)
+      (including the prefix, which is the component's name). *)
   val register_scheduled_pipeline :
-    description:string ->
-    ?legacy_jobs:Tezos_ci.tezos_job list ->
-    string ->
-    (trigger * job) list ->
-    unit
+    description:string -> string -> (trigger * job) list -> unit
 
   (** {2 Releases} *)
 
@@ -357,16 +349,9 @@ module type COMPONENT_API = sig
       [tag_rex] allows to specify a custom tag regular expression.
       It is registered to be returned by {!get_release_tag_rexes}.
 
-      Not implemented for the [Shared] component.
-
-      Use [legacy_jobs] to include jobs that were not migrated to Cacio yet.
-      Cacio does not add them automatically for you even if they are dependencies
-      of Cacio jobs. *)
+      Not implemented for the [Shared] component. *)
   val register_dedicated_release_pipeline :
-    ?tag_rex:string ->
-    ?legacy_jobs:Tezos_ci.tezos_job list ->
-    (trigger * job) list ->
-    unit
+    ?tag_rex:string -> (trigger * job) list -> unit
 
   (** Register jobs to be included in the test release pipeline of the current component.
 
@@ -378,16 +363,37 @@ module type COMPONENT_API = sig
       [tag_rex] allows to specify a custom tag regular expression.
       It is registered to be returned by {!get_release_tag_rexes}.
 
-      Not implemented for the [Shared] component.
-
-      Use [legacy_jobs] to include jobs that were not migrated to Cacio yet.
-      Cacio does not add them automatically for you even if they are dependencies
-      of Cacio jobs. *)
+      Not implemented for the [Shared] component. *)
   val register_dedicated_test_release_pipeline :
-    ?tag_rex:string ->
-    ?legacy_jobs:Tezos_ci.tezos_job list ->
-    (trigger * job) list ->
-    unit
+    ?tag_rex:string -> (trigger * job) list -> unit
+
+  (** Register jobs to be included in the prerelease pipeline of the current component.
+
+      This pipeline is for releasing release candidates of this component separately.
+      It runs in [tezos/tezos].
+
+      This function must be called only once per component.
+
+      [tag_rex] allows to specify a custom tag regular expression.
+      It is registered to be returned by {!get_release_tag_rexes}.
+
+      Not implemented for the [Shared] component. *)
+  val register_dedicated_prerelease_pipeline :
+    ?tag_rex:string -> (trigger * job) list -> unit
+
+  (** Register jobs to be included in the test prerelease pipeline of the current component.
+
+      This pipeline is for testing the prerelease of this component separately.
+      It runs in namespaces other than [tezos].
+
+      This function must be called only once per component.
+
+      [tag_rex] allows to specify a custom tag regular expression.
+      It is registered to be returned by {!get_release_tag_rexes}.
+
+      Not implemented for the [Shared] component. *)
+  val register_dedicated_test_prerelease_pipeline :
+    ?tag_rex:string -> (trigger * job) list -> unit
 end
 
 (** The main functor of Cacio. *)
@@ -403,73 +409,86 @@ module Shared : COMPONENT_API
 
 (** Global pipelines.
 
-    Global pipelines are shared between components. *)
-type global_pipeline =
-  | Before_merging
-  | Merge_train
-  | Schedule_extended_test
-  | Custom_extended_test
-  | Master
-  | Scheduled_docker_build
-  | Scheduled_docker_master_snapshot
-  | Scheduled_test_release
-  | Publish_release_page
-  | Test_publish_release_page
-  (* Release tag pipelines *)
-  | Major_release_tag
-  | Major_release_tag_test
-  | Minor_release_tag
-  | Minor_release_tag_test
-  | Beta_release_tag
-  | Beta_release_tag_test
-  | Non_release_tag
-  | Non_release_tag_test
-  | Packaging_revision
-  | Packaging_revision_test
-  | Octez_latest_release
-  | Octez_latest_release_test
-  (* Debian packaging pipelines *)
-  | Debian_partial
-  | Debian_daily
+    Global pipelines are pipelines that are shared between components:
+    several components can add jobs to them with {!register_jobs}, and no
+    single component owns them.
+
+    Cacio does not define any global pipeline itself: use
+    {!new_global_pipeline} to define one. *)
+type global_pipeline
+
+(** Define a global pipeline outside of Cacio.
+
+    [new_global_pipeline ~description name rule] defines a global pipeline
+    named [name], that GitLab creates when [rule] holds. Components can then
+    add jobs to it with {!register_jobs}, and {!close} registers it with CIAO
+    once all jobs have been added.
+
+    [rule] is lazy because it is only forced by {!close}, i.e. once all
+    components have been initialized. Some rules need this: the rule of the
+    [non_release_tag] pipelines is defined from the release tags of all
+    components (see {!get_release_tag_rexes}), which are only all known once
+    every component has declared its release pipelines.
+
+    [description] is printed by [ci/bin/main.exe --list-pipelines].
+    Its first sentence should be short (<= 80 characters) and be followed by
+    two new-lines. The remainder should detail what the pipeline does, why we
+    do it, when it happens, how, and by whom it is triggered.
+
+    If [variables] is set, these variables are added to the [workflow:] clause
+    of this pipeline. Similarly for [auto_cancel].
+
+    The other arguments control how the jobs of this pipeline are converted:
+    - if [interruptible_pipeline] is [false], jobs are not interruptible
+      (for instance, scheduled pipelines usually are not supposed to be interruptible);
+    - if [interruptible_publish] is [true], jobs of the [Publish] stage are
+      interruptible;
+    - if [with_condition] is [true], the conditions of jobs (see [only_if])
+      are taken into account; use this for merge request pipelines only,
+      as other pipelines run all of their jobs unconditionally;
+    - if [with_job_trigger] is [true], the manual [trigger] job is added to the
+      pipeline and all jobs that are not [Immediate] or [Manual] are made to
+      depend on it;
+    - if [with_datadog_pipeline_trace] is [false], the
+      [datadog_pipeline_trace] job is not added to the pipeline
+      (it is added by default);
+    - if [allow_manual_jobs] is [false], {!register_jobs} refuses [Manual]
+      jobs for this pipeline. *)
+val new_global_pipeline :
+  ?variables:Gitlab_ci.Types.variables ->
+  ?auto_cancel:Gitlab_ci.Types.auto_cancel ->
+  ?interruptible_pipeline:bool ->
+  ?interruptible_publish:bool ->
+  ?with_condition:bool ->
+  ?with_job_trigger:bool ->
+  ?with_datadog_pipeline_trace:bool ->
+  ?allow_manual_jobs:bool ->
+  description:string ->
+  string ->
+  Gitlab_ci.If.t Lazy.t ->
+  global_pipeline
 
 (** Add jobs to a given global pipeline. *)
 val register_jobs : global_pipeline -> (trigger * job) list -> unit
 
-(** Register jobs to be included in [before_merging] and [merge_train] pipelines.
-
-    This is equivalent to registering the job with both
-    [register_jobs Before_merging] and [register_jobs Merge_train]. *)
-val register_merge_request_jobs : (trigger * job) list -> unit
-
-(** Register jobs to be included in release pipelines.
-
-    This registers jobs into:
-    - [Major_release_tag]
-    - [Beta_release_tag]
-    - [Non_release_tag] *)
-val register_release_jobs : (trigger * job) list -> unit
-
-(** Register jobs to be included in test release pipelines.
-
-    This registers jobs into:
-    - [Major_release_tag_test]
-    - [Beta_release_tag_test]
-    - [Non_release_tag_test] *)
-val register_test_release_jobs : (trigger * job) list -> unit
-
 (** {2 Listing registered jobs and more} *)
 
-(** Only call these functions after all jobs are registered.
-    They are meant to be called from [ci/bin/main.ml]
-    when registering the pipelines with CIAO. *)
+(** Only call these functions after all jobs are registered. *)
 
-(** Get the list of jobs registered for a given global pipeline. *)
-val get_jobs : global_pipeline -> Tezos_ci.tezos_job list
+(** Register all pipelines that were defined with {!new_global_pipeline}
+    with CIAO.
+
+    After that, it is no longer possible to register new jobs and pipelines:
+    the set of pipelines is closed. *)
+val close : unit -> unit
 
 (** Regular expressions that match release tags.
 
-    To be used in [ci/bin/main.ml] to define the [non_release_tag]
-    and [non_release_tag_test] pipelines. *)
+    Those are the tags of the release pipelines that components declared with
+    the [register_dedicated_*_pipeline] functions of {!COMPONENT_API}.
+    Used to define the pipelines that run on tags which are {e not} release
+    tags. Only call this once all components have been initialized:
+    {!close} is what guarantees it, since it forces the rules of pipelines. *)
 val get_release_tag_rexes : unit -> string list
 
 (** Get the names and locations of the jobs that were registered with the [job] function. *)
@@ -484,12 +503,6 @@ val get_declared_jobs :
 val output_tezt_job_list : string -> unit
 
 (** {2 Future work} *)
-
-(** One idea would be to have Cacio provide a dedicated function to create Tezt jobs.
-    This would automatically cause the relevant pipelines with those jobs
-    to have a [select_tezts] job.
-    It could assume that the [main.ml] is located in [component/tezt]
-    (although this requires to change [COMPONENT] to be able to identify the main path). *)
 
 (** Ideally, all components would only have a single path (their toplevel directory).
     For now, we choose to allow multiple paths, so that:
@@ -517,7 +530,10 @@ val output_tezt_job_list : string -> unit
 (** Another idea would be to have the default ~force_if_label be ["ci--" ^ component_name].
     Or to automatically add this label to the list. *)
 
-(** The function [job] currently takes [?image_dependencies] as an optional argument.
-    This is temporary and should be replaced by ~needs:[job_to_build_image]
-    once all the images have been migrated to Cacio.
-    In that case, Cacio would add the [job_to_build_image] in the pipeline, as a dependency. *)
+(** Pipelines that are declared by components, with the
+    [register_*_pipeline] functions of {!COMPONENT_API}, are registered with
+    CIAO as soon as they are declared, since all of their jobs are given at
+    that point. They could instead be defined with {!new_global_pipeline}
+    (renamed into [new_pipeline]) and registered by {!close} like global
+    pipelines, which would unify the two code paths. The value of doing so is
+    low though: it would not make Cacio more modular. *)

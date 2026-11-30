@@ -16,6 +16,11 @@ type t = {
   finalized_view : bool;
   execution_pool : Lwt_domain.pool;
   trace_host_funs : bool;
+  michelson_hard_gas_limit_per_block : int option;
+      (** Sandbox-only override for [Tezlink_constants]'s
+          [hard_gas_limit_per_block]. Populated from
+          [Sequencer.sandbox_config] in [Sequencer.main] when running under
+          [run sandbox] / [run tezlink sandbox]; [None] in production. *)
 }
 
 let get_evm_state ctxt hash =
@@ -257,8 +262,8 @@ let network_sanity_check ~network ctxt =
 
   return_unit
 
-let load ~pool ?network ?smart_rollup_address (configuration : Configuration.t)
-    =
+let load ~pool ?network ?smart_rollup_address
+    ?michelson_hard_gas_limit_per_block (configuration : Configuration.t) =
   let open Lwt_result_syntax in
   let* store =
     Evm_store.init
@@ -296,6 +301,7 @@ let load ~pool ?network ?smart_rollup_address (configuration : Configuration.t)
       finalized_view = configuration.finalized_view;
       execution_pool = pool;
       trace_host_funs = configuration.opentelemetry.trace_host_functions;
+      michelson_hard_gas_limit_per_block;
     }
   in
 
@@ -550,10 +556,10 @@ let assemble_blueprint ?log_file ?profile ctxt blueprint evm_state =
                     hash))
         txns
     in
-    let* evm_state, _ =
+    let* evm_state, _, _ =
       List.fold_left_es
-        (fun (evm_state, idx) (hash, txn) ->
-          let* _, evm_state =
+        (fun (evm_state, idx, receipts_count) (hash, txn) ->
+          let* receipt, evm_state =
             Evm_state.execute_single_transaction
               ~storage_version
               ~data_dir:ctxt.data_dir
@@ -565,12 +571,17 @@ let assemble_blueprint ?log_file ?profile ctxt blueprint evm_state =
                 timestamp = blueprint.blueprint.timestamp;
                 number = blueprint.blueprint.number;
                 transactions_count = idx;
+                receipts_count;
               }
               hash
               txn
           in
-          return (evm_state, Int32.succ idx))
-        (evm_state, 0l)
+          return
+            ( evm_state,
+              Int32.succ idx,
+              if Option.is_some receipt then receipts_count + 1
+              else receipts_count ))
+        (evm_state, 0l, 0)
         txns
     in
 
@@ -751,7 +762,12 @@ module Http_tracer = struct
     let open Lwt_result_syntax in
     let (Ethereum_types.Hash (Hex hash)) = transaction_hash in
     let hash = String.lowercase_ascii hash in
-    let path = Durable_storage_path.Http_trace.for_tx ~transaction_hash:hash in
+    let* storage_version = Durable_storage.storage_version state in
+    let path =
+      Durable_storage_path.Http_trace.for_tx
+        ~storage_version
+        ~transaction_hash:hash
+    in
     let* bytes_opt = Durable_storage.read_opt (Raw_path path) state in
     match bytes_opt with
     | None -> return []

@@ -29,6 +29,8 @@ module Chain_id : sig
 
   val compare : chain_id -> chain_id -> int
 
+  val equal : chain_id -> chain_id -> bool
+
   val pp : Format.formatter -> chain_id -> unit
 end
 
@@ -94,7 +96,7 @@ end
 
 module Tezos_block : sig
   module Protocol : sig
-    type t = S023 | T024
+    type t = T024 | U025
   end
 
   type t = {
@@ -142,8 +144,6 @@ module Tezos_block : sig
     end
   end
 end
-
-type single_tx_receipt = Ethereum of Transaction_receipt.t | Tezos
 
 type 'a block = Eth of 'a Ethereum_types.block | Tez of Tezos_block.t
 

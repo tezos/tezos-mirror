@@ -9,44 +9,6 @@ open Tezos_ci
 
 (** {2 Changesets} *)
 
-(** Modifying these files will unconditionally execute all conditional jobs.
-
-    If the CI configuration of [before_merging] or [merge_train]
-    pipelines change, we execute all jobs of these merge request
-    pipelines. (We cannot currently have a finer grain and run only
-    the jobs that are modified.)
-
-    As Changesets should only be present in merge request pipelines,
-    other pipelines' files need not be in the changeset.
-
-    [changeset_base] should be included in all Changesets below, any
-    exceptions should be explained. *)
-let changeset_base =
-  Changeset.make
-    [
-      ".gitlab/ci/pipelines/merge_train.yml";
-      ".gitlab/ci/pipelines/before_merging.yml";
-      ".gitlab-ci.yml";
-    ]
-
-let changeset_images_rust_toolchain =
-  Changeset.make
-    [
-      "images/rust-toolchain/**/*";
-      "images/create_image.sh";
-      "images/scripts/install_datadog_static.sh";
-      "scripts/version.sh";
-    ]
-
-let changeset_images_rust_sdk_bindings =
-  Changeset.make
-    [
-      "images/rust-sdk-bindings/**/*";
-      "images/create_image.sh";
-      "images/scripts/install_datadog_static.sh";
-      "scripts/version.sh";
-    ]
-
 (** Only if octez source code has changed *)
 let changeset_octez =
   let octez_source_content =
@@ -57,63 +19,10 @@ let changeset_octez =
     |> Changeset.make
   in
   Changeset.(
-    changeset_base @ octez_source_content
+    octez_source_content
     @ make
         [
           "etherlink/**/*";
           "michelson_test_scripts/**/*";
           "tzt_reference_test_suite/**/*";
         ])
-
-let changeset_debian_packages =
-  Changeset.(
-    make
-      [
-        ".gitlab/ci/pipelines/debian_repository_partial_auto.yml";
-        "scripts/packaging/build-deb-local.sh";
-        "scripts/packaging/Release.conf";
-        "scripts/packaging/octez/debian/*";
-        "scripts/ci/build-debian-packages_current.sh";
-        "scripts/ci/build-debian-packages.sh";
-        "scripts/ci/prepare-apt-repo.sh";
-        "scripts/ci/create_debian_repo.sh";
-        "docs/introduction/install-bin-deb.sh";
-        "scripts/version.sh";
-      ])
-
-let changeset_rpm_packages =
-  Changeset.(
-    make
-      [
-        ".gitlab/ci/pipelines/rpm_repository_partial_auto.yml";
-        "scripts/packaging/build-rpm-local.sh";
-        "scripts/packaging/octez/rpm/*";
-        "scripts/packaging/tests/rpm/*";
-        "rpm-deps-build.Dockerfile";
-        "scripts/ci/build-packages-dependencies.sh";
-        "scripts/ci/build-rpm-packages.sh";
-        "scripts/ci/prepare-apt-rpm-repo.sh";
-        "scripts/ci/create_rpm_repo.sh";
-        "scripts/version.sh";
-        "manifest/**/*.ml*";
-      ])
-
-let changeset_homebrew =
-  Changeset.(
-    make
-      [
-        ".gitlab/ci/pipelines/homebrew_auto.yml";
-        "scripts/packaging/test_homebrew_install.sh";
-        "scripts/packaging/homebrew_release.sh";
-        "images/scripts/install-gcloud.sh";
-        "scripts/packaging/homebrew_install.sh";
-        "scripts/packaging/octez/homebrew/Formula/*";
-        "scripts/version.sh";
-      ])
-
-let changeset_test_sdk_bindings =
-  Changeset.(
-    changeset_base
-    @ changeset_images_rust_sdk_bindings
-      (* Run if the [rust-sdk-bindings] image is updated *)
-    @ Sdk_bindings_ci.changeset)

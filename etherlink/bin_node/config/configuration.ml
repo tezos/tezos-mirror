@@ -46,6 +46,7 @@ type kernel_execution_config = {
   preimages : string option;
   preimages_endpoint : Uri.t option;
   native_execution_policy : native_execution_policy;
+  preimages_download_concurrency : int;
 }
 
 type garbage_collector_parameters = {
@@ -167,6 +168,8 @@ let default_websockets_config =
     rate_limit = None;
   }
 
+type sqlite_compression_config = {compression_level : int; batch_size : int}
+
 type experimental_features = {
   drop_duplicate_on_injection : bool;
   blueprints_publisher_order_enabled : bool;
@@ -178,6 +181,7 @@ type experimental_features = {
   periodic_snapshot_path : string option;
   preconfirmation_stream_enabled : bool;
   compact_receipt_encoding : bool;
+  sqlite_compression : sqlite_compression_config option;
 }
 
 type gcp_key = {
@@ -268,6 +272,10 @@ type t = {
   fee_history : fee_history;
   finalized_view : bool;
   history_mode : history_mode option;
+  gc_time_of_day : int option;
+      (* Time of day, in seconds since UTC midnight (0..86399), at which the
+         daily history garbage collection should be performed. When [None], the
+         GC drifts relative to the previous split. *)
   db : db;
   opentelemetry : telemetry_config;
   tx_queue : tx_queue;
@@ -290,6 +298,8 @@ let default_filter_config ?max_nb_blocks ?max_nb_logs ?chunk_size () =
 let default_enable_send_raw_transaction = true
 
 let default_history_mode = Archive
+
+let default_gc_time_of_day = None
 
 let gc_param_from_retention_period ~days =
   {split_frequency_in_seconds = 86_400; number_of_chunks = days}
@@ -324,6 +334,49 @@ let string_of_history_mode_info = function
   | Full _ -> "Full"
   | Seed _ -> "Seed"
 
+let gc_time_of_day_of_string str =
+  let open Option_syntax in
+  let parse_ranged max s =
+    (* Guard against [int_of_string_opt] accepting non-decimal literals such as
+       ["0x12"], ["+8"] or ["1_2"], which are not part of the [HH:MM] grammar. *)
+    let* n =
+      if s <> "" && String.for_all (fun c -> c >= '0' && c <= '9') s then
+        int_of_string_opt s
+      else None
+    in
+    if n < max then return n else None
+  in
+  let* hours, minutes, seconds =
+    match String.split_on_char ':' str with
+    | [hours; minutes] ->
+        let* hours = parse_ranged 24 hours in
+        let* minutes = parse_ranged 60 minutes in
+        return (hours, minutes, 0)
+    | [hours; minutes; seconds] ->
+        let* hours = parse_ranged 24 hours in
+        let* minutes = parse_ranged 60 minutes in
+        let* seconds = parse_ranged 60 seconds in
+        return (hours, minutes, seconds)
+    | _ -> None
+  in
+  return ((((hours * 60) + minutes) * 60) + seconds)
+
+let string_of_gc_time_of_day seconds =
+  let hours = seconds / 3600 in
+  let minutes = seconds mod 3600 / 60 in
+  let seconds = seconds mod 60 in
+  if seconds = 0 then Format.sprintf "%02d:%02d" hours minutes
+  else Format.sprintf "%02d:%02d:%02d" hours minutes seconds
+
+let gc_time_of_day_encoding =
+  Data_encoding.conv_with_guard
+    string_of_gc_time_of_day
+    (fun str ->
+      Option.to_result
+        ~none:"Invalid GC time of day, expected HH:MM (or HH:MM:SS) in UTC"
+        (gc_time_of_day_of_string str))
+    Data_encoding.string
+
 let pp_history_mode_debug fmt h =
   Format.pp_print_string fmt @@ string_of_history_mode_debug h
 
@@ -331,6 +384,9 @@ let pp_history_mode_info fmt h =
   Format.pp_print_string fmt @@ string_of_history_mode_info h
 
 let default_l2_chains = None
+
+let default_sqlite_compression_config =
+  {compression_level = 3; batch_size = 10000}
 
 let default_experimental_features =
   {
@@ -344,6 +400,7 @@ let default_experimental_features =
     periodic_snapshot_path = None;
     preconfirmation_stream_enabled = false;
     compact_receipt_encoding = false;
+    sqlite_compression = None;
   }
 
 let default_rpc_addr = "127.0.0.1"
@@ -530,6 +587,15 @@ let restricted_rpcs_encoding =
 
 let default_native_execution_policy = Rpcs_only
 
+(* Enough to hide most of the latency of a preimages endpoint without opening
+   so many connections that a modest one starts refusing them. *)
+let default_preimages_download_concurrency = 8
+
+(* The download holds one connection per unit of concurrency, and it stops
+   getting faster well before this: past a couple of dozen, the extra file
+   descriptors buy nothing the endpoint is willing to serve. *)
+let max_preimages_download_concurrency = 256
+
 let kernel_execution_config_dft ?preimages ?preimages_endpoint
     ?native_execution_policy () =
   {
@@ -539,6 +605,7 @@ let kernel_execution_config_dft ?preimages ?preimages_endpoint
       Option.value
         ~default:default_native_execution_policy
         native_execution_policy;
+    preimages_download_concurrency = default_preimages_download_concurrency;
   }
 
 let default_sequencer_sunset_sec = 300L
@@ -1037,6 +1104,68 @@ let websocket_rate_limit_encoding =
           websocket_rate_limit_strategy_encoding
           default_websocket_rate_limit_strategy)
 
+let sqlite_compression_config_obj_encoding =
+  let open Data_encoding in
+  (* zstd accepts compression levels from -131072 (fastest, ZSTD_minCLevel)
+     to 22 (slowest). Levels 20..22 are zstd's "ultra" mode: each
+     compression call can allocate up to ~1.5 GiB of working memory and
+     runs 5-10x slower per level vs. 19, for typically <2% additional
+     size win — a real footgun on the EVM node's INSERT hot path. We
+     cap at 19, which zstd's own docs call "high compression" and which
+     every production guide treats as the practical ceiling. *)
+  let zstd_level_min = 1 in
+  let zstd_level_max = 19 in
+  conv
+    (fun {compression_level; batch_size} -> (compression_level, batch_size))
+    (fun (compression_level, batch_size) -> {compression_level; batch_size})
+    (obj2
+       (dft
+          ~description:
+            (Format.sprintf
+               "zstd compression level applied at INSERT time (allowed range: \
+                %d..%d)."
+               zstd_level_min
+               zstd_level_max)
+          "compression_level"
+          (ranged_int zstd_level_min zstd_level_max)
+          default_sqlite_compression_config.compression_level)
+       (dft
+          ~description:
+            "Maximum number of rows processed per migration batch UPDATE."
+          "batch_size"
+          (* Capped at 100k to bound the per-batch transaction WAL and
+             the memory footprint of a single batch's [zstd_compress]
+             allocations. Going higher buys negligible throughput on
+             realistic data and risks OOM on machines with limited
+             RAM. *)
+          (ranged_int 1 100_000)
+          default_sqlite_compression_config.batch_size))
+
+(* Encoding of [sqlite_compression_config option] that accepts both a
+   shortcut [bool] (true = defaults, false = disabled) and the full
+   configuration object. *)
+let sqlite_compression_config_encoding =
+  let open Data_encoding in
+  union
+    [
+      case
+        ~title:"bool"
+        (Tag 0)
+        bool
+        (function
+          | Some c when c = default_sqlite_compression_config -> Some true
+          | None -> Some false
+          | _ -> None)
+        (function
+          | true -> Some default_sqlite_compression_config | false -> None);
+      case
+        ~title:"object"
+        (Tag 1)
+        sqlite_compression_config_obj_encoding
+        (function Some c -> Some c | None -> None)
+        (fun c -> Some c);
+    ]
+
 let experimental_features_encoding =
   let open Data_encoding in
   conv
@@ -1051,32 +1180,35 @@ let experimental_features_encoding =
            periodic_snapshot_path;
            preconfirmation_stream_enabled;
            compact_receipt_encoding;
+           sqlite_compression;
          }
        ->
-      ( ( drop_duplicate_on_injection,
-          blueprints_publisher_order_enabled,
-          enable_send_raw_transaction,
-          None,
-          overwrite_simulation_tick_limit,
-          None ),
-        ( rpc_server,
-          spawn_rpc,
-          l2_chains,
-          periodic_snapshot_path,
-          preconfirmation_stream_enabled,
-          compact_receipt_encoding ) ))
-    (fun ( ( drop_duplicate_on_injection,
-             blueprints_publisher_order_enabled,
-             enable_send_raw_transaction,
-             _node_transaction_validation,
-             overwrite_simulation_tick_limit,
-             _next_wasm_runtime ),
-           ( rpc_server,
-             spawn_rpc,
-             l2_chains,
-             periodic_snapshot_path,
-             preconfirmation_stream_enabled,
-             compact_receipt_encoding ) )
+      ( ( ( drop_duplicate_on_injection,
+            blueprints_publisher_order_enabled,
+            enable_send_raw_transaction,
+            None,
+            overwrite_simulation_tick_limit,
+            None ),
+          ( rpc_server,
+            spawn_rpc,
+            l2_chains,
+            periodic_snapshot_path,
+            preconfirmation_stream_enabled,
+            compact_receipt_encoding ) ),
+        sqlite_compression ))
+    (fun ( ( ( drop_duplicate_on_injection,
+               blueprints_publisher_order_enabled,
+               enable_send_raw_transaction,
+               _node_transaction_validation,
+               overwrite_simulation_tick_limit,
+               _next_wasm_runtime ),
+             ( rpc_server,
+               spawn_rpc,
+               l2_chains,
+               periodic_snapshot_path,
+               preconfirmation_stream_enabled,
+               compact_receipt_encoding ) ),
+           sqlite_compression )
        ->
       {
         drop_duplicate_on_injection;
@@ -1089,103 +1221,120 @@ let experimental_features_encoding =
         periodic_snapshot_path;
         preconfirmation_stream_enabled;
         compact_receipt_encoding;
+        sqlite_compression;
       })
     (merge_objs
-       (obj6
+       (merge_objs
+          (obj6
+             (dft
+                ~description:
+                  "Request the rollup node to filter messages it has already \
+                   forwarded to the Layer 1 network. Require an unreleased \
+                   version of the Smart Rollup node."
+                "drop_duplicate_on_injection"
+                bool
+                default_experimental_features.drop_duplicate_on_injection)
+             (dft
+                ~description:
+                  "Request the rollup node to prioritize messages by level \
+                   when publishing blueprints in the layer 1."
+                "blueprints_publisher_order_enabled"
+                bool
+                default_experimental_features.blueprints_publisher_order_enabled)
+             (dft
+                ~description:
+                  "Enable or disable the `eth_sendRawTransaction` method. \
+                   DEPRECATED:  You should use \"rpc.restricted_rpcs\" \
+                   instead."
+                "enable_send_raw_transaction"
+                bool
+                default_experimental_features.enable_send_raw_transaction)
+             (opt
+                ~description:
+                  "DEPRECATED: You should remove this option from your \
+                   configuration file."
+                "node_transaction_validation"
+                bool)
+             (dft
+                "overwrite_simulation_tick_limit"
+                ~description:
+                  "When enabled, the eth_call method is not subject to the \
+                   tick limit. This can be useful to execute calls that will \
+                   not be injected in transactions (similarly to what the \
+                   Uniswap V3 frontend does to prepare swaps). However, it can \
+                   lead to confusing UX for users, where eth_estimateGas fails \
+                   when eth_call succeeded."
+                bool
+                default_experimental_features.overwrite_simulation_tick_limit)
+             (opt
+                "next_wasm_runtime"
+                ~description:
+                  "Enable or disable the experimental WASM runtime that is \
+                   expected to replace the Smart Rollup’s Fast Exec runtime. \
+                   DEPRECATED: You should remove this option from your \
+                   configuration file."
+                bool))
+          (obj6
+             (dft
+                "rpc_server"
+                ~description:
+                  "Choose the RPC server implementation, \'dream\' or \
+                   \'resto\', the latter being the default one."
+                rpc_server_encoding
+                default_experimental_features.rpc_server)
+             (dft
+                "spawn_rpc"
+                ~description:"Spawn a RPC node listening on the given port"
+                (option @@ obj1 (req "protected_port" (ranged_int 1 65535)))
+                default_experimental_features.spawn_rpc)
+             (dft
+                "l2_chains"
+                ~description:
+                  "Configuration of l2_chains for multisequencing.\n\
+                  \                 If not set, the node will adopt a single \
+                   chain behaviour."
+                (option (list l2_chain_encoding))
+                default_l2_chains)
+             (dft
+                "periodic_snapshot_path"
+                ~description:"Path to the periodic snapshot file"
+                (option string)
+                default_experimental_features.periodic_snapshot_path)
+             (dft
+                "preconfirmation_stream_enabled"
+                ~description:
+                  "Activate or not the preconfirmation stream. This includes \
+                   the sequencer as well as the observer."
+                bool
+                default_experimental_features.preconfirmation_stream_enabled)
+             (dft
+                "compact_receipt_encoding"
+                ~description:
+                  "When enabled, transaction receipts are written to the store \
+                   using a compact encoding: all-zero logs blooms are stored \
+                   as empty bytes, and per-log context fields (blockNumber, \
+                   blockHash, transactionHash, transactionIndex) are stripped \
+                   since they are derivable from the outer transaction row. \
+                   Defaults to [false] so that receipts remain readable by \
+                   older node releases that predate the compact encoding, \
+                   allowing operators to roll back the binary if needed. The \
+                   decoder always accepts both formats, so this flag only \
+                   affects writes."
+                bool
+                default_experimental_features.compact_receipt_encoding)))
+       (obj1
           (dft
              ~description:
-               "Request the rollup node to filter messages it has already \
-                forwarded to the Layer 1 network. Require an unreleased \
-                version of the Smart Rollup node."
-             "drop_duplicate_on_injection"
-             bool
-             default_experimental_features.drop_duplicate_on_injection)
-          (dft
-             ~description:
-               "Request the rollup node to prioritize messages by level when \
-                publishing blueprints in the layer 1."
-             "blueprints_publisher_order_enabled"
-             bool
-             default_experimental_features.blueprints_publisher_order_enabled)
-          (dft
-             ~description:
-               "Enable or disable the `eth_sendRawTransaction` method. \
-                DEPRECATED:  You should use \"rpc.restricted_rpcs\" instead."
-             "enable_send_raw_transaction"
-             bool
-             default_experimental_features.enable_send_raw_transaction)
-          (opt
-             ~description:
-               "DEPRECATED: You should remove this option from your \
-                configuration file."
-             "node_transaction_validation"
-             bool)
-          (dft
-             "overwrite_simulation_tick_limit"
-             ~description:
-               "When enabled, the eth_call method is not subject to the tick \
-                limit. This can be useful to execute calls that will not be \
-                injected in transactions (similarly to what the Uniswap V3 \
-                frontend does to prepare swaps). However, it can lead to \
-                confusing UX for users, where eth_estimateGas fails when \
-                eth_call succeeded."
-             bool
-             default_experimental_features.overwrite_simulation_tick_limit)
-          (opt
-             "next_wasm_runtime"
-             ~description:
-               "Enable or disable the experimental WASM runtime that is \
-                expected to replace the Smart Rollup’s Fast Exec runtime. \
-                DEPRECATED: You should remove this option from your \
-                configuration file."
-             bool))
-       (obj6
-          (dft
-             "rpc_server"
-             ~description:
-               "Choose the RPC server implementation, \'dream\' or \'resto\', \
-                the latter being the default one."
-             rpc_server_encoding
-             default_experimental_features.rpc_server)
-          (dft
-             "spawn_rpc"
-             ~description:"Spawn a RPC node listening on the given port"
-             (option @@ obj1 (req "protected_port" (ranged_int 1 65535)))
-             default_experimental_features.spawn_rpc)
-          (dft
-             "l2_chains"
-             ~description:
-               "Configuration of l2_chains for multisequencing.\n\
-               \                 If not set, the node will adopt a single \
-                chain behaviour."
-             (option (list l2_chain_encoding))
-             default_l2_chains)
-          (dft
-             "periodic_snapshot_path"
-             ~description:"Path to the periodic snapshot file"
-             (option string)
-             default_experimental_features.periodic_snapshot_path)
-          (dft
-             "preconfirmation_stream_enabled"
-             ~description:
-               "Activate or not the preconfirmation stream. This includes the \
-                sequencer as well as the observer."
-             bool
-             default_experimental_features.preconfirmation_stream_enabled)
-          (dft
-             "compact_receipt_encoding"
-             ~description:
-               "When enabled, transaction receipts are written to the store \
-                using a compact encoding: all-zero logs blooms are stored as \
-                empty bytes, and per-log context fields (blockNumber, \
-                blockHash, transactionHash, transactionIndex) are stripped \
-                since they are derivable from the outer transaction row. \
-                Defaults to [false] so that receipts remain readable by older \
-                node releases that predate the compact encoding, allowing \
-                operators to roll back the binary if needed. The decoder \
-                always accepts both formats, so this flag only affects writes."
-             bool
-             default_experimental_features.compact_receipt_encoding)))
+               "Opt-in zstd compression of the EVM node's large BLOB columns \
+                (transactions.receipt_fields, transactions.object_fields, \
+                blocks.block, blueprints.payload). When set, new writes to \
+                these columns are compressed at INSERT time and a background \
+                worker incrementally backfills pre-existing uncompressed rows. \
+                Reads transparently handle both forms. Accepts the full config \
+                object, [true] (enabled with defaults), or [false] (disabled)."
+             "sqlite_compression"
+             sqlite_compression_config_encoding
+             default_experimental_features.sqlite_compression)))
 
 (* A chunk is at most 4 KBytes. A transaction is around 150 bytes. Having 4
    connections up gives roughly 100TPS (4 * 4000 / 150), which should cover
@@ -1415,11 +1564,29 @@ let kernel_execution_encoding ?network () =
       | None -> opt ~description name encoding
     in
     conv
-      (fun {preimages; preimages_endpoint; native_execution_policy} ->
-        (preimages, preimages_endpoint, native_execution_policy))
-      (fun (preimages, preimages_endpoint, native_execution_policy) ->
-        {preimages; preimages_endpoint; native_execution_policy})
-      (obj3
+      (fun {
+             preimages;
+             preimages_endpoint;
+             native_execution_policy;
+             preimages_download_concurrency;
+           }
+         ->
+        ( preimages,
+          preimages_endpoint,
+          native_execution_policy,
+          preimages_download_concurrency ))
+      (fun ( preimages,
+             preimages_endpoint,
+             native_execution_policy,
+             preimages_download_concurrency )
+         ->
+        {
+          preimages;
+          preimages_endpoint;
+          native_execution_policy;
+          preimages_download_concurrency;
+        })
+      (obj4
          (opt
             ~description:
               "Path to a directory containing the preimages the kernel can \
@@ -1443,7 +1610,17 @@ let kernel_execution_encoding ?network () =
                `always`. Default to `never`."
             "native_execution_policy"
             native_execution_policy_encoding
-            default_native_execution_policy)))
+            default_native_execution_policy)
+         (dft
+            ~description:
+              "Number of preimages downloaded at a time from the preimages \
+               endpoint, when the node downloads a kernel it has seen an \
+               upgrade announced for, or with `download kernel`. Raise it for \
+               a distant endpoint, lower it for one that limits the number of \
+               requests it accepts."
+            "preimages_download_concurrency"
+            (ranged_int 1 max_preimages_download_concurrency)
+            default_preimages_download_concurrency)))
 
 let rpc_encoding =
   Data_encoding.(
@@ -1623,6 +1800,7 @@ let encoding ?network () : t Data_encoding.t =
            kernel_execution;
            finalized_view;
            history_mode;
+           gc_time_of_day;
            db;
            opentelemetry;
            tx_queue;
@@ -1637,16 +1815,17 @@ let encoding ?network () : t Data_encoding.t =
             experimental_features,
             gcp_kms,
             fee_history ),
-          ( kernel_execution,
-            public_rpc,
-            private_rpc,
-            websockets,
-            finalized_view,
-            history_mode,
-            db,
-            opentelemetry,
-            tx_queue,
-            performance_profile ) ) ))
+          ( ( kernel_execution,
+              public_rpc,
+              private_rpc,
+              websockets,
+              finalized_view,
+              history_mode,
+              db,
+              opentelemetry,
+              tx_queue,
+              performance_profile ),
+            gc_time_of_day ) ) ))
     (fun ( ( data_dir,
              log_filter,
              sequencer,
@@ -1661,16 +1840,17 @@ let encoding ?network () : t Data_encoding.t =
                experimental_features,
                gcp_kms,
                fee_history ),
-             ( kernel_execution,
-               public_rpc,
-               private_rpc,
-               websockets,
-               finalized_view,
-               history_mode,
-               db,
-               opentelemetry,
-               tx_queue,
-               performance_profile ) ) )
+             ( ( kernel_execution,
+                 public_rpc,
+                 private_rpc,
+                 websockets,
+                 finalized_view,
+                 history_mode,
+                 db,
+                 opentelemetry,
+                 tx_queue,
+                 performance_profile ),
+               gc_time_of_day ) ) )
        ->
       {
         data_dir;
@@ -1690,6 +1870,7 @@ let encoding ?network () : t Data_encoding.t =
         kernel_execution;
         finalized_view;
         history_mode;
+        gc_time_of_day;
         db;
         opentelemetry;
         tx_queue;
@@ -1759,51 +1940,62 @@ let encoding ?network () : t Data_encoding.t =
                 default_experimental_features)
              (dft "gcp_kms" gcp_kms_encoding default_gcp_kms)
              (dft "fee_history" fee_history_encoding default_fee_history))
-          (obj10
-             (dft
-                "kernel_execution"
-                (kernel_execution_encoding ?network ())
-                (kernel_execution_config_dft
-                   ?preimages_endpoint:
-                     (Option.map default_preimages_endpoint network)
-                   ()))
-             (dft "public_rpc" rpc_encoding (default_rpc ()))
-             (opt "private_rpc" rpc_encoding)
-             (opt "websockets" websockets_config_encoding)
-             (dft
-                ~description:
-                  "When enabled, the node only expose blocks that are \
-                   finalized, i.e., the `latest` block parameter becomes a \
-                   synonym for `finalized`."
-                "finalized_view"
-                bool
-                false)
-             (opt
-                "history"
-                ~description:
-                  "History mode of the EVM node (archive, full:N, rolling:N, \
-                   or seed:N)"
-                history_mode_encoding)
-             (dft
-                "db"
-                ~description:"Database connection configuration"
-                db_encoding
-                default_db)
-             (dft
-                "opentelemetry"
-                ~description:"Enable or disable opentelemetry profiling"
-                telemetry_config_encoding
-                default_telemetry_config)
-             (dft
-                "tx_pool"
-                ~description:"Configuration for the tx pool"
-                tx_queue_encoding
-                default_tx_queue)
-             (dft
-                "performance_profile"
-                ~description:"Performance profile for EVM node GC"
-                performance_profile_encoding
-                default_performance_profile))))
+          (merge_objs
+             (obj10
+                (dft
+                   "kernel_execution"
+                   (kernel_execution_encoding ?network ())
+                   (kernel_execution_config_dft
+                      ?preimages_endpoint:
+                        (Option.map default_preimages_endpoint network)
+                      ()))
+                (dft "public_rpc" rpc_encoding (default_rpc ()))
+                (opt "private_rpc" rpc_encoding)
+                (opt "websockets" websockets_config_encoding)
+                (dft
+                   ~description:
+                     "When enabled, the node only expose blocks that are \
+                      finalized, i.e., the `latest` block parameter becomes a \
+                      synonym for `finalized`."
+                   "finalized_view"
+                   bool
+                   false)
+                (opt
+                   "history"
+                   ~description:
+                     "History mode of the EVM node (archive, full:N, \
+                      rolling:N, or seed:N)"
+                   history_mode_encoding)
+                (dft
+                   "db"
+                   ~description:"Database connection configuration"
+                   db_encoding
+                   default_db)
+                (dft
+                   "opentelemetry"
+                   ~description:"Enable or disable opentelemetry profiling"
+                   telemetry_config_encoding
+                   default_telemetry_config)
+                (dft
+                   "tx_pool"
+                   ~description:"Configuration for the tx pool"
+                   tx_queue_encoding
+                   default_tx_queue)
+                (dft
+                   "performance_profile"
+                   ~description:"Performance profile for EVM node GC"
+                   performance_profile_encoding
+                   default_performance_profile))
+             (obj1
+                (opt
+                   "gc_time_of_day"
+                   ~description:
+                     "Time of day (HH:MM, or HH:MM:SS, in UTC) at which the \
+                      daily history garbage collection is performed. Only \
+                      relevant for full/rolling/seed history modes. When \
+                      unset, the GC drifts relative to the previous garbage \
+                      collection."
+                   gc_time_of_day_encoding)))))
 
 let pp_print_json fmt config =
   let json =
@@ -2036,6 +2228,7 @@ module Cli = struct
       fee_history = default_fee_history;
       finalized_view = default_finalized_view;
       history_mode = None;
+      gc_time_of_day = default_gc_time_of_day;
       db = default_db;
       opentelemetry = default_telemetry_config;
       tx_queue = default_tx_queue;
@@ -2053,7 +2246,12 @@ module Cli = struct
         ~default:kernel_execution.native_execution_policy
         native_execution_policy
     in
-    {preimages; preimages_endpoint; native_execution_policy}
+    {
+      kernel_execution with
+      preimages;
+      preimages_endpoint;
+      native_execution_policy;
+    }
 
   let patch_rpc ?rpc_addr ?rpc_port ?cors_origins ?cors_headers ?batch_limit
       ?restricted_rpcs ?max_active_connections rpc =
@@ -2078,8 +2276,8 @@ module Cli = struct
       ?sequencer_keys ?evm_node_endpoint ?log_filter_max_nb_blocks
       ?log_filter_max_nb_logs ?log_filter_chunk_size ?max_blueprints_lag
       ?max_blueprints_ahead ?max_blueprints_catchup ?catchup_cooldown
-      ?restricted_rpcs ?finalized_view ?history_mode ?dal_slots ?sunset_sec
-      ?rpc_timeout ?fail_on_divergence configuration =
+      ?restricted_rpcs ?finalized_view ?history_mode ?gc_time_of_day ?dal_slots
+      ?sunset_sec ?rpc_timeout ?fail_on_divergence configuration =
     let public_rpc =
       patch_rpc
         ?rpc_addr
@@ -2267,6 +2465,7 @@ module Cli = struct
       fee_history = configuration.fee_history;
       finalized_view = finalized_view || configuration.finalized_view;
       history_mode = Option.either history_mode configuration.history_mode;
+      gc_time_of_day = Option.either gc_time_of_day configuration.gc_time_of_day;
       db = configuration.db;
       opentelemetry;
       tx_queue;
@@ -2282,7 +2481,8 @@ module Cli = struct
       ?log_filter_max_nb_blocks ?log_filter_max_nb_logs ?log_filter_chunk_size
       ?max_blueprints_lag ?max_blueprints_ahead ?max_blueprints_catchup
       ?catchup_cooldown ?restricted_rpcs ?finalized_view ?dal_slots ?network
-      ?history_mode ?sunset_sec ?rpc_timeout ?fail_on_divergence () =
+      ?history_mode ?gc_time_of_day ?sunset_sec ?rpc_timeout ?fail_on_divergence
+      () =
     default ~data_dir ?network ?evm_node_endpoint ()
     |> patch_configuration_from_args
          ~data_dir
@@ -2319,6 +2519,7 @@ module Cli = struct
          ?finalized_view
          ?dal_slots
          ?history_mode
+         ?gc_time_of_day
          ?sunset_sec
          ?rpc_timeout
          ?fail_on_divergence
@@ -2333,7 +2534,7 @@ module Cli = struct
       ?max_blueprints_ahead ?max_blueprints_catchup ?catchup_cooldown
       ?log_filter_max_nb_blocks ?log_filter_max_nb_logs ?log_filter_chunk_size
       ?restricted_rpcs ?finalized_view ?dal_slots ?network ?history_mode
-      ?sunset_sec ?rpc_timeout ?fail_on_divergence config_file =
+      ?gc_time_of_day ?sunset_sec ?rpc_timeout ?fail_on_divergence config_file =
     let open Lwt_result_syntax in
     let open Filename.Infix in
     (* Check if the data directory of the evm node is not the one of Octez
@@ -2390,6 +2591,7 @@ module Cli = struct
           ?restricted_rpcs
           ?finalized_view
           ?history_mode
+          ?gc_time_of_day
           ?dal_slots
           ?sunset_sec
           ?rpc_timeout
@@ -2435,6 +2637,7 @@ module Cli = struct
           ?dal_slots
           ?network
           ?history_mode
+          ?gc_time_of_day
           ?sunset_sec
           ?rpc_timeout
           ?fail_on_divergence

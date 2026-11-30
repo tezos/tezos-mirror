@@ -8,17 +8,20 @@
 open Tezos_ci
 
 module Files = struct
-  let image =
+  (* Our [Cargo.lock] pins crates reached by [path] into these other
+     directories; a dependency change there stales it. Watch those dirs so
+     drift is caught in the offending MR, not a later unrelated one. *)
+  let code =
     [
-      "images/rust-sdk-bindings/**/*";
-      "images/create_image.sh";
-      "images/scripts/install_datadog_static.sh";
-      "scripts/version.sh";
+      "sdk/rust/**/*";
+      "contrib/sdk-bindings/**/*";
+      (* [mir] path-dependency *)
+      "etherlink/kernel_latest/mir/**/*";
+      (* [tezos-smart-rollup-host] and its kernel-SDK path-dependencies *)
+      "src/kernel_sdk/**/*";
     ]
 
-  let code = ["sdk/rust/**/*"; "contrib/sdk-bindings/**/*"]
-
-  let all = image @ code
+  let all = code
 end
 
 module CI = Cacio.Make (struct
@@ -27,17 +30,13 @@ module CI = Cacio.Make (struct
   let paths = Files.all
 end)
 
-(** Set of SDK-bindings related files *)
-let changeset = Changeset.make Files.all
-
 let job_test =
   CI.job
     "test"
     ~__POS__
     ~description:"Tests bindings of the Rust SDK"
-    ~image:Images.rust_sdk_bindings
+    ~image:Images.Base_images.debian_rust_sdk_bindings
     ~stage:Test
-    ~allow_failure:Yes
     ~cargo_cache:true
     ~sccache:(Cacio.sccache ~policy:Pull_push ())
     ~script:
@@ -46,12 +45,6 @@ let job_test =
         "make -C contrib/sdk-bindings check";
         "make -C contrib/sdk-bindings test";
       ]
-
-let () =
-  Cacio.register_merge_request_jobs [(Auto, job_test)] ;
-  (* TODO: split into a new pipeline [sdk_bindings.daily] *)
-  Cacio.register_jobs Schedule_extended_test [(Auto, job_test)] ;
-  ()
 
 module Release = struct
   (** Jobs and pipelines to release SDK bindings for each supported language *)
@@ -87,7 +80,7 @@ module Release = struct
       ~__POS__
       ~description:"Build Python SDK for Linux"
       ~stage:Build
-      ~image:Images.rust_sdk_bindings
+      ~image:Images.Base_images.debian_rust_sdk_bindings
       ~artifacts
       ~cargo_cache:true
       ~sccache:(Cacio.sccache ())
@@ -106,6 +99,8 @@ module Release = struct
       ~stage:Build
       ~image:Images.macosx_15
       ~variables:macos_variables
+        (* Would be better to define a MacOS runner in Tezos_ci.Runner,
+           instead of using Dynamic + the TAGS variable. *)
       ~tag:Dynamic
       ~artifacts
       ~cargo_cache:true
@@ -132,6 +127,8 @@ module Release = struct
       ~description:"Build Python SDK on Windows"
       ~stage:Build
       ~variables:windows_variables
+        (* Would be better to define a Windows runner in Tezos_ci.Runner,
+           instead of using Dynamic + the TAGS variable. *)
       ~tag:Dynamic
       ~disable_datadog:true
       ~artifacts
@@ -160,7 +157,7 @@ module Release = struct
       ~__POS__
       ~description:"Publish all previously built SDK"
       ~stage:Publish
-      ~image:Images.rust_sdk_bindings
+      ~image:Images.Base_images.debian_rust_sdk_bindings
       ~variables:
         [
           ("MATURIN_REPOSITORY", "testpypi");
@@ -175,10 +172,16 @@ module Release = struct
         ]
       ~script:
         [". $HOME/.venv/bin/activate"; "make -C contrib/sdk-bindings publish"]
-
-  let () =
-    (* [~tag_rex] matches Tezos SDK release tags, e.g. [tezos-sdk-v1.2.0]. *)
-    CI.register_dedicated_release_pipeline
-      ~tag_rex:"/^tezos-sdk-v\\d+\\.\\d+\\.\\d+$/"
-      [(Auto, job_publish_sdk)]
 end
+
+let () =
+  Tezos_ci_pipelines.register_merge_request_jobs [(Auto, job_test)] ;
+  (* TODO: split into a new pipeline [sdk_bindings.daily] *)
+  Cacio.register_jobs
+    Tezos_ci_pipelines.schedule_extended_test
+    [(Auto, job_test)] ;
+  (* [~tag_rex] matches Tezos SDK release tags, e.g. [tezos-sdk-v1.2.0]. *)
+  CI.register_dedicated_release_pipeline
+    ~tag_rex:"/^tezos-sdk-v\\d+\\.\\d+\\.\\d+$/"
+    [(Auto, Release.job_publish_sdk)] ;
+  ()

@@ -48,12 +48,12 @@ let tests_tag_selector ?(time_sensitive = false) ?(slow = false)
     @ List.map (fun tag -> TSL_AST.Not (Has_tag tag)) negative
     @ and_)
 
-let common_needs =
+let common_needs : (Cacio.need * Cacio.job) list =
   [
-    (Cacio.Artifacts, Kernels.job_build_kernels);
-    (Cacio.Artifacts, Build.job_build_released Amd64);
-    (Cacio.Artifacts, Build.job_build_extra_dev Amd64);
-    (Cacio.Artifacts, Build.job_build_exp Amd64);
+    (Artifacts, Kernels.job_build_kernels);
+    (Artifacts, Build.job_build_released Amd64);
+    (Artifacts, Build.job_build_extra_dev Amd64);
+    (Artifacts, Build.job_build_exp Amd64);
   ]
 
 (* Note: before the migration to Cacio, some jobs had a job timeout of 60 minutes.
@@ -66,11 +66,10 @@ let common_needs =
 
 (* Specialization of Cacio's [tezt_job] with defaults that are specific
    to Tezt jobs defined in this module / the [Shared] component. *)
-let tezt_job ?(retry_tests = 1) ?(needs = common_needs) ?(needs_legacy = []) =
+let tezt_job ?(retry_tests = 1) ?(needs = common_needs) =
   CI.tezt_job
     ~only_if_changed:(Tezos_ci.Changeset.encode Changesets.changeset_octez)
     ~needs
-    ~needs_legacy
     ~retry_tests
 
 let job_tezt =
@@ -96,15 +95,17 @@ let job_tezt_time_sensitive =
     ~parallel_jobs:2
     ~retry_jobs:2
 
-let job_tezt_riscv_slow_sequential =
+let job_tezt_riscv_slow =
   Cacio.parameterize @@ fun pipeline ->
   tezt_job
-    "riscv-slow-sequential"
+    "riscv-slow"
     ~__POS__
     ~pipeline
-    ~description:"Run Tezt tests tagged as riscv_slow_sequential."
-    ~test_selection:(Tezt_core.TSL_AST.Has_tag "riscv_slow_sequential")
+    ~description:"Run Tezt tests tagged as riscv_slow."
+    ~test_selection:(Tezt_core.TSL_AST.Has_tag "riscv_slow")
     ~test_timeout:No_timeout
+      (* the two [etherlink] and [jstz] variants run in parallel *)
+    ~parallel_tests:2
     ~retry_jobs:2
 
 let job_tezt_slow =
@@ -166,30 +167,29 @@ let job_tezt_static_binaries =
     ~parallel_tests:3
     ~before_script:["mv octez-binaries/x86_64/octez-* ."]
 
-let register () =
-  Cacio.register_merge_request_jobs
+let () =
+  Tezos_ci_pipelines.register_merge_request_jobs
     [
       (Auto, job_tezt `merge_request);
       (Auto, job_tezt_time_sensitive `merge_request);
-      (Manual, job_tezt_riscv_slow_sequential `merge_request);
+      (Auto, job_tezt_static_binaries `merge_request);
+      (Manual, job_tezt_riscv_slow `merge_request);
       (Manual, job_tezt_slow `merge_request);
       (Manual, job_tezt_extra `merge_request);
       (Manual, job_tezt_flaky `merge_request);
-      (Auto, job_tezt_static_binaries `merge_request);
     ] ;
   Cacio.register_jobs
-    Schedule_extended_test
+    Tezos_ci_pipelines.schedule_extended_test
     [
       (Auto, job_tezt `scheduled);
       (Auto, job_tezt_time_sensitive `scheduled);
-      (Auto, job_tezt_riscv_slow_sequential `scheduled);
+      (Auto, job_tezt_riscv_slow `scheduled);
       (Auto, job_tezt_slow `scheduled);
       (Auto, job_tezt_extra `scheduled);
       (Auto, job_tezt_flaky `scheduled);
       (Auto, job_tezt_static_binaries `scheduled);
     ] ;
-  Cacio.register_jobs
-    Custom_extended_test
+  Tezos_ci_pipelines.register_custom_extended_test_jobs
     [
       (Auto, job_tezt `scheduled);
       (Auto, job_tezt_time_sensitive `scheduled);

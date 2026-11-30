@@ -101,7 +101,7 @@ master_doc = 'index'
 
 # General information about the project.
 project = 'Tezos'
-copyright = '2018-2025'
+copyright = '2018-2026'
 author = 'Contributors to the Octez & Tezos protocol documentation'
 
 # The version info for the project you're documenting, acts as replacement for
@@ -134,9 +134,9 @@ exclude_patterns = [
     'Thumbs.db',
     '.DS_Store',
     'doc_gen',
-    'tallinn',
+    'ushuaia',
 ]
-# TODO tezos/tezos#2170: exclude the active protocol 'NNN' above
+# TODO #2170: update the active protocol folder above
 
 # The name of the Pygments (syntax highlighting) style to use.
 pygments_style = 'sphinx'

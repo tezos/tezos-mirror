@@ -357,6 +357,18 @@ open struct
       ("stored_levels", Data_encoding.int31)
       ("storage_period", Data_encoding.int31)
 
+  let history_mode_ignored =
+    declare_0
+      ~section
+      ~prefix_name_with_section:true
+      ~name:"history_mode_ignored"
+      ~msg:
+        "--history-mode has no effect on a node without an operator profile: \
+         it only governs slot-payload retention, and slot payloads are only \
+         stored for slot indices in the operator profile. Ignoring the value."
+      ~level:Warning
+      ()
+
   let configuration_loaded =
     declare_0
       ~section
@@ -375,6 +387,22 @@ open struct
       ~level:Notice
       ("from_version", Data_encoding.int31)
       ("to_version", Data_encoding.int31)
+
+  let history_mode_default_changed =
+    declare_0
+      ~section
+      ~prefix_name_with_section:true
+      ~name:"history_mode_default_changed"
+      ~msg:
+        "this operator node's configuration does not set an explicit history \
+         mode, and the default changed to 'archive' in configuration version \
+         3, so this new default now applies: slot payloads are kept \
+         indefinitely (previously the default kept them for a bounded period, \
+         about 3 months), and the slot store may grow without bound. Pass \
+         --history-mode auto (or set it in the configuration file) to restore \
+         the previous bounded retention."
+      ~level:Warning
+      ()
 
   let stored_slot_content =
     declare_2
@@ -412,6 +440,18 @@ open struct
       ~name:"removed_slot_shards"
       ~msg:"removed shards for level {published_level} and index {slot_index}"
       ~level:Debug
+      ("published_level", Data_encoding.int32)
+      ("slot_index", Data_encoding.int31)
+
+  let published_slot_not_attested =
+    declare_2
+      ~section
+      ~prefix_name_with_section:true
+      ~name:"published_slot_not_attested"
+      ~msg:
+        "slot published at level {published_level} with index {slot_index} was \
+         not attested"
+      ~level:Info
       ("published_level", Data_encoding.int32)
       ("slot_index", Data_encoding.int31)
 
@@ -460,6 +500,7 @@ open struct
         "slot header status storage error for level {published_level}, slot \
          index {slot_index}: {error}"
       ~level:Error
+      ~pp3:Error_monad.pp_print_trace
       ("published_level", Data_encoding.int32)
       ("slot_index", Data_encoding.int31)
       ("error", Error_monad.trace_encoding)
@@ -499,6 +540,7 @@ open struct
       ~msg:
         "removing shards for level {published_level} and index {slot_index} \
          failed: {error}"
+      ~pp3:Error_monad.pp_print_trace
       ("published_level", Data_encoding.int32)
       ("slot_index", Data_encoding.int31)
       ("error", Error_monad.trace_encoding)
@@ -512,6 +554,7 @@ open struct
       ~msg:
         "removing slot for level {published_level} and index {slot_index} \
          failed: {error}"
+      ~pp3:Error_monad.pp_print_trace
       ("published_level", Data_encoding.int32)
       ("slot_index", Data_encoding.int31)
       ("error", Error_monad.trace_encoding)
@@ -523,6 +566,7 @@ open struct
       ~name:"removing_skip_list_cells_failed"
       ~level:Warning
       ~msg:"removing skip list cells for level {level} failed: {error}"
+      ~pp2:Error_monad.pp_print_trace
       ("level", Data_encoding.int32)
       ("error", Error_monad.trace_encoding)
 
@@ -680,7 +724,18 @@ open struct
       ~name:"loading_profiles_failed"
       ~msg:"loading profiles failed: {error}"
       ~level:Info
+      ~pp1:Error_monad.pp_print_trace
       ("error", Error_monad.trace_encoding)
+
+  let running_profiles =
+    declare_1
+      ~section
+      ~prefix_name_with_section:true
+      ~name:"running_profiles"
+      ~msg:"running profiles: {profiles}"
+      ~level:Notice
+      ~pp1:Profile_manager.pp
+      ("profiles", Profile_manager.encoding)
 
   let saving_profiles_failed =
     declare_1
@@ -689,6 +744,7 @@ open struct
       ~name:"saving_profiles_failed"
       ~msg:"saving profiles failed: {error}"
       ~level:Error
+      ~pp1:Error_monad.pp_print_trace
       ("error", Error_monad.trace_encoding)
 
   let reconstruct_starting_in =
@@ -768,6 +824,7 @@ open struct
       ("level", Data_encoding.int32)
       ~pp2:Format.pp_print_int
       ("slot_index", Data_encoding.int31)
+      ~pp3:Error_monad.pp_print_trace
       ("error", Error_monad.trace_encoding)
 
   let store_upgrade_error_moving_directory =
@@ -1248,9 +1305,10 @@ open struct
          at level {published_level} and index {slot_index} from neither \
          memory, on-disk store, nor the L1 context. Error {error}"
       ~level:Warning
+      ~pp3:Error_monad.pp_print_trace
       ("published_level", Data_encoding.int32)
       ("slot_index", Data_encoding.int31)
-      ("error", Data_encoding.list Error_monad.trace_encoding)
+      ("error", Error_monad.trace_encoding)
 
   let slot_from_backup_has_unexpected_size =
     declare_5
@@ -1497,6 +1555,7 @@ open struct
       ~name:"closing_store_failed"
       ~msg:"failed to close the store: {error}"
       ~level:Warning
+      ~pp1:Error_monad.pp_print_trace
       ("error", Error_monad.trace_encoding)
 
   let l1_history_check_bypassed =
@@ -1646,6 +1705,8 @@ let emit_failed_to_fetch_block ~type_ ~level ~last_notified ~error =
 let emit_history_mode_warning ~stored_levels ~storage_period =
   emit history_mode_warning (stored_levels, storage_period)
 
+let emit_history_mode_ignored () = emit history_mode_ignored ()
+
 let emit_configuration_loaded () = emit configuration_loaded ()
 
 let emit_configuration_loading_failed ~error_trace =
@@ -1656,6 +1717,8 @@ let emit_configuration_saving_failed ~error_trace =
 
 let emit_upgrading_configuration ~from ~into =
   emit upgrading_configuration (from, into)
+
+let emit_history_mode_default_changed () = emit history_mode_default_changed ()
 
 let emit_stored_slot_content ~published_level ~slot_index =
   emit stored_slot_content (published_level, slot_index)
@@ -1677,6 +1740,9 @@ let emit_removed_slot_shards ~published_level ~slot_index =
 
 let emit_removed_slot ~published_level ~slot_index =
   emit removed_slot (published_level, slot_index)
+
+let emit_published_slot_not_attested ~published_level ~slot_index =
+  emit published_slot_not_attested (published_level, slot_index)
 
 let emit_slot_header_status_not_found ~published_level ~slot_index =
   emit slot_header_status_not_found (published_level, slot_index)
@@ -1746,6 +1812,8 @@ let emit_metrics_server_is_ready ~host ~port =
 let emit_loading_profiles_failed ~error = emit loading_profiles_failed error
 
 let emit_saving_profiles_failed ~error = emit saving_profiles_failed error
+
+let emit_running_profiles ~profiles = emit running_profiles profiles
 
 let emit_reconstruct_starting_in ~level ~slot_index ~delay =
   emit reconstruct_starting_in (level, slot_index, delay)

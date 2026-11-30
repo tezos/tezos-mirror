@@ -8,127 +8,64 @@
 open Durable_storage
 open Ethereum_types
 
-let root = Durable_storage_path.etherlink_root
-
 let post_v41_unsupported_function ~__FUNCTION__ =
   Invalid_argument (__FUNCTION__ ^ " is not supported for storage version >= 41")
 
-module AccountInfo = struct
-  type t = {
-    balance : Ethereum_types.quantity;
-    nonce : Ethereum_types.quantity;
-    code_hash : Ethereum_types.hash;
-  }
-
-  let encode {balance; nonce; code_hash} =
-    let open Rlp in
-    Rlp.encode
-      (List
-         [
-           Value (encode_u256_le balance);
-           Value (encode_u64_le nonce);
-           Value (encode_hash code_hash);
-         ])
-
-  let decode_opt b =
-    match Rlp.decode b with
-    | Ok (List [Value balance; Value nonce; Value code_hash]) ->
-        let balance = decode_number_le balance in
-        let nonce = decode_number_le nonce in
-        let code_hash = decode_hash code_hash in
-        Some {balance; nonce; code_hash}
-    | _ -> None
-
-  let decode_exn b =
-    match decode_opt b with
-    | Some x -> x
-    | None ->
-        Stdlib.failwith
-        @@ Format.asprintf "Invalid account info format: %s"
-        @@ Bytes.to_string b
-end
-
-let inspect_and_decode_opt_account state address =
-  inspect_durable_and_decode_opt
-    state
-    (Durable_storage_path.Accounts.info address)
-    AccountInfo.decode_exn
-
 let balance state address =
   let open Lwt_result_syntax in
-  let* answer = inspect_and_decode_opt_account state address in
+  let* answer = Durable_storage.read_opt (Evm_account_info address) state in
   match answer with
   | Some info -> return info.balance
   | None ->
-      inspect_durable_and_decode_default
+      Durable_storage.read_or_default
         ~default:(Ethereum_types.Qty Z.zero)
+        (Evm_legacy_account_balance address)
         state
-        (Durable_storage_path.Accounts.balance address)
-        decode_number_le
 
 let nonce state address =
   let open Lwt_result_syntax in
-  let* answer = inspect_and_decode_opt_account state address in
+  let* answer = Durable_storage.read_opt (Evm_account_info address) state in
   match answer with
   | Some info -> return @@ Some info.nonce
-  | None ->
-      inspect_durable_and_decode_opt
-        state
-        (Durable_storage_path.Accounts.nonce address)
-        decode_number_le
+  | None -> Durable_storage.read_opt (Evm_legacy_account_nonce address) state
 
 let code state address =
   let open Lwt_result_syntax in
   let default = Ethereum_types.Hex "" in
-  let decode bytes =
-    bytes |> Hex.of_bytes |> Hex.show |> Ethereum_types.hex_of_string
+  let* account_opt =
+    Durable_storage.read_opt (Evm_account_info address) state
   in
-  let* account_opt = inspect_and_decode_opt_account state address in
   match account_opt with
   | Some info ->
-      inspect_durable_and_decode_default
+      Durable_storage.read_or_default
         ~default
+        (Evm_code_by_hash info.code_hash)
         state
-        (Durable_storage_path.Code.code info.code_hash)
-        decode
   | None -> (
       let* code_opt =
-        inspect_durable_and_decode_opt
-          state
-          (Durable_storage_path.Accounts.code address)
-          decode
+        Durable_storage.read_opt (Evm_legacy_account_code address) state
       in
       match code_opt with
       | Some code -> return code
       | None -> (
           let* hash_opt =
-            inspect_durable_and_decode_opt
+            Durable_storage.read_opt
+              (Evm_legacy_account_code_hash address)
               state
-              (Durable_storage_path.Accounts.code_hash address)
-              (fun bytes ->
-                Hex.of_bytes bytes |> Hex.show |> Ethereum_types.hash_of_string)
           in
           match hash_opt with
           | None -> return default
           | Some hash ->
-              inspect_durable_and_decode_default
+              Durable_storage.read_or_default
                 ~default
-                state
-                (Durable_storage_path.Code.code hash)
-                decode))
+                (Evm_code_by_hash hash)
+                state))
 
 let current_block_number state =
   Durable_storage.read (Current_block_number L2_types.EVM) state
 
 let current_block_hash state =
-  let open Lwt_result_syntax in
-  let+ hash =
-    inspect_durable_and_decode
-      state
-      (Durable_storage_path.Block.current_hash ~root)
-      decode_block_hash
-  in
-  hash
+  Durable_storage.read (Current_block_hash L2_types.EVM) state
 
 let un_qty (Qty z) = z
 
@@ -136,18 +73,10 @@ let mock_block_hash = Block_hash (Hex (String.make 64 'a'))
 
 let current_transactions_receipts block_hash storage_version state =
   if not (Storage_version.legacy_storage_compatible ~storage_version) then
-    Durable_storage.inspect_durable_and_decode_default
-      state
-      (Durable_storage_path.Block.current_receipts
-         ~root:Durable_storage_path.etherlink_root)
+    Durable_storage.read_or_default
       ~default:[]
-      (function bytes ->
-        (match Rlp.decode bytes with
-        | Ok (Rlp.List receipts_rlp) ->
-            List.map
-              (fun rlp -> Transaction_receipt.of_rlp_item block_hash rlp)
-              receipts_rlp
-        | _ -> raise (Invalid_argument "Transaction receipts should be a list")))
+      (Evm_current_block_receipts block_hash)
+      state
   else raise (post_v41_unsupported_function ~__FUNCTION__)
 
 let transaction_receipt state ?block_hash tx_hash =
@@ -169,10 +98,9 @@ let transaction_receipt state ?block_hash tx_hash =
       hash (only if the block hash isn't already available). *)
     let block = Option.value block_hash ~default:mock_block_hash in
     let* opt_receipt =
-      inspect_durable_and_decode_opt
+      Durable_storage.read_opt
+        (Evm_transaction_receipt_by_hash (tx_hash, block))
         state
-        (Durable_storage_path.Transaction_receipt.receipt tx_hash)
-        (Transaction_receipt.of_rlp_bytes block)
     in
     match block_hash with
     | Some _ ->
@@ -183,12 +111,10 @@ let transaction_receipt state ?block_hash tx_hash =
         match opt_receipt with
         | Some temp_receipt ->
             let+ blockHash =
-              inspect_durable_and_decode
-                state
-                (Durable_storage_path.Indexes.block_by_number
-                   ~root
+              Durable_storage.read
+                (Evm_block_hash_by_number
                    (Nth (un_qty temp_receipt.blockNumber)))
-                decode_block_hash
+                state
             in
             let logs =
               List.map
@@ -209,21 +135,10 @@ let current_transactions_objects ?block_hash storage_version state =
           let+ bh = current_block_hash state in
           bh
     in
-    Durable_storage.inspect_durable_and_decode_default
-      state
-      (Durable_storage_path.Block.current_transactions_objects
-         ~root:Durable_storage_path.etherlink_root)
+    Durable_storage.read_or_default
       ~default:[]
-      (function bytes ->
-        (match Rlp.decode bytes with
-        | Ok (Rlp.List objects_rlp) ->
-            List.map
-              (fun rlp ->
-                Ethereum_types.legacy_transaction_object_from_rlp_item
-                  (Some block_hash)
-                  rlp)
-              objects_rlp
-        | _ -> raise (Invalid_argument "Transaction objects should be a list")))
+      (Evm_current_block_transactions_objects block_hash)
+      state
   else raise (post_v41_unsupported_function ~__FUNCTION__)
 
 let transaction_object state tx_hash =
@@ -244,11 +159,9 @@ let transaction_object state tx_hash =
      hash. *)
     let mock_block_hash = Block_hash (Hex (String.make 64 'a')) in
     let* opt_object =
-      inspect_durable_and_decode_opt
+      Durable_storage.read_opt
+        (Evm_transaction_object_by_hash (tx_hash, Some mock_block_hash))
         state
-        (Durable_storage_path.Transaction_object.object_ tx_hash)
-        (Ethereum_types.legacy_transaction_object_from_rlp
-           (Some mock_block_hash))
     in
     match opt_object with
     | Some temp_object ->
@@ -258,12 +171,9 @@ let transaction_object state tx_hash =
           | Some n -> Ok n
         in
         let+ blockHash =
-          inspect_durable_and_decode
+          Durable_storage.read
+            (Evm_block_hash_by_number (Nth (un_qty blockNumber)))
             state
-            (Durable_storage_path.Indexes.block_by_number
-               ~root
-               (Nth (un_qty blockNumber)))
-            decode_block_hash
         in
         Some {temp_object with blockHash = Some blockHash}
     | None -> return_none
@@ -279,10 +189,9 @@ let transaction_object_with_block_hash ?known_storage_version state block_hash
   if not (Storage_version.legacy_storage_compatible ~storage_version) then
     raise (post_v41_unsupported_function ~__FUNCTION__)
   else
-    inspect_durable_and_decode_opt
+    Durable_storage.read_opt
+      (Evm_transaction_object_by_hash (tx_hash, block_hash))
       state
-      (Durable_storage_path.Transaction_object.object_ tx_hash)
-      (Ethereum_types.legacy_transaction_object_from_rlp block_hash)
 
 let full_transactions ?known_storage_version state block_hash transactions =
   let open Lwt_result_syntax in
@@ -325,13 +234,10 @@ let block_by_hash ?known_storage_version state ~full_transaction_object
     raise (post_v41_unsupported_function ~__FUNCTION__)
   else
     let* block_opt =
-      inspect_durable_and_decode_opt
-        state
-        (Durable_storage_path.Block.by_hash ~root block_hash)
-        Ethereum_types.block_from_rlp
+      Durable_storage.read_opt (Evm_legacy_block_by_hash block_hash) state
     in
     match block_opt with
-    | None -> raise @@ Invalid_block_structure "Couldn't decode bytes"
+    | None -> raise @@ Block_not_found "No block found at the requested path"
     | Some block -> populate_tx_objects state ~full_transaction_object block
 
 let current_block ?known_storage_version state ~full_transaction_object =
@@ -342,18 +248,11 @@ let current_block ?known_storage_version state ~full_transaction_object =
     | None -> Durable_storage.storage_version state
   in
   if not (Storage_version.legacy_storage_compatible ~storage_version) then
-    let* block_opt =
-      inspect_durable_and_decode_opt
-        state
-        (Durable_storage_path.Block.current_block ~root)
-        Ethereum_types.block_from_rlp
-    in
+    let* block_opt = Durable_storage.read_opt Evm_legacy_current_block state in
     let block =
       match block_opt with
       | Some block -> block
-      | None ->
-          raise
-          @@ Invalid_block_structure "Couldn't decode bytes of current block"
+      | None -> raise @@ Block_not_found "No current block found"
     in
     if full_transaction_object then
       let* transaction_objects =
@@ -393,22 +292,17 @@ let blocks_by_number state ~full_transaction_object ~number =
       | Current -> current_block_number state
     in
     let* block_hash_opt =
-      inspect_durable_and_decode_opt
-        state
-        (Durable_storage_path.Indexes.block_by_number ~root (Nth level))
-        decode_block_hash
+      Durable_storage.read_opt (Evm_block_hash_by_number (Nth level)) state
     in
     match block_hash_opt with
     | None -> failwith "Block %a not found" Z.pp_print level
     | Some block_hash -> (
         let* block_opt =
-          inspect_durable_and_decode_opt
-            state
-            (Durable_storage_path.Block.by_hash ~root block_hash)
-            Ethereum_types.block_from_rlp
+          Durable_storage.read_opt (Evm_legacy_block_by_hash block_hash) state
         in
         match block_opt with
-        | None -> raise @@ Invalid_block_structure "Couldn't decode bytes"
+        | None ->
+            raise @@ Block_not_found "No block found at the requested path"
         | Some block -> populate_tx_objects state ~full_transaction_object block
         )
 
@@ -448,7 +342,7 @@ let base_fee_per_gas_opt state =
       let* block = current_block state ~full_transaction_object:false in
       return block.baseFeePerGas)
     (function
-      | Durable_storage.Invalid_block_structure _ -> return_none
+      | Durable_storage.Block_not_found _ -> return_none
       | exn -> Lwt.reraise exn)
 
 let base_fee_per_gas state =
@@ -486,17 +380,15 @@ let storage_at state address (Qty pos) =
     String.make (64 - len) '0' ^ s
   in
   let index = Z.format "#x" pos |> pad32left0 in
-  let+ answer =
-    inspect_durable_and_decode_opt
-      state
-      (Durable_storage_path.Accounts.storage address index)
-      Fun.id
+  let* storage_version = Durable_storage.storage_version state in
+  let*? fixed_addr =
+    Durable_storage_path.Accounts.fixed_address ~storage_version address
   in
-  match answer with
-  | Some bytes ->
-      Bytes.to_string bytes |> Hex.of_string |> Hex.show
-      |> Ethereum_types.hex_of_string
-  | None -> Ethereum_types.Hex (pad32left0 "0")
+  let*? fixed_idx = Durable_storage_path.Accounts.fixed_index index in
+  Durable_storage.read_or_default
+    ~default:(Ethereum_types.Hex (pad32left0 "0"))
+    (Evm_account_storage (fixed_addr, fixed_idx))
+    state
 
 let coinbase state =
   let open Lwt_result_syntax in

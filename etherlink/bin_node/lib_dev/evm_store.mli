@@ -18,11 +18,23 @@ include module type of Sqlite
     fail. With [Read_write], they will succeed as expected. *)
 val init :
   ?max_conn_reuse_count:int ->
+  ?sqlite_compression:Configuration.sqlite_compression_config ->
   chain_family:_ L2_types.chain_family ->
   data_dir:string ->
   perm:perm ->
   unit ->
   t tzresult Lwt.t
+
+(** [compress_store ~sqlite_compression ~chain_family ~data_dir ()]
+    opens the store located under [data_dir] in read-write mode, runs
+    the zstd compression migration on legacy uncompressed rows, then
+    closes the store. The node must not be running. *)
+val compress_store :
+  sqlite_compression:Configuration.sqlite_compression_config ->
+  chain_family:_ L2_types.chain_family ->
+  data_dir:string ->
+  unit ->
+  unit tzresult Lwt.t
 
 (** name of the sqlite file *)
 val sqlite_file_name : string
@@ -322,6 +334,13 @@ module Pending_confirmations : sig
 
   val delete_with_level : conn -> Ethereum_types.quantity -> unit tzresult Lwt.t
 
+  (** [clear conn] removes every pending confirmation from the store. *)
+  val clear : conn -> unit tzresult Lwt.t
+
+  (** [clear_after conn level] removes every pending confirmation strictly
+      above [level], leaving the confirmations up to and including [level]. *)
+  val clear_after : conn -> Ethereum_types.quantity -> unit tzresult Lwt.t
+
   val is_empty : conn -> bool tzresult Lwt.t
 end
 
@@ -390,6 +409,13 @@ module L1_l2_finalized_levels : sig
     (int32 * t) list tzresult Lwt.t
 
   val clear_before : conn -> Ethereum_types.quantity -> unit tzresult Lwt.t
+
+  (** [clear_after conn level] removes every finalized L2 level strictly above
+      [level]. A single L1 level can finalize a range of L2 blocks: the row
+      straddling [level] is trimmed down to [level] (keeping the healthy L2
+      blocks it also covers) rather than deleted, and the rows lying strictly
+      above are removed. *)
+  val clear_after : conn -> Ethereum_types.quantity -> unit tzresult Lwt.t
 end
 
 type metadata = {

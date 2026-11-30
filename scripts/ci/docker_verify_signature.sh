@@ -9,6 +9,15 @@
 
 set -eu
 
+# In every real pipeline GCP_SIGNER_SERVICE_ACCOUNT is set, so an empty value
+# means a misconfiguration (the matching images would not have been signed).
+# Fail with a clear error rather than crash on the unbound variable under
+# [set -eu].
+if [ -z "${GCP_SIGNER_SERVICE_ACCOUNT:-}" ]; then
+  echo "GCP_SIGNER_SERVICE_ACCOUNT is not set; cannot verify image signatures." >&2
+  exit 1
+fi
+
 echo "Starting Docker image signature verification process..."
 
 # Check if argument is valid
@@ -27,21 +36,40 @@ elif [ $# -eq 1 ]; then
   fi
 fi
 
-# Read environment variables written by 'docker_registry_auth.sh' in
-# 'before_script'.
+# Read environment variables written by 'docker_image_names.sh'
+# (via docker_initialize.sh --image-names) in 'before_script'.
 . scripts/ci/docker.env
 
 # Install cosign
 apk add --update cosign
 cosign version
 
+# Retry [imagetools inspect]: a transient registry error returns an empty
+# digest, which makes cosign fail with "invalid reference format".
+MAX_RETRY_ATTEMPTS=5
+SLEEP_TIME=5
+
 # Usage: verify_image <IMAGE> <TAG>
 verify_image() {
-  # Pull images
-  docker pull "$1:$2"
-
-  # Get image digest (better than tag for precision)
-  IMAGE_DIGEST="$(docker image inspect "$1:$2" --format="{{index .RepoDigests 0}}")"
+  # Do not pull: per-arch tags are OCI indexes, so pulling one whose platform
+  # does not match the host fails with "no matching manifest". [imagetools
+  # inspect] resolves the index digest remotely.
+  retry_attempt=0
+  IMAGE_DIGEST=''
+  until [ "${retry_attempt}" -ge "${MAX_RETRY_ATTEMPTS}" ]; do
+    _digest=$(docker buildx imagetools inspect "$1:$2" --format "{{json .Manifest}}" | jq -r '.digest') || _digest=''
+    if [ -n "${_digest}" ] && [ "${_digest}" != "null" ]; then
+      IMAGE_DIGEST="$1@${_digest}"
+      break
+    fi
+    retry_attempt="$((retry_attempt + 1))"
+    echo "Empty digest for $1:$2, retrying in ${SLEEP_TIME}s..."
+    sleep "${SLEEP_TIME}"
+  done
+  if [ -z "${IMAGE_DIGEST}" ]; then
+    echo "Fatal: Failed to retrieve digest for $1:$2 after ${MAX_RETRY_ATTEMPTS} attempts."
+    exit 1
+  fi
   echo "Image digest to verify: ${IMAGE_DIGEST}"
 
   # Get the location of image signature as reference

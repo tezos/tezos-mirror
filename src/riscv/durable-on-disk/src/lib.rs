@@ -26,23 +26,33 @@
 //! Invalid argument errors more refer to attempting to read/write _beyond the end_ of a value, or
 //! attempting to perform an operation on a database that doesn't exist, and such like.
 
+use std::convert::Infallible;
+use std::ffi::CStr;
 use std::path::Path;
 
 use octez_riscv_api_common::OcamlFallible;
 use octez_riscv_api_common::bytes::BytesWrapper;
 use octez_riscv_api_common::move_semantics::MutableState;
 use octez_riscv_api_common::safe_pointer::SafePointer;
+use octez_riscv_data::codec::Bincode;
 use octez_riscv_data::hash::Hash;
-use octez_riscv_data::mode::Normal;
+use octez_riscv_data::merkle_proof::proof::Proof as NdsProof;
+use octez_riscv_data::merkle_proof::proof::deserialise_proof;
+use octez_riscv_data::merkle_proof::proof::serialise_proof;
+use octez_riscv_data::mode::Prove;
+use octez_riscv_data::mode::Verify;
 use octez_riscv_data::mode::utils::NotFound;
 use octez_riscv_durable_storage::commit::CommitId;
 use octez_riscv_durable_storage::errors as ds_errors;
 use octez_riscv_durable_storage::persistence_layer::PersistenceLayer;
+use octez_riscv_durable_storage::persistence_layer::ReadOnlyPersistenceLayer;
 use octez_riscv_durable_storage::registry as ds_registry;
 use octez_riscv_durable_storage::repo::DirectoryManager;
 use octez_riscv_durable_storage_common::BytesParam;
 use octez_riscv_durable_storage_common::KeyParam;
 use octez_riscv_durable_storage_common::api_common;
+use octez_riscv_durable_storage_common::imm_registry::ImmRegistryState;
+use octez_riscv_durable_storage_common::registry::BackgroundRegistry;
 use octez_riscv_durable_storage_common::registry::GcNames;
 use octez_riscv_durable_storage_common::registry::RegistryState;
 
@@ -50,37 +60,69 @@ use octez_riscv_durable_storage_common::registry::RegistryState;
 pub struct OnDiskGcNames;
 
 impl GcNames for OnDiskGcNames {
-    const IMMUTABLE_NAME: &'static str = "riscv.imm.registry_state.on_disk";
-    const MUTABLE_NAME: &'static str = "riscv.mut.registry_state.on_disk";
+    const IMMUTABLE_NAME: &'static CStr = c"riscv.imm.registry_state.on_disk";
+    const MUTABLE_NAME: &'static CStr = c"riscv.mut.registry_state.on_disk";
 }
 
 /// On-disk durable storage registry, exposed as an OCaml custom block.
 #[ocaml::sig]
-pub type Registry = MutableState<RegistryState<PersistenceLayer, OnDiskGcNames, Normal>>;
+pub type Registry = MutableState<RegistryState<PersistenceLayer, OnDiskGcNames>>;
+
+/// Immutable on-disk durable storage registry, which cannot be written to.
+///
+/// Obtained either from [`octez_riscv_durable_on_disk_registry_to_imm`], as a snapshot of a live
+/// registry - mutations on either side after the conversion are not observable through the other
+/// (copy-on-write via [`ImmutableState`] / [`MutableState`]) - or from
+/// [`octez_riscv_durable_on_disk_registry_checkout_read_only`], as a committed registry read where
+/// it lies. Both serve the same reads and keep sharing the same underlying repository; they part
+/// ways only in what [`octez_riscv_durable_on_disk_registry_from_imm`] has to pay.
+///
+/// [`ImmutableState`]: octez_riscv_api_common::move_semantics::ImmutableState
+#[ocaml::sig]
+pub type ImmRegistry = ImmRegistryState<ReadOnlyPersistenceLayer, OnDiskGcNames>;
 
 /// On-disk repository, wrapping a DirectoryManager.
 #[derive(derive_more::Deref)]
 #[ocaml::sig]
 pub struct Repo(DirectoryManager);
-ocaml::custom!(Repo);
+impl ocaml::Custom for Repo {
+    // An explicit name: the derived "rust.Repo" is shared with the Repo of other
+    // crates, and a custom block's identifier is meant to identify it.
+    ocaml::custom! { name: "riscv.durable.on_disk.repo" }
+}
 
-/// Stub registry for proof generation. See TZX-113.
-// TODO (TZX-113): implement registry prove
-#[ocaml::sig]
-pub struct RegistryProve;
-ocaml::custom!(RegistryProve);
+/// OCaml GC names for the on-disk registry state (prove).
+pub struct OnDiskProveGcNames;
 
-/// Stub registry for proof verification. See TZX-114.
-// TODO (TZX-114 wire-up verify mode): implement registry verify
-#[ocaml::sig]
-pub struct RegistryVerify;
-ocaml::custom!(RegistryVerify);
+impl GcNames for OnDiskProveGcNames {
+    const IMMUTABLE_NAME: &'static CStr = c"riscv.imm.registry_state.on_disk.prove";
+    const MUTABLE_NAME: &'static CStr = c"riscv.mut.registry_state.on_disk.prove";
+}
 
-/// Stub proof value. See TZX-113.
-// TODO (TZX-113): implement proof
+/// On-disk prove-mode durable storage registry.
 #[ocaml::sig]
-pub struct Proof;
-ocaml::custom!(Proof);
+pub type RegistryProve = BackgroundRegistry<PersistenceLayer, OnDiskProveGcNames, Prove<'static>>;
+
+/// OCaml GC names for the on-disk registry state (verify).
+pub struct OnDiskVerifyGcNames;
+
+impl GcNames for OnDiskVerifyGcNames {
+    const IMMUTABLE_NAME: &'static CStr = c"riscv.imm.registry_state.on_disk.verify";
+    const MUTABLE_NAME: &'static CStr = c"riscv.mut.registry_state.on_disk.verify";
+}
+
+/// On-disk verify-mode durable storage registry, replaying operations against a proof.
+#[ocaml::sig]
+pub type RegistryVerify = BackgroundRegistry<PersistenceLayer, OnDiskVerifyGcNames, Verify>;
+
+/// Proof produced by prove mode, can be used to construct the verify state.
+#[ocaml::sig]
+pub struct Proof(NdsProof);
+impl ocaml::Custom for Proof {
+    // An explicit name: the derived "rust.Proof" is shared with the Proof of other
+    // crates, and a custom block's identifier is meant to identify it.
+    ocaml::custom! { name: "riscv.durable.on_disk.proof" }
+}
 
 /// Deterministic errors arising from logically invalid arguments.
 ///
@@ -150,6 +192,30 @@ pub enum VerificationArgumentError {
     Verification(VerificationError),
 }
 
+impl From<ds_errors::InvalidArgumentError> for VerificationArgumentError {
+    fn from(value: ds_errors::InvalidArgumentError) -> Self {
+        Self::InvalidArgument(value.into())
+    }
+}
+
+impl From<NotFound> for VerificationArgumentError {
+    fn from(value: NotFound) -> Self {
+        Self::Verification(value.into())
+    }
+}
+
+// Normal/Prove modes apply 'infallibly' during operation - the state
+// is always available for operations to take place (modulo
+// any `OperationalError` that may occur).
+//
+// This impl allows all three modes to re-use the same pathway, where
+// verify may indeed touch state not-present in a proof.
+impl From<Infallible> for InvalidArgumentError {
+    fn from(value: Infallible) -> Self {
+        match value {}
+    }
+}
+
 // Normal mode — registry
 
 #[ocaml::func]
@@ -166,8 +232,90 @@ pub fn octez_riscv_durable_on_disk_registry_new(
     repo: SafePointer<Repo>,
 ) -> OcamlFallible<SafePointer<Registry>> {
     let dir = repo.0.clone();
-    let registry = RegistryState::new(dir)?;
+    let registry = RegistryState::new(dir);
     Ok(SafePointer::from(MutableState::owned(registry)))
+}
+
+#[ocaml::func]
+#[ocaml::sig("registry -> imm_registry")]
+pub fn octez_riscv_durable_on_disk_registry_to_imm(
+    state: SafePointer<Registry>,
+) -> OcamlFallible<SafePointer<ImmRegistry>> {
+    Ok(SafePointer::from(ImmRegistry::snapshot(&state)?))
+}
+
+#[ocaml::func]
+#[ocaml::sig("imm_registry -> registry")]
+pub fn octez_riscv_durable_on_disk_registry_from_imm(
+    state: SafePointer<ImmRegistry>,
+) -> OcamlFallible<SafePointer<Registry>> {
+    Ok(SafePointer::from(state.to_mut_state()?))
+}
+
+// Normal mode - immutable registry
+//
+// The read half of the registry and database API, over a registry that cannot be written to. The
+// mutating operations have no immutable counterpart: a caller that needs one recovers a live
+// registry with [`octez_riscv_durable_on_disk_registry_from_imm`] first.
+
+#[ocaml::func]
+#[ocaml::sig("imm_registry -> bytes")]
+pub fn octez_riscv_durable_on_disk_imm_registry_hash(
+    state: SafePointer<ImmRegistry>,
+) -> OcamlFallible<BytesWrapper<Hash>> {
+    state.hash()
+}
+
+#[ocaml::func]
+#[ocaml::sig("imm_registry -> int64")]
+pub fn octez_riscv_durable_on_disk_imm_registry_size(
+    state: SafePointer<ImmRegistry>,
+) -> OcamlFallible<u64> {
+    let Ok(size) = state.size()?;
+    Ok(size)
+}
+
+#[ocaml::func]
+#[ocaml::sig("imm_registry -> int64 -> bytes -> (bool, invalid_argument_error) result")]
+pub fn octez_riscv_durable_on_disk_imm_database_exists(
+    state: SafePointer<ImmRegistry>,
+    db_index: u64,
+    key: KeyParam,
+) -> SplitDsResult<bool> {
+    state.database_exists(db_index, key)
+}
+
+#[ocaml::func]
+#[ocaml::sig(
+    "imm_registry -> int64 -> bytes -> int64 -> int64 -> (bytes, invalid_argument_error) result"
+)]
+pub fn octez_riscv_durable_on_disk_imm_database_read(
+    state: SafePointer<ImmRegistry>,
+    db_index: u64,
+    key: KeyParam,
+    offset: u64,
+    len: u64,
+) -> SplitDsResult<BytesWrapper<Vec<u8>>> {
+    state.database_read(db_index, key, offset, len)
+}
+
+#[ocaml::func]
+#[ocaml::sig("imm_registry -> int64 -> bytes -> (int64, invalid_argument_error) result")]
+pub fn octez_riscv_durable_on_disk_imm_database_value_length(
+    state: SafePointer<ImmRegistry>,
+    db_index: u64,
+    key: KeyParam,
+) -> SplitDsResult<u64> {
+    state.value_length(db_index, key)
+}
+
+#[ocaml::func]
+#[ocaml::sig("imm_registry -> int64 -> (bytes, invalid_argument_error) result")]
+pub fn octez_riscv_durable_on_disk_imm_database_hash(
+    state: SafePointer<ImmRegistry>,
+    db_index: u64,
+) -> SplitDsResult<BytesWrapper<Hash>> {
+    state.database_hash(db_index)
 }
 
 #[ocaml::func]
@@ -199,11 +347,26 @@ pub fn octez_riscv_durable_on_disk_registry_checkout(
 }
 
 #[ocaml::func]
+#[ocaml::sig("repo -> bytes -> imm_registry")]
+pub fn octez_riscv_durable_on_disk_registry_checkout_read_only(
+    repo: SafePointer<Repo>,
+    commit_id: BytesParam,
+) -> OcamlFallible<SafePointer<ImmRegistry>> {
+    let hash = <[u8; Hash::DIGEST_SIZE]>::try_from(commit_id.0)?;
+    let commit_id = CommitId::from(Hash::from(hash));
+    let repo = repo.clone();
+
+    let state = ImmRegistry::checkout_read_only(repo, commit_id)?;
+
+    Ok(SafePointer::from(state))
+}
+
+#[ocaml::func]
 #[ocaml::sig("registry -> bytes")]
 pub fn octez_riscv_durable_on_disk_registry_hash(
     state: SafePointer<Registry>,
-) -> BytesWrapper<Hash> {
-    api_common::registry_hash(state)
+) -> OcamlFallible<BytesWrapper<Hash>> {
+    api_common::registry_hash(&*state)
 }
 
 #[ocaml::func]
@@ -211,7 +374,8 @@ pub fn octez_riscv_durable_on_disk_registry_hash(
 pub fn octez_riscv_durable_on_disk_registry_size(
     state: SafePointer<Registry>,
 ) -> OcamlFallible<u64> {
-    api_common::registry_size(state)
+    let Ok(size) = api_common::registry_size(&*state)?;
+    Ok(size)
 }
 
 #[ocaml::func]
@@ -220,7 +384,7 @@ pub fn octez_riscv_durable_on_disk_registry_resize(
     state: SafePointer<Registry>,
     size: u64,
 ) -> SplitDsResult<()> {
-    api_common::registry_resize(state, size)
+    api_common::registry_resize(&*state, size)
 }
 
 #[ocaml::func]
@@ -230,7 +394,7 @@ pub fn octez_riscv_durable_on_disk_registry_copy(
     src_index: u64,
     dst_index: u64,
 ) -> SplitDsResult<()> {
-    api_common::registry_copy(state, src_index, dst_index)
+    api_common::registry_copy(&*state, src_index, dst_index)
 }
 
 #[ocaml::func]
@@ -240,7 +404,7 @@ pub fn octez_riscv_durable_on_disk_registry_move(
     src_index: u64,
     dst_index: u64,
 ) -> SplitDsResult<()> {
-    api_common::registry_move(state, src_index, dst_index)
+    api_common::registry_move(&*state, src_index, dst_index)
 }
 
 #[ocaml::func]
@@ -249,7 +413,7 @@ pub fn octez_riscv_durable_on_disk_registry_clear(
     state: SafePointer<Registry>,
     db_index: u64,
 ) -> SplitDsResult<()> {
-    api_common::registry_clear(state, db_index)
+    api_common::registry_clear(&*state, db_index)
 }
 
 // Normal mode — database
@@ -261,7 +425,7 @@ pub fn octez_riscv_durable_on_disk_database_exists(
     db_index: u64,
     key: KeyParam,
 ) -> SplitDsResult<bool> {
-    api_common::database_exists(state, db_index, key)
+    api_common::database_exists(&*state, db_index, key)
 }
 
 #[ocaml::func]
@@ -272,7 +436,7 @@ pub fn octez_riscv_durable_on_disk_database_set(
     key: KeyParam,
     value: BytesParam,
 ) -> SplitDsResult<()> {
-    api_common::database_set(state, db_index, key, value)
+    api_common::database_set(&*state, db_index, key, value)
 }
 
 #[ocaml::func]
@@ -286,7 +450,7 @@ pub fn octez_riscv_durable_on_disk_database_write(
     offset: u64,
     value: BytesParam,
 ) -> SplitDsResult<u64> {
-    api_common::database_write(state, db_index, key, offset, value)
+    api_common::database_write(&*state, db_index, key, offset, value)
 }
 
 #[ocaml::func]
@@ -300,7 +464,7 @@ pub fn octez_riscv_durable_on_disk_database_read(
     offset: u64,
     len: u64,
 ) -> SplitDsResult<BytesWrapper<Vec<u8>>> {
-    api_common::database_read(state, db_index, key, offset, len)
+    api_common::database_read(&*state, db_index, key, offset, len)
 }
 
 #[ocaml::func]
@@ -310,7 +474,7 @@ pub fn octez_riscv_durable_on_disk_database_value_length(
     db_index: u64,
     key: KeyParam,
 ) -> SplitDsResult<u64> {
-    api_common::value_length(state, db_index, key)
+    api_common::value_length(&*state, db_index, key)
 }
 
 #[ocaml::func]
@@ -320,7 +484,7 @@ pub fn octez_riscv_durable_on_disk_database_delete(
     db_index: u64,
     key: KeyParam,
 ) -> SplitDsResult<()> {
-    api_common::database_delete(state, db_index, key)
+    api_common::database_delete(&*state, db_index, key)
 }
 
 #[ocaml::func]
@@ -329,7 +493,7 @@ pub fn octez_riscv_durable_on_disk_database_hash(
     state: SafePointer<Registry>,
     db_index: u64,
 ) -> SplitDsResult<BytesWrapper<Hash>> {
-    api_common::database_hash(state, db_index)
+    api_common::database_hash(&*state, db_index)
 }
 
 // Prove mode — registry
@@ -337,55 +501,56 @@ pub fn octez_riscv_durable_on_disk_database_hash(
 #[ocaml::func]
 #[ocaml::sig("registry_prove -> bytes")]
 pub fn octez_riscv_durable_on_disk_prove_registry_hash(
-    _state: SafePointer<RegistryProve>,
-) -> BytesWrapper<Hash> {
-    todo!("TZX-113 wire-up proof mode")
+    state: SafePointer<RegistryProve>,
+) -> OcamlFallible<BytesWrapper<Hash>> {
+    api_common::registry_hash(&*state)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_prove -> int64")]
 pub fn octez_riscv_durable_on_disk_prove_registry_size(
-    _state: SafePointer<RegistryProve>,
+    state: SafePointer<RegistryProve>,
 ) -> OcamlFallible<u64> {
-    todo!("TZX-113 wire-up proof mode")
+    let Ok(size) = api_common::registry_size(&*state)?;
+    Ok(size)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_prove -> int64 -> (unit, invalid_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_prove_registry_resize(
-    _state: SafePointer<RegistryProve>,
-    _size: u64,
+    state: SafePointer<RegistryProve>,
+    size: u64,
 ) -> SplitDsResult<()> {
-    todo!("TZX-113 wire-up proof mode")
+    api_common::registry_resize(&*state, size)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_prove -> int64 -> int64 -> (unit, invalid_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_prove_registry_copy(
-    _state: SafePointer<RegistryProve>,
-    _src_index: u64,
-    _dst_index: u64,
+    state: SafePointer<RegistryProve>,
+    src_index: u64,
+    dst_index: u64,
 ) -> SplitDsResult<()> {
-    todo!("TZX-113 wire-up proof mode")
+    api_common::registry_copy(&*state, src_index, dst_index)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_prove -> int64 -> int64 -> (unit, invalid_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_prove_registry_move(
-    _state: SafePointer<RegistryProve>,
-    _src_index: u64,
-    _dst_index: u64,
+    state: SafePointer<RegistryProve>,
+    src_index: u64,
+    dst_index: u64,
 ) -> SplitDsResult<()> {
-    todo!("TZX-113 wire-up proof mode")
+    api_common::registry_move(&*state, src_index, dst_index)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_prove -> int64 -> (unit, invalid_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_prove_registry_clear(
-    _state: SafePointer<RegistryProve>,
-    _db_index: u64,
+    state: SafePointer<RegistryProve>,
+    db_index: u64,
 ) -> SplitDsResult<()> {
-    todo!("TZX-113 wire-up proof mode")
+    api_common::registry_clear(&*state, db_index)
 }
 
 // Prove mode — database
@@ -393,22 +558,22 @@ pub fn octez_riscv_durable_on_disk_prove_registry_clear(
 #[ocaml::func]
 #[ocaml::sig("registry_prove -> int64 -> bytes -> (bool, invalid_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_prove_database_exists(
-    _state: SafePointer<RegistryProve>,
-    _db_index: u64,
-    _key: KeyParam,
+    state: SafePointer<RegistryProve>,
+    db_index: u64,
+    key: KeyParam,
 ) -> SplitDsResult<bool> {
-    todo!("TZX-113 wire-up proof mode")
+    api_common::database_exists(&*state, db_index, key)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_prove -> int64 -> bytes -> bytes -> (unit, invalid_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_prove_database_set(
-    _state: SafePointer<RegistryProve>,
-    _db_index: u64,
-    _key: KeyParam,
-    _value: BytesParam,
+    state: SafePointer<RegistryProve>,
+    db_index: u64,
+    key: KeyParam,
+    value: BytesParam,
 ) -> SplitDsResult<()> {
-    todo!("TZX-113 wire-up proof mode")
+    api_common::database_set(&*state, db_index, key, value)
 }
 
 #[ocaml::func]
@@ -416,13 +581,13 @@ pub fn octez_riscv_durable_on_disk_prove_database_set(
     "registry_prove -> int64 -> bytes -> int64 -> bytes -> (int64, invalid_argument_error) result"
 )]
 pub fn octez_riscv_durable_on_disk_prove_database_write(
-    _state: SafePointer<RegistryProve>,
-    _db_index: u64,
-    _key: KeyParam,
-    _offset: u64,
-    _value: BytesParam,
+    state: SafePointer<RegistryProve>,
+    db_index: u64,
+    key: KeyParam,
+    offset: u64,
+    value: BytesParam,
 ) -> SplitDsResult<u64> {
-    todo!("TZX-113 wire-up proof mode")
+    api_common::database_write(&*state, db_index, key, offset, value)
 }
 
 #[ocaml::func]
@@ -430,42 +595,42 @@ pub fn octez_riscv_durable_on_disk_prove_database_write(
     "registry_prove -> int64 -> bytes -> int64 -> int64 -> (bytes, invalid_argument_error) result"
 )]
 pub fn octez_riscv_durable_on_disk_prove_database_read(
-    _state: SafePointer<RegistryProve>,
-    _db_index: u64,
-    _key: KeyParam,
-    _offset: u64,
-    _len: u64,
+    state: SafePointer<RegistryProve>,
+    db_index: u64,
+    key: KeyParam,
+    offset: u64,
+    len: u64,
 ) -> SplitDsResult<BytesWrapper<Vec<u8>>> {
-    todo!("TZX-113 wire-up proof mode")
+    api_common::database_read(&*state, db_index, key, offset, len)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_prove -> int64 -> bytes -> (int64, invalid_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_prove_database_value_length(
-    _state: SafePointer<RegistryProve>,
-    _db_index: u64,
-    _key: KeyParam,
+    state: SafePointer<RegistryProve>,
+    db_index: u64,
+    key: KeyParam,
 ) -> SplitDsResult<u64> {
-    todo!("TZX-113 wire-up proof mode")
+    api_common::value_length(&*state, db_index, key)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_prove -> int64 -> bytes -> (unit, invalid_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_prove_database_delete(
-    _state: SafePointer<RegistryProve>,
-    _db_index: u64,
-    _key: KeyParam,
+    state: SafePointer<RegistryProve>,
+    db_index: u64,
+    key: KeyParam,
 ) -> SplitDsResult<()> {
-    todo!("TZX-113 wire-up proof mode")
+    api_common::database_delete(&*state, db_index, key)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_prove -> int64 -> (bytes, invalid_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_prove_database_hash(
-    _state: SafePointer<RegistryProve>,
-    _db_index: u64,
+    state: SafePointer<RegistryProve>,
+    db_index: u64,
 ) -> SplitDsResult<BytesWrapper<Hash>> {
-    todo!("TZX-113 wire-up proof mode")
+    api_common::database_hash(&*state, db_index)
 }
 
 // Verify mode — registry
@@ -473,55 +638,57 @@ pub fn octez_riscv_durable_on_disk_prove_database_hash(
 #[ocaml::func]
 #[ocaml::sig("registry_verify -> (bytes, verification_error) result")]
 pub fn octez_riscv_durable_on_disk_verify_registry_hash(
-    _state: SafePointer<RegistryVerify>,
-) -> Result<BytesWrapper<Hash>, VerificationError> {
-    todo!("TZX-114 wire-up verify mode")
+    state: SafePointer<RegistryVerify>,
+) -> OcamlFallible<Result<BytesWrapper<Hash>, VerificationError>> {
+    state.verify_hash()
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_verify -> (int64, verification_error) result")]
 pub fn octez_riscv_durable_on_disk_verify_registry_size(
-    _state: SafePointer<RegistryVerify>,
+    state: SafePointer<RegistryVerify>,
 ) -> OcamlFallible<Result<u64, VerificationError>> {
-    todo!("TZX-114 wire-up verify mode")
+    let res = api_common::registry_size(&*state)?;
+
+    Ok(res.map_err(VerificationError::from))
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_verify -> int64 -> (unit, verification_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_verify_registry_resize(
-    _state: SafePointer<RegistryVerify>,
-    _size: u64,
+    state: SafePointer<RegistryVerify>,
+    size: u64,
 ) -> SplitDsResult<(), VerificationArgumentError> {
-    todo!("TZX-114 wire-up verify mode")
+    api_common::registry_resize(&*state, size)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_verify -> int64 -> int64 -> (unit, verification_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_verify_registry_copy(
-    _state: SafePointer<RegistryVerify>,
-    _src_index: u64,
-    _dst_index: u64,
+    state: SafePointer<RegistryVerify>,
+    src_index: u64,
+    dst_index: u64,
 ) -> SplitDsResult<(), VerificationArgumentError> {
-    todo!("TZX-114 wire-up verify mode")
+    api_common::registry_copy(&*state, src_index, dst_index)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_verify -> int64 -> int64 -> (unit, verification_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_verify_registry_move(
-    _state: SafePointer<RegistryVerify>,
-    _src_index: u64,
-    _dst_index: u64,
+    state: SafePointer<RegistryVerify>,
+    src_index: u64,
+    dst_index: u64,
 ) -> SplitDsResult<(), VerificationArgumentError> {
-    todo!("TZX-114 wire-up verify mode")
+    api_common::registry_move(&*state, src_index, dst_index)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_verify -> int64 -> (unit, verification_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_verify_registry_clear(
-    _state: SafePointer<RegistryVerify>,
-    _db_index: u64,
+    state: SafePointer<RegistryVerify>,
+    db_index: u64,
 ) -> SplitDsResult<(), VerificationArgumentError> {
-    todo!("TZX-114 wire-up verify mode")
+    api_common::registry_clear(&*state, db_index)
 }
 
 // Verify mode — database
@@ -529,11 +696,11 @@ pub fn octez_riscv_durable_on_disk_verify_registry_clear(
 #[ocaml::func]
 #[ocaml::sig("registry_verify -> int64 -> bytes -> (bool, verification_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_verify_database_exists(
-    _state: SafePointer<RegistryVerify>,
-    _db_index: u64,
-    _key: KeyParam,
+    state: SafePointer<RegistryVerify>,
+    db_index: u64,
+    key: KeyParam,
 ) -> SplitDsResult<bool, VerificationArgumentError> {
-    todo!("TZX-114 wire-up verify mode")
+    api_common::database_exists(&*state, db_index, key)
 }
 
 #[ocaml::func]
@@ -541,12 +708,12 @@ pub fn octez_riscv_durable_on_disk_verify_database_exists(
     "registry_verify -> int64 -> bytes -> bytes -> (unit, verification_argument_error) result"
 )]
 pub fn octez_riscv_durable_on_disk_verify_database_set(
-    _state: SafePointer<RegistryVerify>,
-    _db_index: u64,
-    _key: KeyParam,
-    _value: BytesParam,
+    state: SafePointer<RegistryVerify>,
+    db_index: u64,
+    key: KeyParam,
+    value: BytesParam,
 ) -> SplitDsResult<(), VerificationArgumentError> {
-    todo!("TZX-114 wire-up verify mode")
+    api_common::database_set(&*state, db_index, key, value)
 }
 
 #[ocaml::func]
@@ -554,13 +721,13 @@ pub fn octez_riscv_durable_on_disk_verify_database_set(
     "registry_verify -> int64 -> bytes -> int64 -> bytes -> (int64, verification_argument_error) result"
 )]
 pub fn octez_riscv_durable_on_disk_verify_database_write(
-    _state: SafePointer<RegistryVerify>,
-    _db_index: u64,
-    _key: KeyParam,
-    _offset: u64,
-    _value: BytesParam,
+    state: SafePointer<RegistryVerify>,
+    db_index: u64,
+    key: KeyParam,
+    offset: u64,
+    value: BytesParam,
 ) -> SplitDsResult<u64, VerificationArgumentError> {
-    todo!("TZX-114 wire-up verify mode")
+    api_common::database_write(&*state, db_index, key, offset, value)
 }
 
 #[ocaml::func]
@@ -568,42 +735,42 @@ pub fn octez_riscv_durable_on_disk_verify_database_write(
     "registry_verify -> int64 -> bytes -> int64 -> int64 -> (bytes, verification_argument_error) result"
 )]
 pub fn octez_riscv_durable_on_disk_verify_database_read(
-    _state: SafePointer<RegistryVerify>,
-    _db_index: u64,
-    _key: KeyParam,
-    _offset: u64,
-    _len: u64,
+    state: SafePointer<RegistryVerify>,
+    db_index: u64,
+    key: KeyParam,
+    offset: u64,
+    len: u64,
 ) -> SplitDsResult<BytesWrapper<Vec<u8>>, VerificationArgumentError> {
-    todo!("TZX-114 wire-up verify mode")
+    api_common::database_read(&*state, db_index, key, offset, len)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_verify -> int64 -> bytes -> (int64, verification_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_verify_database_value_length(
-    _state: SafePointer<RegistryVerify>,
-    _db_index: u64,
-    _key: KeyParam,
+    state: SafePointer<RegistryVerify>,
+    db_index: u64,
+    key: KeyParam,
 ) -> SplitDsResult<u64, VerificationArgumentError> {
-    todo!("TZX-114 wire-up verify mode")
+    api_common::value_length(&*state, db_index, key)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_verify -> int64 -> bytes -> (unit, verification_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_verify_database_delete(
-    _state: SafePointer<RegistryVerify>,
-    _db_index: u64,
-    _key: KeyParam,
+    state: SafePointer<RegistryVerify>,
+    db_index: u64,
+    key: KeyParam,
 ) -> SplitDsResult<(), VerificationArgumentError> {
-    todo!("TZX-114 wire-up verify mode")
+    api_common::database_delete(&*state, db_index, key)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_verify -> int64 -> (bytes, verification_argument_error) result")]
 pub fn octez_riscv_durable_on_disk_verify_database_hash(
-    _state: SafePointer<RegistryVerify>,
-    _db_index: u64,
+    state: SafePointer<RegistryVerify>,
+    db_index: u64,
 ) -> SplitDsResult<BytesWrapper<Hash>, VerificationArgumentError> {
-    todo!("TZX-114 wire-up verify mode")
+    api_common::database_hash(&*state, db_index)
 }
 
 // Proof utilities
@@ -611,54 +778,62 @@ pub fn octez_riscv_durable_on_disk_verify_database_hash(
 #[ocaml::func]
 #[ocaml::sig("registry -> registry_prove")]
 pub fn octez_riscv_durable_on_disk_start_proof(
-    _state: SafePointer<Registry>,
-) -> SafePointer<RegistryProve> {
-    // TODO (TZX-113): wire-up proof mode
-    SafePointer::from(RegistryProve)
+    state: SafePointer<Registry>,
+) -> OcamlFallible<SafePointer<RegistryProve>> {
+    api_common::start_proof(&*state).map(SafePointer::from)
 }
 
 #[ocaml::func]
 #[ocaml::sig("registry_prove -> proof")]
 pub fn octez_riscv_durable_on_disk_produce_proof(
-    _state: SafePointer<RegistryProve>,
-) -> SafePointer<Proof> {
-    // TODO (TZX-113): wire-up proof mode
-    SafePointer::from(Proof)
+    state: SafePointer<RegistryProve>,
+) -> OcamlFallible<SafePointer<Proof>> {
+    api_common::produce_proof(&*state)
+        .map(Proof)
+        .map(SafePointer::from)
 }
 
 #[ocaml::func]
 #[ocaml::sig("proof -> bytes")]
 pub fn octez_riscv_durable_on_disk_proof_start_state(
-    _state: SafePointer<Proof>,
+    state: SafePointer<Proof>,
 ) -> BytesWrapper<Hash> {
-    // TODO (TZX-113): wire-up proof mode
-    BytesWrapper::from(Hash::hash_bytes(&[]))
+    let hash = state.0.initial_state_hash();
+    BytesWrapper::from(hash)
 }
 
 #[ocaml::func]
 #[ocaml::sig("proof -> bytes")]
 pub fn octez_riscv_durable_on_disk_proof_stop_state(
-    _state: SafePointer<Proof>,
+    state: SafePointer<Proof>,
 ) -> BytesWrapper<Hash> {
-    // TODO (TZX-113): wire-up proof mode
-    BytesWrapper::from(Hash::hash_bytes(&[]))
+    let hash = state.0.final_state_hash();
+    BytesWrapper::from(hash)
 }
 
 #[ocaml::func]
 #[ocaml::sig("proof -> bytes")]
 pub fn octez_riscv_durable_on_disk_serialise_proof(
-    _state: SafePointer<Proof>,
+    state: SafePointer<Proof>,
 ) -> BytesWrapper<Vec<u8>> {
-    // TODO (TZX-113): wire-up proof mode
-    BytesWrapper::from(vec![])
+    let bytes = serialise_proof(&state.0);
+    BytesWrapper::from(bytes)
 }
 
 #[ocaml::func]
 #[ocaml::sig("bytes -> (proof, string) result")]
 pub fn octez_riscv_durable_on_disk_deserialise_proof(
-    _proof: BytesParam,
+    proof: BytesParam,
 ) -> Result<SafePointer<Proof>, String> {
-    todo!("TZX-114: wire-up verify mode")
+    // The stream pass reconstructs the proof tree (and a verify-side state we discard);
+    // `start_verify` then runs the proof-tree pass to obtain a verifiable registry.
+    let (proof, _state) =
+        deserialise_proof::<Bincode, ds_registry::Registry<PersistenceLayer, Verify>, _>(
+            proof.0.iter().copied(),
+        )
+        .map_err(|err| err.to_string())?;
+
+    Ok(SafePointer::from(Proof(proof)))
 }
 
 // Verify utilities
@@ -666,8 +841,9 @@ pub fn octez_riscv_durable_on_disk_deserialise_proof(
 #[ocaml::func]
 #[ocaml::sig("proof -> registry_verify")]
 pub fn octez_riscv_durable_on_disk_start_verify(
-    _proof: SafePointer<Proof>,
-) -> SafePointer<RegistryVerify> {
-    // TODO (TZX-114): wire-up verification mode
-    SafePointer::from(RegistryVerify)
+    proof: SafePointer<Proof>,
+) -> OcamlFallible<SafePointer<RegistryVerify>> {
+    let registry = RegistryVerify::from_proof(proof.0.tree().clone())?;
+
+    Ok(SafePointer::from(registry))
 }

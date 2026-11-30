@@ -4,12 +4,14 @@
 use crate::{
     bridge::Deposit,
     chains::TezosXTransaction,
+    configuration::CommonConfig,
     event::Event,
     linked_list::LinkedList,
     storage::{self, read_last_info_per_level_timestamp},
     transaction::{Transaction, TransactionContent},
 };
 use anyhow::Result;
+use primitive_types::H256;
 use revm_etherlink::helpers::legacy::FaDeposit;
 use rlp::{Decodable, DecoderError, Encodable};
 use tezos_ethereum::{
@@ -18,24 +20,28 @@ use tezos_ethereum::{
     tx_common::EthereumTransactionCommon,
 };
 use tezos_evm_logging::{log, Level::*};
-use tezos_evm_runtime::runtime::IsEvmNode;
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
-use tezos_smart_rollup_host::path::RefPath;
 use tezos_smart_rollup_host::storage::StorageV1;
-use tezos_storage::read_u16_le_default;
+use tezos_smart_rollup_keyspace::extensions::KeySpaceExtNum;
+use tezos_smart_rollup_keyspace::{Key, KeySpace};
+
 use tezos_tezlink::operation::Operation;
 
 pub struct DelayedInbox(LinkedList<Hash, DelayedInboxItem>);
 
-pub const DELAYED_INBOX_PATH: RefPath = RefPath::assert_from(b"/base/delayed-inbox");
+/// Relative key of the delayed inbox inside the `/base` keyspace. It resolves
+/// to the historical absolute path `/base/delayed-inbox`, so an existing
+/// on-chain delayed inbox keeps being read after the upgrade.
+pub const DELAYED_INBOX_KEY: Key = Key::from_static(b"/delayed-inbox");
 
 // Maximum number of transaction included in a blueprint when
 // forcing timed-out transactions from the delayed inbox.
 pub const DEFAULT_MAX_DELAYED_INBOX_BLUEPRINT_LENGTH: u16 = 1000;
 
-// Path to override the default value.
-pub const MAX_DELAYED_INBOX_BLUEPRINT_LENGTH_PATH: RefPath =
-    RefPath::assert_from(b"/base/max_delayed_inbox_blueprint_length");
+// Key to override the default value, inside the `/base` keyspace. Resolves to
+// the durable path `/base/max_delayed_inbox_blueprint_length`.
+const MAX_DELAYED_INBOX_BLUEPRINT_LENGTH_KEY: Key =
+    Key::from_static(b"/max_delayed_inbox_blueprint_length");
 
 // Tag that indicates the delayed transaction is a eth transaction.
 pub const DELAYED_TRANSACTION_TAG: u8 = 0x01;
@@ -52,7 +58,7 @@ pub const DELAYED_TEZOS_OPERATION_TAG: u8 = 0x04;
 /// Hash of a transaction
 ///
 /// It represents the key of the transaction in the delayed inbox.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Hash(pub [u8; TRANSACTION_HASH_SIZE]);
 
 impl From<TransactionHash> for Hash {
@@ -111,10 +117,7 @@ impl Encodable for DelayedTransaction {
             }
             DelayedTransaction::Tezos(op) => {
                 stream.append(&DELAYED_TEZOS_OPERATION_TAG);
-                // We don't want the kernel to panic if there's an error
-                // and we can't print a log as we don't have access to
-                // the host. So we just ignore the result.
-                let _ = op.rlp_append(stream);
+                stream.append(op);
             }
         }
     }
@@ -200,27 +203,39 @@ impl Decodable for DelayedInboxItem {
 }
 
 impl DelayedInbox {
-    pub fn new<Host>(host: &mut Host) -> Result<Self>
-    where
-        Host: StorageV1,
-    {
-        let linked_list = LinkedList::new(&DELAYED_INBOX_PATH, host)?;
+    /// Construct from an already-live `/base` handle.
+    pub fn from_base(base: &impl KeySpace) -> Result<Self> {
+        let linked_list = LinkedList::new(&DELAYED_INBOX_KEY, base)?;
         Ok(Self(linked_list))
     }
 
     pub fn save_transaction<Host>(
         &mut self,
-        host: &mut Host,
+        host: &Host,
+        base: &mut impl KeySpace,
         tx: TezosXTransaction,
         timestamp: Timestamp,
         level: u32,
+        common: &CommonConfig,
     ) -> Result<()>
     where
-        Host: StorageV1 + IsEvmNode,
+        Host: StorageV1,
     {
         match tx {
             TezosXTransaction::Ethereum(tx) => {
                 let Transaction { tx_hash, content } = *tx.clone();
+                // Validate the branch at delayed-inbox entry; drop foreign/stale branches (cross-instance replay).
+                if let TransactionContent::TezosDelayed(op) = &content {
+                    if !crate::chains::is_valid_tez_branch(host, &H256(*op.branch))? {
+                        log!(
+                            Error,
+                            "Dropping delayed Tezos operation {}: branch {} is not a recent block of this instance",
+                            hex::encode(tx_hash),
+                            hex::encode(*op.branch)
+                        );
+                        return Ok(());
+                    }
+                }
                 let transaction = match content {
             TransactionContent::Ethereum(_) => anyhow::bail!("Non-delayed evm transaction should not be saved to the delayed inbox. {:?}", tx.tx_hash),
             TransactionContent::EthereumDelayed(tx) => DelayedTransaction::Ethereum(tx),
@@ -234,9 +249,9 @@ impl DelayedInbox {
                     level,
                 };
 
-                Event::NewDelayedTransaction(tx).store(host)?;
+                Event::NewDelayedTransaction(tx).store(base, common)?;
 
-                self.0.push(host, &Hash(tx_hash), &item)?;
+                self.0.push(base, &Hash(tx_hash), &item)?;
                 log!(
                     Info,
                     "Saved transaction {} in the delayed inbox",
@@ -275,11 +290,11 @@ impl DelayedInbox {
     }
 
     pub fn find_transaction(
-        &mut self,
-        host: &mut impl StorageV1,
+        &self,
+        base: &impl KeySpace,
         tx_hash: Hash,
     ) -> Result<Option<(Transaction, Timestamp)>> {
-        let tx = self.0.find(host, &tx_hash)?.map(
+        let tx = self.0.find(base, &tx_hash)?.map(
             |DelayedInboxItem {
                  transaction,
                  timestamp,
@@ -297,18 +312,15 @@ impl DelayedInbox {
 
     // Returns the oldest tx in the delayed inbox (and its hash) if it
     // timed out
-    fn first_if_timed_out<Host>(
+    fn first_if_timed_out(
         &mut self,
-        host: &mut Host,
+        base: &impl KeySpace,
         now: Timestamp,
         timeout: u64,
         current_level: u32,
         min_levels: u32,
-    ) -> Result<Option<(Hash, DelayedTransaction)>>
-    where
-        Host: StorageV1,
-    {
-        let to_pop = self.0.first_with_id(host)?.and_then(
+    ) -> Result<Option<(Hash, DelayedTransaction)>> {
+        let to_pop = self.0.first_with_id(base)?.and_then(
             |(
                 tx_hash,
                 DelayedInboxItem {
@@ -335,17 +347,17 @@ impl DelayedInbox {
     }
 
     #[cfg(test)]
-    pub fn is_empty(&self, host: &mut impl StorageV1) -> Result<bool> {
-        let first = self.0.first_with_id(host)?;
+    pub fn is_empty(&self, base: &impl KeySpace) -> Result<bool> {
+        let first = self.0.first_with_id(base)?;
         Ok(first.is_none())
     }
 
-    fn pop_first(&mut self, host: &mut impl StorageV1) -> Result<Option<Transaction>> {
-        let to_pop = self.0.first_with_id(host)?;
+    fn pop_first(&mut self, base: &mut impl KeySpace) -> Result<Option<Transaction>> {
+        let to_pop = self.0.first_with_id(base)?;
         match to_pop {
             None => Ok(None),
             Some((hash, delayed)) => {
-                let _ = self.0.remove(host, &hash)?;
+                let _ = self.0.remove(base, &hash)?;
                 let transaction =
                     Self::transaction_from_delayed(hash, delayed.transaction);
                 Ok(Some(transaction))
@@ -354,16 +366,14 @@ impl DelayedInbox {
     }
 
     /// Returns whether the oldest tx in the delayed inbox has timed out.
-    pub fn first_has_timed_out<Host>(&mut self, host: &mut Host) -> Result<bool>
-    where
-        Host: StorageV1,
-    {
-        let now = read_last_info_per_level_timestamp(host)?;
-        let timeout = storage::delayed_inbox_timeout(host)?;
-        let current_level = storage::read_l1_level(host)?;
-        let min_levels = storage::delayed_inbox_min_levels(host)?;
+    pub fn first_has_timed_out(&mut self, base: &impl KeySpace) -> Result<bool> {
+        // Every read below resolves against the threaded `/base` handle.
+        let now = read_last_info_per_level_timestamp(base)?;
+        let timeout = storage::delayed_inbox_timeout(base)?;
+        let current_level = storage::read_l1_level(base)?;
+        let min_levels = storage::delayed_inbox_min_levels(base)?;
         let popped =
-            self.first_if_timed_out(host, now, timeout, current_level, min_levels)?;
+            self.first_if_timed_out(base, now, timeout, current_level, min_levels)?;
         Ok(popped.is_some())
     }
 
@@ -374,15 +384,16 @@ impl DelayedInbox {
     /// which should be checked before calling it.
     pub fn next_delayed_inbox_blueprint(
         &mut self,
-        host: &mut impl StorageV1,
+        base: &mut impl KeySpace,
     ) -> Result<Option<Vec<Transaction>>> {
-        let max_delayed_inbox_blueprint_length = read_u16_le_default(
-            host,
-            &MAX_DELAYED_INBOX_BLUEPRINT_LENGTH_PATH,
+        // Read the override plus pop the whole batch against the threaded
+        // `/base` handle.
+        let max_delayed_inbox_blueprint_length: u16 = base.get_le_or(
+            &MAX_DELAYED_INBOX_BLUEPRINT_LENGTH_KEY,
             DEFAULT_MAX_DELAYED_INBOX_BLUEPRINT_LENGTH,
-        )?;
+        );
         let mut popped: Vec<Transaction> = vec![];
-        while let Some(tx) = self.pop_first(host)? {
+        while let Some(tx) = self.pop_first(base)? {
             popped.push(tx);
             // Check if the number of transactions has reached the limit per
             // blueprint
@@ -401,16 +412,13 @@ impl DelayedInbox {
     /// a transaction is removed or not. The only property ensured by the
     /// function is that the transaction is not part of the delayed inbox
     /// after the call.
-    pub fn delete<Host>(&mut self, host: &mut Host, tx_hash: Hash) -> Result<()>
-    where
-        Host: StorageV1,
-    {
+    pub fn delete(&mut self, base: &mut impl KeySpace, tx_hash: Hash) -> Result<()> {
         log!(
             Info,
             "Removing transaction {} from the delayed inbox",
             hex::encode(tx_hash)
         );
-        let _found = self.0.remove(host, &tx_hash)?;
+        let _found = self.0.remove(base, &tx_hash)?;
         Ok(())
     }
 }
@@ -418,14 +426,22 @@ impl DelayedInbox {
 #[cfg(test)]
 mod tests {
     use super::DelayedInbox;
+    use super::DelayedTransaction;
     use super::Hash;
+    use crate::block_storage;
+    use crate::chains::{make_test_operation, TEZ_SAFE_STORAGE_ROOT_PATH};
+    use crate::configuration::CommonConfig;
+    use crate::load_base;
     use crate::storage::read_last_info_per_level_timestamp;
     use crate::transaction::Transaction;
-    use primitive_types::{H160, U256};
+    use primitive_types::{H160, H256, U256};
     use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
 
-    use crate::transaction::TransactionContent::{Ethereum, EthereumDelayed};
+    use crate::transaction::TransactionContent::{
+        Ethereum, EthereumDelayed, TezosDelayed,
+    };
     use tezos_ethereum::{
         transaction::TRANSACTION_HASH_SIZE, tx_common::EthereumTransactionCommon,
     };
@@ -460,34 +476,146 @@ mod tests {
     }
 
     #[test]
+    fn test_delayed_tezos_operation_rlp_roundtrip() {
+        let op = make_test_operation();
+        let delayed = DelayedTransaction::Tezos(op);
+        let encoded = rlp::encode(&delayed);
+        let decoded: DelayedTransaction = rlp::decode(&encoded).unwrap();
+
+        match (delayed, decoded) {
+            (DelayedTransaction::Tezos(expected), DelayedTransaction::Tezos(actual)) => {
+                assert_eq!(actual, expected)
+            }
+            _ => panic!("Expected Tezos delayed transaction"),
+        }
+    }
+
+    #[test]
     fn test_delayed_inbox_roundtrip() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut delayed_inbox =
-            DelayedInbox::new(&mut host).expect("Delayed inbox should be created");
+            DelayedInbox::from_base(&base).expect("Delayed inbox should be created");
 
         let tx: Transaction = dummy_transaction(0);
 
         let timestamp: Timestamp =
-            read_last_info_per_level_timestamp(&host).unwrap_or(Timestamp::from(0));
+            read_last_info_per_level_timestamp(&base).unwrap_or(Timestamp::from(0));
         delayed_inbox
-            .save_transaction(&mut host, tx.clone().into(), timestamp, 0)
+            .save_transaction(
+                rk.host_mut(),
+                &mut base,
+                tx.clone().into(),
+                timestamp,
+                0,
+                &CommonConfig::default(),
+            )
             .expect("Tx should be saved in the delayed inbox");
 
-        let mut delayed_inbox =
-            DelayedInbox::new(&mut host).expect("Delayed inbox should exist");
+        let delayed_inbox =
+            DelayedInbox::from_base(&base).expect("Delayed inbox should exist");
 
         let read = delayed_inbox
-            .find_transaction(&mut host, Hash(tx.tx_hash))
+            .find_transaction(&base, Hash(tx.tx_hash))
             .expect("Reading from the delayed inbox should work")
             .expect("Transaction should be in the delayed inbox");
         assert_eq!((tx, timestamp), read)
     }
 
     #[test]
+    fn test_delayed_inbox_tezos_roundtrip() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut delayed_inbox =
+            DelayedInbox::from_base(&base).expect("Delayed inbox should be created");
+
+        let op = make_test_operation();
+        // Register the branch as live so the entry check accepts the operation.
+        block_storage::internal_for_tests::register_live_block(
+            rk.host_mut(),
+            &TEZ_SAFE_STORAGE_ROOT_PATH,
+            &H256(*op.branch),
+        )
+        .expect("register live block");
+        let tx = Transaction {
+            tx_hash: [5; TRANSACTION_HASH_SIZE],
+            content: TezosDelayed(op),
+        };
+
+        let timestamp =
+            read_last_info_per_level_timestamp(&base).unwrap_or(Timestamp::from(0));
+        delayed_inbox
+            .save_transaction(
+                rk.host_mut(),
+                &mut base,
+                tx.clone().into(),
+                timestamp,
+                0,
+                &CommonConfig::default(),
+            )
+            .expect("Tezos operation should be saved in the delayed inbox");
+
+        let delayed_inbox =
+            DelayedInbox::from_base(&base).expect("Delayed inbox should exist");
+
+        let read = delayed_inbox
+            .find_transaction(&base, Hash(tx.tx_hash))
+            .expect("Reading from the delayed inbox should work")
+            .expect("Transaction should be in the delayed inbox");
+        assert_eq!((tx, timestamp), read)
+    }
+
+    /// A delayed operation with a stale/foreign branch is dropped at entry, not saved.
+    #[test]
+    fn test_delayed_inbox_tezos_dropped_on_stale_branch() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut delayed_inbox =
+            DelayedInbox::from_base(&base).expect("Delayed inbox should be created");
+
+        // A branch neither in live_blocks nor covered by the genesis fallback: must be rejected.
+        let mut op = make_test_operation();
+        op.branch = tezos_crypto_rs::hash::BlockHash::from([0x11u8; 32]);
+        let tx = Transaction {
+            tx_hash: [7; TRANSACTION_HASH_SIZE],
+            content: TezosDelayed(op),
+        };
+
+        let timestamp =
+            read_last_info_per_level_timestamp(&base).unwrap_or(Timestamp::from(0));
+        // Dropping is not an error: the call succeeds but nothing is stored.
+        delayed_inbox
+            .save_transaction(
+                rk.host_mut(),
+                &mut base,
+                tx.clone().into(),
+                timestamp,
+                0,
+                &CommonConfig::default(),
+            )
+            .expect("save_transaction should drop, not fail");
+
+        let delayed_inbox =
+            DelayedInbox::from_base(&base).expect("Delayed inbox should exist");
+        let read = delayed_inbox
+            .find_transaction(&base, Hash(tx.tx_hash))
+            .expect("Reading from the delayed inbox should work");
+        assert!(
+            read.is_none(),
+            "operation with a stale branch must not be saved"
+        );
+    }
+
+    #[test]
     fn test_delayed_inbox_roundtrip_error_non_delayed() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut delayed_inbox =
-            DelayedInbox::new(&mut host).expect("Delayed inbox should be created");
+            DelayedInbox::from_base(&base).expect("Delayed inbox should be created");
 
         let tx: Transaction = Transaction {
             tx_hash: [12; TRANSACTION_HASH_SIZE],
@@ -495,9 +623,54 @@ mod tests {
         };
 
         let timestamp: Timestamp =
-            read_last_info_per_level_timestamp(&host).unwrap_or(Timestamp::from(0));
-        let res = delayed_inbox.save_transaction(&mut host, tx.into(), timestamp, 0);
+            read_last_info_per_level_timestamp(&base).unwrap_or(Timestamp::from(0));
+        let res = delayed_inbox.save_transaction(
+            rk.host_mut(),
+            &mut base,
+            tx.into(),
+            timestamp,
+            0,
+            &CommonConfig::default(),
+        );
 
         assert!(res.is_err());
+    }
+
+    // The max-blueprint-length override is now read through the `/base`
+    // keyspace inside `next_delayed_inbox_blueprint`. A value seeded at its
+    // historical absolute path must read back through the keyspace key,
+    // proving the resolved durable path never moved; an absent key falls back
+    // to the default.
+    #[test]
+    fn max_delayed_inbox_blueprint_length_resolves_to_absolute_path() {
+        use tezos_smart_rollup_host::path::RefPath;
+        use tezos_smart_rollup_host::storage::StorageV1;
+        use tezos_smart_rollup_keyspace::extensions::KeySpaceExtNum;
+
+        let mut host = MockKernelHost::default();
+        let base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+
+        assert_eq!(
+            base.get_le_or(
+                &super::MAX_DELAYED_INBOX_BLUEPRINT_LENGTH_KEY,
+                super::DEFAULT_MAX_DELAYED_INBOX_BLUEPRINT_LENGTH
+            ),
+            super::DEFAULT_MAX_DELAYED_INBOX_BLUEPRINT_LENGTH
+        );
+
+        rk.host_mut()
+            .store_write_all(
+                &RefPath::assert_from(b"/base/max_delayed_inbox_blueprint_length"),
+                &42u16.to_le_bytes(),
+            )
+            .unwrap();
+        assert_eq!(
+            base.get_le_or(
+                &super::MAX_DELAYED_INBOX_BLUEPRINT_LENGTH_KEY,
+                super::DEFAULT_MAX_DELAYED_INBOX_BLUEPRINT_LENGTH
+            ),
+            42
+        );
     }
 }

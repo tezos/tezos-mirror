@@ -64,10 +64,10 @@ module Protocol_types = struct
         ~dst:TALLiN_context.Level.encoding
         ~src:conversion_encoding
 
-    let convert_seoulo : level -> SeouLo_context.Level.t tzresult =
+    let convert_ushuai : level -> Ushuai_context.Level.t tzresult =
       Tezos_types.convert_using_serialization
         ~name:"level"
-        ~dst:SeouLo_context.Level.encoding
+        ~dst:Ushuai_context.Level.encoding
         ~src:conversion_encoding
 
     let convert : level -> Imported_context.Level.t tzresult =
@@ -97,6 +97,34 @@ module type Tezlink_protocol = sig
     Tezos_types.level -> block_header_metadata tzresult
 end
 
+(** Summary of a Tez (sub-)block's operation receipts.
+
+    Direction: this record lives on the {b Michelson side}.
+    - [top_level]: milligas consumed by real Michelson operations.
+    - [crac_from_evm]: milligas consumed by synthetic CRAC sub-operations
+      initiated from an EVM caller (EVM{->}Michelson direction).  This gas
+      is already billed to the initiating EVM transaction, so it must be
+      subtracted from the EVM-side total to keep the per-runtime breakdown
+      additive.
+    - [nb_operations]: number of manager-operation contents carried by the
+      block, excluding the synthetic CRAC contents (those are internal
+      sub-operations of an EVM transaction, already counted on the EVM
+      side — exactly like internal EVM calls, which are not counted
+      either). A batch operation contributes one per content, so this
+      matches the number of operations actually applied — unlike the
+      number of (injected) operation groups.
+
+    See {!evm_execution_gas_breakdown} in [evm_context.ml] for the
+    symmetric EVM-side record. *)
+type consumed_milligas_breakdown = {
+  top_level : Z.t;
+  crac_from_evm : Z.t;
+  nb_operations : int;
+}
+
+let empty_consumed_milligas_breakdown =
+  {top_level = Z.zero; crac_from_evm = Z.zero; nb_operations = 0}
+
 module type Tezlink_block_service = sig
   module Tezlink_proto : Tezlink_protocol
 
@@ -118,6 +146,14 @@ module type Tezlink_block_service = sig
 
   val deserialize_operations_header :
     bytes -> (Operation_hash.t * Operation.shell_header * bytes) list tzresult
+
+  (** [consumed_milligas_breakdown bytes] walks the operation receipts in
+      [bytes] once, summing the [consumed_milligas] leaves into the two
+      milligas buckets of [consumed_milligas_breakdown] and counting the
+      non-CRAC manager-operation contents into its [nb_operations]
+      field. *)
+  val consumed_milligas_breakdown :
+    bytes -> consumed_milligas_breakdown tzresult
 end
 
 let voting_period ~cycles_per_voting_period ~position ~level_info =
@@ -167,89 +203,6 @@ let voting_period_info ~block_per_cycle ~cycles_per_voting_period ~level_info =
   in
   return voting_period_info
 
-(** We add to Imported_protocol the mocked protocol data used in headers *)
-module Tezlink_SeouLo_protocol = struct
-  include SeouLo_protocol
-
-  let contents : Block_header_repr.contents =
-    {
-      payload_hash = Block_payload_hash.zero;
-      payload_round = Round_repr.zero;
-      seed_nonce_hash = None;
-      proof_of_work_nonce =
-        Bytes.make Constants_repr.proof_of_work_nonce_size '\000';
-      per_block_votes =
-        {
-          liquidity_baking_vote = Per_block_vote_pass;
-          adaptive_issuance_vote = Per_block_vote_pass;
-        };
-    }
-
-  let signature : SeouLo_context.signature =
-    Unknown (Bytes.make Tezos_crypto.Signature.Ed25519.size '\000')
-
-  let mock_protocol_data : Block_header_repr.protocol_data =
-    {contents; signature}
-
-  let mock_block_header_data ~chain_id:_ : block_header_data tzresult =
-    Tezos_types.convert_using_serialization
-      ~name:"block_header_data"
-      ~dst:block_header_data_encoding
-      ~src:Block_header_repr.protocol_data_encoding
-      mock_protocol_data
-
-  let mock_block_header_metadata level_info =
-    let open Apply_results in
-    let open Result_syntax in
-    let proposer =
-      SeouLo_context.Consensus_key.
-        {
-          delegate = Tezlink_mock.baker_account.pkh;
-          consensus_pkh = Tezlink_mock.baker_account.pkh;
-        }
-    in
-    let balance_updates =
-      let amount = SeouLo_context.Tez.of_mutez_exn 0L in
-      Tezlink_mock.seoulo_balance_udpdate_rewards
-        ~baker:Tezlink_mock.baker_account.pkh
-        ~amount
-    in
-
-    let constant = Tezlink_constants.all_constants.parametric in
-    let* voting_period_info =
-      let* imported_protocol_period_info =
-        voting_period_info
-          ~block_per_cycle:constant.blocks_per_cycle
-          ~cycles_per_voting_period:constant.cycles_per_voting_period
-          ~level_info
-      in
-      Tezos_types.convert_using_serialization
-        ~name:"SeouLo period info"
-        ~src:Imported_context.Voting_period.info_encoding
-        ~dst:SeouLo_context.Voting_period.info_encoding
-        imported_protocol_period_info
-    in
-    let* level_info = Protocol_types.Level.convert_seoulo level_info in
-    return
-      {
-        proposer;
-        baker = proposer;
-        level_info;
-        voting_period_info;
-        nonce_hash = None;
-        consumed_gas = SeouLo_context.Gas.Arith.zero;
-        deactivated = [];
-        balance_updates;
-        liquidity_baking_toggle_ema =
-          SeouLo_context.Per_block_votes.Liquidity_baking_toggle_EMA.zero;
-        adaptive_issuance_vote_ema =
-          SeouLo_context.Per_block_votes.Adaptive_issuance_launch_EMA.zero;
-        adaptive_issuance_launch_cycle = None;
-        implicit_operations_results = [];
-        dal_attestation = SeouLo_context.Dal.Attestation.empty;
-      }
-end
-
 (** We add to Imported_protocol_024 the mocked protocol data used in headers *)
 module Tezlink_TALLiN_protocol = struct
   include TALLiN_protocol
@@ -283,23 +236,30 @@ module Tezlink_TALLiN_protocol = struct
     let proposer =
       TALLiN_context.Consensus_key.
         {
-          delegate = Tezlink_mock.baker_account.pkh;
-          consensus_pkh = Tezlink_mock.baker_account.pkh;
+          delegate = Tezlink_mock.tallin_baker_pkh;
+          consensus_pkh = Tezlink_mock.tallin_baker_pkh;
         }
     in
     let balance_updates =
       let amount = TALLiN_context.Tez.of_mutez_exn 0L in
       Tezlink_mock.tallin_balance_udpdate_rewards
-        ~baker:Tezlink_mock.baker_account.pkh
+        ~baker:Tezlink_mock.tallin_baker_pkh
         ~amount
     in
 
-    let constant = Tezlink_constants.all_constants.parametric in
+    let constant = (Tezlink_constants.all_constants ()).parametric in
     let* voting_period_info =
-      voting_period_info
-        ~block_per_cycle:constant.blocks_per_cycle
-        ~cycles_per_voting_period:constant.cycles_per_voting_period
-        ~level_info
+      let* imported_protocol_period_info =
+        voting_period_info
+          ~block_per_cycle:constant.blocks_per_cycle
+          ~cycles_per_voting_period:constant.cycles_per_voting_period
+          ~level_info
+      in
+      Tezos_types.convert_using_serialization
+        ~name:"TALLiN period info"
+        ~src:Imported_context.Voting_period.info_encoding
+        ~dst:TALLiN_context.Voting_period.info_encoding
+        imported_protocol_period_info
     in
     let* level_info = Protocol_types.Level.convert_tallin level_info in
     return
@@ -434,74 +394,198 @@ module Make_block_service
            }
             : operation))
       operations
+
+  (* Synthetic [source] used for EVM->Michelson CRAC receipts; mirrors
+     [NULL_PKH] in [tezos_execution/src/lib.rs]. *)
+  let crac_source_marker = "tz1Ke2h7sDdakHJQh8WX4Z372du1KChsksyU"
+
+  let add_top_level breakdown g =
+    {breakdown with top_level = Z.add breakdown.top_level g}
+
+  let add_crac_from_evm breakdown g =
+    {breakdown with crac_from_evm = Z.add breakdown.crac_from_evm g}
+
+  (* Sum every [consumed_milligas] leaf inside [json]; branches without
+     the field contribute zero. *)
+  let rec sum_consumed_milligas : Data_encoding.Json.t -> Z.t = function
+    | `O fields ->
+        List.fold_left
+          (fun acc (k, v) ->
+            if String.equal k "consumed_milligas" then
+              match v with
+              | `String s -> (
+                  try Z.add acc (Z.of_string s) with Invalid_argument _ -> acc)
+              | _ -> acc
+            else Z.add acc (sum_consumed_milligas v))
+          Z.zero
+          fields
+    | `A items ->
+        List.fold_left
+          (fun acc item -> Z.add acc (sum_consumed_milligas item))
+          Z.zero
+          items
+    | _ -> Z.zero
+
+  let contents_of_json (json : Data_encoding.Json.t) =
+    match json with
+    | `O fields -> (
+        match List.assoc ~equal:String.equal "contents" fields with
+        | Some (`A l) -> l
+        | _ -> [])
+    | _ -> []
+
+  let source_of_content (json : Data_encoding.Json.t) =
+    match json with
+    | `O fields -> (
+        match List.assoc ~equal:String.equal "source" fields with
+        | Some (`String s) -> Some s
+        | _ -> None)
+    | _ -> None
+
+  (* Attribute a content's [consumed_milligas] to [crac_from_evm] if its
+     [source] is the synthetic CRAC marker, [top_level] otherwise.
+     The merged [operation_data_and_receipt_encoding] JSON carries
+     both [source] and (recursively) [consumed_milligas] inside the
+     same content object.
+
+     Only non-CRAC contents bump [nb_operations]: a CRAC content is an
+     internal sub-operation of an EVM transaction already counted on the
+     EVM side. *)
+  let attribute_content breakdown content =
+    let g = sum_consumed_milligas content in
+    match source_of_content content with
+    | Some s when String.equal s crac_source_marker ->
+        add_crac_from_evm breakdown g
+    | _ ->
+        let breakdown = add_top_level breakdown g in
+        {breakdown with nb_operations = breakdown.nb_operations + 1}
+
+  let consumed_milligas_breakdown bytes =
+    let open Result_syntax in
+    let* headers = deserialize_operations_header bytes in
+    (* Walk via JSON because [source] and [consumed_milligas] are not
+       directly reachable through the protocol environment interface.
+       Use the merged [operation_data_and_receipt_encoding] (rather
+       than the data and receipt encodings separately): its JSON form
+       is [{"contents": [{"source": ..., "metadata": {...}}, ...]}],
+       so a single descent into ["contents"] yields per-content
+       objects carrying both the source and the consumed milligas. *)
+    let process_op breakdown (hash, op_receipt_bytes) =
+      let* op_data_and_receipt =
+        Data_encoding.Binary.of_bytes
+          Proto.operation_data_and_receipt_encoding
+          op_receipt_bytes
+        |> Result.map_error_e (fun read_error ->
+               tzfail
+               @@ Deserialize_operation
+                    ( Operation_hash.to_b58check hash,
+                      Format.asprintf
+                        "%a"
+                        Data_encoding.Binary.pp_read_error
+                        read_error,
+                      Hex.show (Hex.of_bytes op_receipt_bytes) ))
+      in
+      let contents =
+        contents_of_json
+          (Data_encoding.Json.construct
+             Proto.operation_data_and_receipt_encoding
+             op_data_and_receipt)
+      in
+      return
+      @@ List.fold_left
+           (fun breakdown content -> attribute_content breakdown content)
+           breakdown
+           contents
+    in
+    List.fold_left_e
+      (fun breakdown (hash, _shell_header, op_receipt_bytes) ->
+        process_op breakdown (hash, op_receipt_bytes))
+      empty_consumed_milligas_breakdown
+      headers
 end
 
-module Tezlink_imported_protocol = Tezlink_TALLiN_protocol
-module Current_block_services =
-  Make_block_service (Tezlink_imported_protocol) (Tezlink_imported_protocol)
+(** We add to Imported_protocol_025 the mocked protocol data used in headers *)
+module Tezlink_Ushuai_protocol = struct
+  include Ushuai_protocol
 
-module Tezlink_zero_protocol = struct
-  include Tezos_shell_services.Block_services.Fake_protocol
+  let contents : Block_header_repr.contents =
+    {
+      payload_hash = Block_payload_hash.zero;
+      payload_round = Round_repr.zero;
+      seed_nonce_hash = None;
+      proof_of_work_nonce =
+        Bytes.make Constants_repr.proof_of_work_nonce_size '\000';
+      per_block_votes = {liquidity_baking_vote = Per_block_vote_pass};
+    }
 
-  let mock_block_header_metadata _ : block_header_metadata tzresult =
-    Tezos_types.convert_using_serialization
-      ~name:"block_header_metadata"
-      ~dst:block_header_metadata_encoding
-      ~src:Data_encoding.empty
-      ()
+  let signature : Ushuai_context.signature =
+    Unknown (Bytes.make Tezos_crypto.Signature.Ed25519.size '\000')
+
+  let mock_protocol_data : Block_header_repr.protocol_data =
+    {contents; signature}
 
   let mock_block_header_data ~chain_id:_ : block_header_data tzresult =
     Tezos_types.convert_using_serialization
       ~name:"block_header_data"
       ~dst:block_header_data_encoding
-      ~src:Data_encoding.empty
-      ()
-end
+      ~src:Block_header_repr.protocol_data_encoding
+      mock_protocol_data
 
-module Tezlink_genesis_protocol = struct
-  include Tezos_protocol_000_Ps9mPmXa.Protocol
+  let mock_block_header_metadata level_info =
+    let open Apply_results in
+    let open Result_syntax in
+    let proposer =
+      Ushuai_context.Consensus_key.
+        {
+          delegate = Tezlink_mock.ushuai_baker_pkh;
+          consensus_pkh = Tezlink_mock.ushuai_baker_pkh;
+        }
+    in
+    let balance_updates =
+      let amount = Ushuai_context.Tez.of_mutez_exn 0L in
+      Tezlink_mock.ushuai_balance_udpdate_rewards
+        ~baker:Tezlink_mock.ushuai_baker_pkh
+        ~amount
+    in
 
-  let mock_block_header_metadata _ : block_header_metadata tzresult =
-    Tezos_types.convert_using_serialization
-      ~name:"block_header_metadata"
-      ~dst:block_header_metadata_encoding
-      ~src:Data_encoding.empty
-      ()
-
-  let mock_block_header_data ~chain_id : block_header_data tzresult =
-    let bootstrap_account =
-      Imported_protocol_parameters.Default_parameters.make_bootstrap_account
-        ( baker_account.pkh,
-          baker_account.pk,
-          Imported_context.Tez.of_mutez_exn baker_account.balance,
-          None,
-          None )
+    let constant = (Tezlink_constants.all_constants ()).parametric in
+    let* voting_period_info =
+      let* imported_protocol_period_info =
+        voting_period_info
+          ~block_per_cycle:constant.blocks_per_cycle
+          ~cycles_per_voting_period:constant.cycles_per_voting_period
+          ~level_info
+      in
+      Tezos_types.convert_using_serialization
+        ~name:"Ushuai period info"
+        ~src:Imported_context.Voting_period.info_encoding
+        ~dst:Ushuai_context.Voting_period.info_encoding
+        imported_protocol_period_info
     in
-    let parameter =
-      Imported_protocol_parameters.Default_parameters.parameters_of_constants
-        ~bootstrap_accounts:[bootstrap_account]
-        Tezlink_constants.all_constants.parametric
-    in
-    let parameter_format_json =
-      Imported_protocol_parameters.Default_parameters.json_of_parameters
-        ~chain_id
-        parameter
-    in
-    let protocol_parameters =
-      Data_encoding.Binary.to_bytes_exn Data_encoding.json parameter_format_json
-    in
-    Result_syntax.return
+    let* level_info = Protocol_types.Level.convert_ushuai level_info in
+    return
       {
-        command =
-          Data.Command.Activate
-            {
-              protocol = Imported_protocol.hash;
-              fitness = [];
-              protocol_parameters;
-            };
-        signature = Signature.V0.zero;
+        proposer;
+        baker = proposer;
+        level_info;
+        voting_period_info;
+        nonce_hash = None;
+        consumed_gas = Ushuai_context.Gas.Arith.zero;
+        deactivated = [];
+        balance_updates;
+        liquidity_baking_toggle_ema =
+          Ushuai_context.Per_block_votes.Liquidity_baking_toggle_EMA.zero;
+        implicit_operations_results = [];
+        dal_slot_availability = Ushuai_context.Dal.Slot_availability.empty;
+        abaab_activation_level = None;
+        attestations = None;
+        preattestations = None;
       }
 end
+
+module Tezlink_imported_protocol = Tezlink_Ushuai_protocol
+module Current_block_services =
+  Make_block_service (Tezlink_imported_protocol) (Tezlink_imported_protocol)
 
 (** [wrap conversion service_implementation] changes the output type
     of [service_implementation] using [conversion]. *)
@@ -555,7 +639,7 @@ module Adaptive_issuance_services = struct
     }
 
   let consensus_rights_delay =
-    Tezlink_constants.all_constants.parametric.consensus_rights_delay
+    (Tezlink_constants.all_constants ()).parametric.consensus_rights_delay
 
   let dummy_rewards current_cycle =
     List.init ~when_negative_length:[] (consensus_rights_delay + 1) (fun i ->
@@ -691,6 +775,38 @@ let counter :
     Tezos_rpc.Service.t =
   import_service_with_arg Imported_protocol_plugin.Contract_services.S.counter
 
+let used_storage_space :
+    ( [`GET],
+      tezlink_rpc_context,
+      tezlink_rpc_context * Tezos_types.Contract.t,
+      unit,
+      unit,
+      Z.t option )
+    Tezos_rpc.Service.t =
+  import_service_with_arg
+    Imported_protocol_plugin.RPC.Contract.S.get_used_storage_space
+
+let paid_storage_space :
+    ( [`GET],
+      tezlink_rpc_context,
+      tezlink_rpc_context * Tezos_types.Contract.t,
+      unit,
+      unit,
+      Z.t option )
+    Tezos_rpc.Service.t =
+  import_service_with_arg
+    Imported_protocol_plugin.RPC.Contract.S.get_paid_storage_space
+
+let destination_index :
+    ( [`GET],
+      tezlink_rpc_context,
+      tezlink_rpc_context * Imported_context.Destination.t,
+      unit,
+      unit,
+      Z.t option )
+    Tezos_rpc.Service.t =
+  import_service_with_arg Imported_protocol_plugin.Destination_services.S.index
+
 let constants :
     ( [`GET],
       tezlink_rpc_context,
@@ -776,6 +892,36 @@ let pack_data :
     Tezos_rpc.Service.t =
   import_service Imported_protocol_plugin.RPC.Scripts.S.pack_data
 
+module Scripts_services = Imported_protocol_plugin.RPC.Scripts.S
+
+(** Simulate a call to a Michelson view. Same path, encodings and error
+    kinds as the L1 service of the same name; the two knobs the
+    Michelson runtime cannot honour ([other_contracts] and
+    [extra_big_maps], which materialise fictitious contracts and
+    big-maps in the context before execution) are rejected rather than
+    ignored. See {!Tezlink_backend_sig.S.run_script_view}. *)
+let run_script_view :
+    ( [`POST],
+      tezlink_rpc_context,
+      tezlink_rpc_context,
+      unit,
+      (Imported_protocol.Contract_hash.t
+      * string
+      * Imported_context.Script.expr
+      * bool
+      * Chain_id.t
+      * Imported_context.Contract.t option
+      * Imported_context.public_key_hash option
+      * Imported_context.Gas.Arith.integral option
+      * Imported_protocol.Script_ir_unparser.unparsing_mode
+      * Imported_protocol.Script_timestamp.t option)
+      * (Imported_protocol.Script_int.n Imported_protocol.Script_int.num option
+        * Scripts_services.other_contract_description list option
+        * Scripts_services.extra_big_map_description list option),
+      Imported_context.Script.expr )
+    Tezos_rpc.Service.t =
+  import_service Scripts_services.run_script_view
+
 let monitor_heads :
     ( [`GET],
       unit,
@@ -824,7 +970,7 @@ let get_script :
       tezlink_rpc_context * Tezos_types.Contract.t,
       unit,
       unit,
-      Imported_context.Script.t )
+      Imported_context.Script.michelson_with_storage )
     Tezos_rpc.Service.t =
   import_service_with_arg Imported_protocol_plugin.Contract_services.S.script
 

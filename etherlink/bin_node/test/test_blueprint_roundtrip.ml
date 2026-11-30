@@ -161,8 +161,8 @@ let protocol_typ =
     (fun fmt protocol ->
       let string_protocol =
         match protocol with
-        | L2_types.Tezos_block.Protocol.S023 -> "S023"
         | L2_types.Tezos_block.Protocol.T024 -> "T024"
+        | L2_types.Tezos_block.Protocol.U025 -> "U025"
       in
       Format.pp_print_string fmt string_protocol)
     ( = )
@@ -288,12 +288,14 @@ module Tezos_block_v0_tool = struct
       (hash = expected.hash)
         block_hash_typ
         ~error_msg:"Wrong decoded of hash for block: got %L instead of %R") ;
+    (* V0 blocks predate the protocol fields; the V0 -> V1 upgrade
+       back-fills them with T024, the oldest still-supported protocol. *)
     Check.(
-      (protocol = L2_types.Tezos_block.Protocol.S023)
+      (protocol = L2_types.Tezos_block.Protocol.T024)
         protocol_typ
         ~error_msg:"Wrong decoded of protocol for block: got %L instead of %R") ;
     Check.(
-      (next_protocol = L2_types.Tezos_block.Protocol.S023)
+      (next_protocol = L2_types.Tezos_block.Protocol.T024)
         protocol_typ
         ~error_msg:
           "Wrong decoded of next-protocol for block: got %L instead of %R") ;
@@ -332,6 +334,59 @@ end
 
 let test_tez_legacy_block_roundtrip =
   test_tez_block_roundtrip (module Tezos_block_legacy_tool)
+
+(* Regression for L2-1509: the block producer budgets transactions against the
+   *serialized* blueprint size (via [encoded_transaction_size]), not the raw
+   transaction size. Any batch whose cumulative [encoded_transaction_size] fits
+   in [maximum_usable_space_in_blueprint n] must serialize to at most [n]
+   chunks, so the kernel never rejects it for exceeding the maximum number of
+   chunks. The pre-fix accounting summed [String.length raw_tx], which (in V1,
+   because of the per-tx runtime tag and RLP framing) over-admits and produces
+   [n + 1] chunks. *)
+let test_budget_respects_chunk_limit ~version () =
+  register
+    ~title:
+      (sf
+         "Budget respects chunk limit (%s)"
+         (match version with
+         | Sequencer_blueprint.Legacy -> "Legacy"
+         | V1 -> "V1"))
+  @@ fun () ->
+  let max_number_of_chunks = 128 in
+  let budget =
+    Sequencer_blueprint.maximum_usable_space_in_blueprint max_number_of_chunks
+  in
+  (* Emulate the block producer's greedy admission: add fixed-size EVM
+     transactions while the cumulative serialized size stays within budget.
+     The size is chosen so that the pre-fix accounting (summing the raw
+     transaction length instead of [encoded_transaction_size]) over-admits and
+     overflows into a 129th chunk. *)
+  let tx : Broadcast.common_transaction = Evm (String.make 500 'a') in
+  let tx_size = Sequencer_blueprint.encoded_transaction_size ~version tx in
+  let rec fill acc current_size =
+    if current_size + tx_size > budget then List.rev acc
+    else fill (tx :: acc) (current_size + tx_size)
+  in
+  let transactions = fill [] 0 in
+  let chunks =
+    Sequencer_blueprint.make_blueprint_chunks
+      ~number:(Qty Z.zero)
+      {
+        version;
+        parent_hash = zero_hash;
+        delayed_transactions = [];
+        transactions;
+        timestamp = Time.Protocol.epoch;
+      }
+  in
+  let nb_chunks =
+    List.length (chunks :> Sequencer_blueprint.unsigned_chunk list)
+  in
+  Check.(
+    (nb_chunks <= max_number_of_chunks)
+      int
+      ~error_msg:"Blueprint produced %L chunks, exceeding the maximum of %R") ;
+  unit
 
 let () =
   test_blueprint_roundtrip
@@ -404,8 +459,8 @@ let () =
        ~level:0l
        ~timestamp:Time.Protocol.epoch
        ~parent_hash:zero_hash
-       ~protocol:S023
-       ~next_protocol:S023
+       ~protocol:T024
+       ~next_protocol:T024
        ~operations:Bytes.empty
        ~state_root:zero_state_root
        () ;
@@ -415,8 +470,8 @@ let () =
        ~level:0l
        ~timestamp:Time.Protocol.epoch
        ~parent_hash:L2_types.Tezos_block.genesis_parent_hash
-       ~protocol:S023
-       ~next_protocol:S023
+       ~protocol:T024
+       ~next_protocol:T024
        ~operations:Bytes.empty
        ~state_root:zero_state_root
        () ;
@@ -426,30 +481,30 @@ let () =
        ~level:0l
        ~timestamp:Time.Protocol.epoch
        ~parent_hash:L2_types.Tezos_block.genesis_parent_hash
-       ~protocol:S023
-       ~next_protocol:S023
+       ~protocol:T024
+       ~next_protocol:T024
        ~operations:(Bytes.of_string "txntxntxn")
        ~state_root:nonzero_state_root
        () ;
 
-  test_tez_latest_block_roundtrip ~title:"T024 protocol"
+  test_tez_latest_block_roundtrip ~title:"U025 protocol"
+  @@ Tezos_block_latest_tool.make
+       ~level:10l
+       ~timestamp:Time.Protocol.epoch
+       ~parent_hash:L2_types.Tezos_block.genesis_parent_hash
+       ~protocol:U025
+       ~next_protocol:U025
+       ~operations:Bytes.empty
+       ~state_root:nonzero_state_root
+       () ;
+
+  test_tez_latest_block_roundtrip ~title:"T024 to U025 transition"
   @@ Tezos_block_latest_tool.make
        ~level:10l
        ~timestamp:Time.Protocol.epoch
        ~parent_hash:L2_types.Tezos_block.genesis_parent_hash
        ~protocol:T024
-       ~next_protocol:T024
-       ~operations:Bytes.empty
-       ~state_root:nonzero_state_root
-       () ;
-
-  test_tez_latest_block_roundtrip ~title:"S023 to T024 transition"
-  @@ Tezos_block_latest_tool.make
-       ~level:10l
-       ~timestamp:Time.Protocol.epoch
-       ~parent_hash:L2_types.Tezos_block.genesis_parent_hash
-       ~protocol:S023
-       ~next_protocol:T024
+       ~next_protocol:U025
        ~operations:Bytes.empty
        ~state_root:nonzero_state_root
        () ;
@@ -501,5 +556,9 @@ let () =
        ~parent_hash:L2_types.Tezos_block.genesis_parent_hash
        ~operations:(Bytes.of_string "txntxntxn")
        ()
+
+let () =
+  test_budget_respects_chunk_limit ~version:Legacy () ;
+  test_budget_respects_chunk_limit ~version:V1 ()
 
 let () = Test.run ()

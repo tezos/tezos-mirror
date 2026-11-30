@@ -8,11 +8,10 @@
 use std::fmt::Display;
 
 use alloy_sol_types::SolEvent;
+use evm_inspectors::TracerInput;
 use primitive_types::{H160, H256, U256};
-use revm::primitives::hardfork::SpecId;
 use revm::primitives::{Address, Log, LogData, B256};
 use revm_etherlink::helpers::legacy::{alloy_to_h160, h160_to_alloy, u256_to_alloy};
-use revm_etherlink::inspectors::TracerInput;
 use revm_etherlink::precompiles::constants::FEED_DEPOSIT_ADDR;
 use rlp::{Decodable, DecoderError, Encodable, Rlp, RlpEncodable};
 use sha3::{Digest, Keccak256};
@@ -21,19 +20,17 @@ use tezos_data_encoding::enc::BinWriter;
 use tezos_data_encoding::nom::NomReader;
 use tezos_data_encoding::types::Narith;
 use tezos_ethereum::block::BlockConstants;
-use tezos_ethereum::rlp_helpers::{decode_field_u256_le, decode_option_explicit};
-use tezos_ethereum::transaction::TRANSACTION_HASH_SIZE;
-use tezos_ethereum::wei::mutez_from_wei;
-use tezos_ethereum::{
-    rlp_helpers::{decode_field, next},
-    wei::eth_from_mutez,
+use tezos_ethereum::rlp_helpers::{
+    decode_field, decode_field_u256_le, decode_option_explicit, next,
 };
+use tezos_ethereum::transaction::TRANSACTION_HASH_SIZE;
 use tezos_evm_logging::{log, Level::Error, Level::Info};
-use tezos_execution::account_storage::{TezlinkAccount, TezosImplicitAccount};
-use tezos_execution::context::Context;
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+use tezos_execution::account_storage::TezosAccount;
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::michelson::{ticket::FA2_1Ticket, MichelsonBytes};
 use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezos_tezlink::block::AppliedOperation;
 use tezos_tezlink::operation::{
     ManagerOperation, ManagerOperationContent, Parameters, TransferContent,
@@ -47,6 +44,7 @@ use tezos_tezlink::operation_result::{
 use tezos_tracing::trace_kernel;
 use tezosx_interfaces::{Registry, RuntimeId};
 use tezosx_tezos_runtime::TezosRuntime;
+use tezosx_types::{Mutez, Wei};
 
 use crate::apply::{
     pure_xtz_deposit, EthereumTransactionResult, ExecutionResult,
@@ -202,32 +200,67 @@ pub struct DepositInfo {
 }
 
 impl DepositInfo {
+    const RECEIVER_LENGTH: usize = std::mem::size_of::<Address>();
+
+    const RECEIVER_AND_CHAIN_ID_LENGTH: usize =
+        Self::RECEIVER_LENGTH + std::mem::size_of::<U256>();
+
+    /// Decodes the Michelson `bytes` receiver payload of an XTZ deposit into
+    /// its receiver and optional chain id.
+    ///
+    /// Byte-length is authoritative: the two legacy formats occupy exactly
+    /// [`Self::RECEIVER_LENGTH`] and [`Self::RECEIVER_AND_CHAIN_ID_LENGTH`]
+    /// bytes, and every other length is read as a versioned RLP payload.
+    /// Dispatching on length in a single function is what guarantees a
+    /// routing byte-string resolves to exactly one receiver: the versioned
+    /// scheme can never be read out of a legacy length, nor the reverse.
     fn decode(bytes: &[u8]) -> Result<Self, DecoderError> {
         if bytes.is_empty() {
             return Err(DecoderError::Custom("Unexpected empty deposit info"));
         }
 
-        let version = bytes[0];
-        let decoder = Rlp::new(&bytes[1..]);
-        if version == 1u8 {
-            if !decoder.is_list() {
-                return Err(DecoderError::RlpExpectedToBeList);
-            }
-            if decoder.item_count()? != 2 {
-                return Err(DecoderError::RlpIncorrectListLen);
-            }
-            let mut it: rlp::RlpIterator<'_, '_> = decoder.iter();
-            let receiver: DepositReceiver = decode_field(&next(&mut it)?, "receiver")?;
-            let chain_id: Option<U256> = decode_option_explicit(
-                &next(&mut it)?,
-                "chain_id",
-                decode_field_u256_le,
-            )?;
-            Ok(Self { receiver, chain_id })
+        let input_length = bytes.len();
+        if input_length == Self::RECEIVER_LENGTH {
+            // Legacy format: the input is exactly the receiver EVM address.
+            let receiver = H160::from_slice(bytes);
+            Ok(Self {
+                receiver: DepositReceiver::Ethereum(receiver),
+                chain_id: None,
+            })
+        } else if input_length == Self::RECEIVER_AND_CHAIN_ID_LENGTH {
+            // Legacy format: the receiver EVM address followed by the chain id.
+            let receiver = H160::from_slice(&bytes[..Self::RECEIVER_LENGTH]);
+            let chain_id = U256::from_little_endian(&bytes[Self::RECEIVER_LENGTH..]);
+            Ok(Self {
+                receiver: DepositReceiver::Ethereum(receiver),
+                chain_id: Some(chain_id),
+            })
         } else {
-            Err(DecoderError::Custom(
-                "Unexpected version for Deposit informations",
-            ))
+            // Every other length is a versioned RLP payload: a leading
+            // version byte followed by an RLP list.
+            let version = bytes[0];
+            let decoder = Rlp::new(&bytes[1..]);
+            if version == 1u8 {
+                if !decoder.is_list() {
+                    return Err(DecoderError::RlpExpectedToBeList);
+                }
+                if decoder.item_count()? != 2 {
+                    return Err(DecoderError::RlpIncorrectListLen);
+                }
+                let mut it: rlp::RlpIterator<'_, '_> = decoder.iter();
+                let receiver: DepositReceiver =
+                    decode_field(&next(&mut it)?, "receiver")?;
+                let chain_id: Option<U256> = decode_option_explicit(
+                    &next(&mut it)?,
+                    "chain_id",
+                    decode_field_u256_le,
+                )?;
+                Ok(Self { receiver, chain_id })
+            } else {
+                Err(DecoderError::Custom(
+                    "Unexpected version for Deposit informations",
+                ))
+            }
         }
     }
 }
@@ -245,36 +278,6 @@ pub struct Deposit {
 }
 
 impl Deposit {
-    const RECEIVER_LENGTH: usize = std::mem::size_of::<Address>();
-
-    const RECEIVER_AND_CHAIN_ID_LENGTH: usize =
-        Self::RECEIVER_LENGTH + std::mem::size_of::<U256>();
-
-    fn parse_deposit_info(input: MichelsonBytes) -> Result<DepositInfo, BridgeError> {
-        let input_bytes = input.0;
-        let input_length = input_bytes.len();
-        if input_length == Self::RECEIVER_LENGTH {
-            // Legacy format, input is exactly the receiver EVM address
-            let receiver = H160::from_slice(&input_bytes);
-            Ok(DepositInfo {
-                receiver: DepositReceiver::Ethereum(receiver),
-                chain_id: None,
-            })
-        } else if input_length == Self::RECEIVER_AND_CHAIN_ID_LENGTH {
-            // input is receiver followed by chain id
-            let receiver = H160::from_slice(&input_bytes[..Self::RECEIVER_LENGTH]);
-            let chain_id =
-                U256::from_little_endian(&input_bytes[Self::RECEIVER_LENGTH..]);
-            Ok(DepositInfo {
-                receiver: DepositReceiver::Ethereum(receiver),
-                chain_id: Some(chain_id),
-            })
-        } else {
-            // From now on, bytes are versionned rlp
-            DepositInfo::decode(&input_bytes).map_err(BridgeError::RlpError)
-        }
-    }
-
     /// Parses a deposit from a ticket transfer (internal inbox message).
     /// The "entrypoint" type is pair of ticket (FA2.1) and bytes (receiver address).
     #[cfg_attr(feature = "benchmark", inline(never))]
@@ -286,16 +289,21 @@ impl Deposit {
     ) -> Result<(Self, Option<U256>), BridgeError> {
         // Amount
         let (_sign, amount_bytes) = ticket.amount().to_bytes_le();
-        // We use the `U256::from_little_endian` as it takes arbitrary long
-        // bytes. Afterward it's transform to `u64` to use `eth_from_mutez`, it's
-        // obviously safe as we deposit CTEZ and the amount is limited by
-        // the XTZ quantity.
-        let amount_mutez: u64 = U256::from_little_endian(&amount_bytes).as_u64();
-        let amount: U256 = eth_from_mutez(amount_mutez);
+        // `U256::from_little_endian` takes arbitrary-length bytes, so a
+        // ticket amount past `u64` (let alone the mutez domain) is parsed
+        // without panicking; `Mutez::try_from` then narrows it to the
+        // domain, rejecting rather than truncating anything that doesn't
+        // fit.
+        let amount_u256 = U256::from_little_endian(&amount_bytes);
+        let amount_mutez = u64::try_from(amount_u256)
+            .ok()
+            .and_then(|raw| Mutez::try_from(raw).ok())
+            .ok_or(BridgeError::InvalidAmount(amount_u256))?;
+        let amount: U256 = amount_mutez.to_wei().as_u256();
 
         // EVM address of the receiver and chain id both come from the
         // Michelson byte parameter.
-        let info = Self::parse_deposit_info(receiver)?;
+        let info = DepositInfo::decode(&receiver.0).map_err(BridgeError::RlpError)?;
 
         Ok((
             Self {
@@ -412,19 +420,31 @@ fn build_deposit_event(
     use mir::ast::annotations::{Annotation, Annotations, NO_ANNS};
     use mir::ast::micheline::Micheline;
     use mir::ast::Entrypoint;
+    use mir::gas::{Gas, OutOfGas};
     use mir::lexer::Prim;
     use std::borrow::Cow;
     use typed_arena::Arena;
 
     let arena = Arena::new();
 
-    let payload = Micheline::prim2(
-        &arena,
+    // L1→L2 deposits are inbox-triggered: no Tezos op-gas to thread,
+    // and the event itself reports `consumed_milligas: 0` in the
+    // receipt. `Gas::default()` acts as an OOG safety cap on the two
+    // small bounded encodes below (pair of two nats).
+    // Fixed-size array; see Note: alloc_extend.
+    #[allow(clippy::disallowed_methods)]
+    let payload = Micheline::App(
         Prim::Pair,
-        Micheline::from(i128::from(inbox_level)),
-        Micheline::from(i128::from(inbox_msg_id)),
+        arena.alloc_extend([
+            Micheline::from(i128::from(inbox_level)),
+            Micheline::from(i128::from(inbox_msg_id)),
+        ]),
+        NO_ANNS,
     )
-    .encode()
+    .encode(&mut Gas::default())
+    .map_err(|OutOfGas| {
+        crate::Error::BridgeError("Out of gas encoding deposit event payload".into())
+    })?
     .map_err(|e| {
         crate::Error::BridgeError(format!("Failed to encode deposit event payload: {e}"))
     })?;
@@ -434,6 +454,8 @@ fn build_deposit_event(
     let msg_id_annots: Annotations =
         Annotations::from([Annotation::Field(Cow::Borrowed("inbox_msg_id"))]);
 
+    // Fixed-size array; see Note: alloc_extend.
+    #[allow(clippy::disallowed_methods)]
     let ty = Micheline::App(
         Prim::pair,
         arena.alloc_extend([
@@ -442,7 +464,10 @@ fn build_deposit_event(
         ]),
         NO_ANNS,
     )
-    .encode()
+    .encode(&mut Gas::default())
+    .map_err(|OutOfGas| {
+        crate::Error::BridgeError("Out of gas encoding deposit event type".into())
+    })?
     .map_err(|e| {
         crate::Error::BridgeError(format!("Failed to encode deposit event type: {e}"))
     })?;
@@ -464,28 +489,26 @@ fn build_deposit_event(
 #[allow(clippy::too_many_arguments)]
 #[trace_kernel]
 pub fn apply_tezosx_xtz_deposit<Host>(
-    host: &mut Host,
-    registry: &impl Registry,
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     deposit: &Deposit,
     block_constants: &BlockConstants,
     transaction_hash: [u8; TRANSACTION_HASH_SIZE],
     tracer_input: Option<TracerInput>,
-    spec_id: &SpecId,
     limits: &EvmLimits,
 ) -> Result<ExecutionResult<RuntimeTransactionResult>, crate::Error>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
     match &deposit.receiver {
         DepositReceiver::Ethereum(_) => {
             let execution_outcome = pure_xtz_deposit(
-                host,
+                rk,
                 registry,
                 deposit,
                 block_constants,
                 transaction_hash,
                 limits.maximum_gas_limit,
-                spec_id,
                 tracer_input,
             )?;
 
@@ -501,12 +524,13 @@ where
             Ok(ExecutionResult::Valid(transaction_result))
         }
         DepositReceiver::Tezos(Contract::Implicit(pkh)) => {
-            let amount = mutez_from_wei(deposit.amount)
+            let amount = Wei::from_u256(deposit.amount)
+                .to_mutez_exact()
                 .map_err(|_| crate::Error::InvalidConversion)?;
 
             let receiver = Contract::Implicit(pkh.clone());
             let content = TransferContent {
-                amount: amount.into(),
+                amount: amount.to_narith(),
                 destination: receiver.clone(),
                 parameters: Parameters::default(),
             };
@@ -521,35 +545,38 @@ where
 
             let depositor = Contract::Implicit(source.clone());
 
-            let (result, internal_operation_results) =
-                match TezosRuntime::add_balance(host, pkh, U256::from(amount)) {
-                    Ok(()) => {
-                        let event = build_deposit_event(
-                            depositor.clone(),
-                            deposit.inbox_level,
-                            deposit.inbox_msg_id,
-                        )?;
-                        let success = TransferSuccess {
-                            balance_updates: BalanceUpdate::transfer(
-                                depositor, receiver, amount,
-                            ),
-                            ..TransferSuccess::default()
-                        };
-                        (
-                            ContentResult::Applied(TransferTarget::ToContrat(success)),
-                            vec![event],
-                        )
-                    }
-                    Err(err) => {
-                        log!(Info, "Deposit failed because of {err}");
-                        (
-                            ContentResult::Failed(ApplyOperationErrors {
-                                errors: vec![],
-                            }),
-                            vec![],
-                        )
-                    }
-                };
+            let (result, internal_operation_results) = match TezosRuntime::add_balance(
+                rk.tez_accounts_mut(),
+                pkh,
+                U256::from(amount.as_u64()),
+            ) {
+                Ok(()) => {
+                    let event = build_deposit_event(
+                        depositor.clone(),
+                        deposit.inbox_level,
+                        deposit.inbox_msg_id,
+                    )?;
+                    let success = TransferSuccess {
+                        balance_updates: BalanceUpdate::transfer(
+                            depositor,
+                            receiver,
+                            amount.as_u64(),
+                        ),
+                        ..TransferSuccess::default()
+                    };
+                    (
+                        ContentResult::Applied(TransferTarget::ToContract(success)),
+                        vec![event],
+                    )
+                }
+                Err(err) => {
+                    log!(Info, "Deposit failed because of {err}");
+                    (
+                        ContentResult::Failed(ApplyOperationErrors { errors: vec![] }),
+                        vec![],
+                    )
+                }
+            };
 
             let applied_operation = AppliedOperation {
                 hash: transaction_hash.into(),
@@ -594,24 +621,19 @@ where
 
 pub const TEZLINK_DEPOSITOR: [u8; 22] = [0u8; 22];
 
-fn tezlink_deposit<Host, C: Context>(
-    host: &mut Host,
-    context: &C,
+fn tezlink_deposit(
+    tez_accounts: &mut impl KeySpace,
     amount: u64,
     receiver: Contract,
-) -> Result<TransferSuccess, TransferError>
-where
-    Host: StorageV1,
-{
-    let to_account = context
-        .implicit_from_contract(&receiver)
+) -> Result<TransferSuccess, TransferError> {
+    let to_account = tezos_execution::context::implicit_from_contract(&receiver)
         .map_err(|_| TransferError::FailedToFetchDestinationAccount)?;
 
     let _was_allocated = to_account
-        .allocate(host)
+        .allocate(tez_accounts)
         .map_err(|_| TransferError::FailedToAllocateDestination)?;
 
-    match to_account.add_balance(host, amount) {
+    match to_account.add_balance(tez_accounts, amount) {
         Ok(()) => {
             let mut success = TransferSuccess::default();
             let depositor = Contract::nom_read_exact(&TEZLINK_DEPOSITOR).unwrap();
@@ -628,29 +650,26 @@ where
 
 type TezlinkOutcome = (ContentResult<TransferContent>, TransferContent);
 
-pub fn execute_tezlink_deposit<Host, C: Context>(
-    host: &mut Host,
-    context: &C,
+pub fn execute_tezlink_deposit(
+    tez_accounts: &mut impl KeySpace,
     deposit: &Deposit,
-) -> Result<DepositResult<TezlinkOutcome>, BridgeError>
-where
-    Host: StorageV1,
-{
+) -> Result<DepositResult<TezlinkOutcome>, BridgeError> {
     // We should be able to obtain an account for arbitrary H160 address
     // otherwise it is a fatal error.
     let receiver = deposit.receiver.to_contract()?;
 
-    let amount = mutez_from_wei(deposit.amount)
+    let amount = Wei::from_u256(deposit.amount)
+        .to_mutez_exact()
         .map_err(|_| BridgeError::InvalidAmount(deposit.amount))?;
 
     let content = TransferContent {
-        amount: amount.into(),
+        amount: amount.to_narith(),
         destination: receiver.clone(),
         parameters: Parameters::default(),
     };
 
-    let result = match tezlink_deposit(host, context, amount, receiver) {
-        Ok(success) => ContentResult::Applied(TransferTarget::ToContrat(success)),
+    let result = match tezlink_deposit(tez_accounts, amount.as_u64(), receiver) {
+        Ok(success) => ContentResult::Applied(TransferTarget::ToContract(success)),
         Err(err) => ContentResult::Failed(ApplyOperationErrors {
             errors: vec![err.into()],
         }),
@@ -691,8 +710,11 @@ mod tests {
         bridge::{DepositInfo, DepositReceiver, DEPOSIT_EVENT_TOPIC},
         chains::EvmLimits,
     };
+    use revm_etherlink::precompiles::constants::FEED_DEPOSIT_ADDR;
+    use revm_etherlink::storage::world_state_handler::StorageAccount;
 
-    use super::{apply_tezosx_xtz_deposit, Deposit};
+    use super::{apply_tezosx_xtz_deposit, BridgeError, Deposit, Mutez};
+    use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 
     mod xtz_events {
         alloy_sol_types::sol! {
@@ -735,6 +757,40 @@ mod tests {
     }
 
     #[test]
+    fn deposit_parsing_rejects_amount_above_u64_max() {
+        // Pre-fix, this panicked inside `U256::as_u64()` instead of
+        // failing gracefully.
+        let huge_amount = BigInt::from(u64::MAX) * BigInt::from(4);
+        let ticket = create_fa_ticket(
+            "KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT",
+            0,
+            &[0u8],
+            huge_amount,
+        );
+        let receiver = MichelsonBytes(vec![1u8; 20]);
+        let result = Deposit::try_parse(ticket, receiver, 0, 0);
+        assert!(
+            matches!(result, Err(BridgeError::InvalidAmount(_))),
+            "amount past the mutez domain must be a parse error, not a panic; got {result:?}"
+        );
+    }
+
+    #[test]
+    fn deposit_parsing_rejects_amount_above_i64_max() {
+        // Within u64 but past the mutez domain (i64::MAX): pre-fix, this
+        // was accepted via `U256::as_u64()` without complaint.
+        let amount = BigInt::from(i64::MAX as u64) + BigInt::from(1);
+        let ticket =
+            create_fa_ticket("KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT", 0, &[0u8], amount);
+        let receiver = MichelsonBytes(vec![1u8; 20]);
+        let result = Deposit::try_parse(ticket, receiver, 0, 0);
+        assert!(
+            matches!(result, Err(BridgeError::InvalidAmount(_))),
+            "amount past the mutez domain must be a parse error, not a panic; got {result:?}"
+        );
+    }
+
+    #[test]
     fn deposit_parsing_no_chain_id() {
         let ticket =
             create_fa_ticket("KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT", 0, &[0u8], 2.into());
@@ -744,7 +800,7 @@ mod tests {
         pretty_assertions::assert_eq!(
             deposit,
             Deposit {
-                amount: tezos_ethereum::wei::eth_from_mutez(2),
+                amount: Mutez::try_from(2u64).unwrap().to_wei().as_u256(),
                 receiver: DepositReceiver::Ethereum(H160([1u8; 20])),
                 inbox_level: 0,
                 inbox_msg_id: 0,
@@ -767,7 +823,7 @@ mod tests {
         pretty_assertions::assert_eq!(
             deposit,
             Deposit {
-                amount: tezos_ethereum::wei::eth_from_mutez(2),
+                amount: Mutez::try_from(2u64).unwrap().to_wei().as_u256(),
                 receiver: DepositReceiver::Ethereum(H160::from([1u8; 20])),
                 inbox_level: 0,
                 inbox_msg_id: 0,
@@ -786,7 +842,7 @@ mod tests {
         // Receiver representation should be 20 bytes long
         let legacy_receiver = MichelsonBytes(receiver.as_bytes().to_vec());
 
-        assert_eq!(legacy_receiver.0.len(), Deposit::RECEIVER_LENGTH);
+        assert_eq!(legacy_receiver.0.len(), DepositInfo::RECEIVER_LENGTH);
 
         // Receiver and chain_id old representation should be 52 bytes long
         let mut legacy_receiver_and_chain_id = MichelsonBytes(vec![]);
@@ -799,7 +855,7 @@ mod tests {
 
         assert_eq!(
             legacy_receiver_and_chain_id.0.len(),
-            Deposit::RECEIVER_AND_CHAIN_ID_LENGTH
+            DepositInfo::RECEIVER_AND_CHAIN_ID_LENGTH
         );
 
         // DepositInfo with no chain_id representation should be 24 bytes long
@@ -868,6 +924,44 @@ mod tests {
     }
 
     #[test]
+    fn deposit_info_decode_is_length_authoritative() {
+        // Build a byte-string that is *both* a structurally valid versioned
+        // encoding [version, [receiver_b, chain_id]] and exactly the legacy
+        // receiver-and-chain-id length. If the versioned scheme were tried
+        // first it would decode to receiver_b; length authority instead
+        // reads it as the legacy receiver+chain_id, so the payload maps to a
+        // single receiver.
+        let receiver_b = H160::from_slice(&[0xbbu8; 20]);
+        // The payload length is only chosen to land the whole encoding on
+        // the 52-byte legacy length; its contents are otherwise arbitrary.
+        let chain_id_payload = vec![0xccu8; 28];
+
+        let mut stream = RlpStream::new();
+        stream.append(&1u8);
+        stream.begin_list(2);
+        stream.append(&DepositReceiver::Ethereum(receiver_b));
+        stream.append(&chain_id_payload);
+        let bytes = stream.as_raw().to_vec();
+
+        assert_eq!(bytes.len(), DepositInfo::RECEIVER_AND_CHAIN_ID_LENGTH);
+
+        let info = DepositInfo::decode(&bytes).expect("decode");
+
+        // Read under the legacy scheme: first 20 bytes are the receiver, the
+        // trailing 32 bytes the little-endian chain id.
+        pretty_assertions::assert_eq!(
+            info,
+            DepositInfo {
+                receiver: DepositReceiver::Ethereum(H160::from_slice(&bytes[..20])),
+                chain_id: Some(U256::from_little_endian(&bytes[20..])),
+            }
+        );
+
+        // In particular it is not the receiver the versioned scheme carries.
+        assert_ne!(info.receiver, DepositReceiver::Ethereum(receiver_b));
+    }
+
+    #[test]
     fn deposit_decode_legacy() {
         let mut stream = rlp::RlpStream::new_list(2);
         stream
@@ -890,14 +984,15 @@ mod tests {
     #[test]
     fn deposit_execution_outcome_contains_event() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let registry = &RegistryImpl::default();
-        init_precompile_bytecodes(&mut host, true).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
         let deposit = dummy_deposit();
 
         let limits = EvmLimits::default();
         let execution_result = apply_tezosx_xtz_deposit(
-            &mut host,
+            &mut rk,
             registry,
             &deposit,
             &BlockConstants::first_block(
@@ -910,10 +1005,10 @@ mod tests {
                 ),
                 limits.maximum_gas_limit,
                 H160::zero(),
+                &SpecId::default(),
             ),
             [0; TRANSACTION_HASH_SIZE],
             None,
-            &SpecId::default(),
             &limits,
         )
         .unwrap();
@@ -944,15 +1039,16 @@ mod tests {
     #[test]
     fn deposit_execution_fails_due_to_balance_overflow() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let registry = &RegistryImpl::default();
-        init_precompile_bytecodes(&mut host, true).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
         let mut deposit = dummy_deposit();
         deposit.amount = U256::MAX;
 
         let limits = EvmLimits::default();
         let execution_result = apply_tezosx_xtz_deposit(
-            &mut host,
+            &mut rk,
             registry,
             &deposit,
             &BlockConstants::first_block(
@@ -965,10 +1061,10 @@ mod tests {
                 ),
                 limits.maximum_gas_limit,
                 H160::zero(),
+                &SpecId::default(),
             ),
             [0; TRANSACTION_HASH_SIZE],
             None,
-            &SpecId::default(),
             &limits,
         )
         .unwrap();
@@ -985,7 +1081,7 @@ mod tests {
         assert!(outcome.result.is_success());
 
         let execution_result = apply_tezosx_xtz_deposit(
-            &mut host,
+            &mut rk,
             registry,
             &deposit,
             &BlockConstants::first_block(
@@ -998,10 +1094,10 @@ mod tests {
                 ),
                 limits.maximum_gas_limit,
                 H160::zero(),
+                &SpecId::default(),
             ),
             [0; TRANSACTION_HASH_SIZE],
             None,
-            &SpecId::default(),
             &limits,
         )
         .unwrap();
@@ -1017,6 +1113,14 @@ mod tests {
         };
         assert!(!outcome.result.is_success());
         assert!(outcome.result.logs().is_empty());
+
+        // Even though the EVM call returned Ok with a non-success result
+        // (balance overflow on the receiver), the prefund must be refunded
+        // on the `Ok`-with-revert arm too, so no value is stranded on
+        // FEED_DEPOSIT_ADDR.
+        let feed_account = StorageAccount::from_address(&FEED_DEPOSIT_ADDR).unwrap();
+        let feed_info = feed_account.info(rk.eth_accounts_mut()).unwrap();
+        assert_eq!(feed_info.balance, alloy_primitives::U256::ZERO);
     }
 
     #[test]

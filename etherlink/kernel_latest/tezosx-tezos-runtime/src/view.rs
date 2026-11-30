@@ -7,39 +7,40 @@
 //!
 //! A view call is an HTTP GET on `http://tezos/<kt1>/<view_name>`. The
 //! request body carries the view's input as Micheline bytes (empty body →
-//! `Unit`). The Micheline-encoded result is deposited on the topmost
-//! external checkpoint of the CRAC journal (same `frame_result` slot the
-//! Michelson `%collect_result` entry fills for entrypoint calls); the
-//! outer `serve()` peeks that slot to build the HTTP response body.
+//! `Unit`). The Micheline-encoded result is deposited on the dispatch
+//! slot of the CRAC journal (same slot the Michelson `%collect_result`
+//! entry fills for entrypoint calls); the outer `serve()` takes that
+//! slot to build the HTTP response body.
 //!
 //! Views are read-only: no value transfer is accepted, no CRAC receipt is
 //! produced, and MIR rejects side-effectful instructions inside view code
 //! at typechecking time.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 
-use mir::ast::big_map::BigMapId;
-use mir::ast::{AddressHash, IntoMicheline, Micheline, Type, TypedValue};
-use mir::context::{CtxTrait, TypecheckingCtx};
-use mir::interpreter::InterpretError;
+use mir::ast::{AddressHash, BorrowedUnparseError, Micheline, Type, TypedValue};
+use mir::context::{CtxTrait, LookupViewError, TypecheckingCtx};
+use mir::gas::OutOfGas;
+use mir::interpreter::{EnshrinedViewDispatchError, InterpretError};
 use mir::parser::Parser;
-use mir::typechecker::{typecheck_value, typecheck_view, TcError};
-use tezos_crypto_rs::hash::OperationHash;
-use tezos_data_encoding::types::{Narith, Zarith};
-use tezos_execution::account_storage::{
-    TezlinkAccount, TezlinkOriginatedAccount, TezosOriginatedAccount,
+use mir::typechecker::type_props::TypeProperty;
+use mir::typechecker::{
+    typecheck_value, typecheck_view, AllowForgedLazyStorageId, TcError,
 };
-use tezos_execution::context::Context;
-use tezos_execution::mir_ctx::{Ctx, ExecCtx, OperationCtx, TcCtx};
-use tezos_execution::{OriginationNonce, TezlinkOperationGas};
+use tezos_data_encoding::types::Narith;
+use tezos_execution::account_storage::{TezosAccount, TezosOriginatedAccount};
+use tezos_execution::context;
+use tezos_execution::mir_ctx::{Ctx, ExecCtx, InterpretContext, OperationCtx, TcCtx};
+use tezos_execution::TezlinkOperationGas;
+use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::PublicKeyHash;
 use tezos_smart_rollup_host::storage::StorageV1;
-use tezosx_interfaces::TezosXRuntimeError;
+use tezos_smart_rollup_keyspace::KeySpaceLoader;
+use tezosx_interfaces::{Milligas, TezosXRuntimeError};
 use tezosx_journal::TezosXJournal;
 
-use crate::context::TezosRuntimeContext;
-use crate::{headers, url, NULL_PKH, TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH};
+use crate::{headers, url, ExecuteRequestOutcome, RequestFailure, NULL_PKH};
 
 /// Classify a MIR typechecker error into the right HTTP-surface error.
 ///
@@ -50,28 +51,71 @@ use crate::{headers, url, NULL_PKH, TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH};
 /// storage/view types and force an uncatchable failure during
 /// `parse_ty`.
 ///
-/// `OutOfGas` is the one variant that needs specific routing
+/// `OutOfGas` (and the other resource-exhaustion shapes, see
+/// [`TcError::is_out_of_gas`]) needs specific routing
 /// (→ [`TezosXRuntimeError::OutOfGas`], catchable 429). Every other
 /// `TcError` is a deterministic, caller-visible failure (malformed
 /// input, type mismatch, unknown entrypoint, ...) and maps to
 /// [`TezosXRuntimeError::BadRequest`] (→ 400).
 fn classify_tc_error(e: TcError) -> TezosXRuntimeError {
-    match e {
-        TcError::OutOfGas => TezosXRuntimeError::OutOfGas,
-        other => TezosXRuntimeError::BadRequest(format!("{other:?}")),
+    if e.is_out_of_gas() {
+        TezosXRuntimeError::OutOfGas
+    } else {
+        // Bounded like `classify_interpret_error`: a `TcError` can embed a
+        // `Type` synthesised during typechecking whose render is far larger
+        // than its node count (gas-bounded to `O(gas)`, since the
+        // typechecker's `DUP` walks the unfolded type, but still large).
+        // This arm feeds the catchable `BadRequest` body on the view path.
+        TezosXRuntimeError::BadRequest(mir::bounded_fmt::debug_bounded(
+            &e,
+            mir::bounded_fmt::MAX_INTERPRET_ERROR_RENDER_BYTES,
+        ))
     }
 }
 
 /// Classify a MIR interpreter error. Same invariant as
-/// [`classify_tc_error`]: every error must map to a catchable 4XX.
-/// `OutOfGas` (including the variant nested under `TcError`) routes to
-/// [`TezosXRuntimeError::OutOfGas`]; everything else defaults to
+/// [`classify_tc_error`]: every error must map to a catchable 4XX
+/// **except** kernel-side failures surfaced via
+/// [`InterpretError::EnshrinedViewDispatch`] (alias resolution,
+/// gas-conversion overflow, request-build, unclassifiable peer
+/// response) and [`InterpretError::AddressRegistryError`] (durable
+/// storage I/O), which route to [`TezosXRuntimeError::Custom`] (→ 500).
+/// The `InvalidDestination` arm of `EnshrinedViewDispatch` is
+/// caller-controllable (Michelson `string` allows characters that
+/// `http::Uri` rejects), so it routes to `BadRequest` instead.
+/// Resource exhaustion (see [`InterpretError::is_out_of_gas`], which also
+/// covers the exhaustions nested under `TcError` and `LazyStorageError`)
+/// routes to [`TezosXRuntimeError::OutOfGas`]; everything else defaults to
 /// [`TezosXRuntimeError::BadRequest`].
 fn classify_interpret_error(e: InterpretError) -> TezosXRuntimeError {
-    match e {
-        InterpretError::OutOfGas => TezosXRuntimeError::OutOfGas,
-        InterpretError::TcError(TcError::OutOfGas) => TezosXRuntimeError::OutOfGas,
-        other => TezosXRuntimeError::BadRequest(format!("{other:?}")),
+    // Match by reference: `InterpretError` implements `Drop` (a deep
+    // `FailedWith` payload is flattened iteratively when the error is
+    // finally dropped — see L2-1446 + !22025), so Rust forbids partial-move
+    // destructuring. The arms borrow the variant fields and observe the
+    // original payload; `e` falls out of scope at function end and its
+    // `Drop` runs then, after any `format!("{other:?}")` above has already
+    // serialised the value into the response body.
+    match &e {
+        // All flavours of resource exhaustion → OutOfGas, single-sourced in
+        // MIR so that this cannot drift from `classify_tc_error`.
+        // `CompareError::Incomparable` (a deterministic type failure) falls
+        // through to BadRequest.
+        _ if e.is_out_of_gas() => TezosXRuntimeError::OutOfGas,
+        InterpretError::EnshrinedViewDispatch(
+            err @ EnshrinedViewDispatchError::InvalidDestination { .. },
+        ) => TezosXRuntimeError::BadRequest(err.to_string()),
+        InterpretError::EnshrinedViewDispatch(err) => {
+            TezosXRuntimeError::Custom(err.to_string())
+        }
+        // Kernel-internal storage failure: must not be catchable as a 4XX.
+        // Registry out-of-gas arrives as `InterpretError::OutOfGas`, above.
+        InterpretError::AddressRegistryError(err) => {
+            TezosXRuntimeError::Custom(err.to_string())
+        }
+        other => TezosXRuntimeError::BadRequest(mir::bounded_fmt::debug_bounded(
+            other,
+            mir::bounded_fmt::MAX_INTERPRET_ERROR_RENDER_BYTES,
+        )),
     }
 }
 
@@ -82,28 +126,29 @@ fn classify_interpret_error(e: InterpretError) -> TezosXRuntimeError {
 /// account are rejected. `X-Tezos-Amount` must be `0` — views cannot
 /// receive value.
 ///
-/// The Micheline-encoded result is deposited on the topmost external
-/// checkpoint of the CRAC [`TezosXJournal`] via
-/// [`MichelsonJournal::set_frame_result`] — exactly the slot that the
-/// entrypoint path fills via the Michelson `%collect_result` entry.
-/// [`TezosRuntime::serve`] peeks that slot to build the HTTP body, so
-/// view and entrypoint results travel through the same mechanism. This
-/// also means the view observes the same journal state that an
-/// entrypoint call would (storage writes are revertible through the
-/// journal) rather than reading out of the operation-start snapshot.
+/// The Micheline-encoded result is deposited on the CRAC
+/// [`TezosXJournal`]'s dispatch slot via
+/// [`MichelsonJournal::set_dispatch_result`] — exactly the slot that
+/// the entrypoint path fills via the Michelson `%collect_result`
+/// entry. [`TezosRuntime::serve`] takes that slot to build the HTTP
+/// body, so view and entrypoint results travel through the same
+/// mechanism. This also means the view observes the same journal
+/// state that an entrypoint call would (storage writes are revertible
+/// through the journal) rather than reading out of the
+/// operation-start snapshot.
 ///
-/// `consumed_milligas` is updated with the gas consumed during
-/// typechecking and interpretation, so the caller can report it back
-/// in `X-Tezos-Gas-Consumed`.
-pub fn execute_view_call<Host>(
+/// The returned [`ExecuteRequestOutcome`] carries the gas consumed during
+/// typechecking and interpretation, and [`RequestFailure`] does the same
+/// on failure, so the caller can report it to the gateway.
+pub(crate) fn execute_view_call<Host>(
     chain_id: &tezos_crypto_rs::hash::ChainId,
-    host: &mut Host,
+    registry: &impl tezosx_interfaces::Registry<Journal = tezosx_journal::TezosXJournal>,
+    rk: &mut RuntimeKeyspaces<'_, Host>,
     journal: &mut TezosXJournal,
     request: http::Request<Vec<u8>>,
-    consumed_milligas: &mut u64,
-) -> Result<(), TezosXRuntimeError>
+) -> Result<ExecuteRequestOutcome, RequestFailure>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
     let parsed = url::parse_tezos_view_url(request.uri())?;
     let hdrs = headers::parse_request_headers(request.headers())?;
@@ -112,19 +157,19 @@ where
     if hdrs.amount != Narith(0u64.into()) {
         return Err(TezosXRuntimeError::BadRequest(
             "views cannot receive value (X-Tezos-Amount must be 0)".into(),
-        ));
+        )
+        .into());
     }
 
     let destination_kt1 = parsed.destination;
     let view_name = parsed.view_name;
 
-    let context =
-        TezosRuntimeContext::from_root(&TEZ_TEZ_ACCOUNTS_SAFE_STORAGE_ROOT_PATH)?;
-    let dest_account = context.originated_from_kt1(&destination_kt1).map_err(|e| {
-        TezosXRuntimeError::NotFound(format!(
-            "destination contract {destination_kt1:?} not found: {e:?}"
-        ))
-    })?;
+    let dest_account =
+        TezosOriginatedAccount::from_kt1(&destination_kt1).map_err(|e| {
+            TezosXRuntimeError::NotFound(format!(
+                "destination contract {destination_kt1:?} not found: {e:?}"
+            ))
+        })?;
 
     // Read the destination's balance once (before `tc_ctx` takes a
     // mutable borrow on `host`) and feed it straight into
@@ -132,9 +177,7 @@ where
     // balance. `lookup_view_storage_balance` below re-reads balance
     // internally; the extra storage read is the price of keeping this
     // ctx initialized in one shot rather than patching a placeholder.
-    let balance_narith = dest_account.balance(host).map_err(|e| {
-        TezosXRuntimeError::Custom(format!("failed to read destination balance: {e:?}"))
-    })?;
+    let balance_narith = dest_account.balance(rk.tez_accounts())?;
     let balance: i64 = balance_narith.0.try_into().map_err(|_| {
         TezosXRuntimeError::BadRequest("destination balance overflows i64".into())
     })?;
@@ -142,47 +185,45 @@ where
     let source_pkh = PublicKeyHash::from_b58check(NULL_PKH).map_err(|e| {
         TezosXRuntimeError::ConversionError(format!("failed to parse null address: {e}"))
     })?;
-    let source_account =
-        context
-            .implicit_from_public_key_hash(&source_pkh)
-            .map_err(|e| {
-                TezosXRuntimeError::Custom(format!(
-                    "failed to fetch source account: {e:?}"
-                ))
-            })?;
+    let source_account = context::implicit_from_public_key_hash(&source_pkh)?;
 
     // Any error here comes from an invalid `X-Tezos-Gas-Limit` header
     // (value above `MAX_LIMIT` or not a valid u32), i.e. a caller
     // mistake — surface it as a catchable 400 rather than a 500
     // `Custom`, and propagate the original error's message through its
     // `Display` impl.
-    let mut gas = TezlinkOperationGas::start_milligas(hdrs.gas_limit)
-        .map_err(|e| TezosXRuntimeError::BadRequest(e.to_string()))?;
-    let mut next_temp_id = BigMapId {
-        value: Zarith(0.into()),
-    };
+    let mut gas =
+        TezlinkOperationGas::start_milligas(u64::from(Milligas::from(hdrs.gas_limit)))
+            .map_err(|e| TezosXRuntimeError::BadRequest(e.to_string()))?;
     let mut tc_ctx = TcCtx {
-        host,
-        context: &context,
+        rk,
         operation_gas: &mut gas,
         big_map_diff: BTreeMap::new(),
-        next_temporary_id: &mut next_temp_id,
+        interpret_context: InterpretContext::new(),
+        temporary_big_map_id_allocator: journal
+            .michelson
+            .temporary_big_map_id_allocator(),
     };
     // Views have no notion of origination or of a running batch: no
     // internal operations are produced (typechecked away by `in_view`)
-    // and no new contract can be originated, so both the operation
-    // hash feeding the origination nonce and the per-operation counter
-    // are left at default — they are never observed by view code.
-    let mut nonce = OriginationNonce::initial(OperationHash::default());
+    // and no new contract can be originated, so the per-operation
+    // counter is left at default — it is never observed by view code.
+    // The origination nonce is not set up at all: it lives on the
+    // journal, and view code cannot reach it.
     let mut counter = 0u128;
     let mut operation_ctx = OperationCtx {
         source: &source_account,
-        origination_nonce: &mut nonce,
         counter: &mut counter,
+        // Views cannot emit operations, so no internal-operation
+        // replay can occur; the set is left empty.
+        applied_counters: std::collections::BTreeSet::new(),
         level: &hdrs.block_number,
         now: &hdrs.timestamp,
         chain_id,
         source_public_key: &[],
+        crac_chain_depth: hdrs.crac_depth,
+        crac_origin: hdrs.crac_origin_contract.clone(),
+        delegated_storage_cost: 0,
     };
 
     // Arena holding all Micheline allocations for typechecking and
@@ -194,46 +235,55 @@ where
     let input_mich = if body.is_empty() {
         Micheline::from(())
     } else {
-        Micheline::decode_raw(&parser.arena, &body).map_err(|e| {
-            TezosXRuntimeError::BadRequest(format!(
-                "failed to decode view input as Micheline: {e:?}"
-            ))
-        })?
+        Micheline::decode_raw(&parser.arena, &body, tc_ctx.gas())
+            .map_err(|OutOfGas| TezosXRuntimeError::OutOfGas)?
+            .map_err(|e| {
+                TezosXRuntimeError::BadRequest(format!(
+                    "failed to decode view input as Micheline: {e:?}"
+                ))
+            })?
     };
 
     // ExecCtx carries what MIR's VIEW semantics expect: self = dest,
     // sender = caller alias, amount = 0 (checked above), balance =
     // destination balance just read.
+    let sender_address = match &hdrs.sender {
+        Contract::Originated(kt1) => AddressHash::Kt1(kt1.clone()),
+        Contract::Implicit(pkh) => AddressHash::Implicit(pkh.clone()),
+    };
     let exec_ctx = ExecCtx {
-        sender: AddressHash::Kt1(hdrs.sender.clone()),
+        sender: sender_address,
         amount: 0,
         self_address: AddressHash::Kt1(destination_kt1.clone()),
         balance,
-        contract_account: TezlinkOriginatedAccount {
-            path: dest_account.path().clone(),
-            kt1: dest_account.kt1().clone(),
-        },
+        contract_account: dest_account,
     };
 
     let mut mir_ctx = Ctx {
         tc_ctx: &mut tc_ctx,
         exec_ctx,
         operation_ctx: &mut operation_ctx,
+        journal: &mut *journal,
+        registry,
+        address_registry_diff: Vec::new(),
     };
 
-    // Wrap the MIR-consuming work in an IIFE so that `consumed_milligas`
-    // is always refreshed from the gas counter after it runs — success or
-    // failure. Without this, an early `?` (OOG, BadRequest, ...) would
-    // leave `consumed_milligas` at the `u64::MAX` sentinel set by
-    // [`TezosRuntime::serve`], burning the caller's entire gas budget on
-    // what is otherwise a catchable revert.
+    // Wrap the metered work so its gas can be read once after it runs. On
+    // failure the metered figure is attached to the RequestFailure below,
+    // so a fault after metering reports its real gas rather than unset.
     let mir_result: Result<Vec<u8>, TezosXRuntimeError> = (|| {
         let (view, storage_ty_mich, storage_bytes, _) = mir_ctx
             .lookup_view_storage_balance(&destination_kt1, &view_name, &parser.arena)
-            .map_err(|e| {
-                TezosXRuntimeError::Custom(format!(
+            .map_err(|e| match e {
+                // Decoding the target's script is metered against the
+                // caller's forwarded budget: exhausting it is a caller
+                // mistake (catchable 429), not a kernel fault. Every other
+                // lookup failure means an originated contract's stored
+                // code is unreadable, which is.
+                LookupViewError::OutOfGas(OutOfGas) => TezosXRuntimeError::OutOfGas,
+                e => TezosXRuntimeError::Custom(format!(
                     "view lookup on contract {destination_kt1:?} failed: {e}"
-                ))
+                )),
             })?
             .ok_or_else(|| {
                 TezosXRuntimeError::NotFound(format!(
@@ -261,15 +311,31 @@ where
         // that MIR doesn't re-parse `storage_ty` from a Micheline roundtrip
         // on every view call (saves 3 `parse_ty` over the hot path).
         let storage_mich =
-            Micheline::decode_raw(&parser.arena, &storage_bytes).map_err(|e| {
-                TezosXRuntimeError::Custom(format!("failed to decode storage: {e:?}"))
-            })?;
-        let storage = typecheck_value(&storage_mich, &mut mir_ctx, &storage_ty)
-            .map_err(classify_tc_error)?;
+            Micheline::decode_raw(&parser.arena, &storage_bytes, mir_ctx.gas())
+                .map_err(|OutOfGas| TezosXRuntimeError::OutOfGas)?
+                .map_err(|e| {
+                    TezosXRuntimeError::Custom(format!("failed to decode storage: {e:?}"))
+                })?;
+        // The storage is the target contract's own committed state, so it may
+        // legitimately reference big_maps it owns by id.
+        let storage = typecheck_value(
+            &storage_mich,
+            &mut mir_ctx,
+            &storage_ty,
+            AllowForgedLazyStorageId::Yes,
+        )
+        .map_err(classify_tc_error)?;
 
-        // Typecheck the caller-supplied input against the view's declared input type.
-        let input = typecheck_value(&input_mich, &mut mir_ctx, &input_ty)
-            .map_err(classify_tc_error)?;
+        // Typecheck the caller-supplied input against the view's declared input
+        // type. The input comes from outside the contract's own state, so
+        // forged lazy-storage ids are rejected.
+        let input = typecheck_value(
+            &input_mich,
+            &mut mir_ctx,
+            &input_ty,
+            AllowForgedLazyStorageId::No,
+        )
+        .map_err(classify_tc_error)?;
 
         // Typecheck the view body. `typecheck_view` sets the `in_view` flag
         // that bars side-effectful instructions. Reaching the non-Seq
@@ -289,7 +355,7 @@ where
         let code = typecheck_view(
             instrs,
             mir_ctx.gas(),
-            Type::Pair(Rc::new((input_ty, storage_ty))),
+            Type::new_pair(input_ty, storage_ty),
             output_ty,
         )
         .map_err(classify_tc_error)?;
@@ -304,42 +370,62 @@ where
         let result_rc = stk.pop().ok_or_else(|| {
             TezosXRuntimeError::Custom("view execution left an empty stack".into())
         })?;
-        let result = Rc::try_unwrap(result_rc).unwrap_or_else(|rc| (*rc).clone());
 
-        result
-            .into_micheline_optimized_legacy(&parser.arena)
-            .encode()
+        result_rc
+            .clone_into_micheline_optimized_legacy(
+                &parser.arena,
+                mir_ctx.gas(),
+                Some(TypeProperty::Packable),
+            )
+            .map_err(|e| match e {
+                BorrowedUnparseError::OutOfGas => TezosXRuntimeError::OutOfGas,
+                BorrowedUnparseError::UnsupportedUnparsing => TezosXRuntimeError::Custom(
+                    "view result carries an operation, which cannot be unparsed".into(),
+                ),
+                BorrowedUnparseError::UnsatisfiedProperty(prop) => {
+                    TezosXRuntimeError::Custom(format!(
+                        "view result carries a sub-value that is not {prop}"
+                    ))
+                }
+            })?
+            .encode(mir_ctx.gas())
+            .map_err(|OutOfGas| TezosXRuntimeError::OutOfGas)?
             .map_err(|e| {
                 TezosXRuntimeError::Custom(format!("failed to encode view result: {e}"))
             })
     })();
 
-    // Always report consumed gas, regardless of MIR success/failure:
-    // `mir_ctx`'s mutable borrow ended when the IIFE returned, so the
-    // gas counter is readable again here.
-    *consumed_milligas = mir_ctx
-        .tc_ctx
-        .operation_gas
-        .total_milligas_consumed()
-        .into();
+    // Release the inner `&mut` borrow on `staticcall_bridge` (and
+    // through it on `journal`) before reading gas back from `tc_ctx`
+    // and before the outer caller writes to `journal`.
+    drop(mir_ctx);
+    let consumed_milligas: u64 = tc_ctx.operation_gas.total_milligas_consumed().into();
 
-    let encoded = mir_result?;
-
-    // Deposit the encoded view result on the topmost external
-    // checkpoint so `TezosRuntime::serve` surfaces it through the
-    // same `frame_result` slot that the entrypoint path uses. A
-    // `NoFrame` error would only happen if `serve` were called
-    // without REVM pushing a checkpoint first (current callers
-    // always do); `AlreadySet` is impossible because the view path
-    // writes the slot exactly once per frame and Michelson view
-    // code cannot emit a `%collect_result` operation (typechecker
-    // forbids side-effectful instructions with `in_view = true`).
-    journal.michelson.set_frame_result(encoded).map_err(|e| {
-        TezosXRuntimeError::Custom(format!(
-            "failed to deposit view result into journal: {e}"
-        ))
+    let encoded = mir_result.map_err(|error| RequestFailure {
+        error,
+        consumed_milligas: Some(consumed_milligas),
     })?;
-    Ok(())
+
+    // Deposit the encoded view result on the dispatch slot that
+    // `TezosRuntime::serve` opened for this call — the same slot the
+    // entrypoint path fills via `%collect_result`. `NoSlot` is
+    // impossible because `serve` always pushes the slot at entry;
+    // `AlreadySet` is impossible because the view path writes the
+    // slot exactly once per dispatch and Michelson view code cannot
+    // emit a `%collect_result` operation (typechecker forbids
+    // side-effectful instructions with `in_view = true`).
+    journal
+        .michelson
+        .set_dispatch_result(encoded)
+        .map_err(|e| {
+            TezosXRuntimeError::Custom(format!(
+                "failed to deposit view result into journal: {e}"
+            ))
+        })?;
+    Ok(ExecuteRequestOutcome {
+        delegated_storage_cost: 0,
+        consumed_milligas,
+    })
 }
 
 #[cfg(test)]
@@ -349,7 +435,7 @@ mod tests {
     #[test]
     fn classify_tc_error_out_of_gas() {
         assert!(matches!(
-            classify_tc_error(TcError::OutOfGas),
+            classify_tc_error(TcError::OutOfGas(mir::gas::OutOfGas)),
             TezosXRuntimeError::OutOfGas
         ));
     }
@@ -373,7 +459,9 @@ mod tests {
     #[test]
     fn classify_interpret_error_nested_tc_out_of_gas() {
         assert!(matches!(
-            classify_interpret_error(InterpretError::TcError(TcError::OutOfGas)),
+            classify_interpret_error(InterpretError::TcError(TcError::OutOfGas(
+                mir::gas::OutOfGas
+            ))),
             TezosXRuntimeError::OutOfGas
         ));
     }
@@ -383,6 +471,171 @@ mod tests {
         assert!(matches!(
             classify_interpret_error(InterpretError::MutezOverflow),
             TezosXRuntimeError::BadRequest(_)
+        ));
+    }
+
+    #[test]
+    fn classify_tc_error_cost_overflow_and_compare_cost_are_oog() {
+        use mir::gas::{CompareError, CostOverflow};
+        assert!(matches!(
+            classify_tc_error(TcError::CostOverflow(CostOverflow)),
+            TezosXRuntimeError::OutOfGas
+        ));
+        assert!(matches!(
+            classify_tc_error(TcError::CompareError(CompareError::Cost(CostOverflow))),
+            TezosXRuntimeError::OutOfGas
+        ));
+        // A COMPARE that exhausts the budget mid-walk surfaces as
+        // CompareError::OutOfGas and must route to OutOfGas, not BadRequest.
+        assert!(matches!(
+            classify_tc_error(TcError::CompareError(CompareError::OutOfGas(
+                mir::gas::OutOfGas
+            ))),
+            TezosXRuntimeError::OutOfGas
+        ));
+    }
+
+    #[test]
+    fn classify_tc_error_incomparable_is_bad_request() {
+        use mir::gas::CompareError;
+        assert!(matches!(
+            classify_tc_error(TcError::CompareError(CompareError::Incomparable)),
+            TezosXRuntimeError::BadRequest(_)
+        ));
+    }
+
+    #[test]
+    fn classify_interpret_error_cost_overflow_and_nested_tc_are_oog() {
+        use mir::gas::{CompareError, CostOverflow};
+        assert!(matches!(
+            classify_interpret_error(InterpretError::CostOverflow(CostOverflow)),
+            TezosXRuntimeError::OutOfGas
+        ));
+        assert!(matches!(
+            classify_interpret_error(InterpretError::CompareError(CompareError::Cost(
+                CostOverflow
+            ))),
+            TezosXRuntimeError::OutOfGas
+        ));
+        assert!(matches!(
+            classify_interpret_error(InterpretError::CompareError(
+                CompareError::OutOfGas(mir::gas::OutOfGas)
+            )),
+            TezosXRuntimeError::OutOfGas
+        ));
+        // Nested TcError OOG goes through `TcError::is_out_of_gas`.
+        assert!(matches!(
+            classify_interpret_error(InterpretError::TcError(TcError::CostOverflow(
+                CostOverflow
+            ))),
+            TezosXRuntimeError::OutOfGas
+        ));
+        // So does gas exhaustion while manipulating lazy storage.
+        assert!(matches!(
+            classify_interpret_error(InterpretError::LazyStorageError(
+                mir::ast::big_map::LazyStorageError::OutOfGasError(mir::gas::OutOfGas)
+            )),
+            TezosXRuntimeError::OutOfGas
+        ));
+    }
+
+    #[test]
+    fn classify_interpret_error_nested_tc_non_oog_is_bad_request() {
+        assert!(matches!(
+            classify_interpret_error(InterpretError::TcError(TcError::FailNotInTail)),
+            TezosXRuntimeError::BadRequest(_)
+        ));
+    }
+
+    #[test]
+    fn classify_interpret_error_internal_error_is_bad_request() {
+        use mir::interpreter::InterpretInvariant;
+        // `InterpretError::InternalError` is the interpreter-side parallel
+        // of `TcError::InternalError`: it surfaces invariant violations
+        // unreachable for typechecked input. It must route to BadRequest
+        // (catchable revert), matching how `TcError::InternalError`
+        // already does — never silently to OutOfGas.
+        for inv in [
+            InterpretInvariant::EmptyValueStackPop,
+            InterpretInvariant::TypeMismatchOnPop { expected: "V::Foo" },
+            InterpretInvariant::TypeMismatchOnTop { expected: "V::Foo" },
+            InterpretInvariant::TypeMismatch { expected: "V::Foo" },
+            InterpretInvariant::UnreachableState,
+            InterpretInvariant::ExpectedPairResult,
+            InterpretInvariant::ExpectedListOperation,
+            InterpretInvariant::ExpectedOperationElement,
+        ] {
+            assert!(matches!(
+                classify_interpret_error(InterpretError::InternalError(inv)),
+                TezosXRuntimeError::BadRequest(_)
+            ));
+        }
+    }
+
+    /// `EnshrinedViewDispatchError::InvalidDestination` carries caller-
+    /// supplied data (the destination URL the Michelson program passed)
+    /// — caller-controllable malformed input must route to
+    /// [`TezosXRuntimeError::BadRequest`] (4xx, catchable revert) so the
+    /// caller can recover. The other four `EnshrinedViewDispatchError`
+    /// variants (`AliasResolution`, `BudgetOverflow`, `DispatchSetup`,
+    /// `UnclassifiableResponse`) represent kernel-side brokenness
+    /// reachable from a MIR `VIEW staticcall_evm` and must route to
+    /// [`TezosXRuntimeError::Custom`], which the gateway maps to a 5xx
+    /// blueprint-abort. Pin every routing so a future arm reorder or
+    /// guard typo cannot silently flip them; the inline `match` over
+    /// every variant is exhaustive, so a future 6th variant fails to
+    /// compile until its expected routing is decided here.
+    #[test]
+    fn classify_interpret_error_enshrined_view_dispatch_routing() {
+        use EnshrinedViewDispatchError::*;
+        let cases = [
+            InvalidDestination {
+                destination: "not-a-url".to_owned(),
+            },
+            AliasResolution,
+            BudgetOverflow,
+            DispatchSetup,
+            UnclassifiableResponse { status: 599 },
+        ];
+        for case in cases {
+            // Exhaustive match: a future variant must add its routing
+            // decision here AND to `cases` above, or this test fails to
+            // compile.
+            let expected_is_bad_request = match &case {
+                InvalidDestination { .. } => true,
+                AliasResolution
+                | BudgetOverflow
+                | DispatchSetup
+                | UnclassifiableResponse { .. } => false,
+            };
+            let actual = classify_interpret_error(InterpretError::EnshrinedViewDispatch(
+                case.clone(),
+            ));
+            if expected_is_bad_request {
+                assert!(
+                    matches!(actual, TezosXRuntimeError::BadRequest(_)),
+                    "expected BadRequest for {case:?}, got {actual:?}",
+                );
+            } else {
+                assert!(
+                    matches!(actual, TezosXRuntimeError::Custom(_)),
+                    "expected Custom for {case:?}, got {actual:?}",
+                );
+            }
+        }
+    }
+
+    /// Registry storage I/O failures are kernel-internal → `Custom` (5xx).
+    #[test]
+    fn classify_interpret_error_address_registry_is_custom() {
+        use mir::context::AddressRegistryError;
+        assert!(matches!(
+            classify_interpret_error(InterpretError::AddressRegistryError(
+                AddressRegistryError::HostError(
+                    "host I/O on /address_registry".to_owned()
+                )
+            )),
+            TezosXRuntimeError::Custom(_)
         ));
     }
 }

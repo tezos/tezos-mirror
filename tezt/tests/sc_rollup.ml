@@ -45,8 +45,9 @@ open Sc_rollup_helpers
 
 let default_wasm_pvm_revision = function
   | Protocol.T024 | S023 -> "2.0.0-r5"
-  | Alpha -> "2.0.0-r6"
+  | Alpha -> "2.0.0-r7"
   | U025 -> "2.0.0-r6"
+  | U026 -> "2.0.0-r7"
 
 let max_nb_ticks = 50_000_000_000_000
 
@@ -426,6 +427,134 @@ let test_rollup_node_running ~kind =
     if not (Str.string_match regexp metrics 0) then
       Test.fail "Unable to read metrics"
     else unit
+
+(* Security: the public "secure" RPC ACL must protect the local DAL mutation
+   endpoints
+   ---------------------------------------------------------------------------
+
+   A smart-rollup node exposed on a public (non-loopback) interface is served
+   with the [secure] ACL (see [Rpc_server.Acl.secure] /
+   [Rpc_server.Acl.default] in [src/lib_smart_rollup_node/rpc_server.ml]). That
+   ACL denies the local batcher, admin, stats and config endpoints. The three
+   mutating [/local/dal/**] endpoints are sensitive too: [POST /local/dal/
+   batcher/injection] enqueues caller-controlled payloads that an operator node
+   later turns into an operator-funded [dal_publish_commitment] L1 operation,
+   [POST /local/dal/slot/indices] changes the slot indices used by the DAL
+   injector, and [POST /local/dal/injection/<id>/forget] drops injection
+   bookkeeping. They are therefore at least as sensitive as [/local/batcher/**]
+   and the secure ACL must reject anonymous callers on them with HTTP 401.
+
+   This test runs a rollup node with the [secure] ACL (the policy a publicly
+   exposed node gets by default, installed here via [--acl-override secure])
+   and asserts the *expected secure behavior*:
+
+   - an allowed read-only endpoint is reachable (sanity: the node is up and the
+     ACL allows reads);
+   - [POST /local/batcher/injection] is blocked by the ACL (HTTP 401);
+   - the three mutating [/local/dal/**] endpoints are ALSO blocked by the ACL
+     (HTTP 401).
+
+   KNOWN FAILURE: the secure ACL does not currently deny [/local/dal/**], so
+   the DAL assertions presently FAIL (the endpoints are reachable; with no DAL
+   node attached the handler is reached and answers HTTP 500 [No_dal_injector]
+   instead of HTTP 401). This test documents the expected behavior and becomes
+   green once the secure ACL is fixed to also deny [/local/dal/**]. *)
+let test_dal_endpoints_protected_by_secure_acl ~kind =
+  test_full_scenario
+    {
+      variant = None;
+      tags = ["dal"; "acl"; "security"; "rpc"];
+      description = "secure RPC ACL must block /local/dal mutation endpoints";
+    }
+    ~kind
+  @@ fun _protocol rollup_node sc_rollup _tezos_node _tezos_client ->
+  (* Run the node with the [secure] ACL: this is exactly the policy that
+     [Rpc_server.Acl.default] installs for a node bound to a public,
+     non-loopback interface. *)
+  let* () =
+    Sc_rollup_node.run rollup_node sc_rollup [Sc_rollup_node.Acl_secure]
+  in
+  let unauthorized_code = 401 in
+  let call_code label rpc =
+    let* {RPC_core.code; body; _} =
+      Sc_rollup_node.RPC.call_raw rollup_node rpc
+    in
+    Log.info "%s -> HTTP %d: %s" label code body ;
+    return code
+  in
+  (* Gather all status codes first (and log them), so a failing assertion does
+     not hide the behavior of the remaining endpoints. [id] below is an
+     arbitrary but well-formed injector-operation hash: it only has to parse so
+     that the request routes to the [forget] service and the ACL is evaluated
+     (resto resolves the service, including the path argument, before checking
+     the ACL). *)
+  let* address_code =
+    call_code "GET /global/smart_rollup_address"
+    @@ Sc_rollup_rpc.get_global_smart_rollup_address ()
+  in
+  let* batcher_code =
+    call_code "POST /local/batcher/injection"
+    @@ Sc_rollup_rpc.post_local_batcher_injection ~messages:["test"] ()
+  in
+  let* dal_injection_code =
+    call_code "POST /local/dal/batcher/injection"
+    @@ Sc_rollup_rpc.post_local_dal_batcher_injection ~messages:["00"]
+  in
+  let* dal_indices_code =
+    call_code "POST /local/dal/slot/indices"
+    @@ Sc_rollup_rpc.post_dal_slot_indices ~slot_indices:[0]
+  in
+  let* dal_forget_code =
+    call_code "POST /local/dal/injection/<id>/forget"
+    @@ Sc_rollup_rpc.post_dal_injection_id_forget
+         ~id:"iop3BQ4nVAziTiTJePek2shThv5xGRsikknMH6JUBn4hDr8VLYZVG"
+  in
+  (* Sanity: a non-denied (read-only) endpoint is served. *)
+  Check.(
+    (address_code = 200)
+      int
+      ~error_msg:
+        "GET /global/smart_rollup_address: the secure ACL must allow reads \
+         (expected HTTP %R, got HTTP %L)") ;
+  (* The secure ACL must block the local batcher injection endpoint. *)
+  Check.(
+    (batcher_code = unauthorized_code)
+      int
+      ~error_msg:
+        "POST /local/batcher/injection: the secure ACL must reject anonymous \
+         callers (expected HTTP %R, got HTTP %L)") ;
+  (* The secure ACL must ALSO block the three mutating DAL endpoints: an
+     anonymous caller must not be able to enqueue DAL payloads, change the
+     injector's slot indices, or drop injection bookkeeping on a publicly
+     exposed operator node. *)
+  Check.(
+    (dal_injection_code = unauthorized_code)
+      int
+      ~error_msg:
+        "POST /local/dal/batcher/injection: the secure ACL must reject \
+         anonymous callers (expected HTTP %R), but it returned HTTP %L. An \
+         unauthenticated caller can enqueue DAL payloads that the operator \
+         node will publish on L1 at the operator's expense.") ;
+  Check.(
+    (dal_indices_code = unauthorized_code)
+      int
+      ~error_msg:
+        "POST /local/dal/slot/indices: the secure ACL must reject anonymous \
+         callers (expected HTTP %R), but it returned HTTP %L. An \
+         unauthenticated caller can change the DAL injector's slot indices on \
+         a publicly exposed operator node.") ;
+  Check.(
+    (dal_forget_code = unauthorized_code)
+      int
+      ~error_msg:
+        "POST /local/dal/injection/<id>/forget: the secure ACL must reject \
+         anonymous callers (expected HTTP %R), but it returned HTTP %L. An \
+         unauthenticated caller can drop the DAL injector's bookkeeping on a \
+         publicly exposed operator node.") ;
+  Log.info
+    "Secure behavior holds: under the secure ACL the mutating /local/** \
+     endpoints (batcher and DAL) all reject anonymous callers with HTTP 401." ;
+  unit
 
 (** Genesis information and last cemented commitment at origination are correct
 ----------------------------------------------------------
@@ -1538,6 +1667,22 @@ let test_snapshots ?(unsafe_pvm_patches = false) ~kind ~challenge_window
   in
   let* _ = Sc_rollup_node.wait_sync ~timeout:60. rollup_node_2
   and* _ = Sc_rollup_node.wait_sync ~timeout:60. rollup_node_3 in
+  Log.info "Check LCC is known to the rollup node bootstrapped from snapshot." ;
+  (* The LCC hash and level are always known, but the commitment content may
+     be absent from the storage depending on GC timing, so we don't check its
+     presence. *)
+  let* (lcc : Sc_rollup_rpc.lcc_with_commitment) =
+    Sc_rollup_node.RPC.call rollup_node_3
+    @@ Sc_rollup_rpc.get_global_last_cemented_commitment ()
+  in
+  Check.(lcc.hash <> "")
+    Check.string
+    ~error_msg:"LCC hash of rollup node bootstrapped from snapshot is empty" ;
+  Check.(lcc.level > 0)
+    Check.int
+    ~error_msg:
+      "LCC level of rollup node bootstrapped from snapshot is %L but should be \
+       positive" ;
   Log.info "Try importing outdated snapshot." ;
   let* () = Sc_rollup_node.terminate rollup_node_2 in
   let*? outdated =
@@ -1639,7 +1784,6 @@ let test_rollup_list ~kind =
 
 let test_signals_empty =
   register_test
-    ~supports:(Protocol.From_protocol 025)
     ~__FILE__
     ~tags:["signals"; "rpc"]
     ~title:"smart_rollups/all/signals is empty on a fresh chain"
@@ -2779,6 +2923,26 @@ let commitment_before_lcc_not_published protocol sc_rollup_node sc_rollup node
   Check.(level = init_level)
     Check.int
     ~error_msg:"Current level has moved past origination level (%L = %R)" ;
+  (* The rollup node always knows the LCC hash and level from L1, even when
+     the commitment content may not be available in its storage (at genesis,
+     the LCC is the genesis commitment). *)
+  let* l1_lcc_hash, l1_lcc_level =
+    Sc_rollup_helpers.last_cemented_commitment_hash_with_level ~sc_rollup client
+  in
+  let* (rollup_node_lcc : Sc_rollup_rpc.lcc_with_commitment) =
+    Sc_rollup_node.RPC.call sc_rollup_node
+    @@ Sc_rollup_rpc.get_global_last_cemented_commitment ()
+  in
+  Check.(rollup_node_lcc.hash = l1_lcc_hash)
+    Check.string
+    ~error_msg:
+      "LCC hash of rollup node (%L) is not the same as the genesis LCC hash on \
+       L1 (%R)" ;
+  Check.(rollup_node_lcc.level = l1_lcc_level)
+    Check.int
+    ~error_msg:
+      "LCC level of rollup node (%L) is not the same as the genesis LCC level \
+       on L1 (%R)" ;
   let* () = bake_levels commitment_period client in
   let* commitment_inbox_level =
     Sc_rollup_node.wait_for_level
@@ -2838,6 +3002,32 @@ let commitment_before_lcc_not_published protocol sc_rollup_node sc_rollup node
     let* current_level = Node.get_level node in
     Sc_rollup_node.wait_for_level ~timeout:3. sc_rollup_node current_level
   in
+
+  (* After cementation, the rollup node reports the new LCC, with its content
+     as it is available in the node's storage. *)
+  let* (rollup_node_lcc : Sc_rollup_rpc.lcc_with_commitment) =
+    Sc_rollup_node.RPC.call sc_rollup_node
+    @@ Sc_rollup_rpc.get_global_last_cemented_commitment ()
+  in
+  Check.(rollup_node_lcc.hash = cemented_commitment_hash)
+    Check.string
+    ~error_msg:
+      "LCC hash of rollup node (%L) is not the cemented commitment hash (%R)" ;
+  Check.(rollup_node_lcc.level = commitment_inbox_level)
+    Check.int
+    ~error_msg:
+      "LCC level of rollup node (%L) is not the cemented commitment inbox \
+       level (%R)" ;
+  (match rollup_node_lcc.commitment with
+  | None ->
+      Test.fail
+        "LCC commitment content is not available in the rollup node storage"
+  | Some commitment ->
+      Check.(commitment.inbox_level = commitment_inbox_level)
+        Check.int
+        ~error_msg:
+          "LCC commitment content inbox level (%L) is not the cemented \
+           commitment inbox level (%R)") ;
 
   (* Withdraw stake after cementing should succeed *)
   let* () =
@@ -4857,32 +5047,151 @@ let test_valid_dispute_dissection =
      ended. *)
   cement [c31; c32] ~fail:"Attempted to cement a disputed commitment"
 
-(** End-to-end reproduction of the block validation plugin mitigation,
-    mirroring the protocol-unit test
-    [test_multitick_proof_forces_indefensible_final_move] in
-    [src/proto_alpha/lib_protocol/test/unit/test_sc_rollup_game.ml].
+(* Where a [Proof] move played on an indefensible section is rejected. U026 and
+   Alpha reject it in the consensus code ([Sc_rollup_game_repr.play]); the
+   frozen protocols cannot be changed, so they mitigate it in the block
+   validation plugin ([proto_*/lib_plugin/block_validation.ml]). *)
+let indefensible_proof_rejected_by_protocol protocol =
+  Protocol.number protocol >= 026
+
+(* The JSON of the manager operation [oph] in the current head, or [None] when
+   the block does not contain it. *)
+let find_manager_op_in_head client ~oph =
+  let* head = Client.RPC.call client @@ RPC.get_chain_block () in
+  return
+  @@ List.find_opt
+       (fun op -> String.equal oph JSON.(op |-> "hash" |> as_string))
+       JSON.(head |-> "operations" |=> 3 |> as_list)
+
+(* The status of the single-content manager operation [op_json], and the
+   protocol error names -- the last dotted component of each error id -- of its
+   result. The whole trace is returned because the reported cause is not always
+   its first element. [op_json] has the same shape whether it is read from a
+   block's operation list or from a [preapply/operations] response. *)
+let manager_op_outcome ~__LOC__:loc op_json =
+  let op_result =
+    JSON.(op_json |-> "contents" |=> 0 |-> "metadata" |-> "operation_result")
+  in
+  let errors =
+    List.map
+      (fun err ->
+        let id = JSON.(err |-> "id" |> as_string) in
+        match List.rev (String.split_on_char '.' id) with
+        | name :: _ -> name
+        | [] -> Test.fail "%s: cannot parse the error id %S." loc id)
+      JSON.(op_result |-> "errors" |> as_list)
+  in
+  (JSON.(op_result |-> "status" |> as_string), errors)
+
+(* Fail unless [op_json] is a failed manager operation whose error trace
+   mentions the protocol error [expected]. *)
+let check_failed_with ~__LOC__:loc ~expected op_json =
+  let status, errors = manager_op_outcome ~__LOC__:loc op_json in
+  if not (String.equal status "failed") then
+    Test.fail "%s: expected a \"failed\" operation result, got %S." loc status ;
+  if not (List.mem expected errors) then
+    Test.fail
+      "%s: the operation failed with [%s], expected its trace to mention %s."
+      loc
+      (String.concat "; " errors)
+      expected
+
+(* Apply [op] on top of the head with the [preapply/operations] RPC and return
+   its result. That RPC runs the protocol's apply path but not the block
+   validation plugin -- which the shell only invokes when constructing or
+   validating a block ([Proto.Plugin.check_block_operation] in
+   [src/lib_validation/block_validation.ml]) -- so what it reports is the
+   protocol's own verdict on the operation. *)
+let preapply_manager_op ~__LOC__:loc ~protocol node client op =
+  let* signature = Operation.sign ~protocol op client in
+  let preapply_input =
+    Operation.make_preapply_operation_input ~protocol ~signature op
+  in
+  let* response =
+    Node.RPC.(
+      call_json
+        node
+        (post_chain_block_helpers_preapply_operations
+           ~data:(Data (`A [preapply_input]))
+           ()))
+  in
+  if response.code <> 200 then
+    Test.fail
+      "%s: preapply returned HTTP %d, expected 200: %s"
+      loc
+      response.code
+      (JSON.encode response.body) ;
+  return JSON.(response.body |=> 0)
+
+(* Fail unless [staker] is involved in exactly one refutation game, still in
+   the [Dissecting] phase -- that is, the move under test did not collapse it
+   into an indefensible [Final_move]. Checking that the game still exists keeps
+   the [Dissecting] assertion from being vacuously true. *)
+let check_single_dissecting_game ~__LOC__:loc client ~sc_rollup ~staker =
+  let* games =
+    Client.RPC.call client
+    @@ RPC.get_chain_block_context_smart_rollups_smart_rollup_staker_games
+         ~staker
+         sc_rollup
+         ()
+  in
+  let kinds =
+    List.map
+      (fun g -> JSON.(g |-> "game" |-> "game_state" |-> "kind" |> as_string))
+      (JSON.as_list games)
+  in
+  Log.info "ongoing games for the player = [%s]" (String.concat "; " kinds) ;
+  match kinds with
+  | ["Dissecting"] -> unit
+  | _ ->
+      Test.fail
+        "%s: expected exactly one ongoing game for the player, still \
+         Dissecting; got [%s]."
+        loc
+        (String.concat "; " kinds)
+
+(** End-to-end counterpart of the protocol-unit test
+    [test_multitick_proof_rejected_by_protocol] in
+    [src/proto_026_PtUSHuai/lib_protocol/test/unit/test_sc_rollup_game.ml].
 
     A [Proof] move submitted while the game is still [Dissecting] over a
-    section whose tick distance is greater than one must be rejected. The
-    (unfixed) protocol instead collapses that error to [false] and stores a
+    section whose tick distance is greater than one must be rejected. An
+    unguarded protocol instead collapses that error to [false] and stores a
     [Final_move], which is indefensible for the honest opponent: a [Final_move]
-    timeout resolves to [Draw], and [Draw] removes BOTH stakes — slashing the
+    timeout resolves to [Draw], and [Draw] removes BOTH stakes -- slashing the
     honest defender.
 
-    The mitigation lives in the block validation plugin
-    ([src/proto_alpha/lib_plugin/block_validation.ml],
-    [Sc_rollup_proof_on_multi_tick_section_during_dissecting]). The plugin runs
-    at block construction/validation, NOT in the mempool, so the offending
-    operation is still accepted by [validate_operation] (that acceptance is the
-    bug). This test therefore checks the realistic baker behaviour: the
-    operation is injected successfully (it passes mempool validation), but the
-    plugin refuses it at block construction, so it never makes it into a block
-    and the game stays [Dissecting]. *)
-let test_multitick_proof_rejected_by_plugin =
-  test_forking_scenario ~variant:"multi-tick proof rejected by plugin"
+    The move passes mempool validation everywhere -- [validate_operation] does
+    not run the game logic -- so it is always injected successfully. What
+    differs is which component then rejects it, and the test observes that
+    twice (see [indefensible_proof_rejected_by_protocol]).
+
+    First with [preapply/operations], which runs the protocol's apply path
+    without the plugin, so it reports the protocol's own verdict. The move
+    fails there on every protocol, but for different reasons, and that is
+    exactly what the fix changes:
+
+    - protocol-guarded protocols refuse it up front on the section's tick
+      distance, with [Dissection_unexpected_section_size], before the proof is
+      ever examined -- so the throwaway proof used here never matters;
+    - the frozen protocols ignore the distance violation and proceed to
+      evaluate the proof, which fails on its own. The distance error must NOT
+      appear: that absence is the bug the plugin exists to mitigate.
+
+    Then by baking, which is where the plugin runs:
+
+    - plugin protocols: the plugin refuses the operation at block
+      construction, so it never makes it into a block;
+    - protocol-guarded protocols: the rejection is a plain protocol error, so
+      the operation is baked like any other failing manager operation --
+      included, with a "failed" result and no effect on the game.
+
+    Either way the game must still be [Dissecting] afterwards. *)
+let test_multitick_proof_rejected =
+  test_forking_scenario ~variant:"multi-tick proof rejected"
   @@
   fun client
-      _node
+      node
       protocol
       ~sc_rollup
       ~operator1
@@ -4919,23 +5228,25 @@ let test_multitick_proof_rejected_by_plugin =
   in
   (* Build the offending operation: a [Proof] move on choice 0. The proof is
      structurally well-formed (so it parses and is accepted by the mempool)
-     but its contents are irrelevant — the plugin's distance guard
-     short-circuits before the proof is ever examined. A minimal valid proof
-     is just a (hex) [pvm_step] with the optional [input_proof] omitted. *)
+     but its contents are irrelevant -- both guards short-circuit on the
+     section's distance, before the proof is ever examined. A minimal valid
+     proof is just a (hex) [pvm_step] with the optional [input_proof]
+     omitted. *)
   let proof = `O [("pvm_step", `String "00")] in
   let refutation = M.Move {choice_tick = 0; refutation_step = Proof proof} in
-  let op =
+  let manager_op =
     M.make ~source @@ M.sc_rollup_refute ~sc_rollup ~opponent ~refutation ()
   in
-  (* The operation passes mempool validation (this acceptance is precisely the
-     bug the plugin mitigates), so injection succeeds. *)
-  let* (`OpHash oph) = M.inject [op] client in
+  let* op = M.operation [manager_op] client in
+  (* The operation passes mempool validation (on a plugin protocol that
+     acceptance is precisely the bug the plugin mitigates), so injection
+     succeeds. *)
+  let* (`OpHash oph) = Operation.inject op client in
   Log.info "injected refutation %s" oph ;
   (* Sanity: the operation is a *validated* mempool candidate. This proves the
-     mempool accepts it (it cannot run the game-state check — no context), so
-     if it does not end up in the block, that is an active decision of the
-     baker's block-validation filter, not because the op was lost or refused
-     upstream. *)
+     mempool accepts it (it cannot run the game-state check -- no context), so
+     whatever happens to it next is an active decision of the baker or of the
+     protocol, not the operation being lost or refused upstream. *)
   let* pending =
     Client.RPC.call client
     @@ RPC.get_chain_mempool_pending_operations ~validated:true ()
@@ -4950,83 +5261,113 @@ let test_multitick_proof_rejected_by_plugin =
       bool
       ~error_msg:
         "the operation is not a validated mempool candidate; the test cannot \
-         conclude the baker actively filtered it.") ;
-  let* () = Client.bake_for_and_wait client in
-  (* The block validation plugin must refuse the operation: it must NOT
-     be included in the baked block. *)
-  let* head = Client.RPC.call client @@ RPC.get_chain_block () in
-  let manager_ops = JSON.(head |-> "operations" |=> 3 |> as_list) in
-  let included =
-    List.exists
-      (fun op -> String.equal oph JSON.(op |-> "hash" |> as_string))
-      manager_ops
+         conclude anything from its fate at block construction.") ;
+  (* First observation: the protocol's own verdict, with no plugin in the way. *)
+  let* preapplied = preapply_manager_op ~__LOC__ ~protocol node client op in
+  let preapply_status, preapply_errors =
+    manager_op_outcome ~__LOC__ preapplied
   in
   Log.info
-    "validated mempool candidate=%b, included in block=%b"
-    (List.mem oph validated_hashes)
-    included ;
+    "preapply: status=%s errors=[%s]"
+    preapply_status
+    (String.concat "; " preapply_errors) ;
   Check.(
-    (included = false)
-      bool
+    (preapply_status = "failed")
+      string
       ~error_msg:
-        "the multi-tick Proof operation should have been refused by the block \
-         validation plugin, but it was included in the block.") ;
-  (* And the game must still be [Dissecting] — the move did not collapse it
+        "preapply: the multi-tick Proof move must not apply, expected status \
+         %R, got %L.") ;
+  let refused_on_distance =
+    List.mem "Dissection_unexpected_section_size" preapply_errors
+  in
+  let* () =
+    match
+      (indefensible_proof_rejected_by_protocol protocol, refused_on_distance)
+    with
+    | true, true | false, false -> unit
+    | true, false ->
+        Test.fail
+          "the protocol must refuse the multi-tick Proof move on the section's \
+           tick distance, but preapply failed it with [%s]."
+          (String.concat "; " preapply_errors)
+    | false, true ->
+        Test.fail
+          "this protocol does not check the section's tick distance -- that \
+           absence is the bug the plugin mitigates -- yet preapply failed the \
+           move with [%s]."
+          (String.concat "; " preapply_errors)
+  in
+  (* Second observation: what the baker does with it, which is where the plugin
+     runs. *)
+  let* () = Client.bake_for_and_wait client in
+  let* op_in_block = find_manager_op_in_head client ~oph in
+  Log.info "included in block=%b" (Option.is_some op_in_block) ;
+  let* () =
+    if indefensible_proof_rejected_by_protocol protocol then (
+      (* The protocol rejects the move, so the baker has no reason to drop the
+         operation: it is included and fails to apply. *)
+      match op_in_block with
+      | None ->
+          Test.fail
+            "the multi-tick Proof operation should have been included in the \
+             block with a failed result, but it is absent."
+      | Some op_json ->
+          check_failed_with
+            ~__LOC__
+            ~expected:"Dissection_unexpected_section_size"
+            op_json ;
+          unit)
+    else
+      (* The block validation plugin must refuse the operation: it must NOT be
+         included in the baked block. *)
+      match op_in_block with
+      | Some _ ->
+          Test.fail
+            "the multi-tick Proof operation should have been refused by the \
+             block validation plugin, but it was included in the block."
+      | None -> unit
+  in
+  (* And the game must still be [Dissecting] -- the move did not collapse it
      into an indefensible [Final_move]. *)
-  let* games =
-    Client.RPC.call client
-    @@ RPC.get_chain_block_context_smart_rollups_smart_rollup_staker_games
-         ~staker:source.public_key_hash
-         sc_rollup
-         ()
-  in
-  let kinds =
-    List.map
-      (fun g -> JSON.(g |-> "game" |-> "game_state" |-> "kind" |> as_string))
-      (JSON.as_list games)
-  in
-  Log.info "ongoing games for player = [%s]" (String.concat "; " kinds) ;
-  (* The game must still exist (otherwise the [Dissecting] check below would be
-     vacuously true). *)
-  Check.(
-    (List.length kinds = 1)
-      int
-      ~error_msg:"expected exactly one ongoing game for the player, got %L.") ;
-  List.iter
-    (fun kind ->
-      Check.(
-        (kind = "Dissecting")
-          string
-          ~error_msg:
-            "after the move the game state is %L, expected %R (the multi-tick \
-             Proof must not have advanced the game)."))
-    kinds ;
-  unit
+  check_single_dissecting_game
+    ~__LOC__
+    client
+    ~sc_rollup
+    ~staker:source.public_key_hash
 
-(** End-to-end test of the block validation plugin rule allowing at most one
-    refutation operation per game per block
-    ([Sc_rollup_multiple_operations_for_game_in_block] in
-    [src/proto_alpha/lib_plugin/block_validation.ml]).
+(** End-to-end test of two refutation operations for the same game in a single
+    block.
 
-    The plugin checks refutation moves against the context at the START of the
-    block, which is not updated as operations are applied. Two operations on
-    the same game in one block would therefore let the second one be checked
-    against a stale game state. This test builds that exact bypass: a valid
-    dissection move by the player followed, in the same mempool, by a Proof
-    move from the opponent whose [choice] tick only exists in the refreshed
-    dissection — invisible to the start-of-block guard, yet stored as
-    an indefensible [Final_move] if it were applied. The plugin must include
-    the first operation and filter out the second at block construction.
+    The block validation plugin checks refutation moves against the context at
+    the START of the block, which is not updated as operations are applied. Two
+    operations on the same game in one block would therefore let the second one
+    be checked against a stale game state, so the plugin protocols allow at
+    most one refutation operation per game per block
+    ([Sc_rollup_multiple_operations_for_game_in_block]). A protocol-guarded
+    protocol has no such rule: it applies every move against the real game
+    state.
 
-    In 025 the rule is stated differently: a Move is accepted only from the
-    player whose turn it is at the start of the block
-    ([Sc_rollup_refute_move_out_of_turn] in
-    [src/proto_025_PsUshuai/lib_plugin/block_validation.ml]). The second
-    operation here is the opponent answering the first, hence out of turn at
-    the start of the block, so the test holds either way. *)
-let test_one_refutation_operation_per_game_per_block =
+    This test builds the exact bypass the rule exists for. The player's
+    dissection move ends on two chunks carrying no state ([None] -- the
+    legitimate way to state that the PVM halted before that tick), and the
+    opponent answers, in the same mempool, with a [Proof] move on the
+    distance-one section between those two chunks. That section exists only in
+    the refreshed dissection, so a start-of-block guard cannot even find the
+    [choice]; and no PVM proof can start from [None], so applying the move on
+    an unguarded protocol anchors a [Final_move] neither player can answer, and
+    the game can only resolve as a [Draw] that burns the honest player's bond.
+
+    Expected outcome:
+    - plugin protocols: the first operation is included and the second one is
+      filtered out at block construction, by the one-operation-per-game rule --
+      the only guard that can see it;
+    - protocol-guarded protocols: both operations are included, and the second
+      one fails to apply with [smart_rollup_proof_on_missing_start_state].
+
+    Either way the game must still be [Dissecting] afterwards. *)
+let test_two_refutation_operations_for_one_game_in_a_block =
   test_forking_scenario
-    ~variant:"at most one refutation operation per game per block"
+    ~variant:"two refutation operations for one game in a block"
   @@
   fun client
       _node
@@ -5065,15 +5406,20 @@ let test_one_refutation_operation_per_game_per_block =
       ~player_commitment_hash:c32
       ~opponent_commitment_hash:c31
   in
-  (* First operation: the player's valid dissection move — the same dissection
-     as [move_refute_with_unique_state_hash], built inline so it is not baked
-     yet. The doubled fee makes the baker select it first. If this hash needs
-     to be recomputed, run this test with --verbose and grep for
+  (* First operation: the player's dissection move, built inline so it is not
+     baked yet. The doubled fee makes the baker select it first. If this hash
+     needs to be recomputed, run this test with --verbose and grep for
      'compressed_state' in the produced logs. *)
   let state_hash = "srs11Z9V76SGd97kGmDQXV8tEF67C48GMy77RuaHdF1kWLk6UTmMfj" in
+  (* The last TWO chunks carry no state, so the section between them is both a
+     single tick wide and without an agreed start state. This is a valid
+     dissection: [Sc_rollup_dissection_chunk_repr.default_check] only forbids a
+     [None] chunk followed by a [Some] one, so a trailing run of [None]s is
+     allowed. *)
+  let missing_state_tick = number_of_sections - 2 in
   let dissection =
     List.init number_of_sections (fun i ->
-        if i = number_of_sections - 1 then M.{state_hash = None; tick = i}
+        if i >= missing_state_tick then M.{state_hash = None; tick = i}
         else M.{state_hash = Some state_hash; tick = i})
   in
   let op_dissection =
@@ -5085,31 +5431,29 @@ let test_one_refutation_operation_per_game_per_block =
            (M.Move {choice_tick = 0; refutation_step = Dissection dissection})
          ()
   in
-  (* Second operation, same game, other player: a [Proof] move on choice 1 — a
-     tick that exists only in [op_dissection]'s refreshed dissection, not in
-     the start-of-block one. The stale-context multi-tick guard cannot reject
-     it (its choice is not found there), and if it were applied after the
-     dissection move it would be stored as a [Final_move] over a single-tick
-     section. Only the one-operation-per-game rule can filter it. *)
+  (* Second operation, same game, other player: a [Proof] move on the section
+     starting at [missing_state_tick], a tick that exists only in
+     [op_dissection]'s refreshed dissection. *)
   let proof = `O [("pvm_step", `String "00")] in
   let op_proof =
     M.make ~source:operator1
     @@ M.sc_rollup_refute
          ~sc_rollup
          ~opponent:source.public_key_hash
-         ~refutation:(M.Move {choice_tick = 1; refutation_step = Proof proof})
+         ~refutation:
+           (M.Move
+              {choice_tick = missing_state_tick; refutation_step = Proof proof})
          ()
   in
   let* (`OpHash oph_dissection) = M.inject [op_dissection] client in
   let* (`OpHash oph_proof) = M.inject [op_proof] client in
   Log.info
-    "one-op-per-game: injected dissection %s and proof %s"
+    "two-ops-one-game: injected dissection %s and proof %s"
     oph_dissection
     oph_proof ;
   (* Sanity: both operations are *validated* mempool candidates (they come
-     from different managers, so the 1M rule does not apply). If the proof
-     operation does not end up in the block, that is an active decision of the
-     block-validation filter. *)
+     from different managers, so the 1M rule does not apply). Whatever happens
+     to them next is an active decision of the baker or of the protocol. *)
   let* pending =
     Client.RPC.call client
     @@ RPC.get_chain_mempool_pending_operations ~validated:true ()
@@ -5125,70 +5469,59 @@ let test_one_refutation_operation_per_game_per_block =
         (List.mem oph validated_hashes = true)
           bool
           ~error_msg:
-            "one-op-per-game: both operations should be validated mempool \
-             candidates; the test cannot conclude the baker actively filtered \
-             one of them."))
+            "two-ops-one-game: both operations should be validated mempool \
+             candidates; the test cannot conclude anything from their fate at \
+             block construction."))
     [oph_dissection; oph_proof] ;
   let* () = Client.bake_for_and_wait client in
-  let* head = Client.RPC.call client @@ RPC.get_chain_block () in
-  let manager_ops = JSON.(head |-> "operations" |=> 3 |> as_list) in
-  let included oph =
-    List.exists
-      (fun op -> String.equal oph JSON.(op |-> "hash" |> as_string))
-      manager_ops
+  let* dissection_in_block =
+    find_manager_op_in_head client ~oph:oph_dissection
   in
+  let* proof_in_block = find_manager_op_in_head client ~oph:oph_proof in
   Log.info
-    "one-op-per-game: dissection included=%b, proof included=%b"
-    (included oph_dissection)
-    (included oph_proof) ;
-  (* The first operation on the game must be included... *)
-  Check.(
-    (included oph_dissection = true)
-      bool
-      ~error_msg:
-        "one-op-per-game: the player's dissection move should have been \
-         included in the block.") ;
-  (* ...and the second operation on the same game must be filtered out. *)
-  Check.(
-    (included oph_proof = false)
-      bool
-      ~error_msg:
-        "one-op-per-game: the second operation on the same refutation game \
-         should have been filtered out by the block validation plugin, but it \
-         was included in the block.") ;
-  (* The game advanced by exactly one move: it is still [Dissecting] — the
-     stale-context Proof did not collapse it into an indefensible
-     [Final_move]. *)
-  let* games =
-    Client.RPC.call client
-    @@ RPC.get_chain_block_context_smart_rollups_smart_rollup_staker_games
-         ~staker:source.public_key_hash
-         sc_rollup
-         ()
+    "two-ops-one-game: dissection included=%b, proof included=%b"
+    (Option.is_some dissection_in_block)
+    (Option.is_some proof_in_block) ;
+  (* The first operation on the game is included either way... *)
+  let* () =
+    match dissection_in_block with
+    | None ->
+        Test.fail
+          "two-ops-one-game: the player's dissection move should have been \
+           included in the block."
+    | Some _ -> unit
   in
-  let kinds =
-    List.map
-      (fun g -> JSON.(g |-> "game" |-> "game_state" |-> "kind" |> as_string))
-      (JSON.as_list games)
+  (* ...and the fate of the second one tells the two mitigations apart. *)
+  let* () =
+    if indefensible_proof_rejected_by_protocol protocol then (
+      match proof_in_block with
+      | None ->
+          Test.fail
+            "two-ops-one-game: the protocol enforces the guard itself, so \
+             there is no one-operation-per-game rule left: the Proof operation \
+             should have been included (and have failed), but it is absent."
+      | Some op_json ->
+          check_failed_with
+            ~__LOC__
+            ~expected:"smart_rollup_proof_on_missing_start_state"
+            op_json ;
+          unit)
+    else
+      match proof_in_block with
+      | Some _ ->
+          Test.fail
+            "two-ops-one-game: the second operation on the same refutation \
+             game should have been filtered out by the block validation \
+             plugin, but it was included in the block."
+      | None -> unit
   in
-  Log.info
-    "one-op-per-game: ongoing games for player = [%s]"
-    (String.concat "; " kinds) ;
-  Check.(
-    (List.length kinds = 1)
-      int
-      ~error_msg:
-        "one-op-per-game: expected exactly one ongoing game for the player, \
-         got %L.") ;
-  List.iter
-    (fun kind ->
-      Check.(
-        (kind = "Dissecting")
-          string
-          ~error_msg:
-            "one-op-per-game: after baking the game state is %L, expected %R."))
-    kinds ;
-  unit
+  (* The game advanced by exactly one move: it is still [Dissecting] -- the
+     Proof did not collapse it into an indefensible [Final_move]. *)
+  check_single_dissecting_game
+    ~__LOC__
+    client
+    ~sc_rollup
+    ~staker:source.public_key_hash
 
 (* Testing the timeout to record gas consumption in a regression trace and
    detect when the value changes.
@@ -5658,6 +5991,251 @@ let test_refutation_reward_and_punishment ~kind =
       int
       ~error_msg:"operator1 should lose its frozen deposit: %R, got %L") ;
 
+  unit
+
+(** [test_bond_removal_breaks_fee_taking] checks, end to end, that the fix
+    holds: a batch that a rollup bond removal would make unappliable is refused
+    at validation, so the chain stays live.
+
+    A rollup staker that is not a delegate keeps its account allocated only
+    through its frozen bond. It signs a batch of two transfers. The first fee
+    equals its whole spendable balance and the second fee is zero. A timeout
+    operation from another account ends the staker's game and removes the bond.
+
+    With the pessimistic fee validation, a payer the fees bring to zero is not
+    kept allocated by a bond, so the node refuses the batch: its second content
+    sees a deallocated source. The timeout stays valid. A baker then proposes a
+    normal block that holds only the timeout, and the head advances, so no
+    validated block fails to apply.
+
+    The game is set up with manual round-0 bakes (every bootstrap delegate is
+    passed, so round 0 is always owned). Then an agnostic baker is started at
+    round 0, which is where the earlier bug would have proposed the unappliable
+    block. *)
+let test_bond_removal_breaks_fee_taking ~kind =
+  let timeout_period = 3 in
+  let commitment_period = 2 in
+  register_test
+    ~kind
+    ~__FILE__
+    ~tags:["refutation"; "timeout"; "bond"; "fee"; "baker"; Tag.flaky]
+    ~uses:(fun _protocol -> [Constant.octez_agnostic_baker])
+    ~title:(sf "%s - bond removal is refused at validation" kind)
+  @@ fun protocol ->
+  (* [timestamp:Now] keeps the chain aligned with the wall clock, so the baker
+     proposes at round 0. With the default one-year-old genesis the baker would
+     bake at a huge round, where it applies during construction and drops the
+     un-appliable batch. *)
+  let* node, client =
+    setup_l1
+      ~timestamp:Now
+      ~commitment_period
+      ~timeout:timeout_period
+      ~minimal_block_delay:1
+      protocol
+  in
+  let* sc_rollup = originate_sc_rollup ~kind client in
+  let all_delegates =
+    List.map
+      (fun (k : Account.key) -> k.alias)
+      [
+        Constant.bootstrap1;
+        Constant.bootstrap2;
+        Constant.bootstrap3;
+        Constant.bootstrap4;
+        Constant.bootstrap5;
+      ]
+  in
+  (* Every bootstrap delegate owns some round-0 rights, so baking with all of
+     them keeps the manual bakes at round 0 and the chain aligned. *)
+  let bake () = Client.bake_for_and_wait ~keys:all_delegates client in
+  let* {commitment_period_in_blocks; stake_amount; _} =
+    get_sc_rollup_constants client
+  in
+
+  (* The loser is a fresh account. It is not a delegate, so once its spendable
+     balance is zero, only its rollup bond keeps it allocated. *)
+  let* loser = Client.gen_and_show_keys ~alias:"loser" client in
+  let* () =
+    Client.transfer
+      ~giver:Constant.bootstrap1.alias
+      ~receiver:loser.alias
+      ~amount:Tez.(stake_amount + of_int 5)
+      ~burn_cap:(Tez.of_int 1)
+      client
+  in
+  let* () = bake () in
+  let* (`OpHash _) =
+    Operation.Manager.(inject [make ~source:loser (reveal loser ())] client)
+  in
+  let* () = bake () in
+
+  let winner = Constant.bootstrap2 in
+  let* loser_commitment_full, loser_commitment =
+    bake_period_then_publish_commitment
+      ~keys:all_delegates
+      ~number_of_ticks:1
+      ~sc_rollup
+      ~src:loser.public_key_hash
+      client
+  in
+  let* _, winner_commitment =
+    forge_and_publish_commitment
+      ~keys:all_delegates
+      ~inbox_level:loser_commitment_full.inbox_level
+      ~predecessor:loser_commitment_full.predecessor
+      ~sc_rollup
+      ~number_of_ticks:2
+      ~src:winner.public_key_hash
+      client
+  in
+  (* The loser starts the game, so it is the player to move, and it never
+     moves. *)
+  let* () =
+    Client.bake_for_and_wait
+      ~keys:all_delegates
+      ~count:(commitment_period_in_blocks - 1)
+      client
+  in
+  let* () =
+    start_refute
+      ~keys:all_delegates
+      client
+      ~source:loser
+      ~opponent:winner.public_key_hash
+      ~sc_rollup
+      ~player_commitment_hash:loser_commitment
+      ~opponent_commitment_hash:winner_commitment
+  in
+  let* () = repeat (timeout_period + 1) (fun () -> bake ()) in
+  let* balances = contract_balances ~pkh:loser.public_key_hash client in
+  Check.(
+    (balances.frozen = Tez.to_mutez stake_amount)
+      int
+      ~__LOC__
+      ~error_msg:"the loser should hold a bond of %R, got %L") ;
+  Log.info
+    "Loser %s: liquid %d mutez, frozen %d mutez."
+    loser.public_key_hash
+    balances.liquid
+    balances.frozen ;
+
+  (* Record any block that this node validates but then cannot apply. With the
+     fix there should be none, because the batch is refused at validation. *)
+  let failed_blocks = ref [] in
+  List.iter
+    (fun name ->
+      Node.on_event node (fun (event : Node.event) ->
+          if event.name = name then
+            let hash = JSON.(event.value |-> "block" |> as_string) in
+            if not (List.mem hash !failed_blocks) then
+              failed_blocks := hash :: !failed_blocks))
+    [
+      "application_failure_after_validation.v0";
+      "validation_or_application_failed.v0";
+    ] ;
+
+  let module M = Operation.Manager in
+  (* Operation A ends the game and removes the loser's bond. Any account can
+     send it; here bootstrap3 pays its fee. *)
+  let* (`OpHash timeout_oph) =
+    M.inject
+      ~signer:Constant.bootstrap3
+      [
+        M.make
+          ~source:Constant.bootstrap3
+          ~fee:(Tez.to_mutez (Tez.of_int 1))
+          ~gas_limit:4_000
+          (M.sc_rollup_timeout
+             ~sc_rollup
+             ~alice:loser.public_key_hash
+             ~bob:winner.public_key_hash
+             ());
+      ]
+      client
+  in
+  (* Operation B spends the whole spendable balance as the fee of its first
+     content. Applying it would empty and deallocate the loser, so the second
+     content could not take its fee. With the fix, fee validation ignores the
+     bond, predicts the deallocation, and refuses the batch. Inject with [~force]
+     so the refused batch still lands in the mempool, where the test can observe
+     its classification. *)
+  let* counter = M.get_next_counter ~source:loser client in
+  let* (`OpHash batch_oph) =
+    M.inject
+      ~force:true
+      ~signer:loser
+      [
+        M.make
+          ~source:loser
+          ~counter
+          ~fee:balances.liquid
+          ~gas_limit:3_040
+          (M.transfer ~dest:Constant.bootstrap4 ~amount:0 ());
+        M.make
+          ~source:loser
+          ~counter:(counter + 1)
+          ~fee:0
+          ~gas_limit:3_040
+          (M.transfer ~dest:Constant.bootstrap4 ~amount:0 ());
+      ]
+      client
+  in
+  let* mempool = Mempool.get_mempool client in
+  (* The fix: the timeout is valid, but the batch is refused against the same
+     predecessor context, so no proposer can put it into a block. *)
+  Check.is_true
+    (List.mem timeout_oph mempool.validated)
+    ~__LOC__
+    ~error_msg:"the timeout should be validated" ;
+  (* [Empty_implicit_contract] is a [branch] error, so the prevalidator puts the
+     batch in [branch_refused], not [refused]. Either way it is not validated,
+     so no proposer includes it. *)
+  Check.is_true
+    (List.mem batch_oph mempool.branch_refused)
+    ~__LOC__
+    ~error_msg:"the batch should be branch_refused at validation" ;
+  Check.is_true
+    (not (List.mem batch_oph mempool.validated))
+    ~__LOC__
+    ~error_msg:"the batch must not be validated" ;
+  Log.info "The timeout is validated and the batch is refused." ;
+
+  (* Start the baker. It includes only validated operations, so it proposes a
+     normal block that holds the timeout and not the refused batch. The block
+     applies and the head advances; no validated block fails to apply. *)
+  let* level_before = Node.get_level node in
+  let* baker =
+    Agnostic_baker.init ~name:"baker" ~delegates:all_delegates node client
+  in
+  let rec wait remaining =
+    if !failed_blocks <> [] then return `Failed
+    else if remaining <= 0 then return `Timeout
+    else
+      let* level = Node.get_level node in
+      if level > level_before + 1 then return (`Advanced level)
+      else
+        let* () = Lwt_unix.sleep 1. in
+        wait (remaining - 1)
+  in
+  let* outcome = wait 60 in
+  let* () = Agnostic_baker.terminate baker in
+  (match outcome with
+  | `Advanced level ->
+      Log.info "The head advanced to %d; no block failed to apply." level
+  | `Failed ->
+      Test.fail
+        "a validated block failed to apply (%d event(s)); the batch was not \
+         refused"
+        (List.length !failed_blocks)
+  | `Timeout ->
+      Test.fail
+        "the head did not advance past %d within the watch window"
+        level_before) ;
+  Check.is_true
+    (!failed_blocks = [])
+    ~__LOC__
+    ~error_msg:"no validated block should fail to apply" ;
   unit
 
 let originate_outbox_target_contract ~storage_ty ~init_storage ~sc_rollup
@@ -8746,13 +9324,13 @@ let register_riscv_kernel ~protocols ~kernel =
     ~title:("node advances PVM state with messages (" ^ variant ^ ")")
     ~boot_sector
     ~inbox_file:inbox_file_uses ;
-  (* The refutation game scenario is too long to enable in merge pipelines and currently
-   * consumes too much memory to run as a regular slow test.
-   * It can be manually run as part of the `tezt-riscv-slow-sequential` job. *)
+  (* The refutation game scenario is too long to enable in merge pipelines.
+   * It can be manually run as part of the `tezt-riscv-slow` job,
+   * which also defines how many tests to run in parallel. *)
   test_refutation_scenario
     ~kind
     ~ci_disabled:true
-    ~extra_tags:["riscv_slow_sequential"]
+    ~extra_tags:["riscv_slow"]
     ~mode:Operator
     ~challenge_window:400
     ~timeout:400
@@ -8773,9 +9351,7 @@ let register_riscv_kernel ~protocols ~kernel =
 
 let test_slow_vm_fallback ~kind =
   let boot_sector () =
-    Sc_rollup_helpers.read_kernel
-      ~base:"tezt/tests/kernels"
-      "unreachable_kernel"
+    Sc_rollup_helpers.read_kernel ~base:"tezt/tests/kernels" "stack_overflow"
   in
   test_full_scenario
     ~kind
@@ -8828,10 +9404,11 @@ let test_slow_vm_fallback ~kind =
   in
   unit
 
-(* Test that a kernel calling an NDS host function crashes the rollup
-   node.  The fast execution engine (Wasmer) does not know about NDS
-   imports, so it panics with [Unsatisfied_import]. *)
-let test_nds_host_func_crashes_node ~kind =
+(* The kernel calls an NDS host function on the fast execution engine,
+   without [--slow-vm-fallback].  No canonical rollup has enabled the
+   feature on this chain, so the call answers [Nds_not_enabled] ([-16]),
+   which the kernel records in its durable storage. *)
+let test_nds_host_func_runs_on_fast_vm ~kind =
   let boot_sector () =
     Sc_rollup_helpers.read_kernel
       ~base:"tezt/tests/kernels"
@@ -8842,31 +9419,31 @@ let test_nds_host_func_crashes_node ~kind =
     ~boot_sector
     {
       variant = None;
-      tags = ["nds"; "crash"];
+      tags = ["nds"; "fast_vm"];
       description =
-        "rollup node crashes when kernel calls NDS host function without NDS \
-         storage";
+        "rollup node runs a kernel calling an NDS host function on the fast VM";
     }
-  @@ fun _protocol _rollup_node sc_rollup tezos_node tezos_client ->
-  let node =
-    Sc_rollup_node.create
-      Operator
-      tezos_node
-      ~base_dir:(Client.base_dir tezos_client)
-      ~kind
-      ~default_operator:Constant.bootstrap2.public_key_hash
-      ~name:"nds_crash"
+  @@ fun _protocol rollup_node sc_rollup tezos_node tezos_client ->
+  let* () = Sc_rollup_node.run rollup_node sc_rollup [] in
+  (* Each block evaluates a [kernel_run] on the fast VM. *)
+  let* () = bake_levels 3 tezos_client in
+  let* level = Node.get_level tezos_node in
+  let* _level = Sc_rollup_node.wait_for_level ~timeout:30. rollup_node level in
+  let* value =
+    Sc_rollup_node.RPC.call rollup_node
+    @@ Sc_rollup_rpc.get_global_block_durable_state_value
+         ~pvm_kind:kind
+         ~operation:Sc_rollup_rpc.Value
+         ~key:"/nds_result"
+         ()
   in
-  let* () = Sc_rollup_node.run node sc_rollup [] in
-  let crash =
-    Sc_rollup_node.check_error
-      ~exit_code:1
-      ~msg:(rex "Unsatisfied_import.*nds_store_exists")
-      node
-  in
-  (* Bake a block to trigger PVM evaluation of kernel_run *)
-  let* () = Client.bake_for_and_wait tezos_client in
-  crash
+  (* [Nds_not_enabled] is [-16], stored by the kernel as a little-endian
+     [i32]. *)
+  Check.(
+    (value = Some "f0ffffff")
+      (option string)
+      ~error_msg:"the kernel recorded %L for nds_store_exists, expected %R") ;
+  unit
 
 (* ------------------------------------------------------------------------ *)
 (* Manager-operation apply-time assertion failure                            *)
@@ -8999,14 +9576,14 @@ let build_dal_overflow_refute ~sc_rollup client =
 
    The exact accepted class depends on the protocol -- they implement different
    mitigations -- and on whether a baker is producing blocks concurrently:
-   - proto <= 025 (frozen T/U, plugin mitigation): local injection fast-paths
-     around the plugin [pre_filter], so the op is [validated] right after
-     injection. [pre_filter] (which classifies this refute op [branch_delayed])
-     re-runs on every mempool flush, i.e. on every new head, so with a baker
-     running a flush may reclassify it [branch_delayed] before we read. The plugin
-     keeps the op out of blocks, so it never leaves the mempool: we accept
-     [validated] or [branch_delayed].
-   - proto > 025 (Alpha, in-protocol fix): the overflow is a normal [tzresult], so
+   - proto <= 025 (frozen T/U, plugin mitigation): local
+     injection fast-paths around the plugin [pre_filter], so the op is
+     [validated] right after injection. [pre_filter] (which classifies this
+     refute op [branch_delayed]) re-runs on every mempool flush, i.e. on every
+     new head, so with a baker running a flush may reclassify it [branch_delayed]
+     before we read. The plugin keeps the op out of blocks, so it never leaves
+     the mempool: we accept [validated] or [branch_delayed].
+   - proto > 025 (U026 and Alpha, in-protocol fix): the overflow is a normal [tzresult], so
      the op applies cleanly and there is no [pre_filter] -- it is [validated], and
      never [branch_delayed]. With a baker running it may already have been baked
      into a block by the time we read, after which it has left the mempool
@@ -9020,7 +9597,7 @@ let inject_dal_overflow_refute ~protocol ~sc_rollup client =
   let branch_delayed = List.mem oph mempool.branch_delayed in
   let accepted =
     if Protocol.number protocol <= 025 then validated || branch_delayed
-    else (* Alpha: [validated], or already baked into a block (absent). *)
+    else (* U026, Alpha: [validated], or already baked into a block (absent). *)
       validated || not (List.mem oph mempool.refused || branch_delayed)
   in
   if not accepted then
@@ -9133,33 +9710,33 @@ let test_refute_apply_assertion_failure =
     level_after ;
   unit
 
-(* Regression test for the frozen-protocol (T/U) mempool mitigation, in the
-   realistic gossip threat model.
+(* Regression test for the DAL-overflow refute operation in the realistic gossip
+   threat model.
 
    [Mempool.pre_filter] runs only on operations received from PEERS, not on
    locally-injected ones (injection is fast-pathed, see
    [prevalidator.ml:on_inject]). So the attack and its mitigation are inter-node:
 
-   - An attacker injects the un-appliable refute operation on its own node, where
-     it is [validated] (bypassing that node's filter) and gossiped.
-   - An honest node receives it and, thanks to the plugin's [pre_filter]
-     (proto_*/lib_plugin/mempool.ml), classifies it [branch_delayed] instead of
-     [validated]; it is then neither re-gossiped nor offered to a baker.
-
-   We use two nodes: [attacker] injects the operation and we check that on the
-   honest node it is [branch_delayed] (not [validated]). That an honest baker
-   then keeps producing blocks follows generically -- a baker never selects
-   [branch_delayed] operations -- and is covered by the forging and consensus
-   tests. *)
-let test_refute_apply_assertion_gossiped_op_refused =
+   - An attacker injects the refute operation on its own node, where it is
+     [validated] (bypassing that node's filter) and gossiped.
+   - On the frozen protocols (T/U), an honest node receives it and, thanks to
+     the plugin's [pre_filter] (proto_*/lib_plugin/mempool.ml), classifies it
+     [branch_delayed] instead of [validated]; it is then neither re-gossiped nor
+     offered to a baker. That an honest baker then keeps producing blocks
+     follows generically -- a baker never selects [branch_delayed] operations --
+     and is covered by the forging and consensus tests.
+   - From U026 on, the overflow is fixed in the protocol and there is no plugin
+     filter: the honest node classifies the operation [validated], and baking on
+     the honest node includes it with an "applied" status. *)
+let test_refute_apply_assertion_gossiped_op =
   let commitment_period = 5 in
   register_test
     ~__FILE__
     ~kind:"arith"
     ~tags:["refutation"; "game"; "dal"; "assertion"; "apply"; "plugin"]
     ~title:
-      "Sc_rollup, dal_page_level_overflow: gossiped op refused by plugin \
-       pre_filter"
+      "Sc_rollup, dal_page_level_overflow: honest node classifies gossiped \
+       refute op"
   @@ fun protocol ->
   (* Honest node configured with the smart-rollup parameters. *)
   let* honest_node, honest_client =
@@ -9206,8 +9783,8 @@ let test_refute_apply_assertion_gossiped_op_refused =
        injection bypasses the filter), but it was not."
       oph ;
   Log.info "Operation %s is 'validated' on the attacker node." oph ;
-  (* Wait for the honest node to receive the gossiped operation, then check its
-     plugin filter [refused] it (rather than 'validated'). *)
+  (* Wait for the honest node to receive and classify the gossiped
+     operation. *)
   let is_classified mempool =
     List.mem oph mempool.Mempool.refused
     || List.mem oph mempool.validated
@@ -9227,24 +9804,66 @@ let test_refute_apply_assertion_gossiped_op_refused =
       wait_for_honest_classification (n - 1)
   in
   let* honest_mempool = wait_for_honest_classification 30 in
-  if List.mem oph honest_mempool.validated then
-    Test.fail
-      "The honest node classified the gossiped operation %s as 'validated'; \
-       the plugin filter should have refused it."
+  if Protocol.number protocol <= 025 then (
+    if List.mem oph honest_mempool.validated then
+      Test.fail
+        "The honest node classified the gossiped operation %s as 'validated'; \
+         the plugin filter should have refused it."
+        oph ;
+    if not (List.mem oph honest_mempool.branch_delayed) then
+      Test.fail
+        "Expected the honest node to classify the operation %s as \
+         'branch_delayed' (branch_delayed=[%s] refused=[%s])."
+        oph
+        (String.concat "," honest_mempool.branch_delayed)
+        (String.concat "," honest_mempool.refused) ;
+    Log.info
+      "OK: the honest node 'branch_delayed' the gossiped operation (plugin \
+       pre_filter)." ;
+    unit)
+  else (
+    if not (List.mem oph honest_mempool.validated) then
+      Test.fail
+        "Expected the honest node to classify the gossiped operation %s as \
+         'validated' (branch_delayed=[%s] refused=[%s])."
+        oph
+        (String.concat "," honest_mempool.branch_delayed)
+        (String.concat "," honest_mempool.refused) ;
+    Log.info "OK: the honest node 'validated' the gossiped operation." ;
+    (* Bake on the honest node: the operation is included and applied. *)
+    let* () = Client.bake_for_and_wait ~keys honest_client in
+    let* block = Client.RPC.call honest_client @@ RPC.get_chain_block () in
+    let manager_ops = JSON.(block |-> "operations" |=> 3 |> as_list) in
+    let op_json =
+      match
+        List.find_opt
+          (fun o -> JSON.(o |-> "hash" |> as_string) = oph)
+          manager_ops
+      with
+      | Some j -> j
+      | None ->
+          Test.fail
+            "The gossiped refute operation %s was NOT included in the block \
+             baked on the honest node."
+            oph
+    in
+    let status =
+      JSON.(
+        op_json |-> "contents" |=> 0 |-> "metadata" |-> "operation_result"
+        |-> "status" |> as_string)
+    in
+    if status <> "applied" then
+      Test.fail
+        "The gossiped refute operation %s was included with status %S; \
+         expected \"applied\"."
+        oph
+        status ;
+    Log.info
+      "OK: the honest node baked the gossiped operation %s as 'applied'."
       oph ;
-  if not (List.mem oph honest_mempool.branch_delayed) then
-    Test.fail
-      "Expected the honest node to classify the operation %s as \
-       'branch_delayed' (branch_delayed=[%s] refused=[%s])."
-      oph
-      (String.concat "," honest_mempool.branch_delayed)
-      (String.concat "," honest_mempool.refused) ;
-  Log.info
-    "OK: the honest node 'branch_delayed' the gossiped operation (plugin \
-     pre_filter)." ;
-  unit
+    unit)
 
-(* Forging-side counterpart to [test_refute_apply_assertion_gossiped_op_refused].
+(* Forging-side counterpart to [test_refute_apply_assertion_gossiped_op].
 
    On the frozen protocols (T/U) the plugin's [check_block_operation] is wired
    into operation selection ([lib_delegate/operation_selection.ml]), where it
@@ -9275,8 +9894,9 @@ let test_refute_apply_assertion_gossiped_op_refused =
    and reclassified [branch_delayed] by the same plugin predicate. So we end the
    test by checking it is [branch_delayed] (no longer [validated]).
 
-   Registered only up to protocol 25: alpha's plugin [check_block_operation] is a
-   stub, so the op would not be dropped at forging there. *)
+   Registered only up to protocol 25: U026's and alpha's plugin [check_block_operation] is a
+   stub (it relies on the in-protocol overflow fix instead), so the op would not
+   be dropped at forging there. *)
 let test_refute_apply_assertion_baker_excludes_op =
   let commitment_period = 5 in
   register_test
@@ -9520,23 +10140,57 @@ let test_refute_apply_assertion_halts_baking_2nodes =
    as an exception rather than a tzresult, aborting whatever was applying the
    operation.
 
-   [input_proof] is omitted below ([None]), so [valid] goes straight to the PVM
-   proof replay.
-
    Recorded as a hex literal because it cannot be produced through the
    client/RPC. To regenerate: build the [Proof_types.t] described above and
    print [Data_encoding.Binary.to_string_exn
    Tezos_context_merkle_proof_encoding.Merkle_proof_encoding.V2.Tree2
-   .tree_proof_encoding] of it as hex. *)
+   .tree_proof_encoding] of it as hex.
+
+   The same literal is pinned by [test_dangling_hash_proof_still_raises] in
+   [src/proto_026_PtUSHuai/lib_protocol/test/unit/test_sc_rollup_wasm.ml],
+   which checks it still makes the raw PVM replay raise. Without that pin the
+   [In_protocol] tests below would pass vacuously the day it stops doing so,
+   since a caught exception and an ordinary invalid proof are then
+   indistinguishable. *)
 let malicious_dangling_hash_pvm_step =
   "03000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d8010140c00000000000000000000000000000000000000000000000000000000000000000"
 
-let malicious_dangling_hash_step : Ezjsonm.value =
-  `O [("pvm_step", `String malicious_dangling_hash_pvm_step)]
+(* Which of [Sc_rollup_proof_repr.valid]'s PVM proof replays the refutation
+   reaches: the protocol replays the very same proof from more than one place,
+   and the mitigation has to cover all of them.
+
+   - [Pvm_step]: no input proof, so [valid] goes straight to
+     [P.verify_proof ~is_reveal_enabled input proof.pvm_step];
+   - [Input_proof_level]: a [dal_parameters] reveal proof, whose branch of the
+     input-proof match calls [P.get_proof_state_level proof.pvm_step]. That
+     reads the proof's level, but does so by replaying the proof -- and it runs
+     BEFORE the pvm_step is verified. *)
+type refute_replay_site = Pvm_step | Input_proof_level
+
+let site_tags = function
+  | Pvm_step -> ["pvm_step"]
+  | Input_proof_level -> ["input_proof"]
+
+let malicious_dangling_hash_step ~replay_site : Ezjsonm.value =
+  let pvm_step = ("pvm_step", `String malicious_dangling_hash_pvm_step) in
+  match replay_site with
+  | Pvm_step -> `O [pvm_step]
+  | Input_proof_level ->
+      `O
+        [
+          pvm_step;
+          ( "input_proof",
+            `O
+              [
+                ("input_proof_kind", `String "reveal_proof");
+                ( "reveal_proof",
+                  `O [("reveal_proof_kind", `String "dal_parameters_proof")] );
+              ] );
+        ]
 
 (* Build [p1]'s malicious proof [Move] WITHOUT injecting. The gas limit is
    generous so that the proof replay is reached before any gas exhaustion. *)
-let build_dangling_hash_refute ~sc_rollup client =
+let build_dangling_hash_refute ~replay_site ~sc_rollup client =
   let p1 = Constant.bootstrap1 in
   let p2 = Constant.bootstrap2 in
   let malicious_op =
@@ -9549,23 +10203,59 @@ let build_dangling_hash_refute ~sc_rollup client =
              (Move
                 {
                   choice_tick = 0;
-                  refutation_step = Proof malicious_dangling_hash_step;
+                  refutation_step =
+                    Proof (malicious_dangling_hash_step ~replay_site);
                 })
            ())
   in
   Operation.Manager.operation [malicious_op] client
 
-(* End-to-end check of the plugin gate on refutation proofs whose replay raises
-   instead of returning an error ([check_proof] in
-   [proto_025_PsUshuai/lib_plugin/block_validation.ml]).
+(* Where an operation whose PVM proof replay raises -- instead of returning an
+   error -- is stopped.
 
-   Operation validation does not verify PVM proofs, so the malicious refute op
-   is [validated] in the mempool and is a candidate at forging; there the
-   plugin's [check_block_operation] gates it BEFORE the apply simulation.
+   - [Plugin_gate]: the exception escapes [lib_protocol], so applying the
+     operation aborts whatever was applying it. The block-validation plugin
+     replays the proof at forging ([check_proof] and
+     [check_execute_outbox_message] in
+     [proto_025_PsUshuai/lib_plugin/block_validation.ml]) and keeps the
+     operation out of blocks. This is protocol 025.
 
-   The gate is the ONLY thing that stops the op here, so the test fails without
-   it. Two configuration choices are what make that so, and both are the ones a
-   real baker uses:
+   - [In_protocol status]: [lib_protocol] wraps the replay in
+     [Error_monad.catch_s] ([Sc_rollup_proof_repr.valid] for refutations,
+     [Sc_rollup_operations.validate_and_decode_output_proof] for outbox
+     execution), so the exception becomes a regular protocol error and the
+     operation is an ordinary manager operation that a block can carry.
+     [status] is the [operation_result] status it is then included with: an
+     outbox execution with an invalid proof is ["failed"], but a refutation
+     move is ["applied"] -- [validity_final_move] swallows the proof error
+     ([Result.value ~default:false]), so the move counts as a failed
+     refutation attempt, which is a legal move: the game advances to
+     [Final_move] and the turn passes to the opponent. Nobody loses yet. This
+     is protocol 026, where the plugin gate is gone. *)
+type proof_replay_mitigation = Plugin_gate | In_protocol of string
+
+(* Tags and title fragment distinguishing the two variants of each test below.
+   [op] names the operation kind in the title. *)
+let mitigation_tags = function
+  | Plugin_gate -> ["baker"; "plugin"]
+  | In_protocol _ -> ["apply"]
+
+let mitigation_title ~op = function
+  | Plugin_gate -> sf "baker drops un-appliable %s op at forging (plugin)" op
+  | In_protocol _ -> sf "%s op applies cleanly (in-protocol)" op
+
+(* End-to-end check of both mitigations, on both operations they cover.
+
+   Operation validation does not verify PVM proofs, so the malicious op is
+   [validated] in the mempool and is a candidate at forging whatever the
+   mitigation. What differs is what happens next: under [Plugin_gate] the
+   plugin's [check_block_operation] gates it BEFORE the apply simulation; under
+   [In_protocol] nothing gates it, and the block simply carries a failing
+   operation.
+
+   Under [Plugin_gate] the gate is the ONLY thing that stops the op, so the
+   test fails without it. Two configuration choices are what make that so, and
+   both are the ones a real baker uses:
 
    - the baker builds the block on the node's context ([--context], i.e. the
      baker's "local node" mode) instead of delegating construction to the
@@ -9584,34 +10274,31 @@ let build_dangling_hash_refute ~sc_rollup client =
 
    We forge with [Client.bake_for] rather than a baker daemon: it runs the same
    [operation_selection] path synchronously, so there is no daemon scheduling
-   and no concurrent mempool flush to race against. The op is handed to it in an
-   external operations pool ([--operations-pool] with [--ignore-node-mempool]):
-   feeding it through the node mempool instead is racy, as [bake for] forges a
-   few milliseconds after subscribing to the mempool and usually never sees the
-   op at all.
+   and no concurrent mempool flush to race against. Under [Plugin_gate] the op
+   is handed to it in an external operations pool ([--operations-pool] with
+   [--ignore-node-mempool]): with the [--context] mode above, feeding it
+   through the node mempool instead is racy, as [bake for] forges a few
+   milliseconds after subscribing to the mempool and usually never sees the op
+   at all.
 
-   Steps (2) and (3) establish that the recorded proof is a live reproducer:
-   applied outside the plugin -- [helpers/preapply/operations] and
-   [run_operation] both apply operations with the protocol directly -- it
-   aborts. Without them the test could pass vacuously if the literal ever
-   stopped decoding, since the plugin rejects undecodable proofs too. They also
-   pin that those two RPCs answer the failure instead of taking the node down
-   with them, which is what makes the exception harmless outside block
-   application.
+   Under [Plugin_gate], steps (2) and (3) also establish that the recorded
+   proof is a live reproducer: applied outside the plugin --
+   [helpers/preapply/operations] and [run_operation] both apply operations with
+   the protocol directly -- it aborts. Without them the test could pass
+   vacuously if the literal ever stopped decoding, since the plugin rejects
+   undecodable proofs too. They also pin that those two RPCs answer the failure
+   instead of taking the node down with them, which is what makes the exception
+   harmless outside block application. The [In_protocol] variants have no such
+   guard of their own -- once the exception is caught, a proof that raises and
+   a proof that is merely invalid lead to the same rejected operation -- so
+   what keeps their literals honest is a protocol unit test calling the PVM
+   directly; see [malicious_dangling_hash_pvm_step] above.
 
-   [wasm_2_0_0] because the plugin's [check_proof] only replays WASM proofs.
-   Registered on protocol 025 only: that is where this plugin gate lives. *)
-(* Shared driver for the two tests below. Both build an operation whose
-   APPLICATION aborts with an Irmin exception, and both check the same four
-   things: the mempool validates it (operation validation does not replay
-   proofs), it is still a live reproducer through the protocol alone, the RPCs
-   that do replay it ([preapply/operations] and [run_operation]) report the
-   failure and keep serving, and the plugin gate keeps it out of blocks -- so
-   the baker's node survives.
+   [wasm_2_0_0] because these proofs are WASM PVM proofs (and the plugin's
+   [check_proof] only replays those anyway).
 
    [what] names the operation kind in failure messages. *)
-let check_un_appliable_op_kept_out_of_blocks ~protocol ~node ~client ~keys ~what
-    op =
+let check_un_appliable_op ~mitigation ~protocol ~node ~client ~keys ~what op =
   (* (1) Operation validation does not verify the proof, so the mempool accepts
      the op: it is [validated], hence a forging candidate. *)
   let* (`OpHash oph) = Operation.inject op client in
@@ -9627,8 +10314,11 @@ let check_un_appliable_op_kept_out_of_blocks ~protocol ~node ~client ~keys ~what
       (String.concat "," mempool.branch_delayed)
       (String.concat "," mempool.refused) ;
   Log.info "OK (1): the operation %s passed mempool validation." oph ;
-  (* (2) The proof really does abort application: replayed by the protocol
-     outside the plugin, the Irmin exception escapes and the RPC fails. *)
+  (* (2) Apply the op with the protocol and outside the plugin:
+     [helpers/preapply/operations] APPLIES each op, skipping only the signature
+     check, which we supply anyway. Under [Plugin_gate] the Irmin exception
+     escapes and the RPC fails; under [In_protocol] it is caught and the RPC
+     answers 200. *)
   let* signature = Operation.sign ~protocol op client in
   let preapply_input =
     Operation.make_preapply_operation_input ~protocol ~signature op
@@ -9642,23 +10332,40 @@ let check_un_appliable_op_kept_out_of_blocks ~protocol ~node ~client ~keys ~what
            ()))
   in
   let body = JSON.encode response.body in
-  if response.code = 200 then
-    Test.fail
-      "Expected applying the operation outside the plugin to abort, but \
-       preapply returned HTTP 200 with body: %s. The recorded proof is no \
-       longer a reproducer, so this test would no longer exercise anything."
-      body ;
-  Log.info
-    "OK (2): applying the operation outside the plugin aborts (HTTP %d): %s"
-    response.code
-    body ;
+  (match mitigation with
+  | Plugin_gate ->
+      if response.code = 200 then
+        Test.fail
+          "Expected applying the operation outside the plugin to abort, but \
+           preapply returned HTTP 200 with body: %s. The recorded proof is no \
+           longer a reproducer, so this test would no longer exercise \
+           anything."
+          body ;
+      Log.info
+        "OK (2): applying the operation outside the plugin aborts (HTTP %d): %s"
+        response.code
+        body
+  | In_protocol _ ->
+      if response.code <> 200 then
+        Test.fail
+          "Expected preapply to return HTTP 200 (the %s operation applies \
+           cleanly), got HTTP %d with body: %s. A 500 means the Irmin \
+           exception still escaped lib_protocol."
+          what
+          response.code
+          body ;
+      Log.info
+        "OK (2): applying the %s operation does not abort (HTTP 200)."
+        what) ;
   (* (3) [run_operation] is the other RPC that applies the operation with the
-     protocol and without the plugin, so it aborts on the same exception. What
-     matters here is that it aborts as an RPC failure and NOTHING MORE: the
-     exception must surface to the caller as a 500, not be routed through the
-     shell's critical-context-error path the way a failed block application is.
-     Anyone can call this RPC on a public node, so the day that changes, one
-     unsigned operation takes any node down without ever being baked. *)
+     protocol and without the plugin. Under [Plugin_gate] it aborts on the same
+     exception, and what matters is that it aborts as an RPC failure and
+     NOTHING MORE: the exception must surface to the caller as a 500, not be
+     routed through the shell's critical-context-error path the way a failed
+     block application is. Anyone can call this RPC on a public node, so the
+     day that changes, one unsigned operation takes any node down without ever
+     being baked. Under [In_protocol] there is no exception left to escape, so
+     it answers 200. *)
   let* run_input = Operation.make_run_operation_input op client in
   let* run_response =
     Node.RPC.(
@@ -9667,67 +10374,85 @@ let check_un_appliable_op_kept_out_of_blocks ~protocol ~node ~client ~keys ~what
         (post_chain_block_helpers_scripts_run_operation (Data run_input)))
   in
   let run_body = JSON.encode run_response.body in
-  if run_response.code = 200 then
-    Test.fail
-      "Expected run_operation on the malicious %s operation to abort, but it \
-       returned HTTP 200 with body: %s."
-      what
-      run_body ;
-  if run_response.code <> 500 && run_body =~! rex "Invalid proof" then
-    Test.fail
-      "Expected run_operation to return \"Invalid proof\" but it failed with \
-       (HTTP %d): %s."
-      run_response.code
-      run_body ;
-  (* The node answered the failure rather than dying on it -- and this call
-     also proves it is still alive after both RPCs above. *)
+  (match mitigation with
+  | Plugin_gate ->
+      if run_response.code = 200 then
+        Test.fail
+          "Expected run_operation on the malicious %s operation to abort, but \
+           it returned HTTP 200 with body: %s."
+          what
+          run_body ;
+      if run_response.code <> 500 && run_body =~! rex "Invalid proof" then
+        Test.fail
+          "Expected run_operation to return \"Invalid proof\" but it failed \
+           with (HTTP %d): %s."
+          run_response.code
+          run_body
+  | In_protocol _ ->
+      if run_response.code <> 200 then
+        Test.fail
+          "Expected run_operation on the %s operation to return HTTP 200 (it \
+           applies cleanly), got HTTP %d with body: %s."
+          what
+          run_response.code
+          run_body) ;
+  (* The node answered rather than dying -- and this call also proves it is
+     still alive after both RPCs above. *)
   let* (_ : JSON.t) = Node.RPC.call node @@ RPC.get_chain_block_header () in
   Log.info
-    "OK (3): run_operation aborts (HTTP %d) and the node is still serving RPCs."
+    "OK (3): run_operation returned HTTP %d and the node is still serving RPCs."
     run_response.code ;
-  (* (4) Hand the baker an external operations pool holding exactly the
-     malicious op and nothing else, and forge one block on the node's context
-     (see the configuration discussion above the test). *)
-  let pool_file = Temp.file "operations_pool.json" in
-  let* pending =
-    Client.RPC.call client @@ RPC.get_chain_mempool_pending_operations ()
-  in
-  let pool =
-    JSON.(pending |-> "validated" |> as_list)
-    |> List.map (fun o ->
-           let field name = (name, JSON.(o |-> name |> unannotate)) in
-           `O [field "branch"; field "contents"; field "signature"])
-  in
-  Check.((List.length pool = 1) int)
-    ~error_msg:
-      "Expected the mempool to hold exactly the malicious operation, got %L \
-       validated operations." ;
-  write_file
-    pool_file
-    ~contents:(JSON.encode (JSON.annotate ~origin:"operations_pool" (`A pool))) ;
+  (* (4) Forge one block with the malicious op as a candidate. *)
   let* level_before = Node.get_level node in
   let* () =
-    Client.bake_for
-      ~keys
-      ~ignore_node_mempool:true
-      ~mempool:pool_file
-      ~context_path:(Node.data_dir node)
-      client
+    match mitigation with
+    | Plugin_gate ->
+        (* Hand the baker an external operations pool holding exactly the
+           malicious op and nothing else, and forge on the node's context (see
+           the configuration discussion above). *)
+        let pool_file = Temp.file "operations_pool.json" in
+        let* pending =
+          Client.RPC.call client @@ RPC.get_chain_mempool_pending_operations ()
+        in
+        let pool =
+          JSON.(pending |-> "validated" |> as_list)
+          |> List.map (fun o ->
+                 let field name = (name, JSON.(o |-> name |> unannotate)) in
+                 `O [field "branch"; field "contents"; field "signature"])
+        in
+        Check.((List.length pool = 1) int)
+          ~error_msg:
+            "Expected the mempool to hold exactly the malicious operation, got \
+             %L validated operations." ;
+        write_file
+          pool_file
+          ~contents:
+            (JSON.encode (JSON.annotate ~origin:"operations_pool" (`A pool))) ;
+        Client.bake_for
+          ~keys
+          ~ignore_node_mempool:true
+          ~mempool:pool_file
+          ~context_path:(Node.data_dir node)
+          client
+    | In_protocol _ ->
+        (* Nothing needs to be smuggled past the baker: the op applies, so the
+           ordinary node mempool and the ordinary [preapply] construction path
+           both keep it. *)
+        Client.bake_for ~keys client
   in
-  (* The baker's own node must accept the block it just injected. Without the
-     gate it does not: applying the block aborts on the Irmin exception, which
-     the node reports as a critical context error and shuts itself down on --
-     so this wait fails on a terminated node. *)
+  (* The baker's own node must accept the block it just injected. When the
+     Irmin exception is neither gated nor caught it does not: applying the
+     block aborts, which the node reports as a critical context error and shuts
+     itself down on -- so this wait fails on a terminated node. *)
   let* level_after =
     Lwt.catch
       (fun () -> Node.wait_for_level node (level_before + 1))
       (fun exn ->
         Test.fail
           "The node did not switch to the block the baker just injected (%s). \
-           The un-appliable %s operation %s was included in that block -- \
-           forging only validates operations, it does not apply them -- so \
-           applying the block aborts (see steps 2 and 3) and takes the node \
-           down with it."
+           If the %s operation %s made it into that block -- forging only \
+           validates operations, it does not apply them -- then applying the \
+           block aborted (see steps 2 and 3) and took the node down with it."
           (Printexc.to_string exn)
           what
           oph)
@@ -9736,30 +10461,67 @@ let check_un_appliable_op_kept_out_of_blocks ~protocol ~node ~client ~keys ~what
     ~error_msg:"Expected the baker to forge a block at level %R, got %L." ;
   let* block = Client.RPC.call client @@ RPC.get_chain_block () in
   let manager_ops = JSON.(block |-> "operations" |=> 3 |> as_list) in
-  if List.exists (fun o -> JSON.(o |-> "hash" |> as_string) = oph) manager_ops
-  then
-    Test.fail
-      "The un-appliable operation %s was included in the forged block at level \
-       %d; it must be dropped at forging, since applying it aborts (see steps \
-       2 and 3), which would make the block un-appliable for every other node."
-      oph
-      level_after ;
-  Log.info
-    "OK (4): the operation %s was dropped at forging and the block at level %d \
-     was produced cleanly."
-    oph
-    level_after ;
+  let included =
+    List.find_opt (fun o -> JSON.(o |-> "hash" |> as_string) = oph) manager_ops
+  in
+  (match (mitigation, included) with
+  | Plugin_gate, Some _ ->
+      Test.fail
+        "The un-appliable operation %s was included in the forged block at \
+         level %d; it must be dropped at forging, since applying it aborts \
+         (see steps 2 and 3), which would make the block un-appliable for \
+         every other node."
+        oph
+        level_after
+  | Plugin_gate, None ->
+      Log.info
+        "OK (4): the operation %s was dropped at forging and the block at \
+         level %d was produced cleanly."
+        oph
+        level_after
+  | In_protocol _, None ->
+      Test.fail
+        "The %s operation %s was NOT included in the baked block at level %d."
+        what
+        oph
+        level_after
+  | In_protocol expected_status, Some op_json ->
+      let status =
+        JSON.(
+          op_json |-> "contents" |=> 0 |-> "metadata" |-> "operation_result"
+          |-> "status" |> as_string)
+      in
+      if status <> expected_status then
+        Test.fail
+          "The %s operation %s was included with status %S; expected %S."
+          what
+          oph
+          status
+          expected_status ;
+      Log.info
+        "OK (4): the %s operation %s is included (status %s) and the node \
+         accepted the block at level %d."
+        what
+        oph
+        status
+        level_after) ;
   unit
 
-let test_refute_dangling_hash_proof_dropped_at_forging =
+let test_refute_dangling_hash_proof ~mitigation ~replay_site =
   let commitment_period = 5 in
   register_test
     ~__FILE__
     ~kind:"wasm_2_0_0"
-    ~tags:["refutation"; "game"; "proof"; "irmin"; "baker"; "plugin"]
+    ~tags:
+      (["refutation"; "game"; "proof"; "irmin"]
+      @ site_tags replay_site @ mitigation_tags mitigation)
     ~title:
-      "Sc_rollup, dangling_hash proof: baker drops un-appliable refute op at \
-       forging (plugin)"
+      (sf
+         "Sc_rollup, dangling_hash proof replayed by %s: %s"
+         (match replay_site with
+         | Pvm_step -> "verify_proof"
+         | Input_proof_level -> "get_proof_state_level")
+         (mitigation_title ~op:"refute" mitigation))
   @@ fun protocol ->
   let* node, client =
     setup_l1 ~commitment_period ~challenge_window:100 protocol
@@ -9782,8 +10544,9 @@ let test_refute_dangling_hash_proof_dropped_at_forging =
   let* () =
     setup_dal_overflow_game ~keys ~commitment_period ~sc_rollup client
   in
-  let* op = build_dangling_hash_refute ~sc_rollup client in
-  check_un_appliable_op_kept_out_of_blocks
+  let* op = build_dangling_hash_refute ~replay_site ~sc_rollup client in
+  check_un_appliable_op
+    ~mitigation
     ~protocol
     ~node
     ~client
@@ -9853,20 +10616,21 @@ let malicious_dangling_hash_output_proof ~compressed_state =
       "00000000";
     ]
 
-(* Same gate, same configuration and same impact as
-   [test_refute_dangling_hash_proof_dropped_at_forging] above, on the other
-   operation the plugin guards: [Sc_rollup_execute_outbox_message]. No
-   refutation game is needed -- a freshly originated rollup already has a
-   cemented commitment, its genesis one, which is all the protocol checks the
-   proof against before replaying it. *)
-let test_execute_outbox_dangling_hash_proof_dropped_at_forging =
+(* Same scenario, same configuration and same impact as
+   [test_refute_dangling_hash_proof] above, on the other operation whose proof
+   is replayed: [Sc_rollup_execute_outbox_message]. No refutation game is
+   needed -- a freshly originated rollup already has a cemented commitment, its
+   genesis one, which is all the protocol checks the proof against before
+   replaying it. *)
+let test_execute_outbox_dangling_hash_proof ~mitigation =
   register_test
     ~__FILE__
     ~kind:"wasm_2_0_0"
-    ~tags:["outbox"; "proof"; "irmin"; "baker"; "plugin"]
+    ~tags:(["outbox"; "proof"; "irmin"] @ mitigation_tags mitigation)
     ~title:
-      "Sc_rollup, dangling_hash output proof: baker drops un-appliable outbox \
-       op at forging (plugin)"
+      (sf
+         "Sc_rollup, dangling_hash output proof: %s"
+         (mitigation_title ~op:"outbox" mitigation))
   @@ fun protocol ->
   let* node, client = setup_l1 protocol in
   let keys =
@@ -9914,7 +10678,8 @@ let test_execute_outbox_dangling_hash_proof_dropped_at_forging =
         ]
         client)
   in
-  check_un_appliable_op_kept_out_of_blocks
+  check_un_appliable_op
+    ~mitigation
     ~protocol
     ~node
     ~client
@@ -9926,6 +10691,7 @@ let register ~kind ~protocols =
   test_origination ~kind protocols ;
   test_rollup_get_genesis_info ~kind protocols ;
   test_rpcs ~kind protocols ;
+  test_dal_endpoints_protected_by_secure_acl ~kind protocols ;
   test_commitment_scenario
     ~variant:"commitment_is_stored"
     commitment_stored
@@ -10027,13 +10793,18 @@ let register ~protocols =
   test_signals_empty protocols ;
   test_dal_commitment_with_pre_genesis_attested_levels protocols ;
   test_valid_dispute_dissection ~kind:"arith" protocols ;
-  test_multitick_proof_rejected_by_plugin
+  test_multitick_proof_rejected
     ~kind:"arith"
     (List.filter (fun p -> Protocol.number p >= 024) protocols) ;
-  test_one_refutation_operation_per_game_per_block
+  test_two_refutation_operations_for_one_game_in_a_block
     ~kind:"arith"
     (List.filter (fun p -> Protocol.number p >= 024) protocols) ;
   test_refutation_reward_and_punishment protocols ~kind:"arith" ;
+  (* The fee-validation fix is in the protocol from 026 on (and Alpha), not in
+     025. Only run this regression there, where the batch is refused. *)
+  test_bond_removal_breaks_fee_taking
+    ~kind:"arith"
+    (List.filter (fun p -> Protocol.number p >= 026) protocols) ;
   test_timeout ~kind:"arith" protocols ;
   test_no_cementation_if_parent_not_lcc_or_if_disputed_commit
     ~kind:"arith"
@@ -10043,15 +10814,33 @@ let register ~protocols =
   let from_proto_v = List.filter (fun p -> Protocol.number p > 025) protocols in
   test_refute_apply_assertion_failure from_proto_v ;
   let before_v = List.filter (fun p -> Protocol.number p <= 025) protocols in
-  test_refute_apply_assertion_gossiped_op_refused before_v ;
+  test_refute_apply_assertion_gossiped_op protocols ;
   test_refute_apply_assertion_baker_excludes_op before_v ;
   test_refute_apply_assertion_halts_baking_2nodes protocols ;
-  (* The plugin gate on proofs raising an Irmin exception only exists in the
-     protocol 025 plugin. *)
-  test_refute_dangling_hash_proof_dropped_at_forging
-    (List.filter (fun p -> Protocol.number p = 025) protocols) ;
-  test_execute_outbox_dangling_hash_proof_dropped_at_forging
-    (List.filter (fun p -> Protocol.number p = 025) protocols) ;
+  (* Proofs whose replay raises an Irmin exception are gated by the plugin on
+     protocol 025, and caught in [lib_protocol] on protocol 026.
+
+     Alpha has neither: the catch has not been ported there, and its plugin
+     never carried the gate. Hence [= 026] rather than [>= 026], which would
+     register three tests that Alpha cannot pass. Widen it once that port
+     lands, so that the newest protocol keeps being covered. *)
+  let proto_025 = List.filter (fun p -> Protocol.number p = 025) protocols in
+  let proto_026 = List.filter (fun p -> Protocol.number p = 026) protocols in
+  List.iter
+    (fun replay_site ->
+      test_refute_dangling_hash_proof
+        ~mitigation:Plugin_gate
+        ~replay_site
+        proto_025 ;
+      test_refute_dangling_hash_proof
+        ~mitigation:(In_protocol "applied")
+        ~replay_site
+        proto_026)
+    [Pvm_step; Input_proof_level] ;
+  test_execute_outbox_dangling_hash_proof ~mitigation:Plugin_gate proto_025 ;
+  test_execute_outbox_dangling_hash_proof
+    ~mitigation:(In_protocol "failed")
+    proto_026 ;
   test_recover_bond_of_stakers protocols ;
   test_patch_durable_storage_on_commitment protocols ;
   (* Specific Arith PVM tezts *)
@@ -10231,4 +11020,4 @@ let register_protocol_independent () =
   test_remote_signer ~hardcoded_remote_signer:true ~kind protocols ;
   test_remote_signer ~hardcoded_remote_signer:false ~kind protocols ;
   test_slow_vm_fallback ~kind:"wasm_2_0_0" protocols ;
-  test_nds_host_func_crashes_node ~kind:"wasm_2_0_0" protocols
+  test_nds_host_func_runs_on_fast_vm ~kind:"wasm_2_0_0" protocols

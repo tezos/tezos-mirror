@@ -3,7 +3,11 @@
 //
 // SPDX-License-Identifier: MIT
 
-use revm::primitives::{Address, FixedBytes};
+use revm::primitives::{Address, FixedBytes, B256};
+use revm::state::Bytecode;
+use tezosx_interfaces::EvmGas;
+
+use crate::helpers::storage::bytes_hash;
 
 pub struct PredeployedContract {
     pub code: &'static [u8],
@@ -47,26 +51,14 @@ pub const ALWAYS_REVERT_SOL_CONTRACT: PredeployedContract = PredeployedContract 
     ]),
 };
 
-/// FA1.2 Wrapper contract deployed at a precompile address.
-/// Provides an EVM-friendly interface for calling FA1.2 token contracts
-/// on the Michelson runtime via the RuntimeGateway.
-pub const FA12_WRAPPER_SOL_CONTRACT: PredeployedContract = PredeployedContract {
-    code: include_bytes!("../../contracts/predeployed/fa12_wrapper.bin"),
-    code_hash: FixedBytes::new([
-        0x04, 0xc9, 0xf7, 0xcb, 0x31, 0x9c, 0x77, 0x7b, 0x28, 0x6b, 0x99, 0x83, 0x9c,
-        0x35, 0x7e, 0x32, 0x63, 0x23, 0x78, 0x1a, 0x1b, 0x85, 0x1b, 0x78, 0x04, 0x0e,
-        0xbd, 0x71, 0x52, 0x40, 0xd4, 0xec,
-    ]),
-};
-
 /// AliasForwarder contract deployed at a precompile address.
 /// Alias addresses use EIP-7702 delegation to point to this contract.
 pub const ALIAS_FORWARDER_SOL_CONTRACT: PredeployedContract = PredeployedContract {
     code: include_bytes!("../../contracts/predeployed/alias_forwarder.bin"),
     code_hash: FixedBytes::new([
-        0xcb, 0x74, 0x28, 0x61, 0x61, 0xd1, 0x14, 0x05, 0xcd, 0x08, 0x55, 0xbd, 0x08,
-        0xa7, 0x7c, 0x44, 0x73, 0xa4, 0x07, 0x84, 0x4f, 0xc3, 0x75, 0x31, 0x9d, 0xdd,
-        0x74, 0x12, 0xb8, 0x41, 0xf2, 0xfe,
+        0x02, 0x64, 0x02, 0x4e, 0x6e, 0xd9, 0xfb, 0xc2, 0xb1, 0x14, 0x1e, 0xa3, 0x11,
+        0x7e, 0x32, 0x32, 0xec, 0x37, 0xbe, 0x86, 0xae, 0x64, 0x68, 0x9e, 0x6a, 0x4b,
+        0x4c, 0x6d, 0x8c, 0x19, 0x71, 0xd5,
     ]),
 };
 
@@ -121,16 +113,25 @@ pub const ALIAS_FORWARDER_PRECOMPILE_ADDRESS: Address = Address(FixedBytes::new(
     0x00, 0x00, 0x00, 0xff, 0xff, 0x08,
 ]));
 
-pub const FA12_WRAPPER_SOL_ADDR: Address = Address(FixedBytes::new([
-    0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0xff, 0xff, 0x09,
-]));
+pub fn alias_forwarder_delegation() -> Bytecode {
+    Bytecode::new_eip7702(ALIAS_FORWARDER_PRECOMPILE_ADDRESS)
+}
+
+pub fn alias_forwarder_delegation_code_hash() -> B256 {
+    bytes_hash(alias_forwarder_delegation().original_byte_slice())
+}
 
 pub(crate) const VERIFY_TEZOS_SIGNATURE_PRECOMPILE_ADDRESS: Address =
     Address(FixedBytes::new([
         0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a,
     ]));
+
+// Debug precompile
+pub(crate) const PANIC_PRECOMPILE_ADDRESS: Address = Address(FixedBytes::new([
+    0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+]));
 
 /// Dedicated caller address for TezosX internal transactions.
 ///
@@ -155,7 +156,7 @@ pub(crate) const PRECOMPILE_BURN_ADDRESS: Address = Address(FixedBytes::new([
     0x00, 0x00, 0x00, 0x00, 0xde, 0xad,
 ]));
 
-pub(crate) const CUSTOMS: [Address; 10] = [
+pub(crate) const CUSTOMS: [Address; 9] = [
     XTZ_BRIDGE_SOL_ADDR,
     FA_BRIDGE_SOL_ADDR,
     SEND_OUTBOX_MESSAGE_PRECOMPILE_ADDRESS,
@@ -164,9 +165,10 @@ pub(crate) const CUSTOMS: [Address; 10] = [
     CHANGE_SEQUENCER_KEY_PRECOMPILE_ADDRESS,
     RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
     ALIAS_FORWARDER_PRECOMPILE_ADDRESS,
-    FA12_WRAPPER_SOL_ADDR,
     VERIFY_TEZOS_SIGNATURE_PRECOMPILE_ADDRESS,
 ];
+
+pub(crate) const DEBUGS: [Address; 1] = [PANIC_PRECOMPILE_ADDRESS];
 
 // Rationale regarding the cost:
 // Worst-case across Ed25519, secp256k1, and P-256. Dominated by the
@@ -176,54 +178,50 @@ pub(crate) const CUSTOMS: [Address; 10] = [
 //
 // TODO: benchmark to confirm
 // TODO: when integrating BLS (tz4), this value should be significantly increased
-pub(crate) const VERIFY_TEZOS_SIGNATURE_BASE_COST: u64 = 20_000;
+pub(crate) const VERIFY_TEZOS_SIGNATURE_BASE_COST: EvmGas = EvmGas::new(20_000);
 
 // Rationale regarding the cost:
 // A few decoding/encoding functions.
-pub(crate) const SEND_OUTBOX_MESSAGE_BASE_COST: u64 = 500;
+pub(crate) const SEND_OUTBOX_MESSAGE_BASE_COST: EvmGas = EvmGas::new(500);
 
 // Rationale regarding the cost:
 // Covers the cost of 2 r/w access on cold keys.
 // In particular, worst case for a cold read 2100 + the worst case for
 // cold write 22100 (inserting a non zero value to a zero value).
-pub(crate) const TICKET_TABLE_BASE_COST: u64 = 24_200;
+pub(crate) const TICKET_TABLE_BASE_COST: EvmGas = EvmGas::new(24_200);
 
 // Rationale regarding the cost:
 // Covers the cost of 2 r/w access on cold keys.
 // In particular, worst case for a cold read 2100 + the worst case for
 // cold write 22100 (inserting a non zero value to a zero value).
-pub(crate) const GLOBAL_COUNTER_BASE_COST: u64 = 24_200;
+pub(crate) const GLOBAL_COUNTER_BASE_COST: EvmGas = EvmGas::new(24_200);
 
 // Rationale regarding the cost:
 // Covers the cost of 2 r/w access on cold keys.
 // In particular, worst case for a cold read 2100 + the worst case for
 // cold write 22100 (inserting a non zero value to a zero value).
-pub(crate) const UPGRADE_SEQUENCER_PRECOMPILE_BASE_COST: u64 = 24_200;
+pub(crate) const UPGRADE_SEQUENCER_PRECOMPILE_BASE_COST: EvmGas = EvmGas::new(24_200);
 
 // Gateway base cost: covers ABI decoding, HTTP request construction,
 // header injection (7 X-Tezos-* headers), gas conversion arithmetic,
-// response parsing, and CracSent event emission (LOG4).
+// response parsing, and CrossRuntimeCallSent event emission (LOG4).
 // Derived from Ethereum gas schedule: G_log=375, G_logtopic=375,
 // G_logdata=8/byte, G_copy=3/word, G_memory=3/word.
 // See RFC: Gas model for gateways and aliases.
-pub(crate) const RUNTIME_GATEWAY_BASE_COST: u64 = 5_000;
+pub(crate) const RUNTIME_GATEWAY_BASE_COST: EvmGas = EvmGas::new(5_000);
 
 // Per 32-byte word surcharge applied on top of the flat base cost for
 // every gateway entrypoint, proportional to calldata + outgoing body +
-// incoming response body. Matches `G_copy` (3/word), the same rate
-// REVM uses for CALLDATACOPY/RETURNDATACOPY memory expansion — but
-// charged here *inside* the precompile, since REVM does not
-// automatically meter per-byte work performed by custom precompiles
-// (ABI decode, `to_vec()` clones, HeaderMap inserts).
-pub(crate) const RUNTIME_GATEWAY_PER_WORD_COST: u64 = 3;
-
-// Alias lookup: charged upfront before each alias resolution (durable
-// storage read). Equivalent to a cold SLOAD (EIP-2929).
-pub(crate) const ALIAS_LOOKUP_COST: u64 = 2_100;
+// incoming response body. Canonical value lives in `tezosx_constants` so
+// the Michelson-side milligas mirror cannot desync (L2-1726).
+pub(crate) const RUNTIME_GATEWAY_PER_WORD_COST: u64 =
+    tezosx_constants::RUNTIME_GATEWAY_PER_WORD_COST;
 
 // Surcharge when msg.value > 0 (precompile balance burn after cross-runtime
-// value transfer). Equivalent to SSTORE non-zero to zero (EIP-2929 + YP).
-pub(crate) const VALUE_TRANSFER_SURCHARGE: u64 = 5_000;
+// value transfer). Canonical value lives in `tezosx_constants` so the
+// Michelson-side milligas mirror cannot desync (L2-1726).
+pub(crate) const VALUE_TRANSFER_SURCHARGE: EvmGas =
+    EvmGas::new(tezosx_constants::VALUE_TRANSFER_SURCHARGE);
 
 // Per user-supplied header validation cost for the generic call()
 // function. Covers the byte-level prefix check against forbidden
@@ -231,6 +229,23 @@ pub(crate) const VALUE_TRANSFER_SURCHARGE: u64 = 5_000;
 // `HeaderMap` (hash of the header name + bucket insert + potential
 // rehash).
 pub(crate) const HEADER_VALIDATION_PER_HEADER: u64 = 100;
+
+// Shared with the Michelson %call gateway; see tezosx_constants.
+pub(crate) const MAX_HTTP_CALL_HEADERS: usize = tezosx_constants::MAX_HTTP_CALL_HEADERS;
+
+// `resolveAddress` flat base cost — ABI decode + dispatch + runtime
+// validation. 1 500 covers per-call dispatch overhead, consistent with
+// the derive_alias family of costs.
+pub(crate) const RESOLVE_ADDRESS_BASE_COST: EvmGas = EvmGas::new(1_500);
+
+// `originOf` flat base cost.
+pub(crate) const ORIGIN_OF_BASE_COST: EvmGas = EvmGas::new(1_500);
+
+// Per-hop cost for deriving an alias string (hashing + b58check or
+// hex encoding). Canonical value lives in `tezosx_constants` so the
+// Michelson-side milligas mirror cannot desync (L2-1726).
+pub(crate) const DERIVE_ALIAS_STRING_COST: EvmGas =
+    EvmGas::new(tezosx_constants::DERIVE_ALIAS_STRING_COST);
 
 // Rationale regarding the cost:
 // Consumed gas is ~81000 for both queue execute_without_proxy entrypoints
@@ -262,12 +277,25 @@ pub const TICKS_PER_FA_DEPOSIT_PARSING: u64 = 3_500_000;
 
 pub(crate) const SEQUENCER_UPGRADE_DELAY: u64 = 60 * 60 * 24; // 24 hours
 
+/// Domain-separation tag prepended to the payload the sequencer signs for a key
+/// change (see [`crate::precompiles::change_sequencer_key`]).
+///
+/// It is a unique, human-readable label so that the change message domain is
+/// disjoint from every other message the sequencer key signs, now and in the
+/// future. Its first byte (`0x73`, 's') is already `< 0xc0`, which alone makes
+/// it disjoint from the RLP-encoded blueprint chunks the sequencer also signs
+/// (an RLP list always starts with a byte `>= 0xc0`). The full string tag goes
+/// further: it guarantees no accidental clash even with a hypothetical future
+/// signed message that does not start `>= 0xc0`. A signature captured over any
+/// such message can therefore never be replayed as a valid change signature
+/// (and vice-versa).
+pub(crate) const SEQUENCER_KEY_CHANGE_SIGN_TAG: &[u8] = b"sequencer_change";
+
 #[cfg(test)]
 mod test {
     use super::{
         PredeployedContract, ALIAS_FORWARDER_SOL_CONTRACT, ALWAYS_REVERT_SOL_CONTRACT,
-        FA12_WRAPPER_SOL_CONTRACT, FA_BRIDGE_SOL_CONTRACT,
-        INTERNAL_FORWARDER_SOL_CONTRACT, XTZ_BRIDGE_SOL_CONTRACT,
+        FA_BRIDGE_SOL_CONTRACT, INTERNAL_FORWARDER_SOL_CONTRACT, XTZ_BRIDGE_SOL_CONTRACT,
     };
 
     use crate::helpers::storage::bytes_hash;
@@ -311,10 +339,5 @@ mod test {
     #[test]
     fn check_alias_forwarder_sol_code_hash() {
         check_code_hash_validity(&ALIAS_FORWARDER_SOL_CONTRACT)
-    }
-
-    #[test]
-    fn check_fa12_wrapper_sol_code_hash() {
-        check_code_hash_validity(&FA12_WRAPPER_SOL_CONTRACT)
     }
 }

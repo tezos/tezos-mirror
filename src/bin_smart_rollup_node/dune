@@ -7,7 +7,7 @@
  (package octez-smart-rollup-node)
  (instrumentation (backend bisect_ppx))
  (libraries
-  octez-rust-deps
+  octez-rollup-node-rust-deps
   bls12-381.archive
   octez-libs.base
   octez-libs.clic
@@ -35,8 +35,11 @@
   (select void_for_linking-octez_smart_rollup_node_PtSeouLo from
    (octez_smart_rollup_node_PtSeouLo -> void_for_linking-octez_smart_rollup_node_PtSeouLo.empty)
    (-> void_for_linking-octez_smart_rollup_node_PtSeouLo.empty))
-  octez_smart_rollup_node_PtTALLiN
+  (select void_for_linking-octez_smart_rollup_node_PtTALLiN from
+   (octez_smart_rollup_node_PtTALLiN -> void_for_linking-octez_smart_rollup_node_PtTALLiN.empty)
+   (-> void_for_linking-octez_smart_rollup_node_PtTALLiN.empty))
   octez_smart_rollup_node_PsUshuai
+  octez_smart_rollup_node_PtUSHuai
   (select void_for_linking-octez_smart_rollup_node_alpha from
    (octez_smart_rollup_node_alpha -> void_for_linking-octez_smart_rollup_node_alpha.empty)
    (-> void_for_linking-octez_smart_rollup_node_alpha.empty)))
@@ -66,4 +69,5 @@
    (write-file void_for_linking-octez_smart_rollup_node_PsQuebec.empty "")
    (write-file void_for_linking-octez_smart_rollup_node_PsRiotum.empty "")
    (write-file void_for_linking-octez_smart_rollup_node_PtSeouLo.empty "")
+   (write-file void_for_linking-octez_smart_rollup_node_PtTALLiN.empty "")
    (write-file void_for_linking-octez_smart_rollup_node_alpha.empty ""))))

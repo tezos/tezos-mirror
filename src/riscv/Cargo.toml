@@ -17,6 +17,8 @@ num_enum = "0.7.2"
 ocaml-build = "1.0.0"
 sha2 = "0.10.9"
 parking_lot = "0.12.5"
+thiserror = "2.0.18"
+trait-set = "0.3.0"
 
 [workspace.dependencies.derive_more]
 version = "2.1.1"
@@ -29,17 +31,17 @@ features = ["derive"]
 [workspace.dependencies.octez-riscv]
 # The rev and regression assets can be updated via `make update-riscv-pvm`
 git = "https://github.com/tezos/riscv-pvm.git"
-rev = "7f80f04c2cf5ae9ff19d91b95e213c69b518f0fb"
+rev = "653f1318ecc606836b92332198a5a16372e6f598"
 
 [workspace.dependencies.octez-riscv-data]
 # The rev and regression assets can be updated via `make update-riscv-pvm`
 git = "https://github.com/tezos/riscv-pvm.git"
-rev = "7f80f04c2cf5ae9ff19d91b95e213c69b518f0fb"
+rev = "653f1318ecc606836b92332198a5a16372e6f598"
 
 [workspace.dependencies.octez-riscv-durable-storage]
 # The rev and regression assets can be updated via `make update-riscv-pvm`
 git = "https://github.com/tezos/riscv-pvm.git"
-rev = "7f80f04c2cf5ae9ff19d91b95e213c69b518f0fb"
+rev = "653f1318ecc606836b92332198a5a16372e6f598"
 default-features = false
 
 [workspace.dependencies.octez-riscv-api-common]

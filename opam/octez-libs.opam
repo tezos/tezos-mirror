@@ -31,8 +31,8 @@ depends: [
   "logs"
   "alcotest-lwt" { >= "1.5.0" }
   "conduit-lwt-unix" { >= "7.1.0" }
-  "tezt" { >= "4.1.0" & < "5.0.0" }
   "qcheck-core"
+  "tezt" { >= "4.1.0" & < "5.0.0" }
   "qcheck-alcotest" { >= "0.20" }
   "pure-splitmix" { = "0.3" }
   "aches" { >= "1.1.0" }
@@ -79,6 +79,7 @@ depends: [
   "lru" { >= "0.3.0" }
   "semaphore-compat" { >= "1.0.1" }
   "checkseum" { != "0.5.0" }
+  "octez-riscv-nds-memory-api" { = version }
   "saturn" { >= "0.5.0" }
   "ringo" { >= "1.1.0" }
   "octez-internal-libs" { = version }
@@ -89,6 +90,7 @@ depends: [
   "octez-rust-tezos-context" { = version }
   "opentelemetry-lwt"
   "octez-rustzcash-deps" { with-test & = version }
+  "octez-rust-deps" { with-test & = version }
   "bigstring" {with-test}
   "tezt-bam" { with-test & >= "0.3" }
 ]

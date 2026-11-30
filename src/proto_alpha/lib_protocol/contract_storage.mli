@@ -51,10 +51,10 @@ type error +=
   | (* `Permanent *) Failure of string
   | (* `Branch *)
       Empty_implicit_contract of
-      Signature.Public_key_hash.t
+      Implicit_account_repr.t
   | (* `Branch *)
       Empty_implicit_delegated_contract of
-      Signature.Public_key_hash.t
+      Implicit_account_repr.t
 
 (** [allocated ctxt contract] returns [true] if and only if the
    contract is stored in {!Storage.Contract.Spendable_balance}. *)
@@ -82,12 +82,12 @@ val must_be_allocated : Raw_context.t -> Contract_repr.t -> unit tzresult Lwt.t
 
 val check_counter_increment :
   Raw_context.t ->
-  Signature.Public_key_hash.t ->
+  Implicit_account_repr.t ->
   Manager_counter_repr.t ->
   unit tzresult Lwt.t
 
 val increment_counter :
-  Raw_context.t -> Signature.Public_key_hash.t -> Raw_context.t tzresult Lwt.t
+  Raw_context.t -> Implicit_account_repr.t -> Raw_context.t tzresult Lwt.t
 
 (** [get_balance ctxt contract] returns the balance of spendable tez owned by
     [contract] given raw context [ctxt]. This does not include the contract's
@@ -108,11 +108,11 @@ val get_balance_carbonated :
     This function is a fusion of {!must_be_allocated} and
     {!get_balance} for Implicit contracts exclusively. *)
 val check_allocated_and_get_balance :
-  Raw_context.t -> Signature.public_key_hash -> Tez_repr.t tzresult Lwt.t
+  Raw_context.t -> Implicit_account_repr.t -> Tez_repr.t tzresult Lwt.t
 
 val get_counter :
   Raw_context.t ->
-  Signature.Public_key_hash.t ->
+  Implicit_account_repr.t ->
   Manager_counter_repr.t tzresult Lwt.t
 
 val get_script_code :
@@ -311,9 +311,16 @@ val ensure_deallocated_if_empty :
     contract would still exist.
 
     [still_allocated] is always [true] when [new_balance] is
-    positive. When [new_balance] is zero, it depends on the contract's
-    delegated status and frozen bonds (cf {!spend_only_call_from_token}
-    and {!ensure_deallocated_if_empty}).
+    positive. When [new_balance] is zero, this function is pessimistic:
+    it keeps the contract allocated only for a reason that another
+    operation in the same block cannot remove under it, namely a
+    self-delegation or non-zero staked pseudotokens. It deliberately
+    ignores frozen bonds and unstake requests, which a refutation
+    timeout or a [finalize_unstake] from another source can remove in
+    the same block. This is stricter than the deletion rule applied
+    when fees are actually spent (cf {!ensure_deallocated_if_empty}), so
+    that a batch cannot pass validation and then fail to apply once such
+    a reason is gone.
 
     Note that this function does not retrieve the actual balance of
     the contract, nor does it update or delete it. Indeed, its purpose
@@ -330,7 +337,7 @@ val simulate_spending :
   Raw_context.t ->
   balance:Tez_repr.t ->
   amount:Tez_repr.t ->
-  Signature.public_key_hash ->
+  Implicit_account_repr.t ->
   (Tez_repr.t * bool) tzresult Lwt.t
 
 val get_total_supply : Raw_context.t -> Tez_repr.t tzresult Lwt.t

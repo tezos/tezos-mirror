@@ -3,19 +3,16 @@
 //
 // SPDX-License-Identifier: MIT
 
-use crate::{
-    inspectors::EtherlinkInspector, journal::Journal,
-    storage::world_state_handler::StorageAccount,
-};
+use crate::{journal::Journal, storage::world_state_handler::StorageAccount};
 use database::EtherlinkVMDB;
 pub use error::{EvmDbError, EvmKernelError, EvmRunError};
+use evm_inspectors::TracerInspector;
+use handler::EtherlinkHandler;
 use helpers::storage::u256_to_le_bytes;
-use inspectors::{
-    call_tracer::{CallTracer, CallTracerInput},
-    struct_logger::{StructLogger, StructLoggerInput},
-    EtherlinkHandler, EvmInspection, TracerInput,
-};
 pub use michelson_types::Withdrawal;
+use precompiles::constants::{
+    alias_forwarder_delegation, alias_forwarder_delegation_code_hash,
+};
 use precompiles::provider::EtherlinkPrecompiles;
 use revm::{
     context::{
@@ -35,30 +32,40 @@ use tezos_ethereum::{block::BlockConstants, transaction::TRANSACTION_HASH_SIZE};
 use tezos_evm_logging::{
     __trace_kernel, __trace_kernel_add_attrs, tracing::instrument, OTelAttrValue,
 };
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezosx_interfaces::Registry;
 use tezosx_journal::TezosXJournal;
 
 pub mod database;
 mod error;
+pub mod handler;
 pub mod helpers;
-pub mod inspectors;
 pub mod journal;
 pub mod precompiles;
 pub mod storage;
 
-type EVMInnerContext<'a, Host, R> = Context<
+type EVMInnerContext<'a, 'host, Host, R> = Context<
     &'a BlockEnv,
     &'a TxEnv,
     CfgEnv,
-    EtherlinkVMDB<'a, Host, R>,
-    Journal<'a, Host, R>,
+    EtherlinkVMDB<'a, 'host, Host, R>,
+    Journal<'a, 'host, Host, R>,
 >;
 
-type EvmContext<'a, Host, R> = Evm<
-    EVMInnerContext<'a, Host, R>,
+type EvmContext<'a, 'host, Host, R> = Evm<
+    EVMInnerContext<'a, 'host, Host, R>,
     (),
-    EthInstructions<EthInterpreter, EVMInnerContext<'a, Host, R>>,
+    EthInstructions<EthInterpreter, EVMInnerContext<'a, 'host, Host, R>>,
+    EtherlinkPrecompiles,
+    EthFrame<EthInterpreter>,
+>;
+
+pub type EvmInspection<'a, 'host, Host, INSP, R> = Evm<
+    EVMInnerContext<'a, 'host, Host, R>,
+    INSP,
+    EthInstructions<EthInterpreter, EVMInnerContext<'a, 'host, Host, R>>,
     EtherlinkPrecompiles,
     EthFrame<EthInterpreter>,
 >;
@@ -70,6 +77,10 @@ pub enum TransactionOrigin {
     /// Cross-runtime call: do NOT commit the journal.
     /// If `credit` is `Some`, inject a balance credit into the REVM journal
     /// before executing the transaction.
+    ///
+    /// Note: the credit lives behind an extra `journaled_state.checkpoint()`;
+    /// the `CallTracer` keeps its own frame stack, so recorded traces are
+    /// unaffected (`test_credit_checkpoint_keeps_call_tracer_depths`).
     CrossRuntime { credit: Option<(Address, U256)> },
     /// Read-only cross-runtime call: no balance credit, no journal
     /// commit, and the top-level frame runs with `is_static = true`
@@ -145,7 +156,7 @@ fn block_env(block_constants: &BlockConstants) -> Result<BlockEnv, EvmKernelErro
 #[instrument(skip_all)]
 #[allow(clippy::too_many_arguments)]
 fn tx_env(
-    host: &'_ mut impl StorageV1,
+    eth_accounts: &'_ mut impl KeySpace,
     journal: &mut TezosXJournal,
     caller: Address,
     destination: Option<Address>,
@@ -168,7 +179,7 @@ fn tx_env(
     } else {
         let storage_account =
             StorageAccount::from_address(&caller).map_err(EvmDbError::from)?;
-        storage_account.info(host)?.nonce
+        storage_account.info(eth_accounts)?.nonce
     };
 
     match origin {
@@ -211,86 +222,131 @@ fn tx_env(
     Ok(tx_env)
 }
 
-#[instrument(skip_all)]
-fn get_inspector_from<'a, Host, R>(
-    tracer_input: TracerInput,
-    precompiles: EtherlinkPrecompiles,
-    spec_id: SpecId,
-) -> Box<dyn EtherlinkInspector<'a, Host, R>>
-where
-    Host: StorageV1 + 'a,
-    R: Registry + 'a,
+/// EVM opcode for `ORIGIN` (0x32). Stable across all hardforks since
+/// Frontier; named here so the override site reads as code, not magic.
+const ORIGIN_OPCODE: u8 = 0x32;
+
+/// Static gas cost of the `ORIGIN` opcode (2, the same `GAS_BASE` REVM
+/// uses for the stock handler — see `revm-interpreter` `instructions::ORIGIN`).
+const ORIGIN_STATIC_GAS: u64 = 2;
+
+/// Custom `ORIGIN` opcode handler: when an inbound CRAC carries an
+/// originator (`X-Tezos-Source`, exposed via
+/// [`crate::journal::CrossRuntimeCall::cross_runtime_originator`]), push
+/// that address as `tx.origin`; otherwise fall back to `TxEnv.caller`
+/// (the standard EVM `ORIGIN` semantics).
+///
+/// This is how `tx.origin` carries the real outer-tx originator across
+/// an `EVM <-> Michelson` boundary while `TxEnv.caller` keeps its usual
+/// REVM meaning (the immediate caller's alias — so `msg.sender`, the
+/// pre-execution nonce bump and the value deduction all stay on the
+/// alias, exactly as they did before L2-1363). See L2-1441 for the
+/// design rationale that replaces the earlier `TxEnv.caller`-overload
+/// approach.
+fn etherlink_origin<'a, 'host, Host, R>(
+    context: revm::interpreter::InstructionContext<
+        '_,
+        EVMInnerContext<'a, 'host, Host, R>,
+        EthInterpreter,
+    >,
+) where
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
-    match tracer_input {
-        TracerInput::CallTracer(CallTracerInput {
-            config,
-            transaction_hash,
-        }) => Box::new(CallTracer::new(
-            config,
-            precompiles,
-            spec_id,
-            transaction_hash,
-        )) as Box<dyn EtherlinkInspector<'a, Host, R>>,
-        TracerInput::StructLogger(StructLoggerInput {
-            config,
-            transaction_hash,
-        }) => Box::new(StructLogger::new(config, transaction_hash))
-            as Box<dyn EtherlinkInspector<'a, Host, R>>,
+    use crate::journal::CrossRuntimeCall;
+    use revm::interpreter::Host as InterpHost;
+    let cross = context.host.journal().cross_runtime_originator();
+    let value = match cross {
+        Some(o) => o,
+        None => InterpHost::caller(context.host),
+    };
+    if !context.interpreter.stack.push(value.into_word().into()) {
+        context.interpreter.halt_overflow();
     }
 }
 
-#[instrument(skip_all)]
-#[allow(clippy::too_many_arguments)]
-fn build_evm_inspector_context<
-    'a,
-    Host,
-    R: Registry,
-    INSP: EtherlinkInspector<'a, Host, R>,
->(
-    db: EtherlinkVMDB<'a, Host, R>,
-    journal: &'a mut TezosXJournal,
-    block: &'a BlockEnv,
-    tx: &'a TxEnv,
-    maximum_gas_per_transaction: u64,
-    precompiles: EtherlinkPrecompiles,
-    chain_id: u64,
-    spec_id: SpecId,
-    inspector: INSP,
-    is_simulation: bool,
-) -> EvmInspection<'a, Host, INSP, R>
-where
-    Host: StorageV1,
+/// Install [`etherlink_origin`] in `evm.instruction` as the handler for
+/// `ORIGIN`. Call once per `Evm` construction (see
+/// [`build_evm_inspector_context`] / [`build_evm_context`]). Uses
+/// [`EvmInspection`] as the type alias for the etherlink-shaped `Evm`;
+/// the non-inspector [`EvmContext`] is just `EvmInspection` with
+/// `INSP = ()`, so the same function covers both call sites.
+fn install_etherlink_origin<'a, 'host, Host, R, INSP>(
+    evm: &mut EvmInspection<'a, 'host, Host, INSP, R>,
+) where
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
-    let mut cfg = CfgEnv::new()
-        .with_chain_id(chain_id)
-        .with_spec_and_mainnet_gas_params(spec_id);
-    cfg.disable_eip3607 = is_simulation;
-    cfg.tx_gas_limit_cap = Some(maximum_gas_per_transaction);
+    evm.instruction.insert_instruction(
+        ORIGIN_OPCODE,
+        revm::interpreter::Instruction::new(
+            etherlink_origin::<Host, R>,
+            ORIGIN_STATIC_GAS,
+        ),
+    );
+}
 
-    // IMPORTANT
-    // `Journal::new_with_inner` is the only working constructor of our `Journal` implementation.
-    // `Journal` holds a mutable reference to its inner data that exists before it creation and must outlive it.
-    // `Journal::new` exists only as a requirement for the `revm::context_interface::JournalTr` trait impl.
-    // `Journal::new` is `unimplemented!()` and will panic.
-    let mut journal = Journal::new_with_inner(db, journal);
-    journal.set_spec_id(spec_id);
-    let ctx = Context {
-        tx,
-        block,
-        cfg,
-        journaled_state: journal,
-        chain: (),
-        local: LocalContext::default(),
-        error: Ok(()),
-    };
-    ctx.build_mainnet_with_inspector(inspector)
-        .with_precompiles(precompiles)
+/// EVM opcode for `GASPRICE` (0x3A). Stable across all hardforks since
+/// Frontier; named here so the override site reads as code, not magic.
+const GASPRICE_OPCODE: u8 = 0x3A;
+
+/// Static gas cost of the `GASPRICE` opcode (2, `GAS_BASE` — the same
+/// cost the stock `revm-interpreter` `instructions::gasprice` handler
+/// charges).
+const GASPRICE_STATIC_GAS: u64 = 2;
+
+/// Custom `GASPRICE` opcode handler, installed only when servicing a
+/// cross-runtime call. An inbound CRAC carries `gas_price = 0` on its
+/// `TxEnv` (Michelson has no fee market and the originating runtime
+/// settles payment at the topmost frame), so the stock opcode would
+/// surface `0` to bytecode — diverging from the native EVM path. Push
+/// the live block basefee instead: Etherlink ignores priority fees
+/// (see `kernel::fees`), so the effective gas price of *every*
+/// transaction — including the one that originated this CRAC — is
+/// exactly `base_fee_per_gas`. Only the *observed* value is overridden:
+/// `TxEnv.gas_price` stays `0`, so the caller debit and basefee burn
+/// (role: accounting) are untouched. Mirrors the `ORIGIN` override,
+/// which likewise reports a value distinct from what the `TxEnv` drives.
+fn etherlink_gasprice<'a, 'host, Host, R>(
+    context: revm::interpreter::InstructionContext<
+        '_,
+        EVMInnerContext<'a, 'host, Host, R>,
+        EthInterpreter,
+    >,
+) where
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+{
+    use revm::interpreter::Host as InterpHost;
+    let value = InterpHost::basefee(context.host);
+    if !context.interpreter.stack.push(value) {
+        context.interpreter.halt_overflow();
+    }
+}
+
+/// Install [`etherlink_gasprice`] as the `GASPRICE` handler. Called from
+/// the context builders only for cross-runtime origins, so a native EVM
+/// transaction keeps the stock handler (reading the real
+/// `TxEnv.gas_price`) and is left completely untouched.
+fn install_etherlink_gasprice<'a, 'host, Host, R, INSP>(
+    evm: &mut EvmInspection<'a, 'host, Host, INSP, R>,
+) where
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+{
+    evm.instruction.insert_instruction(
+        GASPRICE_OPCODE,
+        revm::interpreter::Instruction::new(
+            etherlink_gasprice::<Host, R>,
+            GASPRICE_STATIC_GAS,
+        ),
+    );
 }
 
 #[instrument(skip_all)]
 #[allow(clippy::too_many_arguments)]
-fn build_evm_context<'a, Host, R: Registry>(
-    db: EtherlinkVMDB<'a, Host, R>,
+fn build_evm_inspector_context<'a, 'host, Host, R>(
+    db: EtherlinkVMDB<'a, 'host, Host, R>,
     journal: &'a mut TezosXJournal,
     block: &'a BlockEnv,
     tx: &'a TxEnv,
@@ -299,15 +355,27 @@ fn build_evm_context<'a, Host, R: Registry>(
     chain_id: u64,
     spec_id: SpecId,
     is_simulation: bool,
-) -> EvmContext<'a, Host, R>
+    is_cross_runtime: bool,
+    alias_delegation: Option<Address>,
+) -> Result<EvmInspection<'a, 'host, Host, TracerInspector, R>, EvmRunError>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     let mut cfg = CfgEnv::new()
         .with_chain_id(chain_id)
         .with_spec_and_mainnet_gas_params(spec_id);
     cfg.disable_eip3607 = is_simulation;
     cfg.tx_gas_limit_cap = Some(maximum_gas_per_transaction);
+    // Cross-runtime calls carry `gas_price = 0` and now run against a
+    // live block environment, so the EIP-1559 basefee preflight (which
+    // validates a fee-paying user transaction) would reject every CRAC.
+    // Disable it for cross-runtime origins; CRAC payment is settled at
+    // the topmost frame. Native user transactions are unaffected. The
+    // block-gas-limit check needs no such opt-out: a CRAC forwards at
+    // most the caller's remaining gas (bounded by the per-transaction
+    // cap), which the live block gas limit always exceeds.
+    cfg.disable_base_fee = is_cross_runtime;
 
     // IMPORTANT
     // `Journal::new_with_inner` is the only working constructor of our `Journal` implementation.
@@ -325,25 +393,98 @@ where
         local: LocalContext::default(),
         error: Ok(()),
     };
-    ctx.build_mainnet().with_precompiles(precompiles)
+    let mut evm = ctx
+        .build_mainnet_with_inspector(TracerInspector)
+        .with_precompiles(precompiles);
+    install_etherlink_origin(&mut evm);
+    if is_cross_runtime {
+        install_etherlink_gasprice(&mut evm);
+    }
+    install_alias_delegation(&mut evm.ctx.journaled_state, alias_delegation)?;
+    Ok(evm)
+}
+
+#[instrument(skip_all)]
+#[allow(clippy::too_many_arguments)]
+fn build_evm_context<
+    'a,
+    'host,
+    Host,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+>(
+    db: EtherlinkVMDB<'a, 'host, Host, R>,
+    journal: &'a mut TezosXJournal,
+    block: &'a BlockEnv,
+    tx: &'a TxEnv,
+    maximum_gas_per_transaction: u64,
+    precompiles: EtherlinkPrecompiles,
+    chain_id: u64,
+    spec_id: SpecId,
+    is_simulation: bool,
+    is_cross_runtime: bool,
+    alias_delegation: Option<Address>,
+) -> Result<EvmContext<'a, 'host, Host, R>, EvmRunError>
+where
+    Host: StorageV1 + KeySpaceLoader,
+{
+    let mut cfg = CfgEnv::new()
+        .with_chain_id(chain_id)
+        .with_spec_and_mainnet_gas_params(spec_id);
+    cfg.disable_eip3607 = is_simulation;
+    cfg.tx_gas_limit_cap = Some(maximum_gas_per_transaction);
+    // See `build_evm_inspector_context` for the rationale: open the
+    // basefee preflight gate for cross-runtime origins, which run
+    // `gas_price = 0` against a live block.
+    cfg.disable_base_fee = is_cross_runtime;
+
+    // IMPORTANT
+    // `Journal::new_with_inner` is the only working constructor of our `Journal` implementation.
+    // `Journal` holds a mutable reference to its inner data that exists before it creation and must outlive it.
+    // `Journal::new` exists only as a requirement for the `revm::context_interface::JournalTr` trait impl.
+    // `Journal::new` is `unimplemented!()` and will panic.
+    let mut journal = Journal::new_with_inner(db, journal);
+    journal.set_spec_id(spec_id);
+    let ctx = Context {
+        tx,
+        block,
+        cfg,
+        journaled_state: journal,
+        chain: (),
+        local: LocalContext::default(),
+        error: Ok(()),
+    };
+    let mut evm = ctx.build_mainnet().with_precompiles(precompiles);
+    install_etherlink_origin(&mut evm);
+    if is_cross_runtime {
+        install_etherlink_gasprice(&mut evm);
+    }
+    install_alias_delegation(&mut evm.ctx.journaled_state, alias_delegation)?;
+    Ok(evm)
 }
 
 /// Run the EVM transaction. Routes through [`EtherlinkHandler`]
 /// (not REVM's stock `transact_one`) so the `first_frame_input`
-/// override actually fires when `is_static_top_frame` is set.
-fn execute_transaction<'a, Host, R: Registry>(
-    evm_context: &mut EvmContext<'a, Host, R>,
+/// override actually fires when `is_static_top_frame` is set, and so
+/// the starting REVM call depth can be seeded from the cross-runtime
+/// chain depth carried on `TezosXJournal`.
+fn execute_transaction<
+    'a,
+    'host,
+    Host,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+>(
+    evm_context: &mut EvmContext<'a, 'host, Host, R>,
     tx: &'a TxEnv,
     transaction_hash: Option<[u8; TRANSACTION_HASH_SIZE]>,
     is_static_top_frame: bool,
+    call_depth: usize,
 ) -> Result<ExecutionResult, EVMError<EvmDbError>>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
-    let opt_attrs_fun: Box<dyn FnOnce(&mut Host)> =
-        if transaction_hash.is_some() && cfg!(feature = "tracing") {
-            // The following unwrap is safe, see condition above.
-            let hash = B256::from(transaction_hash.unwrap());
+    let opt_attrs_fun: Box<dyn FnOnce(&mut Host)> = match transaction_hash {
+        Some(hash) if cfg!(feature = "tracing") => {
+            let hash = B256::from(hash);
             let pretty_hash = format!("{hash}");
             let __attrs = [(
                 "etherlink.transaction.hash".to_string(),
@@ -353,29 +494,57 @@ where
                 let _ = __host;
                 __trace_kernel_add_attrs!(__attrs);
             })
-        } else {
-            Box::new(|__host| ())
-        };
+        }
+        _ => Box::new(|__host| ()),
+    };
     __trace_kernel!("evm_context.transact_commit", {
-        opt_attrs_fun(evm_context.db_mut().host);
+        opt_attrs_fun(evm_context.db_mut().rk.host_mut());
         evm_context.set_tx(tx);
         let mut handler: EtherlinkHandler<_, EVMError<EvmDbError>, _> =
             if is_static_top_frame {
                 EtherlinkHandler::new_static()
             } else {
                 EtherlinkHandler::default()
-            };
+            }
+            .with_call_depth(call_depth);
         handler.run(evm_context)
     })
 }
 
+/// Install the alias delegation designator in the journaled state so the
+/// alias-init sub-call resolves it. The write commits with the
+/// transaction and reverts with the frame.
+fn install_alias_delegation<
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+>(
+    journaled_state: &mut Journal<'_, '_, Host, R>,
+    alias: Option<Address>,
+) -> Result<(), EvmRunError> {
+    if let Some(alias) = alias {
+        journaled_state
+            .load_account(alias)
+            .map_err(EVMError::Database)?;
+        journaled_state.set_code_with_hash(
+            alias,
+            alias_forwarder_delegation(),
+            alias_forwarder_delegation_code_hash(),
+        );
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip_all)]
-pub fn run_transaction<'a, Host, R: Registry>(
-    host: &'a mut Host,
+pub fn run_transaction<
+    'a,
+    'host,
+    Host,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+>(
+    rk: &'a mut RuntimeKeyspaces<'host, Host>,
     registry: &'a R,
     journal: &'a mut TezosXJournal,
-    spec_id: SpecId,
     block_constants: &'a BlockConstants,
     transaction_hash: Option<[u8; TRANSACTION_HASH_SIZE]>,
     caller: Address,
@@ -384,16 +553,27 @@ pub fn run_transaction<'a, Host, R: Registry>(
     gas_data: GasData,
     value: U256,
     authorization_list: Option<Vec<SignedAuthorization>>,
-    tracer_input: Option<TracerInput>,
     is_simulation: bool,
     mut origin: TransactionOrigin,
 ) -> Result<ExecutionOutcome, EvmRunError>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
+    // Consume the pending alias delegation before any fallible step
+    // so an early return cannot leave it dangling for the next
+    // run transaction of the same operation.
+    let alias_delegation = journal.evm.take_pending_alias_delegation();
     let block_env = block_env(block_constants)?;
+    let is_cross_runtime = matches!(
+        origin,
+        TransactionOrigin::CrossRuntime { .. } | TransactionOrigin::CrossRuntimeStatic
+    );
+    let call_depth = journal
+        .evm
+        .revm_call_depth()
+        .unwrap_or(if is_cross_runtime { 1 } else { 0 }) as usize;
     let tx = tx_env(
-        host,
+        rk.eth_accounts_mut(),
         journal,
         caller,
         destination,
@@ -405,25 +585,29 @@ where
         &mut origin,
     )?;
 
-    let db = EtherlinkVMDB::new(host, registry, block_constants)?;
+    // A user-input transaction was natively signed: have the commit
+    // classify its caller as Native if still unclassified. The tag
+    // rides the info write the nonce bump forces anyway, so this
+    // costs no host call — unlike a pre-execution /origin check.
+    let classify_native = (!is_cross_runtime).then_some(caller);
+    let db = EtherlinkVMDB::new(rk, registry, block_constants, classify_native)?;
 
-    if let Some(tracer_input) = tracer_input {
+    if journal.evm.has_tracer() {
+        let precompiles =
+            EtherlinkPrecompiles::new(journal.evm.debug_precompiles_are_enabled());
         let mut evm_context = build_evm_inspector_context(
             db,
             journal,
             &block_env,
             &tx,
             gas_data.maximum_gas_per_transaction,
-            EtherlinkPrecompiles::new(),
+            precompiles,
             block_constants.chain_id.as_u64(),
-            spec_id,
-            get_inspector_from::<Host, R>(
-                tracer_input,
-                EtherlinkPrecompiles::new(),
-                spec_id,
-            ),
+            block_constants.spec_id,
             is_simulation,
-        );
+            is_cross_runtime,
+            alias_delegation,
+        )?;
 
         let credit_checkpoint = match origin {
             TransactionOrigin::CrossRuntime {
@@ -449,10 +633,22 @@ where
                 EtherlinkHandler::new_static()
             } else {
                 EtherlinkHandler::default()
-            };
-        let result = handler.inspect_run(&mut evm_context)?;
+            }
+            .with_call_depth(call_depth);
+        let result = match handler.inspect_run(&mut evm_context) {
+            Ok(r) => r,
+            Err(e) => {
+                if let Some(cp) = credit_checkpoint {
+                    evm_context.ctx.journaled_state.checkpoint_revert(cp);
+                }
+                return Err(e.into());
+            }
+        };
 
         if let Some(err) = evm_context.ctx.journaled_state.take_deferred_error() {
+            if let Some(cp) = credit_checkpoint {
+                evm_context.ctx.journaled_state.checkpoint_revert(cp);
+            }
             return Err(EvmKernelError::Runtime(err).into());
         }
 
@@ -462,16 +658,6 @@ where
             } else {
                 evm_context.ctx.journaled_state.checkpoint_revert(cp);
             }
-        }
-
-        if evm_context.inspector.is_struct_logger() {
-            StructLogger::store_outcome(
-                evm_context.ctx.db_mut().host,
-                result.is_success(),
-                result.output(),
-                result.gas_used(),
-                evm_context.inspector.get_transaction_hash(),
-            )?
         }
 
         let withdrawals = if matches!(origin, TransactionOrigin::UserInput { .. }) {
@@ -492,11 +678,13 @@ where
             &block_env,
             &tx,
             gas_data.maximum_gas_per_transaction,
-            EtherlinkPrecompiles::new(),
+            EtherlinkPrecompiles::new(journal.evm.debug_precompiles_are_enabled()),
             block_constants.chain_id.as_u64(),
-            spec_id,
+            block_constants.spec_id,
             is_simulation,
-        );
+            is_cross_runtime,
+            alias_delegation,
+        )?;
 
         let credit_checkpoint = match origin {
             TransactionOrigin::CrossRuntime {
@@ -514,14 +702,26 @@ where
         };
 
         let is_static_top_frame = matches!(origin, TransactionOrigin::CrossRuntimeStatic);
-        let result = execute_transaction(
+        let result = match execute_transaction(
             &mut evm_context,
             &tx,
             transaction_hash,
             is_static_top_frame,
-        )?;
+            call_depth,
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                if let Some(cp) = credit_checkpoint {
+                    evm_context.ctx.journaled_state.checkpoint_revert(cp);
+                }
+                return Err(e.into());
+            }
+        };
 
         if let Some(err) = evm_context.ctx.journaled_state.take_deferred_error() {
+            if let Some(cp) = credit_checkpoint {
+                evm_context.ctx.journaled_state.checkpoint_revert(cp);
+            }
             return Err(EvmKernelError::Runtime(err).into());
         }
 
@@ -556,6 +756,7 @@ where
 
 #[cfg(test)]
 mod test {
+    #![allow(clippy::disallowed_methods)]
     use crate::EvmRunError;
     use alloy_sol_types::{
         sol, ContractError, Revert, RevertReason, SolEvent, SolInterface,
@@ -569,7 +770,7 @@ mod test {
             transaction::AccessList,
         },
         primitives::{hex::FromHex, Address, Bytes, U256},
-        state::{AccountInfo, Bytecode},
+        state::Bytecode,
     };
     use rlp::Decodable;
     use tezos_crypto_rs::{
@@ -578,7 +779,10 @@ mod test {
     };
     use tezos_data_encoding::enc::BinWriter;
     use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, RuntimeKeyspaces};
     use tezos_smart_rollup_host::storage::StorageV1;
+    use tezos_smart_rollup_keyspace::KeySpace;
+    use tezosx_interfaces::RuntimeId;
     use tezosx_interfaces::{AliasInfo, Registry as RegistryTrait};
     use tezosx_journal::TezosXJournal;
     use utilities::MOCK_TEZOS_GAS_CONSUMED;
@@ -592,7 +796,7 @@ mod test {
         FEED_DEPOSIT_ADDR, RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
     };
     use crate::precompiles::runtime_gateway::RuntimeGateway::{
-        transferCall, RuntimeGatewayCalls,
+        callCall, RuntimeGatewayCalls,
     };
     use crate::storage::code::CodeStorage;
     use crate::test::utilities::CreateAndRevert::{
@@ -609,15 +813,16 @@ mod test {
             },
             constants::{
                 CHANGE_SEQUENCER_KEY_PRECOMPILE_ADDRESS, FA_BRIDGE_SOL_ADDR,
-                PRECOMPILE_BURN_ADDRESS, XTZ_BRIDGE_SOL_ADDR,
+                PRECOMPILE_BURN_ADDRESS, SEQUENCER_KEY_CHANGE_SIGN_TAG,
+                XTZ_BRIDGE_SOL_ADDR,
             },
             initializer::init_precompile_bytecodes,
         },
         storage::{
-            sequencer_key_change::SequencerKeyChange,
+            sequencer_key_change::{read_sequencer_change_counter, SequencerKeyChange},
             world_state_handler::{
-                StorageAccount, NATIVE_TOKEN_TICKETER_PATH, SEQUENCER_KEY_CHANGE_PATH,
-                SEQUENCER_KEY_PATH,
+                AccountInfo, AccountOrigin, StorageAccount, NATIVE_TOKEN_TICKETER_PATH,
+                SEQUENCER_KEY_CHANGE_PATH, SEQUENCER_KEY_PATH,
             },
         },
         test::utilities::CallAndRevert::{self, callAndRevertCall},
@@ -627,23 +832,43 @@ mod test {
     mod utilities {
         use alloy_sol_types::sol;
         use primitive_types::U256 as PU256;
-        use revm::primitives::hardfork::SpecId;
-        use tezos_smart_rollup_host::{
-            path::{concat, OwnedPath, RefPath},
-            storage::StorageV1,
-        };
+        use revm::primitives::{hardfork::SpecId, Address, U256};
+        use tezos_ethereum::keyspace::KeySpaceExtU256;
+        use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+        use tezos_smart_rollup_host::storage::StorageV1;
+        use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceLoader};
         use tezosx_ethereum_runtime::EthereumRuntime;
         use tezosx_interfaces::{
-            AliasInfo, CrossRuntimeContext, Registry as RegistryTrait, RuntimeId,
-            RuntimeInterface, TezosXRuntimeError,
+            AliasInfo, AliasResolution, CrossRuntimeContext, Registry as RegistryTrait,
+            RuntimeId, RuntimeInterface, TezosXRuntimeError,
         };
         use tezosx_journal::TezosXJournal;
 
-        use crate::test::GAS_LIMIT;
+        use crate::storage::world_state_handler::{AccountInfo, StorageAccount};
 
-        /// Milligas consumed by the mock Tezos runtime for every CRAC call.
-        /// 10_000 milligas = 1_000 EVM gas (Tezos milligas / 10).
-        pub(crate) const MOCK_TEZOS_GAS_CONSUMED: u64 = 10_000;
+        /// Gas consumed by the mock Tezos runtime for every CRAC call.
+        pub(crate) const MOCK_TEZOS_GAS_CONSUMED: tezosx_interfaces::Gas =
+            tezosx_interfaces::Gas::new(10_000, RuntimeId::Tezos);
+
+        /// Compiled deploy bytecode for `contracts/tests/static_caller.sol`,
+        /// shared across the test submodules that probe precompile
+        /// dispatch through a Solidity `StaticCaller` helper.
+        pub(crate) const STATIC_CALLER_BYTECODE: &str = "6080604052348015600e575f5ffd5b506102bf8061001c5f395ff3fe608060405234801561000f575f5ffd5b5060043610610029575f3560e01c806315ed14111461002d575b5f5ffd5b610047600480360381019061004291906101a5565b61005d565b604051610054919061021c565b60405180910390f35b5f5f5f8573ffffffffffffffffffffffffffffffffffffffff168585604051610087929190610271565b5f60405180830381855afa9150503d805f81146100bf576040519150601f19603f3d011682016040523d82523d5f602084013e6100c4565b606091505b5091509150816100d657805160208201fd5b81925050509392505050565b5f5ffd5b5f5ffd5b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f610113826100ea565b9050919050565b61012381610109565b811461012d575f5ffd5b50565b5f8135905061013e8161011a565b92915050565b5f5ffd5b5f5ffd5b5f5ffd5b5f5f83601f84011261016557610164610144565b5b8235905067ffffffffffffffff81111561018257610181610148565b5b60208301915083600182028301111561019e5761019d61014c565b5b9250929050565b5f5f5f604084860312156101bc576101bb6100e2565b5b5f6101c986828701610130565b935050602084013567ffffffffffffffff8111156101ea576101e96100e6565b5b6101f686828701610150565b92509250509250925092565b5f8115159050919050565b61021681610202565b82525050565b5f60208201905061022f5f83018461020d565b92915050565b5f81905092915050565b828183375f83830152505050565b5f6102588385610235565b935061026583858461023f565b82840190509392505050565b5f61027d82848661024d565b9150819050939250505056fea2646970667358221220479572b5582551531e4488ebe613bfc74bb6a52e067fdb85660015539d4a2d2b64736f6c634300081e0033";
+
+        /// Give `address` an effectively unlimited balance so it can act
+        /// as the caller/originator of a test transaction.
+        pub(crate) fn fund(eth_accounts: &mut impl KeySpace, address: Address) {
+            let mut account = StorageAccount::from_address(&address).unwrap();
+            account
+                .set_info(
+                    eth_accounts,
+                    AccountInfo {
+                        balance: U256::MAX,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
 
         // Test-only Registry struct that implements the Registry trait from tezosx-interfaces.
         // It contains a MockTezosRuntime for testing cross-runtime functionality,
@@ -651,6 +876,8 @@ mod test {
         pub(crate) struct Registry {
             mock_tezos: MockTezosRuntime,
             ethereum: EthereumRuntime,
+            /// When `true`, materializing a Michelson alias runs out of gas.
+            tezos_alias_creation_out_of_gas: bool,
         }
 
         impl Registry {
@@ -658,17 +885,26 @@ mod test {
                 Self {
                     mock_tezos: MockTezosRuntime,
                     ethereum: EthereumRuntime::default(),
+                    tezos_alias_creation_out_of_gas: false,
                 }
+            }
+
+            /// Have the materialization of a Michelson alias run out of gas.
+            pub(crate) fn with_tezos_alias_creation_out_of_gas(mut self) -> Self {
+                self.tezos_alias_creation_out_of_gas = true;
+                self
             }
 
             pub(crate) fn get_balance(
                 &self,
-                host: &mut impl StorageV1,
+                tez_accounts: &impl KeySpace,
                 address: &[u8],
                 runtime_id: RuntimeId,
             ) -> Result<primitive_types::U256, TezosXRuntimeError> {
                 match runtime_id {
-                    RuntimeId::Tezos => self.mock_tezos.get_balance(host, address),
+                    RuntimeId::Tezos => {
+                        Ok(self.mock_tezos.get_balance(tez_accounts, address))
+                    }
                     RuntimeId::Ethereum => {
                         Err(TezosXRuntimeError::RuntimeNotFound(runtime_id))
                     }
@@ -677,38 +913,108 @@ mod test {
         }
 
         impl RegistryTrait for Registry {
+            type Journal = TezosXJournal;
+
             fn ensure_alias<Host>(
                 &self,
-                host: &mut Host,
+                rk: &mut RuntimeKeyspaces<'_, Host>,
                 journal: &mut TezosXJournal,
                 alias_info: AliasInfo,
                 native_public_key: Option<&[u8]>,
                 target_runtime: RuntimeId,
                 context: CrossRuntimeContext,
-                gas_remaining: u64,
-            ) -> Result<(String, u64), TezosXRuntimeError>
+                gas_remaining: tezosx_interfaces::Gas,
+            ) -> Result<(String, tezosx_interfaces::AliasResolution), TezosXRuntimeError>
             where
-                Host: StorageV1,
+                Host: StorageV1 + KeySpaceLoader,
+            {
+                // The alias lives in `target_runtime`, so it is that
+                // runtime's derivation that names it. `alias_info.runtime`
+                // is the *source* runtime of the native address.
+                let alias = self.compute_alias(&AliasInfo {
+                    runtime: target_runtime,
+                    native_address: alias_info.native_address.clone(),
+                })?;
+                let result = if !self.alias_exists(rk, journal, target_runtime, &alias)? {
+                    match target_runtime {
+                        tezosx_interfaces::RuntimeId::Tezos
+                            if self.tezos_alias_creation_out_of_gas =>
+                        {
+                            Err(TezosXRuntimeError::OutOfGas)
+                        }
+                        tezosx_interfaces::RuntimeId::Tezos => {
+                            self.mock_tezos.create_alias(
+                                self,
+                                rk,
+                                journal,
+                                &alias,
+                                alias_info,
+                                native_public_key,
+                                context,
+                                gas_remaining,
+                            )
+                        }
+                        tezosx_interfaces::RuntimeId::Ethereum => {
+                            self.ethereum.create_alias(
+                                self,
+                                rk,
+                                journal,
+                                &alias,
+                                alias_info,
+                                native_public_key,
+                                context,
+                                gas_remaining,
+                            )
+                        }
+                    }
+                } else {
+                    Ok(AliasResolution::build(gas_remaining))
+                };
+                result.map(|resolution| (alias, resolution))
+            }
+
+            fn alias_exists<Host>(
+                &self,
+                rk: &mut RuntimeKeyspaces<'_, Host>,
+                journal: &mut Self::Journal,
+                target_runtime: RuntimeId,
+                alias: &str,
+            ) -> Result<bool, TezosXRuntimeError>
+            where
+                Host: StorageV1 + KeySpaceLoader,
             {
                 match target_runtime {
-                    RuntimeId::Tezos => self.mock_tezos.ensure_alias(
-                        self,
-                        host,
-                        journal,
-                        alias_info,
-                        native_public_key,
-                        context,
-                        gas_remaining,
-                    ),
-                    RuntimeId::Ethereum => self.ethereum.ensure_alias(
-                        self,
-                        host,
-                        journal,
-                        alias_info,
-                        native_public_key,
-                        context,
-                        gas_remaining,
-                    ),
+                    RuntimeId::Tezos => self.mock_tezos.alias_exists(rk, journal, alias),
+                    RuntimeId::Ethereum => self.ethereum.alias_exists(rk, journal, alias),
+                }
+            }
+
+            fn compute_alias(
+                &self,
+                alias_info: &AliasInfo,
+            ) -> Result<String, TezosXRuntimeError> {
+                match alias_info.runtime {
+                    RuntimeId::Tezos => self
+                        .mock_tezos
+                        .compute_alias(alias_info.native_address.as_bytes()),
+                    RuntimeId::Ethereum => self
+                        .ethereum
+                        .compute_alias(alias_info.native_address.as_bytes()),
+                }
+            }
+
+            fn public_key_from_string(
+                &self,
+                public_key: &str,
+                runtime_id: RuntimeId,
+            ) -> Result<Vec<u8>, TezosXRuntimeError> {
+                match runtime_id {
+                    RuntimeId::Tezos => {
+                        self.mock_tezos.public_key_from_string(public_key)
+                    }
+                    RuntimeId::Ethereum => {
+                        self.ethereum.public_key_from_string(public_key)
+                    }
                 }
             }
 
@@ -725,18 +1031,58 @@ mod test {
                 }
             }
 
+            fn read_origin<Host>(
+                &self,
+                rk: &RuntimeKeyspaces<'_, Host>,
+                addr_runtime: RuntimeId,
+                addr: &str,
+                budget: tezosx_interfaces::Gas,
+            ) -> Result<
+                (tezosx_interfaces::Classification, tezosx_interfaces::Gas),
+                TezosXRuntimeError,
+            >
+            where
+                Host: StorageV1 + KeySpaceLoader,
+            {
+                match addr_runtime {
+                    RuntimeId::Tezos => self.mock_tezos.read_origin(rk, addr, budget),
+                    RuntimeId::Ethereum => self.ethereum.read_origin(rk, addr, budget),
+                }
+            }
+
+            fn check_is_native_address<Host>(
+                &self,
+                rk: &RuntimeKeyspaces<'_, Host>,
+                addr_runtime: RuntimeId,
+                address: &str,
+                public_key: Option<&str>,
+                budget: &mut tezosx_interfaces::Gas,
+            ) -> Result<(), TezosXRuntimeError>
+            where
+                Host: StorageV1 + KeySpaceLoader,
+            {
+                match addr_runtime {
+                    RuntimeId::Tezos => self
+                        .mock_tezos
+                        .check_is_native_address(rk, address, public_key, budget),
+                    RuntimeId::Ethereum => self
+                        .ethereum
+                        .check_is_native_address(rk, address, public_key, budget),
+                }
+            }
+
             fn serve<Host>(
                 &self,
-                host: &mut Host,
+                rk: &mut RuntimeKeyspaces<'_, Host>,
                 journal: &mut TezosXJournal,
                 request: http::Request<Vec<u8>>,
             ) -> http::Response<Vec<u8>>
             where
-                Host: StorageV1,
+                Host: StorageV1 + KeySpaceLoader,
             {
                 match request.uri().host() {
                     Some("tezos") | Some("stub") => {
-                        self.mock_tezos.serve(self, host, journal, request)
+                        self.mock_tezos.serve(self, rk, journal, request)
                     }
                     unknown => http::Response::builder()
                         .status(http::StatusCode::NOT_FOUND)
@@ -754,13 +1100,77 @@ mod test {
 
         pub(crate) const DEFAULT_SPEC_ID: SpecId = SpecId::OSAKA;
 
-        // Path where mock Tezos balances are stored for testing
-        const MOCK_TEZOS_BALANCES_PATH: RefPath =
-            RefPath::assert_from(b"/mock_tezos/balances");
+        // Every mock Tezos balance is under this key of the accounts keyspace.
+        const MOCK_TEZOS_BALANCES_KEY: Key = Key::from_static(b"/mock_tezos/balances");
+
+        // Keys where the mock Tezos runtime records the last inbound
+        // `X-Tezos-Source` / `X-Tezos-Sender` header values, so a test
+        // can assert what an outgoing CRAC actually forwarded.
+        const MOCK_TEZOS_LAST_SOURCE_KEY: Key =
+            Key::from_static(b"/mock_tezos/last_source");
+        const MOCK_TEZOS_LAST_SENDER_KEY: Key =
+            Key::from_static(b"/mock_tezos/last_sender");
+
+        /// Returns the key that holds the mock Tezos balance of `address`.
+        ///
+        /// The mock stores the balance as 32 little-endian bytes. Returns a
+        /// [`KeyError`] when `address` is empty (a key cannot end with `/`) or
+        /// when its hex encoding makes the key too long.
+        fn mock_tezos_balance_key(address: &[u8]) -> Result<Key, KeyError> {
+            MOCK_TEZOS_BALANCES_KEY.concat(format!("/{}", hex::encode(address)))
+        }
+
+        /// The mock stores the balance of an address at
+        /// `/tez/tez_accounts/mock_tezos/balances/<hex>`, where `<hex>` is the
+        /// hex encoding of the address.
+        #[test]
+        fn mock_tezos_balance_key_keeps_its_durable_path() {
+            let key = mock_tezos_balance_key(b"tz1").unwrap();
+            assert_eq!(
+                [b"/tez/tez_accounts", key.as_bytes()].concat(),
+                b"/tez/tez_accounts/mock_tezos/balances/747a31"
+            );
+        }
+
+        /// The mock records the headers under `/tez/tez_accounts/mock_tezos`.
+        #[test]
+        fn mock_tezos_header_keys_keep_their_durable_paths() {
+            for (key, path) in [
+                (
+                    &MOCK_TEZOS_LAST_SOURCE_KEY,
+                    &b"/tez/tez_accounts/mock_tezos/last_source"[..],
+                ),
+                (
+                    &MOCK_TEZOS_LAST_SENDER_KEY,
+                    &b"/tez/tez_accounts/mock_tezos/last_sender"[..],
+                ),
+            ] {
+                assert_eq!([b"/tez/tez_accounts", key.as_bytes()].concat(), path);
+            }
+        }
+
+        /// Read back the `X-Tezos-Source` header recorded by the last
+        /// CRAC the mock Tezos runtime served.
+        pub(crate) fn last_recorded_source(
+            tez_accounts: &impl KeySpace,
+        ) -> Option<String> {
+            tez_accounts
+                .get(&MOCK_TEZOS_LAST_SOURCE_KEY)
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+        }
+
+        /// Read back the `X-Tezos-Sender` header recorded by the last
+        /// CRAC the mock Tezos runtime served.
+        pub(crate) fn last_recorded_sender(
+            tez_accounts: &impl KeySpace,
+        ) -> Option<String> {
+            tez_accounts
+                .get(&MOCK_TEZOS_LAST_SENDER_KEY)
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+        }
 
         pub(crate) fn test_alias_creation_context() -> CrossRuntimeContext {
             CrossRuntimeContext {
-                gas_limit: GAS_LIMIT,
                 timestamp: PU256::from(1),
                 block_number: PU256::from(1),
             }
@@ -769,37 +1179,67 @@ mod test {
         pub(crate) struct MockTezosRuntime;
 
         impl RuntimeInterface for MockTezosRuntime {
-            fn ensure_alias<Host>(
+            type Journal = TezosXJournal;
+
+            fn create_alias<Host>(
                 &self,
                 _registry: &impl RegistryTrait,
-                _host: &mut Host,
+                _rk: &mut RuntimeKeyspaces<'_, Host>,
                 _journal: &mut TezosXJournal,
-                alias_info: AliasInfo,
+                _alias: &str,
+                _alias_info: AliasInfo,
                 _native_public_key: Option<&[u8]>,
                 _context: CrossRuntimeContext,
-                gas_remaining: u64,
-            ) -> Result<(String, u64), TezosXRuntimeError>
+                gas_remaining: tezosx_interfaces::Gas,
+            ) -> Result<tezosx_interfaces::AliasResolution, TezosXRuntimeError>
             where
-                Host: StorageV1,
+                Host: StorageV1 + KeySpaceLoader,
             {
+                Ok(tezosx_interfaces::AliasResolution::build(gas_remaining))
+            }
+
+            fn alias_exists<Host>(
+                &self,
+                _rk: &mut RuntimeKeyspaces<'_, Host>,
+                _journal: &mut TezosXJournal,
+                _alias: &str,
+            ) -> Result<bool, TezosXRuntimeError>
+            where
+                Host: StorageV1 + KeySpaceLoader,
+            {
+                Ok(false)
+            }
+
+            fn compute_alias(
+                &self,
+                native_address: &[u8],
+            ) -> Result<String, TezosXRuntimeError> {
                 // Deterministic mock: compute a KT1 from native_address bytes
                 use tezos_crypto_rs::{blake2b, hash::ContractKt1Hash};
-                let kt1 = ContractKt1Hash::from(blake2b::digest_160(
-                    &alias_info.native_address,
-                ));
-                Ok((kt1.to_base58_check(), gas_remaining))
+                let kt1 = ContractKt1Hash::from(blake2b::digest_160(native_address));
+                Ok(kt1.to_base58_check())
             }
 
             fn serve<Host>(
                 &self,
                 _registry: &impl RegistryTrait,
-                host: &mut Host,
+                rk: &mut RuntimeKeyspaces<'_, Host>,
                 _journal: &mut TezosXJournal,
                 request: http::Request<Vec<u8>>,
             ) -> http::Response<Vec<u8>>
             where
-                Host: StorageV1,
+                Host: StorageV1 + KeySpaceLoader,
             {
+                // Read-only GET requests (Michelson view / EVM
+                // STATICCALL shape) echo their request body back as the
+                // CRAC response body. This lets gas tests exercise the
+                // returned-body payload surcharge; state-mutating POSTs
+                // keep returning an empty body.
+                let response_body = if request.method() == http::Method::GET {
+                    request.body().clone()
+                } else {
+                    Vec::new()
+                };
                 // Parse the destination address from the URL path
                 let path = request.uri().path();
                 let address_str = path
@@ -815,23 +1255,37 @@ mod test {
                     .unwrap_or(0);
 
                 // Store the balance keyed by the address string from the URL
-                let address_hex = hex::encode(address_str.as_bytes());
-                let path = OwnedPath::try_from(format!("/{address_hex}")).unwrap();
-                let full_path = concat(&MOCK_TEZOS_BALANCES_PATH, &path).unwrap();
+                let key = mock_tezos_balance_key(address_str.as_bytes()).unwrap();
 
-                let current_balance = match host.store_read_all(&full_path) {
-                    Ok(bytes) if bytes.len() == 32 => {
-                        primitive_types::U256::from_little_endian(&bytes)
-                    }
-                    _ => primitive_types::U256::zero(),
-                };
+                let current_balance = rk
+                    .tez_accounts()
+                    .get_u256_le_or(&key, primitive_types::U256::zero());
 
                 let new_balance = current_balance
                     .checked_add(primitive_types::U256::from(amount))
                     .expect("Balance overflow");
-                let mut balance_bytes = [0u8; 32];
-                new_balance.to_little_endian(&mut balance_bytes);
-                host.store_write_all(&full_path, &balance_bytes).unwrap();
+                rk.tez_accounts_mut()
+                    .store_u256_le(&key, new_balance)
+                    .unwrap();
+
+                // Record the trusted identity headers so a test can
+                // assert what the outgoing CRAC actually forwarded.
+                for (header, key) in [
+                    (
+                        tezosx_interfaces::X_TEZOS_SOURCE,
+                        &MOCK_TEZOS_LAST_SOURCE_KEY,
+                    ),
+                    (
+                        tezosx_interfaces::X_TEZOS_SENDER,
+                        &MOCK_TEZOS_LAST_SENDER_KEY,
+                    ),
+                ] {
+                    if let Some(value) =
+                        request.headers().get(header).and_then(|v| v.to_str().ok())
+                    {
+                        rk.tez_accounts_mut().set(key, value.as_bytes()).unwrap();
+                    }
+                }
 
                 http::Response::builder()
                     .status(http::StatusCode::OK)
@@ -839,12 +1293,29 @@ mod test {
                         tezosx_interfaces::X_TEZOS_GAS_CONSUMED,
                         MOCK_TEZOS_GAS_CONSUMED.to_string(),
                     )
-                    .body(Vec::new())
+                    .body(response_body)
                     .unwrap()
             }
 
             fn host(&self) -> &'static str {
                 "stub"
+            }
+
+            fn public_key_from_string(
+                &self,
+                public_key: &str,
+            ) -> Result<Vec<u8>, TezosXRuntimeError> {
+                use tezos_data_encoding::enc::BinWriter;
+                let public_key =
+                    tezos_crypto_rs::public_key::PublicKey::from_b58check(public_key)
+                        .map_err(|e| {
+                            TezosXRuntimeError::ConversionError(e.to_string())
+                        })?;
+                let mut bytes = Vec::new();
+                public_key
+                    .bin_write(&mut bytes)
+                    .map_err(|e| TezosXRuntimeError::ConversionError(e.to_string()))?;
+                Ok(bytes)
             }
 
             fn address_from_string(
@@ -863,6 +1334,25 @@ mod test {
                     .map_err(|e| TezosXRuntimeError::ConversionError(format!("{e}")))
             }
 
+            fn read_origin<Host>(
+                &self,
+                _rk: &RuntimeKeyspaces<'_, Host>,
+                _addr: &str,
+                _budget: tezosx_interfaces::Gas,
+            ) -> Result<
+                (tezosx_interfaces::Classification, tezosx_interfaces::Gas),
+                TezosXRuntimeError,
+            >
+            where
+                Host: StorageV1 + KeySpaceLoader,
+            {
+                // Mock: always return Unknown with no consumption.
+                Ok((
+                    tezosx_interfaces::Classification::Unknown,
+                    tezosx_interfaces::Gas::ZERO,
+                ))
+            }
+
             fn string_from_address(
                 &self,
                 address: &[u8],
@@ -874,26 +1364,38 @@ mod test {
 
             fn get_balance(
                 &self,
-                host: &mut impl StorageV1,
+                tez_accounts: &impl KeySpace,
                 address: &[u8],
-            ) -> Result<primitive_types::U256, TezosXRuntimeError> {
-                let address_hex = hex::encode(address);
-                let path = OwnedPath::try_from(format!("/{address_hex}"))
-                    .map_err(|e| TezosXRuntimeError::Custom(e.to_string()))?;
-                let full_path = concat(&MOCK_TEZOS_BALANCES_PATH, &path)?;
+            ) -> primitive_types::U256 {
+                let key = mock_tezos_balance_key(address)
+                    .expect("the mock balance key is valid");
 
-                match host.store_read_all(&full_path) {
-                    Ok(bytes) if bytes.len() == 32 => {
-                        Ok(primitive_types::U256::from_little_endian(&bytes))
-                    }
-                    Ok(_) => Ok(primitive_types::U256::zero()),
-                    Err(tezos_smart_rollup_host::runtime::RuntimeError::PathNotFound) => {
-                        Ok(primitive_types::U256::zero())
-                    }
-                    Err(e) => Err(TezosXRuntimeError::Runtime(e)),
+                // An absent key is an account that the mock never credited.
+                tez_accounts.get_u256_le_or(&key, primitive_types::U256::zero())
+            }
+
+            fn check_is_native_address<Host>(
+                &self,
+                _rk: &RuntimeKeyspaces<'_, Host>,
+                address: &str,
+                _public_key: Option<&str>,
+                _budget: &mut tezosx_types::Gas,
+            ) -> Result<(), tezosx_types::TezosXRuntimeError>
+            where
+                Host: StorageV1 + KeySpaceLoader,
+            {
+                // Every address but `MOCK_NOT_NATIVE` is native, for free.
+                if address == MOCK_NOT_NATIVE {
+                    return Err(
+                        tezosx_types::CheckNativeAddressError::NotProvablyNative.into()
+                    );
                 }
+                Ok(())
             }
         }
+
+        /// The only address that [`MockTezosRuntime`] reports as not native.
+        pub(crate) const MOCK_NOT_NATIVE: &str = "KT1BjtrJYcknDALNGhUqtdHwbrFW1AcsUJo4";
 
         sol!("contracts/tests/create_and_revert.sol");
         sol!("contracts/tests/call_and_revert.sol");
@@ -905,6 +1407,7 @@ mod test {
     #[test]
     fn test_simple_transfer() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = BlockConstants::test_block_with_no_fees();
 
         let caller =
@@ -918,7 +1421,7 @@ mod test {
             balance: U256::MAX,
             nonce: 0,
             code_hash: Default::default(),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: None,
         };
 
@@ -927,22 +1430,21 @@ mod test {
         let destination_account = StorageAccount::from_address(&destination).unwrap();
 
         caller_account
-            .set_info_without_code(&mut host, caller_info)
+            .set_info_without_code(rk.eth_accounts_mut(), caller_info)
             .unwrap();
 
-        let caller_info = caller_account.info(&mut host).unwrap();
-        let destination_info = destination_account.info(&mut host).unwrap();
+        let caller_info = caller_account.info(rk.eth_accounts_mut()).unwrap();
+        let destination_info = destination_account.info(rk.eth_accounts_mut()).unwrap();
         // Check balances before executing the transfer
         assert_eq!(caller_info.balance, U256::MAX);
         assert_eq!(destination_info.balance, U256::ZERO);
 
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let execution_result = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -950,7 +1452,6 @@ mod test {
             Bytes::new(),
             GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
             value_sent,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -967,26 +1468,30 @@ mod test {
             }
         }
 
-        let caller_info = caller_account.info(&mut host).unwrap();
+        let caller_info = caller_account.info(rk.eth_accounts_mut()).unwrap();
         assert_eq!(
             caller_info.balance,
             U256::MAX.checked_sub(value_sent).unwrap()
         );
-        let destination_info = destination_account.info(&mut host).unwrap();
+        let destination_info = destination_account.info(rk.eth_accounts_mut()).unwrap();
         assert_eq!(destination_info.balance, value_sent);
 
-        // Caller is marked Native via the nonce bump. The destination
-        // only received funds, so it stays unrecorded.
-        assert_eq!(
-            caller_account.get_origin(&host).unwrap(),
-            Some(tezosx_interfaces::Origin::Native)
-        );
-        assert!(destination_account.get_origin(&host).unwrap().is_none());
+        // Caller is classified Native in its info record at commit.
+        // The destination only received funds, so it stays
+        // unclassified.
+        let caller_origin = caller_account.info(rk.eth_accounts_mut()).unwrap().origin;
+        assert_eq!(caller_origin, AccountOrigin::Native);
+        let destination_origin = destination_account
+            .info(rk.eth_accounts_mut())
+            .unwrap()
+            .origin;
+        assert_eq!(destination_origin, AccountOrigin::Unclassified);
     }
 
     #[test]
     fn test_tezosx_simple_transfer_to_mapped_address() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut block_constants = BlockConstants::test_block_with_no_fees();
         block_constants.tezos_experimental_features = true;
 
@@ -1001,7 +1506,7 @@ mod test {
             balance: U256::MAX,
             nonce: 0,
             code_hash: Default::default(),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: None,
         };
 
@@ -1010,22 +1515,21 @@ mod test {
         let destination_account = StorageAccount::from_address(&destination).unwrap();
 
         caller_account
-            .set_info_without_code(&mut host, caller_info)
+            .set_info_without_code(rk.eth_accounts_mut(), caller_info)
             .unwrap();
 
-        let caller_info = caller_account.info(&mut host).unwrap();
-        let destination_info = destination_account.info(&mut host).unwrap();
+        let caller_info = caller_account.info(rk.eth_accounts_mut()).unwrap();
+        let destination_info = destination_account.info(rk.eth_accounts_mut()).unwrap();
         // Check balances before executing the transfer
         assert_eq!(caller_info.balance, U256::MAX);
         assert_eq!(destination_info.balance, U256::ZERO);
 
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let execution_result = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -1033,7 +1537,6 @@ mod test {
             Bytes::new(),
             GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
             value_sent,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -1054,25 +1557,26 @@ mod test {
     #[test]
     fn test_tezosx_transfer_gateway_to_implicit_address() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut block_constants = BlockConstants::test_block_with_no_fees();
         block_constants.tezos_experimental_features = true;
 
         let caller = Address::from(&[1; 20]);
         let destination = Address::from(&[2; 20]);
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let alias = registry
             .ensure_alias(
-                &mut host,
+                &mut rk,
                 &mut journal,
                 AliasInfo {
                     runtime: tezosx_interfaces::RuntimeId::Ethereum,
-                    native_address: destination.to_string().into_bytes(),
+                    native_address: destination.to_string(),
                 },
                 None,
                 tezosx_interfaces::RuntimeId::Tezos,
                 test_alias_creation_context(),
-                1_000_000,
+                tezosx_interfaces::Gas::new(1_000_000, RuntimeId::Ethereum),
             )
             .unwrap();
         let value_sent = U256::from(5000000000000u64);
@@ -1080,29 +1584,33 @@ mod test {
             balance: U256::MAX,
             nonce: 0,
             code_hash: Default::default(),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: None,
         };
         let mut caller_account = StorageAccount::from_address(&caller).unwrap();
         caller_account
-            .set_info_without_code(&mut host, caller_info)
+            .set_info_without_code(rk.eth_accounts_mut(), caller_info)
             .unwrap();
 
         // Create a mock implicit address string for the test (hex-encoded for URL safety)
         let implicit_address = alias.0.strip_prefix("0x").unwrap_or(&alias.0).to_string();
 
-        let calldata = RuntimeGatewayCalls::transfer(transferCall {
-            implicitAddress: implicit_address.clone(),
+        // Value transfer through the generic `call` entrypoint: POST to
+        // the bare address with an empty body.
+        let calldata = RuntimeGatewayCalls::call(callCall {
+            url: format!("http://tezos/{implicit_address}"),
+            headers: vec![],
+            body: vec![].into(),
+            method: 1,
         })
         .abi_encode();
 
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let execution_result = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -1110,7 +1618,6 @@ mod test {
             calldata.into(),
             GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
             value_sent,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -1125,15 +1632,11 @@ mod test {
             "Transfer to implicit address should have succeeded"
         );
 
-        // Verify the CRAC gas was actually charged (mock returns 10_000
-        // milligas = 1_000 EVM gas, plus the precompile base cost).
+        // Verify the CRAC gas was actually charged (the mock's consumed
+        // gas, plus the precompile base cost).
         let gas_used = execution_result.result.gas_used();
-        let mock_evm_gas = tezosx_interfaces::gas::convert(
-            tezosx_interfaces::RuntimeId::Tezos,
-            tezosx_interfaces::RuntimeId::Ethereum,
-            MOCK_TEZOS_GAS_CONSUMED,
-        )
-        .unwrap();
+        let mock_evm_gas =
+            u64::from(tezosx_interfaces::EvmGas::from(MOCK_TEZOS_GAS_CONSUMED));
         assert!(
             gas_used >= mock_evm_gas,
             "Transaction should have consumed at least {mock_evm_gas} EVM gas \
@@ -1141,7 +1644,7 @@ mod test {
         );
         let balance = registry
             .get_balance(
-                &mut host,
+                rk.tez_accounts(),
                 implicit_address.as_bytes(),
                 tezosx_interfaces::RuntimeId::Tezos,
             )
@@ -1150,7 +1653,7 @@ mod test {
 
         let precompile_account =
             StorageAccount::from_address(&RUNTIME_GATEWAY_PRECOMPILE_ADDRESS).unwrap();
-        let precompile_info = precompile_account.info(&mut host).unwrap();
+        let precompile_info = precompile_account.info(rk.eth_accounts_mut()).unwrap();
         assert_eq!(
             precompile_info.balance,
             U256::ZERO,
@@ -1161,6 +1664,7 @@ mod test {
     #[test]
     fn test_contract_call_sload_sstore() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = BlockConstants::test_block_with_fees();
 
         let caller =
@@ -1174,14 +1678,14 @@ mod test {
             balance: U256::MAX,
             nonce: 0,
             code_hash: Default::default(),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: None,
         };
 
         let mut caller_account = StorageAccount::from_address(&caller).unwrap();
 
         caller_account
-            .set_info_without_code(&mut host, caller_info)
+            .set_info_without_code(rk.eth_accounts_mut(), caller_info)
             .unwrap();
 
         let mut contract_account = StorageAccount::from_address(&contract).unwrap();
@@ -1193,7 +1697,7 @@ mod test {
             // Code hash will be automatically computed and inserted when
             // inserting the account info into the db.
             code_hash: bytes_hash(bytecode.original_byte_slice()),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             // PUSH1 0x42      # Value to store
             // PUSH1 0x01      # Storage slot index
             // SSTORE          # Store the value in storage
@@ -1204,15 +1708,16 @@ mod test {
             )),
         };
 
-        contract_account.set_info(&mut host, contract_info).unwrap();
+        contract_account
+            .set_info(rk.eth_accounts_mut(), contract_info)
+            .unwrap();
 
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let execution_result = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -1220,7 +1725,6 @@ mod test {
             Bytes::new(),
             GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
             value_sent,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -1240,15 +1744,286 @@ mod test {
         }
 
         // Check that the storage slot at 0x01 was updated with 0x42
-        let storage_slot_value =
-            contract_account.get_storage(&host, &U256::from(1)).unwrap();
+        let storage_slot_value = contract_account
+            .get_storage(rk.eth_accounts(), &U256::from(1))
+            .unwrap();
 
         assert_eq!(storage_slot_value, U256::from(66));
+    }
+
+    /// REVM call-depth tracking via `EvmJournal::revm_call_depth`:
+    /// when an outgoing precompile-gateway CRAC stashes a non-zero
+    /// depth on the journal, the next `run_transaction` reads it,
+    /// seeds REVM's `FrameInit { depth }`, and `CALL_STACK_LIMIT`
+    /// (1024) caps the chain. Pre-set the journal slot to 1024 and
+    /// assert the first CALL inside the inner transaction is rejected
+    /// with `CallTooDeep` (CALL returns 0 on stack); pre-set to 0 and
+    /// assert the same CALL goes through (returns 1).
+    #[test]
+    fn test_revm_call_depth_caps_inner_revm_chain() {
+        // Caller bytecode: CALL into 0x3333... and RETURN the CALL
+        // result as a 32-byte word. The CALL succeeds (returns `1`)
+        // at depth 0, fails (`0`) at depth 1024 — exactly where
+        // `CALL_STACK_LIMIT` kicks in for the inner CALL frame.
+        // Reading via RETURN data (not SSTORE) because `CrossRuntime`
+        // intentionally doesn't commit the EVM journal.
+        let code_hex = concat!(
+            "60006000600060006000",
+            "73",
+            "3333333333333333333333333333333333333333",
+            "5af1",
+            "60005260206000f3",
+        );
+        let bytecode = Bytecode::new_raw(Bytes::from_hex(code_hex).unwrap());
+        let callee_bytecode = Bytecode::new_raw(Bytes::from_hex("00").unwrap());
+
+        let run_with_journal_depth = |seed_depth: Option<u32>| -> U256 {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let caller =
+                Address::from_hex("1111111111111111111111111111111111111111").unwrap();
+            let contract =
+                Address::from_hex("2222222222222222222222222222222222222222").unwrap();
+            let callee =
+                Address::from_hex("3333333333333333333333333333333333333333").unwrap();
+            StorageAccount::from_address(&caller)
+                .unwrap()
+                .set_info_without_code(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        balance: U256::MAX,
+                        nonce: 0,
+                        code_hash: Default::default(),
+                        origin: AccountOrigin::Unclassified,
+                        code: None,
+                    },
+                )
+                .unwrap();
+            StorageAccount::from_address(&contract)
+                .unwrap()
+                .set_info(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        balance: U256::ZERO,
+                        nonce: 0,
+                        code_hash: bytes_hash(bytecode.original_byte_slice()),
+                        origin: AccountOrigin::Unclassified,
+                        code: Some(bytecode.clone()),
+                    },
+                )
+                .unwrap();
+            StorageAccount::from_address(&callee)
+                .unwrap()
+                .set_info(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        balance: U256::ZERO,
+                        nonce: 0,
+                        code_hash: bytes_hash(callee_bytecode.original_byte_slice()),
+                        origin: AccountOrigin::Unclassified,
+                        code: Some(callee_bytecode.clone()),
+                    },
+                )
+                .unwrap();
+
+            let registry = Registry::new();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            // Simulate the state an outgoing precompile-gateway CRAC
+            // left on the journal before re-entering EVM through a
+            // nested `run_transaction`.
+            journal.evm.set_revm_call_depth(seed_depth);
+
+            let outcome = run_transaction(
+                &mut rk,
+                &registry,
+                &mut journal,
+                &block_constants,
+                None,
+                caller,
+                Some(contract),
+                Bytes::new(),
+                GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+                U256::ZERO,
+                None,
+                false,
+                TransactionOrigin::CrossRuntime { credit: None },
+            )
+            .unwrap();
+            match outcome.result {
+                ExecutionResult::Success { output, .. } => {
+                    let bytes = output.data();
+                    assert_eq!(bytes.len(), 32, "expected 32-byte return");
+                    U256::from_be_slice(bytes)
+                }
+                other => panic!("expected success, got {other:?}"),
+            }
+        };
+
+        // No outgoing-CRAC depth recorded → handler seeds 0 → first
+        // CALL fires at REVM depth 1, well below the cap → returns 1.
+        assert_eq!(
+            run_with_journal_depth(None),
+            U256::from(1u64),
+            "with revm_call_depth=None, inner CALL should succeed"
+        );
+
+        // Recorded depth = 1024 → handler seeds 1024 → first CALL
+        // would be at REVM depth 1025, rejected with `CallTooDeep` →
+        // CALL returns 0.
+        assert_eq!(
+            run_with_journal_depth(Some(1024)),
+            U256::ZERO,
+            "with revm_call_depth=1024, REVM should reject the inner CALL"
+        );
+    }
+
+    /// The cross-runtime balance credit wraps the leg's run in a journal
+    /// checkpoint that bumps `JournalInner::depth`, but it is not a call
+    /// frame. Now that the `CallTracer` tracks frame nesting on its own
+    /// stack instead of reading the journal depth, that bump must not
+    /// shift the frames it records — a value-carrying crossing takes the
+    /// credit checkpoint while a zero-amount one does not, so a depth
+    /// leak would surface only under value. Run the same CALL-chain leg
+    /// with and without a value-carrying credit and assert the recorded
+    /// traces are byte-identical.
+    #[test]
+    fn test_credit_checkpoint_keeps_call_tracer_depths() {
+        use evm_inspectors::{
+            call_tracer::{CallTracer, CallTracerConfig},
+            storage::trace_tx_path,
+            Tracer,
+        };
+        use tezos_indexable_storage::IndexableStorage;
+        use tezos_smart_rollup_host::path::RefPath;
+
+        // Same shape as `test_revm_call_depth_caps_inner_revm_chain`: the
+        // contract CALLs into 0x3333... and returns the CALL result.
+        let code_hex = concat!(
+            "60006000600060006000",
+            "73",
+            "3333333333333333333333333333333333333333",
+            "5af1",
+            "60005260206000f3",
+        );
+        let bytecode = Bytecode::new_raw(Bytes::from_hex(code_hex).unwrap());
+        let callee_bytecode = Bytecode::new_raw(Bytes::from_hex("00").unwrap());
+
+        let run_with_credit = |credit: Option<(Address, U256)>| -> Vec<Vec<u8>> {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let caller =
+                Address::from_hex("1111111111111111111111111111111111111111").unwrap();
+            let contract =
+                Address::from_hex("2222222222222222222222222222222222222222").unwrap();
+            let callee =
+                Address::from_hex("3333333333333333333333333333333333333333").unwrap();
+            StorageAccount::from_address(&caller)
+                .unwrap()
+                .set_info_without_code(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        balance: U256::MAX,
+                        nonce: 0,
+                        code_hash: Default::default(),
+                        origin: AccountOrigin::Unclassified,
+                        code: None,
+                    },
+                )
+                .unwrap();
+            StorageAccount::from_address(&contract)
+                .unwrap()
+                .set_info(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        balance: U256::ZERO,
+                        nonce: 0,
+                        code_hash: bytes_hash(bytecode.original_byte_slice()),
+                        origin: AccountOrigin::Unclassified,
+                        code: Some(bytecode.clone()),
+                    },
+                )
+                .unwrap();
+            StorageAccount::from_address(&callee)
+                .unwrap()
+                .set_info(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        balance: U256::ZERO,
+                        nonce: 0,
+                        code_hash: bytes_hash(callee_bytecode.original_byte_slice()),
+                        origin: AccountOrigin::Unclassified,
+                        code: Some(callee_bytecode.clone()),
+                    },
+                )
+                .unwrap();
+
+            let registry = Registry::new();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            journal.evm.set_tracer(Tracer::CallTracer(CallTracer::new(
+                CallTracerConfig {
+                    only_top_call: false,
+                    with_logs: false,
+                },
+                DEFAULT_SPEC_ID,
+                None,
+            )));
+
+            let outcome = run_transaction(
+                &mut rk,
+                &registry,
+                &mut journal,
+                &block_constants,
+                None,
+                caller,
+                Some(contract),
+                Bytes::new(),
+                GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+                U256::ZERO,
+                None,
+                false,
+                TransactionOrigin::CrossRuntime { credit },
+            )
+            .unwrap();
+
+            journal
+                .evm
+                .take_tracer()
+                .expect("tracer should still be attached")
+                .finalize(rk.host_mut(), &outcome.result)
+                .expect("tracer finalization should succeed");
+
+            // With no tx hash on the tracer the traces land under the base
+            // trace path.
+            let path =
+                trace_tx_path(&None, &RefPath::assert_from(b"/call_trace")).unwrap();
+            let store = IndexableStorage::new_owned_path(path);
+            let len = store.length(rk.host()).unwrap();
+            (0..len)
+                .map(|i| store.get_value(rk.host(), i).unwrap())
+                .collect()
+        };
+
+        let without_credit = run_with_credit(None);
+        let with_credit = run_with_credit(Some((
+            Address::from_hex("1111111111111111111111111111111111111111").unwrap(),
+            U256::from(42u64),
+        )));
+        assert!(
+            !without_credit.is_empty(),
+            "expected the leg's frames to be recorded"
+        );
+        assert_eq!(
+            without_credit, with_credit,
+            "a value-carrying credit must not shift the recorded call traces"
+        );
     }
 
     #[test]
     fn test_contract_deployment() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = BlockConstants::test_block_with_fees();
 
         let caller =
@@ -1257,23 +2032,22 @@ mod test {
             balance: U256::MAX,
             nonce: 0,
             code_hash: Default::default(),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: None,
         };
 
         let mut storage_account = StorageAccount::from_address(&caller).unwrap();
 
         storage_account
-            .set_info_without_code(&mut host, caller_info)
+            .set_info_without_code(rk.eth_accounts_mut(), caller_info)
             .unwrap();
 
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let result = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -1293,7 +2067,6 @@ mod test {
             GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
             U256::ZERO,
             None,
-            None,
             false,
             TransactionOrigin::UserInput { access_list: AccessList::default() },
         );
@@ -1308,30 +2081,27 @@ mod test {
                 ..
             }) => {
                 let contract_account = StorageAccount::from_address(&address).unwrap();
-                let info = contract_account.info(&mut host).unwrap();
+                let info = contract_account.info(rk.eth_accounts_mut()).unwrap();
 
                 assert_eq!(
                     bytecode,
                     CodeStorage::new(&info.code_hash)
                         .unwrap()
-                        .get_code(&host)
+                        .get_code(rk.eth_accounts())
                         .unwrap()
                         .unwrap()
                         .original_bytes()
                 );
 
-                // Deployed contract is marked Native via the code
-                // transition; caller is marked Native via the nonce
-                // bump.
-                assert_eq!(
-                    contract_account.get_origin(&host).unwrap(),
-                    Some(tezosx_interfaces::Origin::Native)
-                );
+                // Deployed contract is classified Native via the code
+                // presence; caller is classified Native as the signer.
+                let contract_origin =
+                    contract_account.info(rk.eth_accounts_mut()).unwrap().origin;
+                assert_eq!(contract_origin, AccountOrigin::Native);
                 let caller_account = StorageAccount::from_address(&caller).unwrap();
-                assert_eq!(
-                    caller_account.get_origin(&host).unwrap(),
-                    Some(tezosx_interfaces::Origin::Native)
-                );
+                let caller_origin =
+                    caller_account.info(rk.eth_accounts_mut()).unwrap().origin;
+                assert_eq!(caller_origin, AccountOrigin::Native);
             }
             other => panic!("ERROR: ended up in {other:?}"),
         }
@@ -1340,9 +2110,10 @@ mod test {
     #[test]
     fn test_withdrawal_contract() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = BlockConstants::test_block_with_no_fees();
 
-        init_precompile_bytecodes(&mut host, true).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
         // Insert account information
         let caller =
@@ -1351,21 +2122,22 @@ mod test {
             balance: U256::MAX,
             nonce: 0,
             code_hash: Default::default(),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: None,
         };
         let mut storage_account = StorageAccount::from_address(&caller).unwrap();
         storage_account
-            .set_info_without_code(&mut host, caller_info)
+            .set_info_without_code(rk.eth_accounts_mut(), caller_info)
             .unwrap();
 
         // Store the ticketer address required to build the outbox message
-        host.store_write(
-            &NATIVE_TOKEN_TICKETER_PATH,
-            "KT1BjtrJYcknDALNGhUqtdHwbrFW1AcsUJo4".as_bytes(),
-            0,
-        )
-        .unwrap();
+        rk.host_mut()
+            .store_write(
+                &NATIVE_TOKEN_TICKETER_PATH,
+                "KT1BjtrJYcknDALNGhUqtdHwbrFW1AcsUJo4".as_bytes(),
+                0,
+            )
+            .unwrap();
 
         // Call the created address with data generated from:
         // $ cast calldata "withdraw_base58(string)" "tz1fp5ncDmqYwYC568fREYz9iwQTgGQuKZqX"
@@ -1374,15 +2146,14 @@ mod test {
         let withdrawn_amount = U256::from(1_000_000_000_000u64);
 
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let ExecutionOutcome {
             result,
             withdrawals,
         } = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -1390,7 +2161,6 @@ mod test {
             Bytes::from_hex(calldata).unwrap(),
             GasData::new(10_000_000, 0, GAS_LIMIT),
             withdrawn_amount,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -1405,14 +2175,14 @@ mod test {
         //  - zero address received the burned amound
         //  - outbox message has been built and sent
         assert!(result.is_success());
-        let info = storage_account.info(&mut host).unwrap();
+        let info = storage_account.info(rk.eth_accounts_mut()).unwrap();
         assert_eq!(info.balance, U256::MAX.saturating_sub(withdrawn_amount));
         let created_account = StorageAccount::from_address(&XTZ_BRIDGE_SOL_ADDR).unwrap();
-        let created_account_info = created_account.info(&mut host).unwrap();
+        let created_account_info = created_account.info(rk.eth_accounts_mut()).unwrap();
         assert_eq!(created_account_info.balance, U256::ZERO);
         let zero_account =
             StorageAccount::from_address(&PRECOMPILE_BURN_ADDRESS).unwrap();
-        let zero_account_info = zero_account.info(&mut host).unwrap();
+        let zero_account_info = zero_account.info(rk.eth_accounts_mut()).unwrap();
         assert_eq!(zero_account_info.balance, withdrawn_amount);
         let raw_expected_withdrawals = r#"[Standard(AtomicTransactionBatch(OutboxMessageTransactionBatch { batch: [OutboxMessageTransaction { parameters: MichelsonPair(MichelsonContract(Implicit(Ed25519(ContractTz1Hash("tz1fp5ncDmqYwYC568fREYz9iwQTgGQuKZqX")))), Ticket(MichelsonPair(MichelsonContract(Originated(ContractKt1Hash("KT1BjtrJYcknDALNGhUqtdHwbrFW1AcsUJo4"))), MichelsonPair(MichelsonPair(MichelsonNat(Zarith(0)), MichelsonOption(None)), MichelsonInt(Zarith(1)))))), destination: Originated(ContractKt1Hash("KT1BjtrJYcknDALNGhUqtdHwbrFW1AcsUJo4")), entrypoint: Entrypoint { name: "burn" } }] }))]"#;
         assert_eq!(format!("{withdrawals:?}"), raw_expected_withdrawals);
@@ -1421,9 +2191,10 @@ mod test {
     #[test]
     fn test_call_update_sequencer_key() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = BlockConstants::test_block_with_no_fees();
 
-        init_precompile_bytecodes(&mut host, true).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
         // Insert account information
         let caller =
             Address::from_hex("1111111111111111111111111111111111111111").unwrap();
@@ -1431,11 +2202,13 @@ mod test {
             balance: U256::MAX,
             nonce: 0,
             code_hash: Default::default(),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: None,
         };
         let mut storage_account = StorageAccount::from_address(&caller).unwrap();
-        storage_account.set_info(&mut host, caller_info).unwrap();
+        storage_account
+            .set_info(rk.eth_accounts_mut(), caller_info)
+            .unwrap();
 
         let private_key = SecretKeyEd25519::from_b58check(
             "edsk31vznjHSSpGExDMHYASz45VZqXN4DPxvsa4hAyY8dHM28cZzp6",
@@ -1450,40 +2223,57 @@ mod test {
 
         let pk_b58 = PublicKey::to_b58check(&public_key);
         let storage_bytes = String::as_bytes(&pk_b58);
-        host.store_write_all(&SEQUENCER_KEY_PATH, storage_bytes)
+        rk.host_mut()
+            .store_write_all(&SEQUENCER_KEY_PATH, storage_bytes)
             .unwrap();
-        let signature = private_key.sign(public_key_bytes.clone()).unwrap();
-        let signature_bytes = signature.to_bytes().unwrap();
-        let calldata =
+
+        // The sequencer signs the new key bound to the chain id and the current
+        // change counter; these are recomputed by the precompile and are not
+        // part of the calldata. See `change_sequencer_key_precompile`.
+        let build_calldata = |change_counter: U256| {
+            let mut signed_payload = SEQUENCER_KEY_CHANGE_SIGN_TAG.to_vec();
+            signed_payload.extend_from_slice(&public_key_bytes);
+            signed_payload.extend_from_slice(
+                &U256::from(BlockConstants::TEST_CHAIN_ID).to_be_bytes::<32>(),
+            );
+            signed_payload.extend_from_slice(&change_counter.to_be_bytes::<32>());
+            let signature = private_key.sign(signed_payload).unwrap();
+            let signature_bytes = signature.to_bytes().unwrap();
             ChangeSequencerKeyCalls::change_sequencer_key(change_sequencer_keyCall {
                 publicKey: Bytes::copy_from_slice(&public_key_bytes),
                 signature: Bytes::copy_from_slice(&signature_bytes),
             })
-            .abi_encode();
+            .abi_encode()
+        };
 
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
-        let ExecutionOutcome { result, .. } = run_transaction(
-            &mut host,
-            &registry,
-            &mut journal,
-            DEFAULT_SPEC_ID,
-            &block_constants,
-            None,
-            caller,
-            Some(CHANGE_SEQUENCER_KEY_PRECOMPILE_ADDRESS),
-            Bytes::copy_from_slice(&calldata),
-            GasData::new(10_000_000, 0, GAS_LIMIT),
-            U256::MAX,
-            None,
-            None,
-            false,
-            TransactionOrigin::UserInput {
-                access_list: AccessList::default(),
-            },
-        )
-        .unwrap();
+        let submit = |rk: &mut MockRuntimeKeyspaces<'_>, calldata: Vec<u8>| {
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            run_transaction(
+                rk,
+                &registry,
+                &mut journal,
+                &block_constants,
+                None,
+                caller,
+                Some(CHANGE_SEQUENCER_KEY_PRECOMPILE_ADDRESS),
+                Bytes::copy_from_slice(&calldata),
+                GasData::new(10_000_000, 0, GAS_LIMIT),
+                U256::ZERO,
+                None,
+                false,
+                TransactionOrigin::UserInput {
+                    access_list: AccessList::default(),
+                },
+            )
+            .unwrap()
+        };
 
+        // No change has happened yet on this fresh host, so the counter is 0.
+        let initial_calldata = build_calldata(U256::ZERO);
+        let ExecutionOutcome { result, .. } = submit(&mut rk, initial_calldata.clone());
+
+        assert!(result.is_success());
         assert!(result.logs().len() == 1);
         assert!(
             result
@@ -1496,20 +2286,127 @@ mod test {
                 .unwrap()
                 == &ChangeSequencerKeyEvent::SIGNATURE_HASH
         );
-        let value = host.store_read_all(&SEQUENCER_KEY_CHANGE_PATH).unwrap();
+        let value = rk
+            .host()
+            .store_read_all(&SEQUENCER_KEY_CHANGE_PATH)
+            .unwrap();
         let stored_change = SequencerKeyChange::decode(&rlp::Rlp::new(&value)).unwrap();
-        match stored_change {
-            change => {
-                assert_eq!(change.sequencer_key(), &public_key);
-            }
-            #[allow(unreachable_patterns)]
-            _ => panic!("Expected a Key change"),
-        }
+        assert_eq!(stored_change.sequencer_key(), &public_key);
+
+        // Storing the pending change bumps the change counter immediately,
+        // even though the change has not been applied yet.
+        assert_eq!(read_sequencer_change_counter(rk.host()).unwrap(), U256::ONE);
+
+        // Replaying the exact same calldata is now rejected: its signature was
+        // made against counter 0, which is stale, so it can no longer be used to
+        // grief the pending change (e.g. resetting its activation delay).
+        let ExecutionOutcome { result, .. } = submit(&mut rk, initial_calldata);
+        assert!(!result.is_success());
+        assert_eq!(read_sequencer_change_counter(rk.host()).unwrap(), U256::ONE);
+
+        // The owner can still overwrite their own pending change by signing
+        // against the new counter with the (still unchanged) current key. No
+        // "a change is already pending" guard stands in the way.
+        let overwrite_calldata = build_calldata(U256::ONE);
+        let ExecutionOutcome { result, .. } = submit(&mut rk, overwrite_calldata);
+        assert!(result.is_success());
+        assert_eq!(
+            read_sequencer_change_counter(rk.host()).unwrap(),
+            U256::from(2)
+        );
+        let value = rk
+            .host()
+            .store_read_all(&SEQUENCER_KEY_CHANGE_PATH)
+            .unwrap();
+        let stored_change = SequencerKeyChange::decode(&rlp::Rlp::new(&value)).unwrap();
+        assert_eq!(stored_change.sequencer_key(), &public_key);
+    }
+
+    #[test]
+    fn test_call_update_sequencer_key_invalid_point() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let block_constants = BlockConstants::test_block_with_no_fees();
+
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+        let caller =
+            Address::from_hex("1111111111111111111111111111111111111111").unwrap();
+        let caller_info = AccountInfo {
+            balance: U256::MAX,
+            nonce: 0,
+            code_hash: Default::default(),
+            origin: AccountOrigin::Unclassified,
+            code: None,
+        };
+        let mut storage_account = StorageAccount::from_address(&caller).unwrap();
+        storage_account
+            .set_info(rk.eth_accounts_mut(), caller_info)
+            .unwrap();
+
+        // Current sequencer key.
+        let private_key = SecretKeyEd25519::from_b58check(
+            "edsk31vznjHSSpGExDMHYASz45VZqXN4DPxvsa4hAyY8dHM28cZzp6",
+        )
+        .unwrap();
+        let public_key = PublicKey::from_b58check(
+            "edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2",
+        )
+        .unwrap();
+        let pk_b58 = PublicKey::to_b58check(&public_key);
+        rk.host_mut()
+            .store_write_all(&SEQUENCER_KEY_PATH, String::as_bytes(&pk_b58))
+            .unwrap();
+
+        // Replacement key: secp256k1 tag (0x01), compression byte 0x02, then 32
+        // bytes that are not a point on the curve. It parses (length-only) but
+        // must be rejected by the curve check.
+        let mut invalid_pk_bytes = vec![0x01u8, 0x02];
+        invalid_pk_bytes.extend_from_slice(&[0xff; 32]);
+        // Signed by the current sequencer, so the only reason to revert is the
+        // invalid point.
+        let signature = private_key.sign(invalid_pk_bytes.clone()).unwrap();
+        let signature_bytes = signature.to_bytes().unwrap();
+        let calldata =
+            ChangeSequencerKeyCalls::change_sequencer_key(change_sequencer_keyCall {
+                publicKey: Bytes::copy_from_slice(&invalid_pk_bytes),
+                signature: Bytes::copy_from_slice(&signature_bytes),
+            })
+            .abi_encode();
+
+        let registry = Registry::new();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let ExecutionOutcome { result, .. } = run_transaction(
+            &mut rk,
+            &registry,
+            &mut journal,
+            &block_constants,
+            None,
+            caller,
+            Some(CHANGE_SEQUENCER_KEY_PRECOMPILE_ADDRESS),
+            Bytes::copy_from_slice(&calldata),
+            GasData::new(10_000_000, 0, GAS_LIMIT),
+            U256::MAX,
+            None,
+            false,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+        )
+        .unwrap();
+
+        // The precompile reverts: no event is emitted and no pending key change
+        // is stored.
+        assert!(result.logs().is_empty());
+        assert!(rk
+            .host()
+            .store_read_all(&SEQUENCER_KEY_CHANGE_PATH)
+            .is_err());
     }
 
     #[test]
     fn test_call_mint_erc20() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = BlockConstants::test_block_with_fees();
 
         let caller =
@@ -1518,23 +2415,22 @@ mod test {
             balance: U256::MAX,
             nonce: 0,
             code_hash: Default::default(),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: None,
         };
 
         let mut storage_account = StorageAccount::from_address(&caller).unwrap();
 
         storage_account
-            .set_info_without_code(&mut host, caller_info)
+            .set_info_without_code(rk.eth_accounts_mut(), caller_info)
             .unwrap();
 
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let result_create = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -1543,7 +2439,6 @@ mod test {
             Bytes::from_hex("60806040526040518060400160405280601381526020017f536f6c6964697479206279204578616d706c6500000000000000000000000000815250600390816200004a91906200033c565b506040518060400160405280600781526020017f534f4c4259455800000000000000000000000000000000000000000000000000815250600490816200009191906200033c565b506012600560006101000a81548160ff021916908360ff160217905550348015620000bb57600080fd5b5062000423565b600081519050919050565b7f4e487b7100000000000000000000000000000000000000000000000000000000600052604160045260246000fd5b7f4e487b7100000000000000000000000000000000000000000000000000000000600052602260045260246000fd5b600060028204905060018216806200014457607f821691505b6020821081036200015a5762000159620000fc565b5b50919050565b60008190508160005260206000209050919050565b60006020601f8301049050919050565b600082821b905092915050565b600060088302620001c47fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8262000185565b620001d0868362000185565b95508019841693508086168417925050509392505050565b6000819050919050565b6000819050919050565b60006200021d620002176200021184620001e8565b620001f2565b620001e8565b9050919050565b6000819050919050565b6200023983620001fc565b62000251620002488262000224565b84845462000192565b825550505050565b600090565b6200026862000259565b620002758184846200022e565b505050565b5b818110156200029d57620002916000826200025e565b6001810190506200027b565b5050565b601f821115620002ec57620002b68162000160565b620002c18462000175565b81016020851015620002d1578190505b620002e9620002e08562000175565b8301826200027a565b50505b505050565b600082821c905092915050565b60006200031160001984600802620002f1565b1980831691505092915050565b60006200032c8383620002fe565b9150826002028217905092915050565b6200034782620000c2565b67ffffffffffffffff811115620003635762000362620000cd565b5b6200036f82546200012b565b6200037c828285620002a1565b600060209050601f831160018114620003b457600084156200039f578287015190505b620003ab85826200031e565b8655506200041b565b601f198416620003c48662000160565b60005b82811015620003ee57848901518255600182019150602085019450602081019050620003c7565b868310156200040e57848901516200040a601f891682620002fe565b8355505b6001600288020188555050505b505050505050565b610d6a80620004336000396000f3fe608060405234801561001057600080fd5b50600436106100a95760003560e01c806342966c681161007157806342966c681461016857806370a082311461018457806395d89b41146101b4578063a0712d68146101d2578063a9059cbb146101ee578063dd62ed3e1461021e576100a9565b806306fdde03146100ae578063095ea7b3146100cc57806318160ddd146100fc57806323b872dd1461011a578063313ce5671461014a575b600080fd5b6100b661024e565b6040516100c391906109be565b60405180910390f35b6100e660048036038101906100e19190610a79565b6102dc565b6040516100f39190610ad4565b60405180910390f35b6101046103ce565b6040516101119190610afe565b60405180910390f35b610134600480360381019061012f9190610b19565b6103d4565b6040516101419190610ad4565b60405180910390f35b610152610585565b60405161015f9190610b88565b60405180910390f35b610182600480360381019061017d9190610ba3565b610598565b005b61019e60048036038101906101999190610bd0565b61066f565b6040516101ab9190610afe565b60405180910390f35b6101bc610687565b6040516101c991906109be565b60405180910390f35b6101ec60048036038101906101e79190610ba3565b610715565b005b61020860048036038101906102039190610a79565b6107ec565b6040516102159190610ad4565b60405180910390f35b61023860048036038101906102339190610bfd565b610909565b6040516102459190610afe565b60405180910390f35b6003805461025b90610c6c565b80601f016020809104026020016040519081016040528092919081815260200182805461028790610c6c565b80156102d45780601f106102a9576101008083540402835291602001916102d4565b820191906000526020600020905b8154815290600101906020018083116102b757829003601f168201915b505050505081565b600081600260003373ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff16815260200190815260200160002060008573ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff168152602001908152602001600020819055508273ffffffffffffffffffffffffffffffffffffffff163373ffffffffffffffffffffffffffffffffffffffff167f8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925846040516103bc9190610afe565b60405180910390a36001905092915050565b60005481565b600081600260008673ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff16815260200190815260200160002060003373ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff16815260200190815260200160002060008282546104629190610ccc565b9250508190555081600160008673ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff16815260200190815260200160002060008282546104b89190610ccc565b9250508190555081600160008573ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff168152602001908152602001600020600082825461050e9190610d00565b925050819055508273ffffffffffffffffffffffffffffffffffffffff168473ffffffffffffffffffffffffffffffffffffffff167fddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef846040516105729190610afe565b60405180910390a3600190509392505050565b600560009054906101000a900460ff1681565b80600160003373ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff16815260200190815260200160002060008282546105e79190610ccc565b92505081905550806000808282546105ff9190610ccc565b92505081905550600073ffffffffffffffffffffffffffffffffffffffff163373ffffffffffffffffffffffffffffffffffffffff167fddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef836040516106649190610afe565b60405180910390a350565b60016020528060005260406000206000915090505481565b6004805461069490610c6c565b80601f01602080910402602001604051908101604052809291908181526020018280546106c090610c6c565b801561070d5780601f106106e25761010080835404028352916020019161070d565b820191906000526020600020905b8154815290600101906020018083116106f057829003601f168201915b505050505081565b80600160003373ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff16815260200190815260200160002060008282546107649190610d00565b925050819055508060008082825461077c9190610d00565b925050819055503373ffffffffffffffffffffffffffffffffffffffff16600073ffffffffffffffffffffffffffffffffffffffff167fddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef836040516107e19190610afe565b60405180910390a350565b600081600160003373ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff168152602001908152602001600020600082825461083d9190610ccc565b9250508190555081600160008573ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff16815260200190815260200160002060008282546108939190610d00565b925050819055508273ffffffffffffffffffffffffffffffffffffffff163373ffffffffffffffffffffffffffffffffffffffff167fddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef846040516108f79190610afe565b60405180910390a36001905092915050565b6002602052816000526040600020602052806000526040600020600091509150505481565b600081519050919050565b600082825260208201905092915050565b60005b8381101561096857808201518184015260208101905061094d565b60008484015250505050565b6000601f19601f8301169050919050565b60006109908261092e565b61099a8185610939565b93506109aa81856020860161094a565b6109b381610974565b840191505092915050565b600060208201905081810360008301526109d88184610985565b905092915050565b600080fd5b600073ffffffffffffffffffffffffffffffffffffffff82169050919050565b6000610a10826109e5565b9050919050565b610a2081610a05565b8114610a2b57600080fd5b50565b600081359050610a3d81610a17565b92915050565b6000819050919050565b610a5681610a43565b8114610a6157600080fd5b50565b600081359050610a7381610a4d565b92915050565b60008060408385031215610a9057610a8f6109e0565b5b6000610a9e85828601610a2e565b9250506020610aaf85828601610a64565b9150509250929050565b60008115159050919050565b610ace81610ab9565b82525050565b6000602082019050610ae96000830184610ac5565b92915050565b610af881610a43565b82525050565b6000602082019050610b136000830184610aef565b92915050565b600080600060608486031215610b3257610b316109e0565b5b6000610b4086828701610a2e565b9350506020610b5186828701610a2e565b9250506040610b6286828701610a64565b9150509250925092565b600060ff82169050919050565b610b8281610b6c565b82525050565b6000602082019050610b9d6000830184610b79565b92915050565b600060208284031215610bb957610bb86109e0565b5b6000610bc784828501610a64565b91505092915050565b600060208284031215610be657610be56109e0565b5b6000610bf484828501610a2e565b91505092915050565b60008060408385031215610c1457610c136109e0565b5b6000610c2285828601610a2e565b9250506020610c3385828601610a2e565b9150509250929050565b7f4e487b7100000000000000000000000000000000000000000000000000000000600052602260045260246000fd5b60006002820490506001821680610c8457607f821691505b602082108103610c9757610c96610c3d565b5b50919050565b7f4e487b7100000000000000000000000000000000000000000000000000000000600052601160045260246000fd5b6000610cd782610a43565b9150610ce283610a43565b9250828203905081811115610cfa57610cf9610c9d565b5b92915050565b6000610d0b82610a43565b9150610d1683610a43565b9250828201905080821115610d2e57610d2d610c9d565b5b9291505056fea264697066735822122066c43ea8566df927073ea47efbfa7f9ed97ebc53ac46b1f05dd52d5af93b50be64736f6c63430008120033").unwrap(),
             GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
             U256::ZERO,
-            None,
             None,
             false,
             TransactionOrigin::UserInput { access_list: AccessList::default() },
@@ -1562,12 +2457,11 @@ mod test {
         };
 
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let result_call = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -1576,7 +2470,6 @@ mod test {
             Bytes::from_hex("a0712d68000000000000000000000000000000000000000000000000000000000000002a").unwrap(),
             GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
             U256::ZERO,
-            None,
             None,
             false,
             TransactionOrigin::UserInput { access_list: AccessList::default() },
@@ -1595,23 +2488,29 @@ mod test {
         };
     }
 
+    /// Init code for the `CallAndRevert` test contract: it forwards `callArgs`
+    /// to `target`, then unconditionally reverts with "Reverting", so any state
+    /// the sub-call committed must be rolled back.
+    const CALL_AND_REVERT_INIT_CODE: &str = "0x6080604052348015600e575f5ffd5b506103ba8061001c5f395ff3fe608060405234801561000f575f5ffd5b5060043610610029575f3560e01c8063b1755bc81461002d575b5f5ffd5b610047600480360381019061004291906101f3565b610049565b005b5f5f8473ffffffffffffffffffffffffffffffffffffffff16848460405161007292919061028c565b5f604051808303815f865af19150503d805f81146100ab576040519150601f19603f3d011682016040523d82523d5f602084013e6100b0565b606091505b5091509150816100f5576040517f08c379a00000000000000000000000000000000000000000000000000000000081526004016100ec906102fe565b60405180910390fd5b6040517f08c379a000000000000000000000000000000000000000000000000000000000815260040161012790610366565b60405180910390fd5b5f5ffd5b5f5ffd5b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f61016182610138565b9050919050565b61017181610157565b811461017b575f5ffd5b50565b5f8135905061018c81610168565b92915050565b5f5ffd5b5f5ffd5b5f5ffd5b5f5f83601f8401126101b3576101b2610192565b5b8235905067ffffffffffffffff8111156101d0576101cf610196565b5b6020830191508360018202830111156101ec576101eb61019a565b5b9250929050565b5f5f5f6040848603121561020a57610209610130565b5b5f6102178682870161017e565b935050602084013567ffffffffffffffff81111561023857610237610134565b5b6102448682870161019e565b92509250509250925092565b5f81905092915050565b828183375f83830152505050565b5f6102738385610250565b935061028083858461025a565b82840190509392505050565b5f610298828486610268565b91508190509392505050565b5f82825260208201905092915050565b7f43616c6c206661696c65640000000000000000000000000000000000000000005f82015250565b5f6102e8600b836102a4565b91506102f3826102b4565b602082019050919050565b5f6020820190508181035f830152610315816102dc565b9050919050565b7f526576657274696e6700000000000000000000000000000000000000000000005f82015250565b5f6103506009836102a4565b915061035b8261031c565b602082019050919050565b5f6020820190508181035f83015261037d81610344565b905091905056fea264697066735822122054a37109eed5c973161a962f99e7485f344af2bc66af38eed5ef05d1c30561ea64736f6c634300081e0033";
+
     /// Test the revert behavior of the precompile state changes.
     #[test]
     fn test_revert_precompile_state_changes() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = BlockConstants::test_block_with_no_fees();
-        let deploy_call_and_revert_bytecode = Bytes::from_hex("0x6080604052348015600e575f5ffd5b506103ba8061001c5f395ff3fe608060405234801561000f575f5ffd5b5060043610610029575f3560e01c8063b1755bc81461002d575b5f5ffd5b610047600480360381019061004291906101f3565b610049565b005b5f5f8473ffffffffffffffffffffffffffffffffffffffff16848460405161007292919061028c565b5f604051808303815f865af19150503d805f81146100ab576040519150601f19603f3d011682016040523d82523d5f602084013e6100b0565b606091505b5091509150816100f5576040517f08c379a00000000000000000000000000000000000000000000000000000000081526004016100ec906102fe565b60405180910390fd5b6040517f08c379a000000000000000000000000000000000000000000000000000000000815260040161012790610366565b60405180910390fd5b5f5ffd5b5f5ffd5b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f61016182610138565b9050919050565b61017181610157565b811461017b575f5ffd5b50565b5f8135905061018c81610168565b92915050565b5f5ffd5b5f5ffd5b5f5ffd5b5f5f83601f8401126101b3576101b2610192565b5b8235905067ffffffffffffffff8111156101d0576101cf610196565b5b6020830191508360018202830111156101ec576101eb61019a565b5b9250929050565b5f5f5f6040848603121561020a57610209610130565b5b5f6102178682870161017e565b935050602084013567ffffffffffffffff81111561023857610237610134565b5b6102448682870161019e565b92509250509250925092565b5f81905092915050565b828183375f83830152505050565b5f6102738385610250565b935061028083858461025a565b82840190509392505050565b5f610298828486610268565b91508190509392505050565b5f82825260208201905092915050565b7f43616c6c206661696c65640000000000000000000000000000000000000000005f82015250565b5f6102e8600b836102a4565b91506102f3826102b4565b602082019050919050565b5f6020820190508181035f830152610315816102dc565b9050919050565b7f526576657274696e6700000000000000000000000000000000000000000000005f82015250565b5f6103506009836102a4565b915061035b8261031c565b602082019050919050565b5f6020820190508181035f83015261037d81610344565b905091905056fea264697066735822122054a37109eed5c973161a962f99e7485f344af2bc66af38eed5ef05d1c30561ea64736f6c634300081e0033").unwrap();
-        init_precompile_bytecodes(&mut host, true).unwrap();
+        let deploy_call_and_revert_bytecode =
+            Bytes::from_hex(CALL_AND_REVERT_INIT_CODE).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
         let caller =
             Address::from_hex("1111111111111111111111111111111111111111").unwrap();
         // Deploy the CallAndRevert contract
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let result_create = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -1619,7 +2518,6 @@ mod test {
             deploy_call_and_revert_bytecode,
             GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
             U256::ZERO,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -1652,11 +2550,11 @@ mod test {
         let id = U256::ZERO;
         let mut account_zero = StorageAccount::from_address(&Address::ZERO).unwrap();
         account_zero
-            .write_deposit(&mut host, &id, &deposit)
+            .write_deposit(rk.eth_accounts_mut(), &id, &deposit)
             .unwrap();
         account_zero
             .write_ticket_balance(
-                &mut host,
+                rk.eth_accounts_mut(),
                 &U256::from_be_bytes(ticket_hash.0),
                 &caller,
                 default_ticket_balance,
@@ -1680,25 +2578,24 @@ mod test {
             balance: U256::MAX,
             nonce: 0,
             code_hash: Default::default(),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: None,
         };
         let mut storage_account = StorageAccount::from_address(&caller).unwrap();
         storage_account
-            .set_info_without_code(&mut host, caller_info)
+            .set_info_without_code(rk.eth_accounts_mut(), caller_info)
             .unwrap();
 
         let registry = Registry::new();
         // Call the CallAndRevert contract with the calldata for FAWithdrawal
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let ExecutionOutcome {
             result,
             withdrawals: _,
         } = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -1706,7 +2603,6 @@ mod test {
             Bytes::from(call_and_revert_call.abi_encode()),
             GasData::new(10_000_000, 0, GAS_LIMIT),
             U256::ZERO,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -1731,12 +2627,18 @@ mod test {
         let storage_account = StorageAccount::from_address(&Address::ZERO).unwrap();
 
         // Should still be present because reverting cancelled the usage of this deposit
-        storage_account.read_deposit_from_queue(&host, &id).unwrap();
+        storage_account
+            .read_deposit_from_queue(rk.eth_accounts(), &id)
+            .unwrap();
 
         // Check that ticket balance didn't increased
         assert_eq!(
             storage_account
-                .read_ticket_balance(&host, &U256::from_be_bytes(ticket_hash.0), &caller)
+                .read_ticket_balance(
+                    rk.eth_accounts(),
+                    &U256::from_be_bytes(ticket_hash.0),
+                    &caller
+                )
                 .unwrap(),
             default_ticket_balance
         );
@@ -1745,20 +2647,20 @@ mod test {
     #[test]
     fn test_revert_delete_created_bytecode() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = BlockConstants::test_block_with_no_fees();
         let deploy_create_and_revert_bytecode = Bytes::from_hex("0x6080604052348015600e575f5ffd5b506102b38061001c5f395ff3fe608060405234801561000f575f5ffd5b5060043610610029575f3560e01c80634f8c2d0e1461002d575b5f5ffd5b610047600480360381019061004291906101de565b610049565b005b5f815f523660a05ff09050806040517f9f8aa6e50000000000000000000000000000000000000000000000000000000081526004016100889190610264565b60405180910390fd5b5f604051905090565b5f5ffd5b5f5ffd5b5f5ffd5b5f5ffd5b5f601f19601f8301169050919050565b7f4e487b71000000000000000000000000000000000000000000000000000000005f52604160045260245ffd5b6100f0826100aa565b810181811067ffffffffffffffff8211171561010f5761010e6100ba565b5b80604052505050565b5f610121610091565b905061012d82826100e7565b919050565b5f67ffffffffffffffff82111561014c5761014b6100ba565b5b610155826100aa565b9050602081019050919050565b828183375f83830152505050565b5f61018261017d84610132565b610118565b90508281526020810184848401111561019e5761019d6100a6565b5b6101a9848285610162565b509392505050565b5f82601f8301126101c5576101c46100a2565b5b81356101d5848260208601610170565b91505092915050565b5f602082840312156101f3576101f261009a565b5b5f82013567ffffffffffffffff8111156102105761020f61009e565b5b61021c848285016101b1565b91505092915050565b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f61024e82610225565b9050919050565b61025e81610244565b82525050565b5f6020820190506102775f830184610255565b9291505056fea264697066735822122053059908becc543c4f8d8f401652f4888f3e356e7d1c6567a4f53fcdf0ea6ea364736f6c634300081e0033").unwrap();
-        init_precompile_bytecodes(&mut host, true).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
         let caller =
             Address::from_hex("1111111111111111111111111111111111111111").unwrap();
         // Deploy the CreateAndRevert contract
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let result_create = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -1766,7 +2668,6 @@ mod test {
             deploy_create_and_revert_bytecode,
             GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
             U256::ZERO,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -1793,15 +2694,14 @@ mod test {
 
         let registry = Registry::new();
         // Call the CallAndRevert contract with the calldata for FAWithdrawal
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let ExecutionOutcome {
             result,
             withdrawals: _,
         } = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -1809,7 +2709,6 @@ mod test {
             Bytes::from(create_and_revert_call.abi_encode()),
             GasData::new(10_000_000, 0, GAS_LIMIT),
             U256::ZERO,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -1829,7 +2728,7 @@ mod test {
         let storage_account =
             StorageAccount::from_address(&addr_deployed_bytecode).unwrap();
         assert_eq!(
-            storage_account.info(&mut host).unwrap(),
+            storage_account.info(rk.eth_accounts_mut()).unwrap(),
             AccountInfo::default()
         );
     }
@@ -1837,9 +2736,10 @@ mod test {
     #[test]
     fn test_store_and_claim_fa_deposit_wrong_id() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = BlockConstants::test_block_with_no_fees();
 
-        init_precompile_bytecodes(&mut host, true).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
         // Initialize dummy deposit, store it in the deposits table with id 1
 
@@ -1850,7 +2750,7 @@ mod test {
         let mut system = StorageAccount::from_address(&Address::ZERO).unwrap();
 
         system
-            .write_deposit(&mut host, &deposit_id, &dummy_deposit)
+            .write_deposit(rk.eth_accounts_mut(), &deposit_id, &dummy_deposit)
             .unwrap();
 
         // Initialize caller with infinite balance to claim deposit
@@ -1863,25 +2763,24 @@ mod test {
             balance: initial_balance,
             nonce: 0,
             code_hash: Default::default(),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: None,
         };
 
         let mut caller_account = StorageAccount::from_address(&caller).unwrap();
 
         caller_account
-            .set_info_without_code(&mut host, caller_info)
+            .set_info_without_code(rk.eth_accounts_mut(), caller_info)
             .unwrap();
 
         // Claim deposit with id 2 (wrong id), revert is expected
 
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let registry = Registry::new();
         run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -1894,7 +2793,6 @@ mod test {
             GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
             U256::ZERO,
             None,
-            None,
             false,
             TransactionOrigin::UserInput {
                 access_list: AccessList::default(),
@@ -1902,13 +2800,14 @@ mod test {
         )
         .unwrap();
 
-        let caller_account_info = caller_account.info(&mut host).unwrap();
+        let caller_account_info = caller_account.info(rk.eth_accounts_mut()).unwrap();
         assert_eq!(initial_balance, caller_account_info.balance);
     }
 
     #[test]
     fn test_empty_authorization_list_are_prohibited() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = BlockConstants::test_block_with_no_fees();
 
         let caller =
@@ -1922,7 +2821,7 @@ mod test {
             balance: U256::MAX,
             nonce: 0,
             code_hash: Default::default(),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: None,
         };
 
@@ -1931,22 +2830,21 @@ mod test {
         let destination_account = StorageAccount::from_address(&destination).unwrap();
 
         caller_account
-            .set_info_without_code(&mut host, caller_info)
+            .set_info_without_code(rk.eth_accounts_mut(), caller_info)
             .unwrap();
 
-        let caller_info = caller_account.info(&mut host).unwrap();
-        let destination_info = destination_account.info(&mut host).unwrap();
+        let caller_info = caller_account.info(rk.eth_accounts_mut()).unwrap();
+        let destination_info = destination_account.info(rk.eth_accounts_mut()).unwrap();
         // Check balances before executing the transfer
         assert_eq!(caller_info.balance, U256::MAX);
         assert_eq!(destination_info.balance, U256::ZERO);
 
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let result = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -1955,7 +2853,6 @@ mod test {
             GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
             value_sent,
             Some(vec![]),
-            None,
             false,
             TransactionOrigin::UserInput {
                 access_list: AccessList::default(),
@@ -1971,13 +2868,14 @@ mod test {
     #[test]
     fn deposit_and_claim_fa_with_empty_proxy() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = BlockConstants::test_block_with_no_fees();
 
         let proxy = Address::from(&[1u8; 20]);
         let caller = Address::from(&[2u8; 20]);
         let receiver = Address::from(&[3u8; 20]);
 
-        init_precompile_bytecodes(&mut host, true).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
         let deposit = ITable::FaDepositWithProxy {
             amount: U256::ONE,
@@ -1989,12 +2887,11 @@ mod test {
         };
 
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let outcome = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             FEED_DEPOSIT_ADDR,
@@ -2002,7 +2899,6 @@ mod test {
             FABridge::queueCall { deposit }.abi_encode().into(),
             GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
             U256::ZERO,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -2013,12 +2909,11 @@ mod test {
 
         assert!(outcome.result.is_success());
 
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let outcome = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -2030,7 +2925,6 @@ mod test {
             .into(),
             GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
             U256::ZERO,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -2061,7 +2955,166 @@ mod test {
         assert!(outcome.result.is_success());
     }
 
+    // Regression for L2-1756: a fully-reverted FA-bridge `claim` on a
+    // fresh-EOA proxy must not leave an orphan durable ticket-table node.
+    // The `claim` credits `ticket_balance_add(hash, proxy, amount)` on the
+    // fresh key (a codeless EOA proxy call succeeds, so `ticketOwner = proxy`);
+    // wrapping it in `CallAndRevert` rolls the whole frame back, and the
+    // reverted zero balance must delete the node rather than persist a zero.
+    #[test]
+    fn test_reverted_fresh_ticket_balance_add_leaves_no_orphan_node() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let block_constants = BlockConstants::test_block_with_no_fees();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let caller = Address::from(&[2u8; 20]);
+        let receiver = Address::from(&[3u8; 20]);
+        // A fresh EOA proxy: never deployed (codeless) and with no
+        // pre-existing ticket-table node.
+        let proxy = Address::from(&[7u8; 20]);
+        let ticket_hash = U256::from(0x1234);
+        let deposit_id = U256::ZERO;
+
+        // Deploy the `CallAndRevert` contract.
+        let registry = Registry::new();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let deploy_bytecode = Bytes::from_hex(CALL_AND_REVERT_INIT_CODE).unwrap();
+        let result_create = run_transaction(
+            &mut rk,
+            &registry,
+            &mut journal,
+            &block_constants,
+            None,
+            caller,
+            None,
+            deploy_bytecode,
+            GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+            U256::ZERO,
+            None,
+            false,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+        );
+        let revert_contract_address = match result_create {
+            Ok(ExecutionOutcome {
+                result:
+                    ExecutionResult::Success {
+                        output: Output::Create(_, Some(address)),
+                        ..
+                    },
+                ..
+            }) => address,
+            other => panic!("ERROR: ended up in {other:?}"),
+        };
+
+        // Queue a real FA deposit routed to the fresh proxy.
+        let deposit = ITable::FaDepositWithProxy {
+            amount: U256::from(1000),
+            receiver,
+            proxy,
+            inboxLevel: U256::ZERO,
+            inboxMsgId: U256::ZERO,
+            ticketHash: ticket_hash,
+        };
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let outcome = run_transaction(
+            &mut rk,
+            &registry,
+            &mut journal,
+            &block_constants,
+            None,
+            FEED_DEPOSIT_ADDR,
+            Some(FA_BRIDGE_SOL_ADDR),
+            FABridge::queueCall { deposit }.abi_encode().into(),
+            GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+            U256::ZERO,
+            None,
+            false,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+        )
+        .unwrap();
+        assert!(outcome.result.is_success());
+
+        // Precondition: the ticket node for (hash, proxy) does not exist.
+        let system = StorageAccount::from_address(&Address::ZERO).unwrap();
+        assert!(!system
+            .ticket_balance_node_exists(rk.eth_accounts(), &ticket_hash, &proxy)
+            .unwrap());
+
+        // Fund the caller so the wrapping call executes.
+        let mut caller_account = StorageAccount::from_address(&caller).unwrap();
+        caller_account
+            .set_info_without_code(
+                rk.eth_accounts_mut(),
+                AccountInfo {
+                    balance: U256::MAX,
+                    nonce: 0,
+                    code_hash: Default::default(),
+                    origin: AccountOrigin::Unclassified,
+                    code: None,
+                },
+            )
+            .unwrap();
+
+        // Call the reverting wrapper around `claim(depositId)`.
+        let calldata = FABridge::FABridgeCalls::claim(FABridge::claimCall {
+            depositId: deposit_id,
+        })
+        .abi_encode();
+        let call_and_revert_call =
+            CallAndRevert::CallAndRevertCalls::callAndRevert(callAndRevertCall {
+                callArgs: Bytes::from(calldata),
+                target: FA_BRIDGE_SOL_ADDR,
+            });
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let ExecutionOutcome { result, .. } = run_transaction(
+            &mut rk,
+            &registry,
+            &mut journal,
+            &block_constants,
+            None,
+            caller,
+            Some(revert_contract_address),
+            Bytes::from(call_and_revert_call.abi_encode()),
+            GasData::new(10_000_000, 0, GAS_LIMIT),
+            U256::ZERO,
+            None,
+            false,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+        )
+        .unwrap();
+
+        // The frame is fully reverted.
+        match result {
+            ExecutionResult::Revert { output, .. } => {
+                assert_eq!(
+                    RevertReason::decode(&output).unwrap(),
+                    RevertReason::ContractError(ContractError::Revert(Revert {
+                        reason: "Reverting".into()
+                    }))
+                );
+            }
+            other => panic!("ERROR: ended up in {other:?}"),
+        }
+
+        // Postcondition: no orphan node was left behind. Asserts node
+        // existence, not value, since the read is zero either way. Fails on
+        // the pre-fix kernel (the node is present holding zero).
+        let system = StorageAccount::from_address(&Address::ZERO).unwrap();
+        assert!(!system
+            .ticket_balance_node_exists(rk.eth_accounts(), &ticket_hash, &proxy)
+            .unwrap());
+    }
+
     mod fa_bridge {
+        use tezos_smart_rollup_keyspace::KeySpace;
+
         use alloy_sol_types::{
             sol, RevertReason, SolCall, SolConstructor, SolEvent, SolValue,
         };
@@ -2074,15 +3127,18 @@ mod test {
                 alloy_primitives::IntoLogData, hex::FromHex, keccak256, Address, Bytes,
                 FixedBytes, Log, B256, U256,
             },
-            state::AccountInfo,
         };
         use tezos_crypto_rs::hash::ContractKt1Hash;
         use tezos_ethereum::block::BlockConstants;
         use tezos_evm_runtime::runtime::MockKernelHost;
+        use tezos_evm_runtime::runtime_keyspaces::{
+            MockRuntimeKeyspaces, RuntimeKeyspaces,
+        };
         use tezos_protocol::contract::Contract;
         use tezos_smart_rollup_encoding::michelson::{
             ticket::FA2_1Ticket, MichelsonOption, MichelsonPair,
         };
+        use tezosx_interfaces::RuntimeId;
         use StaticCaller::makeStaticCallCall;
 
         use crate::{
@@ -2091,7 +3147,10 @@ mod test {
                 initializer::init_precompile_bytecodes,
             },
             run_transaction,
-            storage::{code::CodeStorage, world_state_handler::StorageAccount},
+            storage::{
+                code::CodeStorage,
+                world_state_handler::{AccountInfo, StorageAccount},
+            },
             test::{
                 fa_bridge::{
                     DelegateCaller::makeDelegateCallCall,
@@ -2099,9 +3158,10 @@ mod test {
                     MockFaBridgeWrapper::{Burn, Mint},
                 },
                 utilities::{
+                    fund,
                     FABridge::{claimCall, queueCall, withdrawCall, Deposit, Withdrawal},
                     ITable::FaDepositWithProxy,
-                    Registry, DEFAULT_SPEC_ID,
+                    Registry, STATIC_CALLER_BYTECODE,
                 },
                 GAS_LIMIT,
             },
@@ -2134,7 +3194,7 @@ mod test {
         }
 
         fn setup_ticket(
-            host: &mut MockKernelHost,
+            eth_accounts: &mut impl KeySpace,
             owner: Address,
             amount: U256,
         ) -> (FixedBytes<22>, Vec<u8>, Vec<u8>) {
@@ -2150,7 +3210,7 @@ mod test {
 
             let mut account_zero = StorageAccount::from_address(&Address::ZERO).unwrap();
             account_zero
-                .write_ticket_balance(host, &ticket_hash, &owner, amount)
+                .write_ticket_balance(eth_accounts, &ticket_hash, &owner, amount)
                 .unwrap();
             let ticketer: [u8; 22] =
                 ticket.creator().0.to_bytes().unwrap().try_into().unwrap();
@@ -2162,24 +3222,17 @@ mod test {
         }
 
         fn execute_fa_bridge(
-            host: &mut MockKernelHost,
+            rk: &mut MockRuntimeKeyspaces<'_>,
             caller: Address,
             call_data: Bytes,
             gas_limit: u64,
             value: U256,
         ) -> ExecutionOutcome {
-            execute_call(
-                host,
-                caller,
-                call_data,
-                gas_limit,
-                value,
-                FA_BRIDGE_SOL_ADDR,
-            )
+            execute_call(rk, caller, call_data, gas_limit, value, FA_BRIDGE_SOL_ADDR)
         }
 
         fn execute_fa_deposit(
-            host: &mut MockKernelHost,
+            rk: &mut MockRuntimeKeyspaces<'_>,
             caller: Address,
             deposit: FaDepositWithProxy,
         ) -> ExecutionOutcome {
@@ -2187,7 +3240,7 @@ mod test {
                 StorageAccount::from_address(&FEED_DEPOSIT_ADDR).unwrap();
             feed_deposit_addr
                 .set_info(
-                    host,
+                    rk.eth_accounts_mut(),
                     AccountInfo {
                         balance: U256::MAX,
                         ..Default::default()
@@ -2195,12 +3248,11 @@ mod test {
                 )
                 .unwrap();
             let registry = Registry::new();
-            let mut journal = TezosXJournal::default();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
             let outcome = run_transaction(
-                host,
+                rk,
                 &registry,
                 &mut journal,
-                DEFAULT_SPEC_ID,
                 &BlockConstants::test_block_with_no_fees(),
                 None,
                 FEED_DEPOSIT_ADDR,
@@ -2208,7 +3260,6 @@ mod test {
                 queueCall { deposit }.abi_encode().into(),
                 GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
                 U256::ZERO,
-                None,
                 None,
                 false,
                 TransactionOrigin::UserInput {
@@ -2222,20 +3273,19 @@ mod test {
             let mut caller_account = StorageAccount::from_address(&caller).unwrap();
             caller_account
                 .set_info(
-                    host,
+                    rk.eth_accounts_mut(),
                     AccountInfo {
                         balance: U256::MAX,
                         ..Default::default()
                     },
                 )
                 .unwrap();
-            let mut journal = TezosXJournal::default();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
             let registry = Registry::new();
             run_transaction(
-                host,
+                rk,
                 &registry,
                 &mut journal,
-                DEFAULT_SPEC_ID,
                 &BlockConstants::test_block_with_no_fees(),
                 None,
                 caller,
@@ -2248,7 +3298,6 @@ mod test {
                 GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
                 U256::ZERO,
                 None,
-                None,
                 false,
                 TransactionOrigin::UserInput {
                     access_list: AccessList::default(),
@@ -2258,7 +3307,7 @@ mod test {
         }
 
         fn execute_call(
-            host: &mut MockKernelHost,
+            rk: &mut MockRuntimeKeyspaces<'_>,
             caller: Address,
             call_data: Bytes,
             gas_limit: u64,
@@ -2268,20 +3317,19 @@ mod test {
             let mut caller_account = StorageAccount::from_address(&caller).unwrap();
             caller_account
                 .set_info(
-                    host,
+                    rk.eth_accounts_mut(),
                     AccountInfo {
                         balance: U256::MAX,
                         ..Default::default()
                     },
                 )
                 .unwrap();
-            let mut journal = TezosXJournal::default();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
             let registry = Registry::new();
             run_transaction(
-                host,
+                rk,
                 &registry,
                 &mut journal,
-                DEFAULT_SPEC_ID,
                 &BlockConstants::test_block_with_no_fees(),
                 None,
                 caller,
@@ -2289,7 +3337,6 @@ mod test {
                 call_data,
                 GasData::new(gas_limit, 0, GAS_LIMIT),
                 value,
-                None,
                 None,
                 false,
                 TransactionOrigin::UserInput {
@@ -2300,27 +3347,17 @@ mod test {
         }
 
         fn deploy_contract(
-            host: &mut MockKernelHost,
+            rk: &mut MockRuntimeKeyspaces<'_>,
             caller: Address,
             calldata: Bytes,
         ) -> Address {
-            let mut caller_account = StorageAccount::from_address(&caller).unwrap();
-            caller_account
-                .set_info(
-                    host,
-                    AccountInfo {
-                        balance: U256::MAX,
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
+            fund(rk.eth_accounts_mut(), caller);
             let registry = Registry::new();
-            let mut journal = TezosXJournal::default();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
             let result_create = run_transaction(
-                host,
+                rk,
                 &registry,
                 &mut journal,
-                DEFAULT_SPEC_ID,
                 &BlockConstants::test_block_with_no_fees(),
                 None,
                 caller,
@@ -2328,7 +3365,6 @@ mod test {
                 calldata,
                 GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
                 U256::ZERO,
-                None,
                 None,
                 false,
                 TransactionOrigin::UserInput {
@@ -2351,11 +3387,11 @@ mod test {
 
         // We read the storage key defined in the codebase of mock_fa_bridge_wrapper.sol
         // to check if the proxy was called.
-        fn get_storage_flag(host: &MockKernelHost, proxy: Address) -> U256 {
+        fn get_storage_flag(eth_accounts: &impl KeySpace, proxy: Address) -> U256 {
             let proxy_account = StorageAccount::from_address(&proxy).unwrap();
 
             proxy_account
-                .get_storage(host, &keccak256(b"FLAG_TAG").into())
+                .get_storage(eth_accounts, &keccak256(b"FLAG_TAG").into())
                 .unwrap()
         }
 
@@ -2368,12 +3404,13 @@ mod test {
         #[test]
         fn fa_bridge_precompile_fails_due_to_low_gas_limit() {
             let mut host = MockKernelHost::default();
-            init_precompile_bytecodes(&mut host, true).unwrap();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
             // Cover basic costs
             let gas_limit = 23460;
             let res = execute_fa_bridge(
-                &mut host,
+                &mut rk,
                 Address::ZERO,
                 withdrawCall::new((
                     Address::ZERO,
@@ -2398,18 +3435,19 @@ mod test {
         #[test]
         fn fa_bridge_precompile_fails_due_to_static_call() {
             let mut host = MockKernelHost::default();
-            init_precompile_bytecodes(&mut host, true).unwrap();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
             let caller = Address::from([1; 20]);
-            let static_call_bytecode = Bytes::from_hex("6080604052348015600e575f5ffd5b506102bf8061001c5f395ff3fe608060405234801561000f575f5ffd5b5060043610610029575f3560e01c806315ed14111461002d575b5f5ffd5b610047600480360381019061004291906101a5565b61005d565b604051610054919061021c565b60405180910390f35b5f5f5f8573ffffffffffffffffffffffffffffffffffffffff168585604051610087929190610271565b5f60405180830381855afa9150503d805f81146100bf576040519150601f19603f3d011682016040523d82523d5f602084013e6100c4565b606091505b5091509150816100d657805160208201fd5b81925050509392505050565b5f5ffd5b5f5ffd5b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f610113826100ea565b9050919050565b61012381610109565b811461012d575f5ffd5b50565b5f8135905061013e8161011a565b92915050565b5f5ffd5b5f5ffd5b5f5ffd5b5f5f83601f84011261016557610164610144565b5b8235905067ffffffffffffffff81111561018257610181610148565b5b60208301915083600182028301111561019e5761019d61014c565b5b9250929050565b5f5f5f604084860312156101bc576101bb6100e2565b5b5f6101c986828701610130565b935050602084013567ffffffffffffffff8111156101ea576101e96100e6565b5b6101f686828701610150565b92509250509250925092565b5f8115159050919050565b61021681610202565b82525050565b5f60208201905061022f5f83018461020d565b92915050565b5f81905092915050565b828183375f83830152505050565b5f6102588385610235565b935061026583858461023f565b82840190509392505050565b5f61027d82848661024d565b9150819050939250505056fea2646970667358221220479572b5582551531e4488ebe613bfc74bb6a52e067fdb85660015539d4a2d2b64736f6c634300081e0033").unwrap();
-            let static_caller = deploy_contract(&mut host, caller, static_call_bytecode);
+            let static_call_bytecode = Bytes::from_hex(STATIC_CALLER_BYTECODE).unwrap();
+            let static_caller = deploy_contract(&mut rk, caller, static_call_bytecode);
 
             let ticket_owner = Address::from([1; 20]);
             let amount = U256::from(5);
             let (ticketer, content, routing_info) =
-                setup_ticket(&mut host, ticket_owner, amount);
+                setup_ticket(rk.eth_accounts_mut(), ticket_owner, amount);
             let res = execute_call(
-                &mut host,
+                &mut rk,
                 caller,
                 makeStaticCallCall::new((
                     FA_BRIDGE_SOL_ADDR,
@@ -2438,18 +3476,19 @@ mod test {
         #[test]
         fn fa_bridge_precompile_fails_due_to_delegate_call() {
             let mut host = MockKernelHost::default();
-            init_precompile_bytecodes(&mut host, true).unwrap();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
             let caller = Address::from([1; 20]);
             let delegate_call_bytecode = Bytes::from_hex("6080604052348015600e575f5ffd5b506102bf8061001c5f395ff3fe608060405234801561000f575f5ffd5b5060043610610029575f3560e01c80638771074f1461002d575b5f5ffd5b610047600480360381019061004291906101a5565b61005d565b604051610054919061021c565b60405180910390f35b5f5f5f8573ffffffffffffffffffffffffffffffffffffffff168585604051610087929190610271565b5f60405180830381855af49150503d805f81146100bf576040519150601f19603f3d011682016040523d82523d5f602084013e6100c4565b606091505b5091509150816100d657805160208201fd5b81925050509392505050565b5f5ffd5b5f5ffd5b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f610113826100ea565b9050919050565b61012381610109565b811461012d575f5ffd5b50565b5f8135905061013e8161011a565b92915050565b5f5ffd5b5f5ffd5b5f5ffd5b5f5f83601f84011261016557610164610144565b5b8235905067ffffffffffffffff81111561018257610181610148565b5b60208301915083600182028301111561019e5761019d61014c565b5b9250929050565b5f5f5f604084860312156101bc576101bb6100e2565b5b5f6101c986828701610130565b935050602084013567ffffffffffffffff8111156101ea576101e96100e6565b5b6101f686828701610150565b92509250509250925092565b5f8115159050919050565b61021681610202565b82525050565b5f60208201905061022f5f83018461020d565b92915050565b5f81905092915050565b828183375f83830152505050565b5f6102588385610235565b935061026583858461023f565b82840190509392505050565b5f61027d82848661024d565b9150819050939250505056fea2646970667358221220065aceddd10343ed6e9faf40c53bcf49432de8e786641789238cf6d0eaf59c7364736f6c634300081e0033").unwrap();
             let delegate_caller =
-                deploy_contract(&mut host, caller, delegate_call_bytecode);
+                deploy_contract(&mut rk, caller, delegate_call_bytecode);
             let ticket_owner = Address::from([1; 20]);
             let amount = U256::from(5);
             let (ticketer, content, routing_info) =
-                setup_ticket(&mut host, ticket_owner, amount);
+                setup_ticket(rk.eth_accounts_mut(), ticket_owner, amount);
             let res = execute_call(
-                &mut host,
+                &mut rk,
                 caller,
                 makeDelegateCallCall::new((
                     FA_BRIDGE_SOL_ADDR,
@@ -2478,15 +3517,16 @@ mod test {
         #[test]
         fn fa_bridge_precompile_succeeds_without_l2_proxy_contract() {
             let mut host = MockKernelHost::default();
-            init_precompile_bytecodes(&mut host, true).unwrap();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
             let ticket_owner = Address::from([1; 20]);
             let amount = U256::from(5);
             let (ticketer, content, routing_info) =
-                setup_ticket(&mut host, ticket_owner, amount);
+                setup_ticket(rk.eth_accounts_mut(), ticket_owner, amount);
 
             let res = execute_fa_bridge(
-                &mut host,
+                &mut rk,
                 ticket_owner,
                 withdrawCall::new((
                     ticket_owner,
@@ -2519,7 +3559,8 @@ mod test {
         #[test]
         fn fa_bridge_precompile_cannot_call_itself() {
             let mut host = MockKernelHost::default();
-            init_precompile_bytecodes(&mut host, true).unwrap();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
             let caller = Address::from([1; 20]);
             let reentrancy_tester_bytecode = Bytes::from_hex("608060405234801561000f575f5ffd5b5060405161156d38038061156d83398181016040528101906100319190610323565b61004586868686868661005060201b60201c565b5050505050506106ba565b855f5f6101000a81548173ffffffffffffffffffffffffffffffffffffffff021916908373ffffffffffffffffffffffffffffffffffffffff160217905550846001908161009e91906105eb565b50836002819055508260035f6101000a81548175ffffffffffffffffffffffffffffffffffffffffffff021916908360501c021790555081600490816100e491906105eb565b5080600581905550505050505050565b5f604051905090565b5f5ffd5b5f5ffd5b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f61012e82610105565b9050919050565b61013e81610124565b8114610148575f5ffd5b50565b5f8151905061015981610135565b92915050565b5f5ffd5b5f5ffd5b5f601f19601f8301169050919050565b7f4e487b71000000000000000000000000000000000000000000000000000000005f52604160045260245ffd5b6101ad82610167565b810181811067ffffffffffffffff821117156101cc576101cb610177565b5b80604052505050565b5f6101de6100f4565b90506101ea82826101a4565b919050565b5f67ffffffffffffffff82111561020957610208610177565b5b61021282610167565b9050602081019050919050565b8281835e5f83830152505050565b5f61023f61023a846101ef565b6101d5565b90508281526020810184848401111561025b5761025a610163565b5b61026684828561021f565b509392505050565b5f82601f8301126102825761028161015f565b5b815161029284826020860161022d565b91505092915050565b5f819050919050565b6102ad8161029b565b81146102b7575f5ffd5b50565b5f815190506102c8816102a4565b92915050565b5f7fffffffffffffffffffffffffffffffffffffffffffff0000000000000000000082169050919050565b610302816102ce565b811461030c575f5ffd5b50565b5f8151905061031d816102f9565b92915050565b5f5f5f5f5f5f60c0878903121561033d5761033c6100fd565b5b5f61034a89828a0161014b565b965050602087015167ffffffffffffffff81111561036b5761036a610101565b5b61037789828a0161026e565b955050604061038889828a016102ba565b945050606061039989828a0161030f565b935050608087015167ffffffffffffffff8111156103ba576103b9610101565b5b6103c689828a0161026e565b92505060a06103d789828a016102ba565b9150509295509295509295565b5f81519050919050565b7f4e487b71000000000000000000000000000000000000000000000000000000005f52602260045260245ffd5b5f600282049050600182168061043257607f821691505b602082108103610445576104446103ee565b5b50919050565b5f819050815f5260205f209050919050565b5f6020601f8301049050919050565b5f82821b905092915050565b5f600883026104a77fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8261046c565b6104b1868361046c565b95508019841693508086168417925050509392505050565b5f819050919050565b5f6104ec6104e76104e28461029b565b6104c9565b61029b565b9050919050565b5f819050919050565b610505836104d2565b610519610511826104f3565b848454610478565b825550505050565b5f5f905090565b610530610521565b61053b8184846104fc565b505050565b5b8181101561055e576105535f82610528565b600181019050610541565b5050565b601f8211156105a3576105748161044b565b61057d8461045d565b8101602085101561058c578190505b6105a06105988561045d565b830182610540565b50505b505050565b5f82821c905092915050565b5f6105c35f19846008026105a8565b1980831691505092915050565b5f6105db83836105b4565b9150826002028217905092915050565b6105f4826103e4565b67ffffffffffffffff81111561060d5761060c610177565b5b610617825461041b565b610622828285610562565b5f60209050601f831160018114610653575f8415610641578287015190505b61064b85826105d0565b8655506106b2565b601f1984166106618661044b565b5f5b8281101561068857848901518255600182019150602085019450602081019050610663565b868310156106a557848901516106a1601f8916826105b4565b8355505b6001600288020188555050505b505050505050565b610ea6806106c75f395ff3fe608060405234801561000f575f5ffd5b5060043610610091575f3560e01c806359537d491161006457806359537d491461010b57806373af3851146101275780638a4d5a6714610145578063aa8c217c14610163578063b5c5f6721461018157610091565b8063071c9308146100955780630be69fcd146100b35780630efe6a8b146100d15780633f70f347146100ed575b5f5ffd5b61009d61019d565b6040516100aa91906105a3565b60405180910390f35b6100bb6101c1565b6040516100c891906105d4565b60405180910390f35b6100eb60048036038101906100e69190610652565b6101c7565b005b6100f56101d4565b60405161010291906106dc565b60405180910390f35b6101256004803603810190610120919061085b565b6101e6565b005b61012f61028a565b60405161013c919061097c565b60405180910390f35b61014d610316565b60405161015a919061097c565b60405180910390f35b61016b6103a2565b60405161017891906105d4565b60405180910390f35b61019b60048036038101906101969190610652565b6103a8565b005b5f5f9054906101000a900473ffffffffffffffffffffffffffffffffffffffff1681565b60055481565b6101cf6103b5565b505050565b60035f9054906101000a900460501b81565b855f5f6101000a81548173ffffffffffffffffffffffffffffffffffffffff021916908373ffffffffffffffffffffffffffffffffffffffff16021790555084600190816102349190610b99565b50836002819055508260035f6101000a81548175ffffffffffffffffffffffffffffffffffffffffffff021916908360501c0217905550816004908161027a9190610b99565b5080600581905550505050505050565b60018054610297906109c9565b80601f01602080910402602001604051908101604052809291908181526020018280546102c3906109c9565b801561030e5780601f106102e55761010080835404028352916020019161030e565b820191905f5260205f20905b8154815290600101906020018083116102f157829003601f168201915b505050505081565b60048054610323906109c9565b80601f016020809104026020016040519081016040528092919081815260200182805461034f906109c9565b801561039a5780601f106103715761010080835404028352916020019161039a565b820191905f5260205f20905b81548152906001019060200180831161037d57829003601f168201915b505050505081565b60025481565b6103b06103b5565b505050565b5f30600160025460035f9054906101000a900460501b60046040516024016103e1959493929190610ce9565b6040516020818303038152906040527f80fc1fe3000000000000000000000000000000000000000000000000000000007bffffffffffffffffffffffffffffffffffffffffffffffffffffffff19166020820180517bffffffffffffffffffffffffffffffffffffffffffffffffffffffff8381831617835250505050905061048e5f5f9054906101000a900473ffffffffffffffffffffffffffffffffffffffff16825f600554610491565b50565b5f600190505b81811161055d575f8573ffffffffffffffffffffffffffffffffffffffff1684866040516104c59190610d82565b5f6040518083038185875af1925050503d805f81146104ff576040519150601f19603f3d011682016040523d82523d5f602084013e610504565b606091505b5050905080610548576040517f08c379a000000000000000000000000000000000000000000000000000000000815260040161053f90610df2565b60405180910390fd5b6001826105559190610e3d565b915050610497565b5050505050565b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f61058d82610564565b9050919050565b61059d81610583565b82525050565b5f6020820190506105b65f830184610594565b92915050565b5f819050919050565b6105ce816105bc565b82525050565b5f6020820190506105e75f8301846105c5565b92915050565b5f604051905090565b5f5ffd5b5f5ffd5b61060781610583565b8114610611575f5ffd5b50565b5f81359050610622816105fe565b92915050565b610631816105bc565b811461063b575f5ffd5b50565b5f8135905061064c81610628565b92915050565b5f5f5f60608486031215610669576106686105f6565b5b5f61067686828701610614565b93505060206106878682870161063e565b92505060406106988682870161063e565b9150509250925092565b5f7fffffffffffffffffffffffffffffffffffffffffffff0000000000000000000082169050919050565b6106d6816106a2565b82525050565b5f6020820190506106ef5f8301846106cd565b92915050565b5f5ffd5b5f5ffd5b5f601f19601f8301169050919050565b7f4e487b71000000000000000000000000000000000000000000000000000000005f52604160045260245ffd5b610743826106fd565b810181811067ffffffffffffffff821117156107625761076161070d565b5b80604052505050565b5f6107746105ed565b9050610780828261073a565b919050565b5f67ffffffffffffffff82111561079f5761079e61070d565b5b6107a8826106fd565b9050602081019050919050565b828183375f83830152505050565b5f6107d56107d084610785565b61076b565b9050828152602081018484840111156107f1576107f06106f9565b5b6107fc8482856107b5565b509392505050565b5f82601f830112610818576108176106f5565b5b81356108288482602086016107c3565b91505092915050565b61083a816106a2565b8114610844575f5ffd5b50565b5f8135905061085581610831565b92915050565b5f5f5f5f5f5f60c08789031215610875576108746105f6565b5b5f61088289828a01610614565b965050602087013567ffffffffffffffff8111156108a3576108a26105fa565b5b6108af89828a01610804565b95505060406108c089828a0161063e565b94505060606108d189828a01610847565b935050608087013567ffffffffffffffff8111156108f2576108f16105fa565b5b6108fe89828a01610804565b92505060a061090f89828a0161063e565b9150509295509295509295565b5f81519050919050565b5f82825260208201905092915050565b8281835e5f83830152505050565b5f61094e8261091c565b6109588185610926565b9350610968818560208601610936565b610971816106fd565b840191505092915050565b5f6020820190508181035f8301526109948184610944565b905092915050565b7f4e487b71000000000000000000000000000000000000000000000000000000005f52602260045260245ffd5b5f60028204905060018216806109e057607f821691505b6020821081036109f3576109f261099c565b5b50919050565b5f819050815f5260205f209050919050565b5f6020601f8301049050919050565b5f82821b905092915050565b5f60088302610a557fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff82610a1a565b610a5f8683610a1a565b95508019841693508086168417925050509392505050565b5f819050919050565b5f610a9a610a95610a90846105bc565b610a77565b6105bc565b9050919050565b5f819050919050565b610ab383610a80565b610ac7610abf82610aa1565b848454610a26565b825550505050565b5f5f905090565b610ade610acf565b610ae9818484610aaa565b505050565b5b81811015610b0c57610b015f82610ad6565b600181019050610aef565b5050565b601f821115610b5157610b22816109f9565b610b2b84610a0b565b81016020851015610b3a578190505b610b4e610b4685610a0b565b830182610aee565b50505b505050565b5f82821c905092915050565b5f610b715f1984600802610b56565b1980831691505092915050565b5f610b898383610b62565b9150826002028217905092915050565b610ba28261091c565b67ffffffffffffffff811115610bbb57610bba61070d565b5b610bc582546109c9565b610bd0828285610b10565b5f60209050601f831160018114610c01575f8415610bef578287015190505b610bf98582610b7e565b865550610c60565b601f198416610c0f866109f9565b5f5b82811015610c3657848901518255600182019150602085019450602081019050610c11565b86831015610c535784890151610c4f601f891682610b62565b8355505b6001600288020188555050505b505050505050565b5f8154610c74816109c9565b610c7e8186610926565b9450600182165f8114610c985760018114610cae57610ce0565b60ff198316865281151560200286019350610ce0565b610cb7856109f9565b5f5b83811015610cd857815481890152600182019150602081019050610cb9565b808801955050505b50505092915050565b5f60a082019050610cfc5f830188610594565b8181036020830152610d0e8187610c68565b9050610d1d60408301866105c5565b610d2a60608301856106cd565b8181036080830152610d3c8184610c68565b90509695505050505050565b5f81905092915050565b5f610d5c8261091c565b610d668185610d48565b9350610d76818560208601610936565b80840191505092915050565b5f610d8d8284610d52565b915081905092915050565b5f82825260208201905092915050565b7f43616c6c20746f2074617267657420636f6e7472616374206661696c656400005f82015250565b5f610ddc601e83610d98565b9150610de782610da8565b602082019050919050565b5f6020820190508181035f830152610e0981610dd0565b9050919050565b7f4e487b71000000000000000000000000000000000000000000000000000000005f52601160045260245ffd5b5f610e47826105bc565b9150610e52836105bc565b9250828201905080821115610e6a57610e69610e10565b5b9291505056fea264697066735822122030849f76b9e4e5acaa2fa563f76431ebe5059d03f496c9d7d864978421d72a6e64736f6c634300081e0033").unwrap();
@@ -2545,7 +3586,7 @@ mod test {
             .abi_encode()
             .into();
             let reentrancy_tester = deploy_contract(
-                &mut host,
+                &mut rk,
                 caller,
                 [reentrancy_tester_bytecode, calldata].concat().into(),
             );
@@ -2553,14 +3594,14 @@ mod test {
                 StorageAccount::from_address(&Address::ZERO).unwrap();
             system_account
                 .write_ticket_balance(
-                    &mut host,
+                    rk.eth_accounts_mut(),
                     &ticket_hash(&ticket),
                     &reentrancy_tester,
                     U256::from(100),
                 )
                 .unwrap();
             let res = execute_fa_bridge(
-                &mut host,
+                &mut rk,
                 caller,
                 withdrawCall::new((
                     reentrancy_tester,
@@ -2654,7 +3695,8 @@ mod test {
         #[test]
         fn fa_deposit_reached_wrapper_contract() {
             let mut host = MockKernelHost::default();
-            init_precompile_bytecodes(&mut host, true).unwrap();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
             let caller = Address::from([1; 20]);
             let mock_wrapper_bytecode = Bytes::from_hex("608060405234801561000f575f5ffd5b50604051610a58380380610a5883398181016040528101906100319190610330565b610041848461009e60201b60201c565b5f819055508160015f6101000a81548173ffffffffffffffffffffffffffffffffffffffff021916908373ffffffffffffffffffffffffffffffffffffffff160217905550610095816100d260201b60201c565b505050506104a3565b5f82826040516020016100b2929190610414565b604051602081830303815290604052805190602001205f1c905092915050565b5f6040516020016100e29061048f565b6040516020818303038152906040528051906020012090508181555050565b5f604051905090565b5f5ffd5b5f5ffd5b5f7fffffffffffffffffffffffffffffffffffffffffffff0000000000000000000082169050919050565b61014681610112565b8114610150575f5ffd5b50565b5f815190506101618161013d565b92915050565b5f5ffd5b5f5ffd5b5f601f19601f8301169050919050565b7f4e487b71000000000000000000000000000000000000000000000000000000005f52604160045260245ffd5b6101b58261016f565b810181811067ffffffffffffffff821117156101d4576101d361017f565b5b80604052505050565b5f6101e6610101565b90506101f282826101ac565b919050565b5f67ffffffffffffffff8211156102115761021061017f565b5b61021a8261016f565b9050602081019050919050565b8281835e5f83830152505050565b5f610247610242846101f7565b6101dd565b9050828152602081018484840111156102635761026261016b565b5b61026e848285610227565b509392505050565b5f82601f83011261028a57610289610167565b5b815161029a848260208601610235565b91505092915050565b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f6102cc826102a3565b9050919050565b6102dc816102c2565b81146102e6575f5ffd5b50565b5f815190506102f7816102d3565b92915050565b5f819050919050565b61030f816102fd565b8114610319575f5ffd5b50565b5f8151905061032a81610306565b92915050565b5f5f5f5f608085870312156103485761034761010a565b5b5f61035587828801610153565b945050602085015167ffffffffffffffff8111156103765761037561010e565b5b61038287828801610276565b9350506040610393878288016102e9565b92505060606103a48782880161031c565b91505092959194509250565b5f819050919050565b6103ca6103c582610112565b6103b0565b82525050565b5f81519050919050565b5f81905092915050565b5f6103ee826103d0565b6103f881856103da565b9350610408818560208601610227565b80840191505092915050565b5f61041f82856103b9565b60168201915061042f82846103e4565b91508190509392505050565b5f81905092915050565b7f464c41475f5441470000000000000000000000000000000000000000000000005f82015250565b5f61047960088361043b565b915061048482610445565b600882019050919050565b5f6104998261046d565b9150819050919050565b6105a8806104b05f395ff3fe608060405234801561000f575f5ffd5b5060043610610034575f3560e01c80630efe6a8b14610038578063b5c5f67214610054575b5f5ffd5b610052600480360381019061004d919061038c565b610070565b005b61006e6004803603810190610069919061038c565b61019e565b005b3373ffffffffffffffffffffffffffffffffffffffff1660015f9054906101000a900473ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff16146100ff576040517f08c379a00000000000000000000000000000000000000000000000000000000081526004016100f69061045c565b60405180910390fd5b805f5414610142576040517f08c379a0000000000000000000000000000000000000000000000000000000008152600401610139906104c4565b60405180910390fd5b8273ffffffffffffffffffffffffffffffffffffffff167f0f6798a560793a54c3bcfe86a93cde1e73087d944c0ea20544137d41213968858360405161018891906104f1565b60405180910390a2610199826102cc565b505050565b3373ffffffffffffffffffffffffffffffffffffffff1660015f9054906101000a900473ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff161461022d576040517f08c379a00000000000000000000000000000000000000000000000000000000081526004016102249061045c565b60405180910390fd5b805f5414610270576040517f08c379a0000000000000000000000000000000000000000000000000000000008152600401610267906104c4565b60405180910390fd5b8273ffffffffffffffffffffffffffffffffffffffff167fcc16f5dbb4873280815c1ee09dbd06736cffcc184412cf7a71a0fdb75d397ca5836040516102b691906104f1565b60405180910390a26102c7826102cc565b505050565b5f6040516020016102dc9061055e565b6040516020818303038152906040528051906020012090508181555050565b5f5ffd5b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f610328826102ff565b9050919050565b6103388161031e565b8114610342575f5ffd5b50565b5f813590506103538161032f565b92915050565b5f819050919050565b61036b81610359565b8114610375575f5ffd5b50565b5f8135905061038681610362565b92915050565b5f5f5f606084860312156103a3576103a26102fb565b5b5f6103b086828701610345565b93505060206103c186828701610378565b92505060406103d286828701610378565b9150509250925092565b5f82825260208201905092915050565b7f4d6f636b577261707065723a206f6e6c79206b65726e656c20616c6c6f7765645f8201527f20746f206d696e7420746f6b656e730000000000000000000000000000000000602082015250565b5f610446602f836103dc565b9150610451826103ec565b604082019050919050565b5f6020820190508181035f8301526104738161043a565b9050919050565b7f4d6f636b577261707065723a2077726f6e67207469636b6574206861736800005f82015250565b5f6104ae601e836103dc565b91506104b98261047a565b602082019050919050565b5f6020820190508181035f8301526104db816104a2565b9050919050565b6104eb81610359565b82525050565b5f6020820190506105045f8301846104e2565b92915050565b5f81905092915050565b7f464c41475f5441470000000000000000000000000000000000000000000000005f82015250565b5f61054860088361050a565b915061055382610514565b600882019050919050565b5f6105688261053c565b915081905091905056fea26469706673582212208a68bac19629ffb15854b8a4320f7ad75da8dceb352e6e89ec31c8eca1cdbb3a64736f6c634300081e0033").unwrap();
@@ -2671,7 +3713,7 @@ mod test {
             .into();
 
             let proxy = deploy_contract(
-                &mut host,
+                &mut rk,
                 caller,
                 [mock_wrapper_bytecode, constructor_calldata]
                     .concat()
@@ -2686,20 +3728,20 @@ mod test {
                 inboxMsgId: U256::ZERO,
             };
 
-            let outcome = execute_fa_deposit(&mut host, caller, deposit.clone());
+            let outcome = execute_fa_deposit(&mut rk, caller, deposit.clone());
             assert!(outcome.result.is_success());
             assert_eq!(outcome.result.logs().len(), 2);
 
-            let flag = get_storage_flag(&host, proxy);
+            let flag = get_storage_flag(rk.eth_accounts(), proxy);
             assert_eq!(deposit.amount, flag);
 
             let system_account = StorageAccount::from_address(&Address::ZERO).unwrap();
             let receiver_balance = system_account
-                .read_ticket_balance(&host, &ticket_hash(&ticket), &caller)
+                .read_ticket_balance(rk.eth_accounts(), &ticket_hash(&ticket), &caller)
                 .unwrap();
             assert_eq!(receiver_balance, U256::ZERO);
             let proxy_balance = system_account
-                .read_ticket_balance(&host, &ticket_hash(&ticket), &proxy)
+                .read_ticket_balance(rk.eth_accounts(), &ticket_hash(&ticket), &proxy)
                 .unwrap();
             assert_eq!(proxy_balance, deposit.amount);
 
@@ -2720,7 +3762,8 @@ mod test {
         #[test]
         fn fa_deposit_proxy_state_reverted_if_ticket_balance_overflows() {
             let mut host = MockKernelHost::default();
-            init_precompile_bytecodes(&mut host, true).unwrap();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
             let caller = Address::from([1; 20]);
             let mock_wrapper_bytecode = Bytes::from_hex("608060405234801561000f575f5ffd5b50604051610a58380380610a5883398181016040528101906100319190610330565b610041848461009e60201b60201c565b5f819055508160015f6101000a81548173ffffffffffffffffffffffffffffffffffffffff021916908373ffffffffffffffffffffffffffffffffffffffff160217905550610095816100d260201b60201c565b505050506104a3565b5f82826040516020016100b2929190610414565b604051602081830303815290604052805190602001205f1c905092915050565b5f6040516020016100e29061048f565b6040516020818303038152906040528051906020012090508181555050565b5f604051905090565b5f5ffd5b5f5ffd5b5f7fffffffffffffffffffffffffffffffffffffffffffff0000000000000000000082169050919050565b61014681610112565b8114610150575f5ffd5b50565b5f815190506101618161013d565b92915050565b5f5ffd5b5f5ffd5b5f601f19601f8301169050919050565b7f4e487b71000000000000000000000000000000000000000000000000000000005f52604160045260245ffd5b6101b58261016f565b810181811067ffffffffffffffff821117156101d4576101d361017f565b5b80604052505050565b5f6101e6610101565b90506101f282826101ac565b919050565b5f67ffffffffffffffff8211156102115761021061017f565b5b61021a8261016f565b9050602081019050919050565b8281835e5f83830152505050565b5f610247610242846101f7565b6101dd565b9050828152602081018484840111156102635761026261016b565b5b61026e848285610227565b509392505050565b5f82601f83011261028a57610289610167565b5b815161029a848260208601610235565b91505092915050565b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f6102cc826102a3565b9050919050565b6102dc816102c2565b81146102e6575f5ffd5b50565b5f815190506102f7816102d3565b92915050565b5f819050919050565b61030f816102fd565b8114610319575f5ffd5b50565b5f8151905061032a81610306565b92915050565b5f5f5f5f608085870312156103485761034761010a565b5b5f61035587828801610153565b945050602085015167ffffffffffffffff8111156103765761037561010e565b5b61038287828801610276565b9350506040610393878288016102e9565b92505060606103a48782880161031c565b91505092959194509250565b5f819050919050565b6103ca6103c582610112565b6103b0565b82525050565b5f81519050919050565b5f81905092915050565b5f6103ee826103d0565b6103f881856103da565b9350610408818560208601610227565b80840191505092915050565b5f61041f82856103b9565b60168201915061042f82846103e4565b91508190509392505050565b5f81905092915050565b7f464c41475f5441470000000000000000000000000000000000000000000000005f82015250565b5f61047960088361043b565b915061048482610445565b600882019050919050565b5f6104998261046d565b9150819050919050565b6105a8806104b05f395ff3fe608060405234801561000f575f5ffd5b5060043610610034575f3560e01c80630efe6a8b14610038578063b5c5f67214610054575b5f5ffd5b610052600480360381019061004d919061038c565b610070565b005b61006e6004803603810190610069919061038c565b61019e565b005b3373ffffffffffffffffffffffffffffffffffffffff1660015f9054906101000a900473ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff16146100ff576040517f08c379a00000000000000000000000000000000000000000000000000000000081526004016100f69061045c565b60405180910390fd5b805f5414610142576040517f08c379a0000000000000000000000000000000000000000000000000000000008152600401610139906104c4565b60405180910390fd5b8273ffffffffffffffffffffffffffffffffffffffff167f0f6798a560793a54c3bcfe86a93cde1e73087d944c0ea20544137d41213968858360405161018891906104f1565b60405180910390a2610199826102cc565b505050565b3373ffffffffffffffffffffffffffffffffffffffff1660015f9054906101000a900473ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff161461022d576040517f08c379a00000000000000000000000000000000000000000000000000000000081526004016102249061045c565b60405180910390fd5b805f5414610270576040517f08c379a0000000000000000000000000000000000000000000000000000000008152600401610267906104c4565b60405180910390fd5b8273ffffffffffffffffffffffffffffffffffffffff167fcc16f5dbb4873280815c1ee09dbd06736cffcc184412cf7a71a0fdb75d397ca5836040516102b691906104f1565b60405180910390a26102c7826102cc565b505050565b5f6040516020016102dc9061055e565b6040516020818303038152906040528051906020012090508181555050565b5f5ffd5b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f610328826102ff565b9050919050565b6103388161031e565b8114610342575f5ffd5b50565b5f813590506103538161032f565b92915050565b5f819050919050565b61036b81610359565b8114610375575f5ffd5b50565b5f8135905061038681610362565b92915050565b5f5f5f606084860312156103a3576103a26102fb565b5b5f6103b086828701610345565b93505060206103c186828701610378565b92505060406103d286828701610378565b9150509250925092565b5f82825260208201905092915050565b7f4d6f636b577261707065723a206f6e6c79206b65726e656c20616c6c6f7765645f8201527f20746f206d696e7420746f6b656e730000000000000000000000000000000000602082015250565b5f610446602f836103dc565b9150610451826103ec565b604082019050919050565b5f6020820190508181035f8301526104738161043a565b9050919050565b7f4d6f636b577261707065723a2077726f6e67207469636b6574206861736800005f82015250565b5f6104ae601e836103dc565b91506104b98261047a565b602082019050919050565b5f6020820190508181035f8301526104db816104a2565b9050919050565b6104eb81610359565b82525050565b5f6020820190506105045f8301846104e2565b92915050565b5f81905092915050565b7f464c41475f5441470000000000000000000000000000000000000000000000005f82015250565b5f61054860088361050a565b915061055382610514565b600882019050919050565b5f6105688261053c565b915081905091905056fea26469706673582212208a68bac19629ffb15854b8a4320f7ad75da8dceb352e6e89ec31c8eca1cdbb3a64736f6c634300081e0033").unwrap();
@@ -2737,7 +3780,7 @@ mod test {
             .into();
 
             let proxy = deploy_contract(
-                &mut host,
+                &mut rk,
                 caller,
                 [mock_wrapper_bytecode, constructor_calldata]
                     .concat()
@@ -2754,10 +3797,15 @@ mod test {
             let mut system_account =
                 StorageAccount::from_address(&Address::ZERO).unwrap();
             system_account
-                .write_ticket_balance(&mut host, &ticket_hash(&ticket), &proxy, U256::MAX)
+                .write_ticket_balance(
+                    rk.eth_accounts_mut(),
+                    &ticket_hash(&ticket),
+                    &proxy,
+                    U256::MAX,
+                )
                 .unwrap();
 
-            let outcome = execute_fa_deposit(&mut host, caller, deposit);
+            let outcome = execute_fa_deposit(&mut rk, caller, deposit);
             dbg!(&outcome);
             assert_eq!(RevertReason::decode(outcome.result.output().unwrap()).unwrap().to_string(), "revert: Failed to increment ticket balance: ticket_balance_add call was unsuccessful".to_string());
         }
@@ -2765,7 +3813,8 @@ mod test {
         #[test]
         fn fa_deposit_refused_non_compatible_interface() {
             let mut host = MockKernelHost::default();
-            init_precompile_bytecodes(&mut host, true).unwrap();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
             let caller = Address::from([1; 20]);
             let proxy = Address::from([2; 20]);
@@ -2782,22 +3831,22 @@ mod test {
             // Making it look as a smart contract
             let bytecode: Bytes = [208u8; 1024].to_vec().into();
             let code_hash = keccak256(&bytecode);
-            CodeStorage::add(&mut host, &bytecode, Some(code_hash)).unwrap();
+            CodeStorage::add(rk.eth_accounts_mut(), &bytecode, Some(code_hash)).unwrap();
             let mut account = StorageAccount::from_address(&proxy).unwrap();
-            let mut info = account.info(&mut host).unwrap();
+            let mut info = account.info(rk.eth_accounts_mut()).unwrap();
             info.code_hash = code_hash;
-            account.set_info(&mut host, info).unwrap();
+            account.set_info(rk.eth_accounts_mut(), info).unwrap();
 
-            let outcome = execute_fa_deposit(&mut host, caller, deposit.clone());
+            let outcome = execute_fa_deposit(&mut rk, caller, deposit.clone());
             assert_eq!(outcome.result.logs().len(), 1);
 
             let system_account = StorageAccount::from_address(&Address::ZERO).unwrap();
             let receiver_balance = system_account
-                .read_ticket_balance(&host, &ticket_hash(&ticket), &caller)
+                .read_ticket_balance(rk.eth_accounts(), &ticket_hash(&ticket), &caller)
                 .unwrap();
             assert_eq!(receiver_balance, deposit.amount);
             let proxy_balance = system_account
-                .read_ticket_balance(&host, &ticket_hash(&ticket), &proxy)
+                .read_ticket_balance(rk.eth_accounts(), &ticket_hash(&ticket), &proxy)
                 .unwrap();
             assert_eq!(proxy_balance, U256::ZERO);
         }
@@ -2805,7 +3854,8 @@ mod test {
         #[test]
         fn fa_withdrawal_executed_via_l2_proxy_contract() {
             let mut host = MockKernelHost::default();
-            init_precompile_bytecodes(&mut host, true).unwrap();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
             let caller = Address::from([1; 20]);
             let mock_wrapper_bytecode = Bytes::from_hex("608060405234801561000f575f5ffd5b50604051610a58380380610a5883398181016040528101906100319190610330565b610041848461009e60201b60201c565b5f819055508160015f6101000a81548173ffffffffffffffffffffffffffffffffffffffff021916908373ffffffffffffffffffffffffffffffffffffffff160217905550610095816100d260201b60201c565b505050506104a3565b5f82826040516020016100b2929190610414565b604051602081830303815290604052805190602001205f1c905092915050565b5f6040516020016100e29061048f565b6040516020818303038152906040528051906020012090508181555050565b5f604051905090565b5f5ffd5b5f5ffd5b5f7fffffffffffffffffffffffffffffffffffffffffffff0000000000000000000082169050919050565b61014681610112565b8114610150575f5ffd5b50565b5f815190506101618161013d565b92915050565b5f5ffd5b5f5ffd5b5f601f19601f8301169050919050565b7f4e487b71000000000000000000000000000000000000000000000000000000005f52604160045260245ffd5b6101b58261016f565b810181811067ffffffffffffffff821117156101d4576101d361017f565b5b80604052505050565b5f6101e6610101565b90506101f282826101ac565b919050565b5f67ffffffffffffffff8211156102115761021061017f565b5b61021a8261016f565b9050602081019050919050565b8281835e5f83830152505050565b5f610247610242846101f7565b6101dd565b9050828152602081018484840111156102635761026261016b565b5b61026e848285610227565b509392505050565b5f82601f83011261028a57610289610167565b5b815161029a848260208601610235565b91505092915050565b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f6102cc826102a3565b9050919050565b6102dc816102c2565b81146102e6575f5ffd5b50565b5f815190506102f7816102d3565b92915050565b5f819050919050565b61030f816102fd565b8114610319575f5ffd5b50565b5f8151905061032a81610306565b92915050565b5f5f5f5f608085870312156103485761034761010a565b5b5f61035587828801610153565b945050602085015167ffffffffffffffff8111156103765761037561010e565b5b61038287828801610276565b9350506040610393878288016102e9565b92505060606103a48782880161031c565b91505092959194509250565b5f819050919050565b6103ca6103c582610112565b6103b0565b82525050565b5f81519050919050565b5f81905092915050565b5f6103ee826103d0565b6103f881856103da565b9350610408818560208601610227565b80840191505092915050565b5f61041f82856103b9565b60168201915061042f82846103e4565b91508190509392505050565b5f81905092915050565b7f464c41475f5441470000000000000000000000000000000000000000000000005f82015250565b5f61047960088361043b565b915061048482610445565b600882019050919050565b5f6104998261046d565b9150819050919050565b6105a8806104b05f395ff3fe608060405234801561000f575f5ffd5b5060043610610034575f3560e01c80630efe6a8b14610038578063b5c5f67214610054575b5f5ffd5b610052600480360381019061004d919061038c565b610070565b005b61006e6004803603810190610069919061038c565b61019e565b005b3373ffffffffffffffffffffffffffffffffffffffff1660015f9054906101000a900473ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff16146100ff576040517f08c379a00000000000000000000000000000000000000000000000000000000081526004016100f69061045c565b60405180910390fd5b805f5414610142576040517f08c379a0000000000000000000000000000000000000000000000000000000008152600401610139906104c4565b60405180910390fd5b8273ffffffffffffffffffffffffffffffffffffffff167f0f6798a560793a54c3bcfe86a93cde1e73087d944c0ea20544137d41213968858360405161018891906104f1565b60405180910390a2610199826102cc565b505050565b3373ffffffffffffffffffffffffffffffffffffffff1660015f9054906101000a900473ffffffffffffffffffffffffffffffffffffffff1673ffffffffffffffffffffffffffffffffffffffff161461022d576040517f08c379a00000000000000000000000000000000000000000000000000000000081526004016102249061045c565b60405180910390fd5b805f5414610270576040517f08c379a0000000000000000000000000000000000000000000000000000000008152600401610267906104c4565b60405180910390fd5b8273ffffffffffffffffffffffffffffffffffffffff167fcc16f5dbb4873280815c1ee09dbd06736cffcc184412cf7a71a0fdb75d397ca5836040516102b691906104f1565b60405180910390a26102c7826102cc565b505050565b5f6040516020016102dc9061055e565b6040516020818303038152906040528051906020012090508181555050565b5f5ffd5b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f610328826102ff565b9050919050565b6103388161031e565b8114610342575f5ffd5b50565b5f813590506103538161032f565b92915050565b5f819050919050565b61036b81610359565b8114610375575f5ffd5b50565b5f8135905061038681610362565b92915050565b5f5f5f606084860312156103a3576103a26102fb565b5b5f6103b086828701610345565b93505060206103c186828701610378565b92505060406103d286828701610378565b9150509250925092565b5f82825260208201905092915050565b7f4d6f636b577261707065723a206f6e6c79206b65726e656c20616c6c6f7765645f8201527f20746f206d696e7420746f6b656e730000000000000000000000000000000000602082015250565b5f610446602f836103dc565b9150610451826103ec565b604082019050919050565b5f6020820190508181035f8301526104738161043a565b9050919050565b7f4d6f636b577261707065723a2077726f6e67207469636b6574206861736800005f82015250565b5f6104ae601e836103dc565b91506104b98261047a565b602082019050919050565b5f6020820190508181035f8301526104db816104a2565b9050919050565b6104eb81610359565b82525050565b5f6020820190506105045f8301846104e2565b92915050565b5f81905092915050565b7f464c41475f5441470000000000000000000000000000000000000000000000005f82015250565b5f61054860088361050a565b915061055382610514565b600882019050919050565b5f6105688261053c565b915081905091905056fea26469706673582212208a68bac19629ffb15854b8a4320f7ad75da8dceb352e6e89ec31c8eca1cdbb3a64736f6c634300081e0033").unwrap();
@@ -2823,7 +3873,7 @@ mod test {
             .into();
 
             let proxy = deploy_contract(
-                &mut host,
+                &mut rk,
                 caller,
                 [mock_wrapper_bytecode, constructor_calldata]
                     .concat()
@@ -2857,7 +3907,7 @@ mod test {
                 StorageAccount::from_address(&Address::ZERO).unwrap();
             system_account
                 .write_ticket_balance(
-                    &mut host,
+                    rk.eth_accounts_mut(),
                     &ticket_hash(&ticket),
                     &proxy,
                     fa_withdrawal.amount,
@@ -2872,7 +3922,7 @@ mod test {
             ]
             .concat();
             let outcome = execute_fa_bridge(
-                &mut host,
+                &mut rk,
                 caller,
                 withdrawCall::new((
                     proxy,
@@ -2890,14 +3940,16 @@ mod test {
             assert!(!outcome.withdrawals.is_empty());
 
             // Ensure proxy contract state changed
-            let flag = get_storage_flag(&host, proxy);
+            let flag = get_storage_flag(rk.eth_accounts(), proxy);
             assert_eq!(fa_withdrawal.amount, flag);
 
             let system_account = StorageAccount::from_address(&Address::ZERO).unwrap();
             let balance = system_account
-                .read_ticket_balance(&host, &ticket_hash(&ticket), &proxy)
+                .read_ticket_balance(rk.eth_accounts(), &ticket_hash(&ticket), &proxy)
                 .unwrap();
-            let global_counter = system_account.read_global_counter(&host).unwrap();
+            let global_counter = system_account
+                .read_global_counter(rk.eth_accounts())
+                .unwrap();
             assert_eq!(balance, U256::ZERO);
 
             let burn_event =
@@ -2919,16 +3971,17 @@ mod test {
         #[test]
         fn fa_withdrawal_fails_due_to_insufficient_balance() {
             let mut host = MockKernelHost::default();
-            init_precompile_bytecodes(&mut host, true).unwrap();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
             let caller = Address::from([1; 20]);
             let proxy = Address::from([2; 20]);
             let amount = U256::from(10u64);
             let (ticketer, content, routing_info) =
-                setup_ticket(&mut host, caller, amount);
+                setup_ticket(rk.eth_accounts_mut(), caller, amount);
 
             let outcome = execute_fa_bridge(
-                &mut host,
+                &mut rk,
                 caller,
                 withdrawCall::new((
                     proxy,
@@ -2946,14 +3999,1706 @@ mod test {
             assert!(outcome.withdrawals.is_empty());
             assert!(outcome.result.logs().is_empty());
             let system_account = StorageAccount::from_address(&Address::ZERO).unwrap();
-            let withdrawal_counter = system_account.read_global_counter(&host).unwrap();
+            let withdrawal_counter = system_account
+                .read_global_counter(rk.eth_accounts())
+                .unwrap();
             assert_eq!(withdrawal_counter, U256::ZERO);
+        }
+    }
+
+    mod runtime_gateway {
+        //! Validate the STATICCALL / DELEGATECALL / CALLCODE dispatch
+        //! contract of the runtime gateway precompile by probing it
+        //! through Solidity `StaticCaller` / `DelegateCaller` helpers.
+        //!
+        //! Two guard mechanisms are exercised:
+        //!
+        //! - DELEGATECALL / CALLCODE rejection — a universal guard at
+        //!   the top of [`super::super::precompiles::runtime_gateway`]
+        //!   that rejects any frame where `target != bytecode`, before
+        //!   any selector dispatch.
+        //! - STATICCALL behavior per selector — the four entries fall
+        //!   in two groups: state-mutating (`transfer`,
+        //!   `callMichelson`, `call` with POST) revert under
+        //!   STATICCALL, read-only (`callMichelsonView`, `call` with
+        //!   GET) succeed.
+        //!
+        //! The DELEGATECALL guard is universal, so a single probe per
+        //! selector is overkill; we test two selectors (one mutating,
+        //! one view) to confirm the guard fires before dispatch.
+
+        use alloy_sol_types::{sol, SolCall, SolEvent, SolInterface};
+        use revm::{
+            context::{
+                result::{ExecutionResult, Output},
+                transaction::AccessList,
+            },
+            primitives::{hex::FromHex, Address, Bytes, U256},
+        };
+        use tezos_ethereum::block::BlockConstants;
+        use tezos_evm_runtime::runtime::MockKernelHost;
+        use tezos_evm_runtime::runtime_keyspaces::{
+            MockRuntimeKeyspaces, RuntimeKeyspaces,
+        };
+        use tezosx_journal::TezosXJournal;
+
+        use crate::{
+            precompiles::{
+                constants::RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                runtime_gateway::{
+                    CrossRuntimeCallSent,
+                    RuntimeGateway::{
+                        callCall, callMichelsonCall, callMichelsonViewCall,
+                        RuntimeGatewayCalls,
+                    },
+                },
+            },
+            run_transaction,
+            test::{
+                utilities::{
+                    fund, last_recorded_sender, last_recorded_source, Registry,
+                    STATIC_CALLER_BYTECODE,
+                },
+                GAS_LIMIT,
+            },
+            ExecutionOutcome, GasData, TransactionOrigin,
+        };
+        use tezosx_interfaces::{AliasInfo, Registry as RegistryTrait, RuntimeId};
+
+        sol!("contracts/tests/static_caller.sol");
+        sol!("contracts/tests/delegate_caller.sol");
+
+        use self::DelegateCaller::makeDelegateCallCall;
+        use self::StaticCaller::makeStaticCallCall;
+
+        // Compiled deploy bytecode for `contracts/tests/delegate_caller.sol`.
+        const DELEGATE_CALLER_BYTECODE: &str = "6080604052348015600e575f5ffd5b506102bf8061001c5f395ff3fe608060405234801561000f575f5ffd5b5060043610610029575f3560e01c80638771074f1461002d575b5f5ffd5b610047600480360381019061004291906101a5565b61005d565b604051610054919061021c565b60405180910390f35b5f5f5f8573ffffffffffffffffffffffffffffffffffffffff168585604051610087929190610271565b5f60405180830381855af49150503d805f81146100bf576040519150601f19603f3d011682016040523d82523d5f602084013e6100c4565b606091505b5091509150816100d657805160208201fd5b81925050509392505050565b5f5ffd5b5f5ffd5b5f73ffffffffffffffffffffffffffffffffffffffff82169050919050565b5f610113826100ea565b9050919050565b61012381610109565b811461012d575f5ffd5b50565b5f8135905061013e8161011a565b92915050565b5f5ffd5b5f5ffd5b5f5ffd5b5f5f83601f84011261016557610164610144565b5b8235905067ffffffffffffffff81111561018257610181610148565b5b60208301915083600182028301111561019e5761019d61014c565b5b9250929050565b5f5f5f604084860312156101bc576101bb6100e2565b5b5f6101c986828701610130565b935050602084013567ffffffffffffffff8111156101ea576101e96100e6565b5b6101f686828701610150565b92509250509250925092565b5f8115159050919050565b61021681610202565b82525050565b5f60208201905061022f5f83018461020d565b92915050565b5f81905092915050565b828183375f83830152505050565b5f6102588385610235565b935061026583858461023f565b82840190509392505050565b5f61027d82848661024d565b9150819050939250505056fea2646970667358221220065aceddd10343ed6e9faf40c53bcf49432de8e786641789238cf6d0eaf59c7364736f6c634300081e0033";
+
+        fn block_constants() -> BlockConstants {
+            let mut bc = BlockConstants::test_block_with_no_fees();
+            bc.tezos_experimental_features = true;
+            bc
+        }
+
+        fn deploy(
+            rk: &mut MockRuntimeKeyspaces<'_>,
+            caller: Address,
+            bytecode_hex: &str,
+        ) -> Address {
+            let calldata = Bytes::from_hex(bytecode_hex).unwrap();
+            let registry = Registry::new();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let outcome = run_transaction(
+                rk,
+                &registry,
+                &mut journal,
+                &block_constants(),
+                None,
+                caller,
+                None,
+                calldata,
+                GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
+                U256::ZERO,
+                None,
+                false,
+                TransactionOrigin::UserInput {
+                    access_list: AccessList::default(),
+                },
+            )
+            .unwrap();
+            match outcome.result {
+                ExecutionResult::Success {
+                    output: Output::Create(_, Some(addr)),
+                    ..
+                } => addr,
+                other => panic!("contract deploy failed: {other:?}"),
+            }
+        }
+
+        fn call_into(
+            rk: &mut MockRuntimeKeyspaces<'_>,
+            caller: Address,
+            destination: Address,
+            calldata: Bytes,
+        ) -> ExecutionOutcome {
+            let registry = Registry::new();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            run_transaction(
+                rk,
+                &registry,
+                &mut journal,
+                &block_constants(),
+                None,
+                caller,
+                Some(destination),
+                calldata,
+                GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
+                U256::ZERO,
+                None,
+                false,
+                TransactionOrigin::UserInput {
+                    access_list: AccessList::default(),
+                },
+            )
+            .unwrap()
+        }
+
+        fn call_michelson_payload() -> Bytes {
+            RuntimeGatewayCalls::callMichelson(callMichelsonCall {
+                destination: "KT1abc".to_string(),
+                entrypoint: "ep".to_string(),
+                parameters: vec![].into(),
+            })
+            .abi_encode()
+            .into()
+        }
+
+        fn call_michelson_view_payload() -> Bytes {
+            RuntimeGatewayCalls::callMichelsonView(callMichelsonViewCall {
+                destination: "KT1abc".to_string(),
+                viewName: "balanceOf".to_string(),
+                input: vec![].into(),
+            })
+            .abi_encode()
+            .into()
+        }
+
+        // method: 0 = GET (view-shaped), 1 = POST (state-mutating).
+        fn call_payload(method: u8) -> Bytes {
+            RuntimeGatewayCalls::call(callCall {
+                url: "http://tezos/KT1abc".to_string(),
+                headers: vec![],
+                body: vec![].into(),
+                method,
+            })
+            .abi_encode()
+            .into()
+        }
+
+        // --- DELEGATECALL guard ----------------------------------------------
+
+        /// DELEGATECALL on `callMichelson` hits the universal guard at
+        /// the top of the precompile and reverts before any selector
+        /// logic runs. The guard pattern (`target != bytecode`) selects
+        /// DELEGATECALL/CALLCODE exclusively.
+        #[test]
+        fn runtime_gateway_rejects_delegate_call_on_call_michelson() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let caller = Address::from([1u8; 20]);
+            fund(rk.eth_accounts_mut(), caller);
+            let delegate_caller = deploy(&mut rk, caller, DELEGATE_CALLER_BYTECODE);
+
+            let outer = makeDelegateCallCall::new((
+                RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                call_michelson_payload(),
+            ))
+            .abi_encode()
+            .into();
+
+            let res = call_into(&mut rk, caller, delegate_caller, outer);
+            match res.result {
+                ExecutionResult::Revert { .. } => { /* expected */ }
+                other => {
+                    panic!("DELEGATECALL on runtime gateway should revert, got {other:?}")
+                }
+            }
+        }
+
+        /// Confirms the DELEGATECALL guard is universal: it rejects
+        /// even view selectors, before any per-selector dispatch.
+        #[test]
+        fn runtime_gateway_rejects_delegate_call_on_call_michelson_view() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let caller = Address::from([1u8; 20]);
+            fund(rk.eth_accounts_mut(), caller);
+            let delegate_caller = deploy(&mut rk, caller, DELEGATE_CALLER_BYTECODE);
+
+            let outer = makeDelegateCallCall::new((
+                RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                call_michelson_view_payload(),
+            ))
+            .abi_encode()
+            .into();
+
+            let res = call_into(&mut rk, caller, delegate_caller, outer);
+            match res.result {
+                ExecutionResult::Revert { .. } => { /* expected */ }
+                other => {
+                    panic!("DELEGATECALL on runtime gateway should revert, got {other:?}")
+                }
+            }
+        }
+
+        // --- STATICCALL on state-mutating selectors --------------------------
+
+        /// STATICCALL on `callMichelson` must revert: the precompile
+        /// would otherwise persist alias entries, emit a `CrossRuntimeCallSent`
+        /// log, and potentially burn precompile residual balance — all
+        /// state-mutating effects forbidden under STATICCALL.
+        #[test]
+        fn runtime_gateway_rejects_static_call_on_call_michelson() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let caller = Address::from([1u8; 20]);
+            fund(rk.eth_accounts_mut(), caller);
+            let static_caller = deploy(&mut rk, caller, STATIC_CALLER_BYTECODE);
+
+            let outer = makeStaticCallCall::new((
+                RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                call_michelson_payload(),
+            ))
+            .abi_encode()
+            .into();
+
+            let res = call_into(&mut rk, caller, static_caller, outer);
+            match res.result {
+                ExecutionResult::Revert { .. } | ExecutionResult::Halt { .. } => {
+                    /* expected */
+                }
+                other => panic!(
+                    "STATICCALL on callMichelson (mutating) should revert, got {other:?}"
+                ),
+            }
+        }
+
+        /// `call(POST)` is the mutating branch of the `call` entry —
+        /// it persists alias state, emits `CrossRuntimeCallSent`, and runs
+        /// `burn_gateway_residual`. STATICCALL must revert.
+        #[test]
+        fn runtime_gateway_rejects_static_call_on_call_post() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let caller = Address::from([1u8; 20]);
+            fund(rk.eth_accounts_mut(), caller);
+            let static_caller = deploy(&mut rk, caller, STATIC_CALLER_BYTECODE);
+
+            let outer = makeStaticCallCall::new((
+                RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                call_payload(1),
+            ))
+            .abi_encode()
+            .into();
+
+            let res = call_into(&mut rk, caller, static_caller, outer);
+            match res.result {
+                ExecutionResult::Revert { .. } | ExecutionResult::Halt { .. } => {
+                    /* expected */
+                }
+                other => panic!(
+                    "STATICCALL on call(POST) (mutating) should revert, got {other:?}"
+                ),
+            }
+        }
+
+        // --- STATICCALL on view selectors ------------------------------------
+
+        /// STATICCALL on `callMichelsonView` succeeds: the entry is
+        /// read-only by design — uses the read-only alias resolver,
+        /// rejects non-zero value, emits no log, and never burns
+        /// residual balance.
+        #[test]
+        fn runtime_gateway_allows_static_call_on_call_michelson_view() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let caller = Address::from([1u8; 20]);
+            fund(rk.eth_accounts_mut(), caller);
+            let static_caller = deploy(&mut rk, caller, STATIC_CALLER_BYTECODE);
+
+            let outer = makeStaticCallCall::new((
+                RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                call_michelson_view_payload(),
+            ))
+            .abi_encode()
+            .into();
+
+            let res = call_into(&mut rk, caller, static_caller, outer);
+            assert!(
+                res.result.is_success(),
+                "STATICCALL on callMichelsonView (view) should succeed, \
+                 got {:?}",
+                res.result
+            );
+        }
+
+        /// `call(GET)` mirrors the STATICCALL-compatibility contract
+        /// of `callMichelsonView`. STATICCALL must succeed.
+        #[test]
+        fn runtime_gateway_allows_static_call_on_call_get() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let caller = Address::from([1u8; 20]);
+            fund(rk.eth_accounts_mut(), caller);
+            let static_caller = deploy(&mut rk, caller, STATIC_CALLER_BYTECODE);
+
+            let outer = makeStaticCallCall::new((
+                RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                call_payload(0),
+            ))
+            .abi_encode()
+            .into();
+
+            let res = call_into(&mut rk, caller, static_caller, outer);
+            assert!(
+                res.result.is_success(),
+                "STATICCALL on call(GET) (view) should succeed, got {:?}",
+                res.result
+            );
+        }
+
+        // --- L2-1462: read-only source forwarding -----------------------------
+
+        /// Drive a transaction straight into the gateway with a
+        /// pre-seeded `cross_runtime_originator`, mirroring an inbound
+        /// Michelson → EVM CRAC frame.
+        fn call_gateway_with_originator(
+            rk: &mut MockRuntimeKeyspaces<'_>,
+            caller: Address,
+            originator: Address,
+            calldata: Bytes,
+        ) -> ExecutionOutcome {
+            let registry = Registry::new();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            journal.evm.set_cross_runtime_originator(Some(originator));
+            run_transaction(
+                rk,
+                &registry,
+                &mut journal,
+                &block_constants(),
+                None,
+                caller,
+                Some(RUNTIME_GATEWAY_PRECOMPILE_ADDRESS),
+                calldata,
+                GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
+                U256::ZERO,
+                None,
+                false,
+                TransactionOrigin::UserInput {
+                    access_list: AccessList::default(),
+                },
+            )
+            .unwrap()
+        }
+
+        fn tezos_alias_of(registry: &Registry, addr: Address) -> String {
+            registry
+                .compute_alias(&AliasInfo {
+                    runtime: RuntimeId::Tezos,
+                    native_address: addr.to_string().to_lowercase(),
+                })
+                .unwrap()
+        }
+
+        /// Regression test for L2-1462. In an inbound Michelson → EVM
+        /// CRAC frame the custom `ORIGIN` opcode reports the transitive
+        /// source (`cross_runtime_originator`), while `TxEnv.caller`
+        /// stays on the immediate sender. The first read-only gateway
+        /// call must forward that same transitive source as
+        /// `X-Tezos-Source`, not recapture the immediate sender.
+        ///
+        /// Reverting the `capture_original_source` fix makes
+        /// `X-Tezos-Source` collapse onto the immediate sender alias,
+        /// failing the `assert_eq` on the source and the `assert_ne`
+        /// between source and sender.
+        #[test]
+        fn call_michelson_view_forwards_transitive_source_not_immediate_sender() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let caller = Address::from([1u8; 20]); // immediate sender
+            let originator = Address::from([2u8; 20]); // transitive source
+            fund(rk.eth_accounts_mut(), caller);
+
+            let res = call_gateway_with_originator(
+                &mut rk,
+                caller,
+                originator,
+                call_michelson_view_payload(),
+            );
+            assert!(
+                res.result.is_success(),
+                "callMichelsonView should succeed, got {:?}",
+                res.result
+            );
+
+            let registry = Registry::new();
+            let expected_source = tezos_alias_of(&registry, originator);
+            let expected_sender = tezos_alias_of(&registry, caller);
+            // Guard the test's own premise: the two aliases must differ,
+            // otherwise the assertions below would pass vacuously.
+            assert_ne!(expected_source, expected_sender);
+
+            assert_eq!(
+                last_recorded_source(rk.tez_accounts()).as_deref(),
+                Some(expected_source.as_str()),
+                "X-Tezos-Source must be the alias of the transitive originator"
+            );
+            assert_eq!(
+                last_recorded_sender(rk.tez_accounts()).as_deref(),
+                Some(expected_sender.as_str()),
+                "X-Tezos-Sender must stay on the immediate sender alias"
+            );
+        }
+
+        /// Sibling of the above for the generic `call(..., GET)`
+        /// selector, which shares the read-only forwarding path.
+        #[test]
+        fn generic_get_forwards_transitive_source_not_immediate_sender() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let caller = Address::from([1u8; 20]);
+            let originator = Address::from([2u8; 20]);
+            fund(rk.eth_accounts_mut(), caller);
+
+            let res = call_gateway_with_originator(
+                &mut rk,
+                caller,
+                originator,
+                call_payload(0),
+            );
+            assert!(
+                res.result.is_success(),
+                "call(GET) should succeed, got {:?}",
+                res.result
+            );
+
+            let registry = Registry::new();
+            let expected_source = tezos_alias_of(&registry, originator);
+            let expected_sender = tezos_alias_of(&registry, caller);
+            assert_ne!(expected_source, expected_sender);
+
+            assert_eq!(
+                last_recorded_source(rk.tez_accounts()).as_deref(),
+                Some(expected_source.as_str()),
+                "X-Tezos-Source must be the alias of the transitive originator"
+            );
+            assert_eq!(
+                last_recorded_sender(rk.tez_accounts()).as_deref(),
+                Some(expected_sender.as_str()),
+                "X-Tezos-Sender must stay on the immediate sender alias"
+            );
+        }
+
+        // --- payload surcharge parity ------------------------------
+
+        /// Regression: the typed `callMichelsonView` selector
+        /// must charge the same per-word payload surcharge as the generic
+        /// `call(GET)` path, on all three metered components — inbound
+        /// calldata, outgoing input body, and the returned response body.
+        ///
+        /// The mock Tezos runtime echoes a GET request body back as the
+        /// CRAC response body, so growing the payload by one 32-byte word
+        /// grows every metered component by one word. We measure the gas
+        /// slope (33-byte payload minus 32-byte payload) for each selector
+        /// and assert they match. Before the fix `callMichelsonView`
+        /// omitted every gateway payload charge, so its slope fell short of
+        /// `call(GET)`'s by three words (the witness in the issue observed
+        /// the +9 gas gap), and this assertion fails.
+        #[test]
+        fn call_michelson_view_matches_call_get_payload_slope() {
+            fn view_gas(input_len: usize) -> u64 {
+                let mut host = MockKernelHost::default();
+                let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+                let caller = Address::from([1u8; 20]);
+                fund(rk.eth_accounts_mut(), caller);
+                let payload =
+                    RuntimeGatewayCalls::callMichelsonView(callMichelsonViewCall {
+                        destination: "KT1abc".to_string(),
+                        viewName: "balanceOf".to_string(),
+                        input: vec![0u8; input_len].into(),
+                    })
+                    .abi_encode()
+                    .into();
+                let res = call_into(
+                    &mut rk,
+                    caller,
+                    RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                    payload,
+                );
+                assert!(
+                    res.result.is_success(),
+                    "callMichelsonView should succeed, got {:?}",
+                    res.result
+                );
+                res.result.gas_used()
+            }
+
+            fn get_gas(body_len: usize) -> u64 {
+                let mut host = MockKernelHost::default();
+                let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+                let caller = Address::from([1u8; 20]);
+                fund(rk.eth_accounts_mut(), caller);
+                let payload = RuntimeGatewayCalls::call(callCall {
+                    url: "http://tezos/KT1abc/balanceOf".to_string(),
+                    headers: vec![],
+                    body: vec![0u8; body_len].into(),
+                    method: 0, // GET
+                })
+                .abi_encode()
+                .into();
+                let res = call_into(
+                    &mut rk,
+                    caller,
+                    RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                    payload,
+                );
+                assert!(
+                    res.result.is_success(),
+                    "call(GET) should succeed, got {:?}",
+                    res.result
+                );
+                res.result.gas_used()
+            }
+
+            let view_slope = view_gas(33) - view_gas(32);
+            let get_slope = get_gas(33) - get_gas(32);
+            assert_eq!(
+                view_slope, get_slope,
+                "typed callMichelsonView and generic call(GET) must share \
+                 the per-word payload gas slope (view={view_slope}, \
+                 get={get_slope})"
+            );
+            // Guard against the slope collapsing to a no-op that would make
+            // the equality vacuously true.
+            assert!(
+                view_slope > 0,
+                "payload slope must be strictly positive, got {view_slope}"
+            );
+        }
+
+        // --- CrossRuntimeCallSent.targetAddress normalization (L2-1456) ------------------
+
+        /// Decode the single `CrossRuntimeCallSent` event emitted by the gateway
+        /// precompile in `outcome` and return its `targetAddress`.
+        fn cracsent_target_address(outcome: &ExecutionOutcome) -> String {
+            let log = outcome
+                .result
+                .logs()
+                .iter()
+                .find(|l| l.address == RUNTIME_GATEWAY_PRECOMPILE_ADDRESS)
+                .expect(
+                    "expected a CrossRuntimeCallSent log from the gateway precompile",
+                );
+            CrossRuntimeCallSent::decode_log_data(&log.data)
+                .expect("gateway log must decode as CrossRuntimeCallSent")
+                .targetAddress
+        }
+
+        /// `CrossRuntimeCallSent.targetAddress` must identify the *contract*, not the
+        /// contract+entrypoint, and must be identical across the typed
+        /// `callMichelson` and the generic `call(POST)` surfaces for the
+        /// same target. Before the L2-1456 fix the generic POST reported
+        /// the full URL path (`KT1abc/foo`) while the typed entry reported
+        /// the bare `KT1abc`, splitting one contract into two indexer
+        /// identities depending on the ABI surface.
+        #[test]
+        fn cracsent_target_address_is_contract_only_across_surfaces() {
+            const DESTINATION: &str = "KT1abc";
+            const ENTRYPOINT: &str = "foo";
+
+            // Typed surface: callMichelson(destination, entrypoint, params).
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let caller = Address::from([1u8; 20]);
+            fund(rk.eth_accounts_mut(), caller);
+            let typed = call_into(
+                &mut rk,
+                caller,
+                RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                RuntimeGatewayCalls::callMichelson(callMichelsonCall {
+                    destination: DESTINATION.to_string(),
+                    entrypoint: ENTRYPOINT.to_string(),
+                    parameters: vec![].into(),
+                })
+                .abi_encode()
+                .into(),
+            );
+            assert!(
+                typed.result.is_success(),
+                "typed callMichelson failed: {:?}",
+                typed.result
+            );
+            let typed_target = cracsent_target_address(&typed);
+
+            // Generic surface: call(POST) to the same contract+entrypoint.
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            fund(rk.eth_accounts_mut(), caller);
+            let generic = call_into(
+                &mut rk,
+                caller,
+                RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                RuntimeGatewayCalls::call(callCall {
+                    url: format!("http://tezos/{DESTINATION}/{ENTRYPOINT}"),
+                    headers: vec![],
+                    body: vec![].into(),
+                    method: 1, // POST
+                })
+                .abi_encode()
+                .into(),
+            );
+            assert!(
+                generic.result.is_success(),
+                "generic call(POST) failed: {:?}",
+                generic.result
+            );
+            let generic_target = cracsent_target_address(&generic);
+
+            assert_eq!(
+                typed_target, DESTINATION,
+                "typed surface must report the bare contract address"
+            );
+            assert_eq!(
+                generic_target, DESTINATION,
+                "generic POST must strip the entrypoint from targetAddress"
+            );
+            assert_eq!(
+                typed_target, generic_target,
+                "targetAddress must not depend on the ABI surface"
+            );
+        }
+
+        // A cross-runtime call whose Michelson alias creation runs out of gas
+        // used the whole budget: it is charged for it, so that a caller
+        // catching the failure can't retry it for cheap.
+        #[test]
+        fn source_alias_creation_out_of_gas_is_charged_the_whole_budget() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let caller = Address::from([1u8; 20]);
+            fund(rk.eth_accounts_mut(), caller);
+            let limit = 200_000;
+            let registry = Registry::new().with_tezos_alias_creation_out_of_gas();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let res = run_transaction(
+                &mut rk,
+                &registry,
+                &mut journal,
+                &block_constants(),
+                None,
+                caller,
+                Some(RUNTIME_GATEWAY_PRECOMPILE_ADDRESS),
+                call_michelson_payload(),
+                GasData::new(limit, 1, limit),
+                U256::ZERO,
+                None,
+                false,
+                TransactionOrigin::UserInput {
+                    access_list: AccessList::default(),
+                },
+            )
+            .unwrap();
+
+            assert!(!res.result.is_success(), "{:?}", res.result);
+            assert_eq!(res.result.gas_used(), limit);
+        }
+
+        // --- materializeAlias ------------------------------------------------
+
+        mod materialize_alias {
+            use super::*;
+            use crate::precompiles::{
+                constants::alias_forwarder_delegation_code_hash,
+                initializer::init_precompile_bytecodes,
+                runtime_gateway::{
+                    AliasMaterialized, RuntimeGateway::materializeAliasCall,
+                },
+            };
+            use crate::storage::world_state_handler::{AccountOrigin, StorageAccount};
+            use alloy_sol_types::SolValue;
+            use tezos_crypto_rs::public_key::PublicKey;
+            use tezos_data_encoding::enc::BinWriter;
+
+            sol! {
+                contract AliasForwarder {
+                    function nativeAddress() external view returns (string);
+                    function nativePublicKey() external view returns (bytes);
+                }
+            }
+
+            // Sandbox `bootstrap1` account and its public key.
+            const TZ1: &str = "tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx";
+            const EDPK: &str = "edpkuBknW28nW72KG6RoHtYW7p12T6GKc7nAbwYX5m8Wd9sDVC9yav";
+
+            fn payload(runtime: &str, address: &str, public_key: &str) -> Bytes {
+                RuntimeGatewayCalls::materializeAlias(materializeAliasCall {
+                    nativeRuntime: runtime.to_string(),
+                    nativeAddress: address.to_string(),
+                    nativePublicKey: public_key.to_string(),
+                })
+                .abi_encode()
+                .into()
+            }
+
+            fn alias_of(native_address: &str) -> Address {
+                let alias = Registry::new()
+                    .compute_alias(&AliasInfo {
+                        runtime: RuntimeId::Ethereum,
+                        native_address: native_address.to_string(),
+                    })
+                    .unwrap();
+                Address::from_hex(alias).unwrap()
+            }
+
+            fn expected_alias() -> Address {
+                alias_of(TZ1)
+            }
+
+            fn output(outcome: &ExecutionOutcome) -> Bytes {
+                match &outcome.result {
+                    ExecutionResult::Success { output, .. } => output.data().clone(),
+                    other => panic!("expected success, got {other:?}"),
+                }
+            }
+
+            fn materialized_logs(
+                outcome: &ExecutionOutcome,
+            ) -> Vec<(String, String, Address)> {
+                outcome
+                    .result
+                    .logs()
+                    .iter()
+                    .filter(|l| l.address == RUNTIME_GATEWAY_PRECOMPILE_ADDRESS)
+                    .filter_map(|l| AliasMaterialized::decode_log_data(&l.data).ok())
+                    .map(|e| (e.nativeRuntime, e.nativeAddress, e.aliasAddress))
+                    .collect()
+            }
+
+            fn assert_reverts(outcome: &ExecutionOutcome, reason: &str) {
+                match &outcome.result {
+                    ExecutionResult::Revert { output, .. } => {
+                        assert_eq!(String::from_utf8_lossy(output), reason)
+                    }
+                    other => panic!("should revert with {reason:?}, got {other:?}"),
+                }
+            }
+
+            fn setup(host: &mut MockKernelHost) -> (MockRuntimeKeyspaces<'_>, Address) {
+                let mut rk = RuntimeKeyspaces::init(host).unwrap();
+                // Install the alias forwarder code, as the kernel does at startup.
+                init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+                let caller = Address::from([1u8; 20]);
+                fund(rk.eth_accounts_mut(), caller);
+                (rk, caller)
+            }
+
+            #[test]
+            fn materializes_the_evm_alias_of_a_tezos_account() {
+                let mut host = MockKernelHost::default();
+                let (mut rk, caller) = setup(&mut host);
+                let alias = expected_alias();
+
+                let res = call_into(
+                    &mut rk,
+                    caller,
+                    RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                    payload("tezos", TZ1, EDPK),
+                );
+
+                assert_eq!(Address::abi_decode(&output(&res)).unwrap(), alias);
+                assert_eq!(
+                    materialized_logs(&res),
+                    vec![("tezos".to_string(), TZ1.to_string(), alias)]
+                );
+                // The alias is classified and delegates to the forwarder.
+                let info = StorageAccount::from_address(&alias)
+                    .unwrap()
+                    .info(rk.eth_accounts_mut())
+                    .unwrap();
+                assert_eq!(
+                    info.origin,
+                    AccountOrigin::Alias(AliasInfo {
+                        runtime: RuntimeId::Tezos,
+                        native_address: TZ1.to_string(),
+                    })
+                );
+                assert_eq!(info.code_hash, alias_forwarder_delegation_code_hash());
+            }
+
+            // The forwarder stores the native address, and the public key in
+            // its binary encoding: the same as an alias materialized by a NAC.
+            #[test]
+            fn materialized_alias_stores_the_native_address_and_public_key() {
+                let mut host = MockKernelHost::default();
+                let (mut rk, caller) = setup(&mut host);
+                let alias = expected_alias();
+                let res = call_into(
+                    &mut rk,
+                    caller,
+                    RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                    payload("tezos", TZ1, EDPK),
+                );
+                assert!(res.result.is_success(), "{:?}", res.result);
+
+                let address = call_into(
+                    &mut rk,
+                    caller,
+                    alias,
+                    AliasForwarder::nativeAddressCall {}.abi_encode().into(),
+                );
+                assert_eq!(
+                    String::abi_decode(&output(&address)).unwrap(),
+                    TZ1.to_string()
+                );
+
+                let public_key = call_into(
+                    &mut rk,
+                    caller,
+                    alias,
+                    AliasForwarder::nativePublicKeyCall {}.abi_encode().into(),
+                );
+                let mut expected = Vec::new();
+                PublicKey::from_b58check(EDPK)
+                    .unwrap()
+                    .bin_write(&mut expected)
+                    .unwrap();
+                assert_eq!(
+                    Bytes::abi_decode(&output(&public_key)).unwrap(),
+                    Bytes::from(expected)
+                );
+            }
+
+            // A contract has no public key: its alias stores empty bytes. The
+            // mock runtime takes this KT1 as native; the real one would need a
+            // contract originated there.
+            #[test]
+            fn materialized_alias_without_public_key_stores_empty_bytes() {
+                let mut host = MockKernelHost::default();
+                let (mut rk, caller) = setup(&mut host);
+                let kt1 = "KT1BEqzn5Wx8uJrZNvuS9DVHmLvG9td3fDLi";
+                let res = call_into(
+                    &mut rk,
+                    caller,
+                    RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                    payload("tezos", kt1, ""),
+                );
+                assert_eq!(Address::abi_decode(&output(&res)).unwrap(), alias_of(kt1));
+
+                let public_key = call_into(
+                    &mut rk,
+                    caller,
+                    alias_of(kt1),
+                    AliasForwarder::nativePublicKeyCall {}.abi_encode().into(),
+                );
+                assert_eq!(
+                    Bytes::abi_decode(&output(&public_key)).unwrap(),
+                    Bytes::new()
+                );
+            }
+
+            // Materializing an existing alias returns it, without emitting a
+            // new event.
+            #[test]
+            fn materializing_an_existing_alias_is_a_no_op() {
+                let mut host = MockKernelHost::default();
+                let (mut rk, caller) = setup(&mut host);
+                let first = call_into(
+                    &mut rk,
+                    caller,
+                    RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                    payload("tezos", TZ1, EDPK),
+                );
+                assert!(first.result.is_success(), "{:?}", first.result);
+
+                let second = call_into(
+                    &mut rk,
+                    caller,
+                    RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                    payload("tezos", TZ1, EDPK),
+                );
+
+                assert_eq!(
+                    Address::abi_decode(&output(&second)).unwrap(),
+                    expected_alias()
+                );
+                assert_eq!(materialized_logs(&second), vec![]);
+                assert!(
+                    second.result.gas_used() < first.result.gas_used(),
+                    "an existing alias must not be initialized again"
+                );
+            }
+
+            #[test]
+            fn rejects_an_ethereum_native_runtime() {
+                let mut host = MockKernelHost::default();
+                let (mut rk, caller) = setup(&mut host);
+
+                let res = call_into(
+                    &mut rk,
+                    caller,
+                    RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                    payload("ethereum", &caller.to_string(), ""),
+                );
+                assert_reverts(&res, tezosx_interfaces::ERR_SAME_RUNTIME_NAC);
+            }
+
+            #[test]
+            fn rejects_an_unknown_native_runtime() {
+                let mut host = MockKernelHost::default();
+                let (mut rk, caller) = setup(&mut host);
+
+                let res = call_into(
+                    &mut rk,
+                    caller,
+                    RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                    payload("bitcoin", TZ1, EDPK),
+                );
+                assert_reverts(&res, "materializeAlias: unknown native runtime");
+            }
+
+            #[test]
+            fn rejects_a_malformed_public_key() {
+                let mut host = MockKernelHost::default();
+                let (mut rk, caller) = setup(&mut host);
+
+                let res = call_into(
+                    &mut rk,
+                    caller,
+                    RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                    payload("tezos", TZ1, "edpk-not-a-key"),
+                );
+                assert_reverts(
+                    &res,
+                    "materializeAlias: Conversion error: invalid base58",
+                );
+                let info = StorageAccount::from_address(&expected_alias())
+                    .unwrap()
+                    .info(rk.eth_accounts_mut())
+                    .unwrap();
+                assert_eq!(info.origin, AccountOrigin::Unclassified);
+            }
+
+            #[test]
+            fn rejects_value() {
+                let mut host = MockKernelHost::default();
+                let (mut rk, caller) = setup(&mut host);
+
+                let registry = Registry::new();
+                let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+                let res = run_transaction(
+                    &mut rk,
+                    &registry,
+                    &mut journal,
+                    &block_constants(),
+                    None,
+                    caller,
+                    Some(RUNTIME_GATEWAY_PRECOMPILE_ADDRESS),
+                    payload("tezos", TZ1, EDPK),
+                    GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
+                    U256::from(1),
+                    None,
+                    false,
+                    TransactionOrigin::UserInput {
+                        access_list: AccessList::default(),
+                    },
+                )
+                .unwrap();
+                assert_reverts(&res, "materializeAlias: non-payable selector");
+            }
+
+            // An alias init that runs out of gas used the whole budget it was
+            // given: the call is charged for it, not only for the lookups done
+            // before, so a failed materialization can't be retried for cheap.
+            #[test]
+            fn an_init_out_of_gas_is_charged_the_whole_budget() {
+                let mut host = MockKernelHost::default();
+                let (mut rk, caller) = setup(&mut host);
+                // Enough for the gateway's own charges, not for the init.
+                let limit = 100_000;
+                let registry = Registry::new();
+                let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+                let res = run_transaction(
+                    &mut rk,
+                    &registry,
+                    &mut journal,
+                    &block_constants(),
+                    None,
+                    caller,
+                    Some(RUNTIME_GATEWAY_PRECOMPILE_ADDRESS),
+                    payload("tezos", TZ1, EDPK),
+                    GasData::new(limit, 1, limit),
+                    U256::ZERO,
+                    None,
+                    false,
+                    TransactionOrigin::UserInput {
+                        access_list: AccessList::default(),
+                    },
+                )
+                .unwrap();
+
+                assert!(!res.result.is_success(), "{:?}", res.result);
+                assert_eq!(res.result.gas_used(), limit);
+                let info = StorageAccount::from_address(&expected_alias())
+                    .unwrap()
+                    .info(rk.eth_accounts_mut())
+                    .unwrap();
+                assert_eq!(info.origin, AccountOrigin::Unclassified);
+            }
+
+            #[test]
+            fn rejects_an_address_that_is_not_native() {
+                let mut host = MockKernelHost::default();
+                let (mut rk, caller) = setup(&mut host);
+                let res = call_into(
+                    &mut rk,
+                    caller,
+                    RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                    payload("tezos", crate::test::utilities::MOCK_NOT_NATIVE, ""),
+                );
+                assert_reverts(&res, "materializeAlias: Native address verification error: Not provably native");
+                let info = StorageAccount::from_address(&alias_of(
+                    crate::test::utilities::MOCK_NOT_NATIVE,
+                ))
+                .unwrap()
+                .info(rk.eth_accounts_mut())
+                .unwrap();
+                assert_eq!(info.origin, AccountOrigin::Unclassified);
+            }
+
+            #[test]
+            fn rejects_static_call() {
+                let mut host = MockKernelHost::default();
+                let (mut rk, caller) = setup(&mut host);
+                let static_caller = deploy(&mut rk, caller, STATIC_CALLER_BYTECODE);
+
+                let outer = makeStaticCallCall::new((
+                    RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                    payload("tezos", TZ1, EDPK),
+                ))
+                .abi_encode()
+                .into();
+
+                let res = call_into(&mut rk, caller, static_caller, outer);
+                match res.result {
+                    ExecutionResult::Revert { .. } | ExecutionResult::Halt { .. } => {}
+                    other => panic!(
+                        "STATICCALL on materializeAlias should revert, got {other:?}"
+                    ),
+                }
+            }
+        }
+    }
+
+    mod call_tracer_precompile {
+        use alloy_sol_types::{sol, SolCall};
+        use evm_inspectors::{
+            call_tracer::{CallTracer, CallTracerConfig},
+            storage::trace_tx_path,
+            Tracer,
+        };
+        use revm::{
+            context::{
+                result::{ExecutionResult, Output},
+                transaction::AccessList,
+            },
+            primitives::{hex::FromHex, Address, Bytes, B256, U256},
+        };
+        use rlp::Rlp;
+        use tezos_ethereum::block::BlockConstants;
+        use tezos_evm_runtime::runtime::MockKernelHost;
+        use tezos_evm_runtime::runtime_keyspaces::{
+            MockRuntimeKeyspaces, RuntimeKeyspaces,
+        };
+        use tezos_indexable_storage::IndexableStorage;
+        use tezos_smart_rollup_host::path::RefPath;
+        use tezosx_interfaces::RuntimeId;
+        use tezosx_journal::TezosXJournal;
+
+        use crate::{
+            run_transaction,
+            test::{
+                utilities::{fund, Registry, DEFAULT_SPEC_ID, STATIC_CALLER_BYTECODE},
+                GAS_LIMIT,
+            },
+            ExecutionOutcome, GasData, TransactionOrigin,
+        };
+
+        sol!("contracts/tests/static_caller.sol");
+        use self::StaticCaller::makeStaticCallCall;
+
+        fn identity_precompile() -> Address {
+            Address::from_hex("0000000000000000000000000000000000000004").unwrap()
+        }
+
+        // Shared driver for both the deploy and the traced-call paths;
+        // they differ only in the destination (`None` creates a contract)
+        // and whether a tracer is attached.
+        fn run(
+            rk: &mut MockRuntimeKeyspaces<'_>,
+            caller: Address,
+            to: Option<Address>,
+            calldata: Bytes,
+            tracer: Option<Tracer>,
+        ) -> ExecutionOutcome {
+            let registry = Registry::new();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            if let Some(tracer) = tracer {
+                journal.evm.set_tracer(tracer);
+            }
+            let outcome = run_transaction(
+                rk,
+                &registry,
+                &mut journal,
+                &BlockConstants::test_block_with_no_fees(),
+                None,
+                caller,
+                to,
+                calldata,
+                GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
+                U256::ZERO,
+                None,
+                false,
+                TransactionOrigin::UserInput {
+                    access_list: AccessList::default(),
+                },
+            )
+            .unwrap();
+
+            if let Some(mut tracer) = journal.evm.take_tracer() {
+                tracer
+                    .finalize(rk.host_mut(), &outcome.result)
+                    .expect("tracer finalization should succeed");
+            }
+            outcome
+        }
+
+        fn deploy(rk: &mut MockRuntimeKeyspaces<'_>, caller: Address) -> Address {
+            let outcome = run(
+                rk,
+                caller,
+                None,
+                Bytes::from_hex(STATIC_CALLER_BYTECODE).unwrap(),
+                None,
+            );
+            match outcome.result {
+                ExecutionResult::Success {
+                    output: Output::Create(_, Some(addr)),
+                    ..
+                } => addr,
+                other => panic!("StaticCaller deploy failed: {other:?}"),
+            }
+        }
+
+        fn run_traced(
+            rk: &mut MockRuntimeKeyspaces<'_>,
+            caller: Address,
+            destination: Address,
+            calldata: Bytes,
+            tracer: Tracer,
+        ) -> ExecutionOutcome {
+            run(rk, caller, Some(destination), calldata, Some(tracer))
+        }
+
+        fn call_tracer(tx_hash: B256) -> Tracer {
+            Tracer::CallTracer(CallTracer::new(
+                CallTracerConfig {
+                    only_top_call: false,
+                    with_logs: false,
+                },
+                DEFAULT_SPEC_ID,
+                Some(tx_hash),
+            ))
+        }
+
+        // The `CallTracer` flushes its buffered traces, RLP-encoded, into
+        // an `IndexableStorage` keyed on the transaction hash. There is no
+        // Rust decoder for `CallTrace` (the node side decodes the RLP), so
+        // we read the raw encodings back and inspect them positionally.
+        fn read_traces(host: &MockKernelHost, tx_hash: B256) -> Vec<Vec<u8>> {
+            let path =
+                trace_tx_path(&Some(tx_hash), &RefPath::assert_from(b"/call_trace"))
+                    .unwrap();
+            let storage = IndexableStorage::new_owned_path(path);
+            let length = storage.length(host).unwrap();
+            (0..length)
+                .map(|index| storage.get_value(host, index).unwrap())
+                .collect()
+        }
+
+        // Positional accessors over `CallTrace::rlp_append` (a list of 11
+        // fields: type, from, to, value, gas, gas_used, input, output,
+        // error, logs, depth).
+        fn trace_type(trace: &Rlp) -> Vec<u8> {
+            trace.val_at(0).unwrap()
+        }
+
+        fn trace_to(trace: &Rlp) -> Option<Address> {
+            trace
+                .val_at::<Option<Vec<u8>>>(2)
+                .unwrap()
+                .map(|bytes| Address::from_slice(&bytes))
+        }
+
+        fn trace_output(trace: &Rlp) -> Option<Vec<u8>> {
+            trace.val_at(7).unwrap()
+        }
+
+        fn trace_depth(trace: &Rlp) -> u16 {
+            let bytes: Vec<u8> = trace.val_at(10).unwrap();
+            let mut buffer = [0u8; 2];
+            buffer[..bytes.len()].copy_from_slice(&bytes);
+            u16::from_le_bytes(buffer)
+        }
+
+        /// A precompile invoked as a nested `STATICCALL` must be recorded
+        /// as its own child frame carrying the precompile's real output.
+        #[test]
+        fn nested_precompile_call_records_real_outcome() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let caller = Address::from([0x11; 20]);
+            fund(rk.eth_accounts_mut(), caller);
+            let static_caller = deploy(&mut rk, caller);
+
+            let identity = identity_precompile();
+            let payload = Bytes::from(vec![0xAB; 64]);
+            let calldata: Bytes = makeStaticCallCall::new((identity, payload.clone()))
+                .abi_encode()
+                .into();
+
+            let tx_hash = B256::from([0xC1; 32]);
+            let tracer = call_tracer(tx_hash);
+            let outcome = run_traced(&mut rk, caller, static_caller, calldata, tracer);
+            assert!(
+                outcome.result.is_success(),
+                "static call to the identity precompile should succeed"
+            );
+
+            let traces = read_traces(rk.host(), tx_hash);
+            assert_eq!(
+                traces.len(),
+                2,
+                "expected the outer CALL and the nested precompile frame"
+            );
+
+            let precompile_frame = traces
+                .iter()
+                .map(|bytes| Rlp::new(bytes))
+                .find(|trace| trace_depth(trace) == 1)
+                .expect("nested precompile frame should be recorded");
+
+            assert_eq!(trace_type(&precompile_frame), b"STATICCALL".to_vec());
+            assert_eq!(trace_to(&precompile_frame), Some(identity));
+            // The identity precompile echoes its input; recording the real
+            // `call_end` outcome means the frame's output is the echoed
+            // payload rather than empty (the frame being dropped) or a
+            // duplicated pre-simulation.
+            assert_eq!(trace_output(&precompile_frame), Some(payload.to_vec()));
+        }
+
+        /// A transaction sent directly to a builtin precompile must record
+        /// a single top-level frame carrying the precompile's real output.
+        #[test]
+        fn top_level_precompile_call_records_real_outcome() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let caller = Address::from([0x11; 20]);
+            fund(rk.eth_accounts_mut(), caller);
+
+            let identity = identity_precompile();
+            let input = Bytes::from(vec![0x42; 96]);
+
+            let tx_hash = B256::from([0xD2; 32]);
+            let tracer = call_tracer(tx_hash);
+            let outcome = run_traced(&mut rk, caller, identity, input.clone(), tracer);
+            assert!(
+                outcome.result.is_success(),
+                "call to the identity precompile should succeed"
+            );
+
+            let traces = read_traces(rk.host(), tx_hash);
+            assert_eq!(traces.len(), 1, "expected a single top-level frame");
+
+            let frame = Rlp::new(&traces[0]);
+            assert_eq!(trace_depth(&frame), 0);
+            assert_eq!(trace_type(&frame), b"CALL".to_vec());
+            assert_eq!(trace_to(&frame), Some(identity));
+            assert_eq!(trace_output(&frame), Some(input.to_vec()));
+        }
+    }
+
+    /// A frame must account the intrinsic (initial) gas of *its own*
+    /// transaction — captured when the frame opens — rather than a
+    /// tracer-global value that an inner cross-runtime leg can overwrite
+    /// mid-crossing.
+    ///
+    /// The regression: `CallTracer` used to hold a single `initial_gas`
+    /// field refreshed on every `call`/`create`. An inner cross-runtime
+    /// leg carries its own `TxEnv` (hence its own intrinsic gas); when it
+    /// opened its frame it clobbered that field, and the outer frame —
+    /// closing after the crossing returned — added the inner leg's
+    /// intrinsic gas to its own `gas_used`.
+    ///
+    /// We drive the tracer's `Inspector` hooks directly to reproduce the
+    /// exact interleaving (outer opens; inner opens under a different
+    /// `TxEnv`; inner closes; outer closes) and assert the outer frame's
+    /// recorded `gas_used` reflects the *outer* transaction's intrinsic
+    /// gas. Before the fix it recorded the inner leg's instead. Using only
+    /// the stable `Inspector` API, this test compiles on both revisions
+    /// and fails on the pre-fix one.
+    mod call_tracer_frame_intrinsic_gas {
+        use evm_inspectors::{
+            call_tracer::{CallTracer, CallTracerConfig},
+            storage::trace_tx_path,
+        };
+        use revm::{
+            context::{
+                result::{ExecutionResult, Output, ResultGas, SuccessReason},
+                CfgEnv, Context, LocalContext, TxEnv,
+            },
+            context_interface::journaled_state::JournalTr,
+            interpreter::{
+                gas::{calculate_initial_tx_gas_for_tx, Gas},
+                interpreter::EthInterpreter,
+                CallInput, CallInputs, CallOutcome, CallScheme, CallValue,
+                InstructionResult, InterpreterResult,
+            },
+            primitives::{Address, Bytes, TxKind, B256, U256},
+            Inspector,
+        };
+        use rlp::Rlp;
+        use tezos_ethereum::block::BlockConstants;
+        use tezos_evm_runtime::runtime::MockKernelHost;
+        use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+        use tezos_indexable_storage::IndexableStorage;
+        use tezos_smart_rollup_host::path::RefPath;
+        use tezosx_interfaces::RuntimeId;
+        use tezosx_journal::TezosXJournal;
+
+        use crate::{
+            block_env,
+            database::EtherlinkVMDB,
+            journal::Journal,
+            test::utilities::{Registry, DEFAULT_SPEC_ID},
+        };
+
+        // `CallTrace::rlp_append` emits 11 little-endian fields;
+        // `gas_used` is at index 5 and `depth` at index 10.
+        fn trace_gas_used(trace: &Rlp) -> u64 {
+            let bytes: Vec<u8> = trace.val_at(5).unwrap();
+            let mut buf = [0u8; 8];
+            buf[..bytes.len()].copy_from_slice(&bytes);
+            u64::from_le_bytes(buf)
+        }
+
+        fn trace_depth(trace: &Rlp) -> u16 {
+            let bytes: Vec<u8> = trace.val_at(10).unwrap();
+            let mut buf = [0u8; 2];
+            buf[..bytes.len()].copy_from_slice(&bytes);
+            u16::from_le_bytes(buf)
+        }
+
+        fn call_inputs(gas_limit: u64) -> CallInputs {
+            CallInputs {
+                input: CallInput::Bytes(Bytes::new()),
+                return_memory_offset: 0..0,
+                gas_limit,
+                bytecode_address: Address::ZERO,
+                known_bytecode: None,
+                target_address: Address::ZERO,
+                caller: Address::ZERO,
+                value: CallValue::Transfer(U256::ZERO),
+                scheme: CallScheme::Call,
+                is_static: false,
+            }
+        }
+
+        // A frame that closes successfully having spent `gas_spent`.
+        fn call_outcome(gas_spent: u64) -> CallOutcome {
+            let mut gas = Gas::new(1_000_000);
+            let _ = gas.record_cost(gas_spent);
+            CallOutcome::new(
+                InterpreterResult {
+                    result: InstructionResult::Return,
+                    output: Bytes::new(),
+                    gas,
+                },
+                0..0,
+            )
+        }
+
+        #[test]
+        fn outer_frame_keeps_its_own_intrinsic_gas_across_crossing() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let registry = Registry::new();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let block = block_env(&block_constants).unwrap();
+
+            // Two legs with deliberately different calldata so their
+            // intrinsic gas differs: the crossing swaps one for the other
+            // while the outer frame is still open.
+            let outer_tx = TxEnv {
+                kind: TxKind::Call(Address::ZERO),
+                data: Bytes::new(),
+                ..Default::default()
+            };
+            let inner_tx = TxEnv {
+                kind: TxKind::Call(Address::ZERO),
+                // 256 non-zero calldata bytes: a strictly larger intrinsic
+                // gas than the empty outer calldata.
+                data: Bytes::from(vec![0xFFu8; 256]),
+                ..Default::default()
+            };
+
+            let outer_initial =
+                calculate_initial_tx_gas_for_tx(&outer_tx, DEFAULT_SPEC_ID).initial_gas;
+            let inner_initial =
+                calculate_initial_tx_gas_for_tx(&inner_tx, DEFAULT_SPEC_ID).initial_gas;
+            assert_ne!(
+                outer_initial, inner_initial,
+                "the two legs must have distinct intrinsic gas for the test \
+                 to tell per-frame accounting apart from tracer-global"
+            );
+
+            let outer_gas_spent = 50_000u64;
+            let tx_hash = B256::from([0xE7; 32]);
+
+            let mut tracer = CallTracer::new(
+                CallTracerConfig {
+                    only_top_call: false,
+                    with_logs: false,
+                },
+                DEFAULT_SPEC_ID,
+                Some(tx_hash),
+            );
+
+            {
+                let db = EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None)
+                    .unwrap();
+                let mut evm_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+                let mut journaled_state = Journal::new_with_inner(db, &mut evm_journal);
+                journaled_state.set_spec_id(DEFAULT_SPEC_ID);
+
+                let cfg = CfgEnv::new()
+                    .with_chain_id(block_constants.chain_id.as_u64())
+                    .with_spec_and_mainnet_gas_params(DEFAULT_SPEC_ID);
+
+                let mut ctx = Context {
+                    tx: &outer_tx,
+                    block: &block,
+                    cfg,
+                    journaled_state,
+                    chain: (),
+                    local: LocalContext::default(),
+                    error: Ok(()),
+                };
+
+                let mut outer_inputs = call_inputs(900_000);
+                let mut inner_inputs = call_inputs(400_000);
+
+                // depth 0: the outer frame opens under the outer tx.
+                Inspector::<_, EthInterpreter>::call(
+                    &mut tracer,
+                    &mut ctx,
+                    &mut outer_inputs,
+                );
+
+                // The cross-runtime leg installs its own TxEnv one frame
+                // deeper.
+                ctx.journaled_state.checkpoint();
+                ctx.tx = &inner_tx;
+
+                // depth 1: the inner frame opens and closes under the
+                // inner tx.
+                Inspector::<_, EthInterpreter>::call(
+                    &mut tracer,
+                    &mut ctx,
+                    &mut inner_inputs,
+                );
+                let mut inner_outcome = call_outcome(10_000);
+                Inspector::<_, EthInterpreter>::call_end(
+                    &mut tracer,
+                    &mut ctx,
+                    &inner_inputs,
+                    &mut inner_outcome,
+                );
+
+                // The crossing returns to depth 0. The inner TxEnv is left
+                // in place — exactly the state a tracer-global intrinsic
+                // gas would have been overwritten into.
+                ctx.journaled_state.checkpoint_commit();
+
+                // depth 0: the outer frame closes and both frames move to
+                // the tracer's pending buffer.
+                let mut outer_outcome = call_outcome(outer_gas_spent);
+                Inspector::<_, EthInterpreter>::call_end(
+                    &mut tracer,
+                    &mut ctx,
+                    &outer_inputs,
+                    &mut outer_outcome,
+                );
+            }
+
+            // The CallTracer ignores the outcome's content: any result does.
+            let result = ExecutionResult::Success {
+                reason: SuccessReason::Stop,
+                gas: ResultGas::new(1_000_000, outer_gas_spent, 0, 0, 0),
+                logs: vec![],
+                output: Output::Call(Bytes::new()),
+            };
+            tracer
+                .finalize(rk.host_mut(), &result)
+                .expect("tracer finalization should succeed");
+
+            // Read the flushed traces back and locate the top frame.
+            let path =
+                trace_tx_path(&Some(tx_hash), &RefPath::assert_from(b"/call_trace"))
+                    .unwrap();
+            let storage = IndexableStorage::new_owned_path(path);
+            let length = storage.length(rk.host()).unwrap();
+            let traces: Vec<Vec<u8>> = (0..length)
+                .map(|index| storage.get_value(rk.host(), index).unwrap())
+                .collect();
+            assert_eq!(traces.len(), 2, "expected the outer and inner frames");
+
+            let outer_frame = traces
+                .iter()
+                .map(|bytes| Rlp::new(bytes))
+                .find(|trace| trace_depth(trace) == 0)
+                .expect("the top-level frame should be recorded");
+
+            assert_eq!(
+                trace_gas_used(&outer_frame),
+                outer_gas_spent + outer_initial,
+                "the top frame must account its own transaction's intrinsic \
+                 gas, not the inner cross-runtime leg's"
+            );
+        }
+
+        /// A nested frame (a plain `CALL` opcode, not the transaction's
+        /// top-level frame) must report only the gas its own execution
+        /// spent.
+        ///
+        /// The regression: every `call`/`create` hook added the
+        /// transaction's intrinsic gas (21000 + calldata cost) to the
+        /// frame's `gas_used`, inflating every nested frame and breaking
+        /// the `trace.gasUsed >= Σ trace.calls[i].gasUsed` invariant
+        /// (previewnet block 210148).
+        #[test]
+        fn nested_frame_does_not_account_intrinsic_gas() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let registry = Registry::new();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let block = block_env(&block_constants).unwrap();
+
+            let tx = TxEnv {
+                kind: TxKind::Call(Address::ZERO),
+                data: Bytes::new(),
+                ..Default::default()
+            };
+
+            let nested_gas_spent = 10_000u64;
+            let outer_gas_spent = 50_000u64;
+            let tx_hash = B256::from([0xE8; 32]);
+
+            let mut tracer = CallTracer::new(
+                CallTracerConfig {
+                    only_top_call: false,
+                    with_logs: false,
+                },
+                DEFAULT_SPEC_ID,
+                Some(tx_hash),
+            );
+
+            {
+                let db = EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None)
+                    .unwrap();
+                let mut evm_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+                let mut journaled_state = Journal::new_with_inner(db, &mut evm_journal);
+                journaled_state.set_spec_id(DEFAULT_SPEC_ID);
+
+                let cfg = CfgEnv::new()
+                    .with_chain_id(block_constants.chain_id.as_u64())
+                    .with_spec_and_mainnet_gas_params(DEFAULT_SPEC_ID);
+
+                let mut ctx = Context {
+                    tx: &tx,
+                    block: &block,
+                    cfg,
+                    journaled_state,
+                    chain: (),
+                    local: LocalContext::default(),
+                    error: Ok(()),
+                };
+
+                let mut outer_inputs = call_inputs(900_000);
+                let mut nested_inputs = call_inputs(400_000);
+
+                // depth 0: the transaction's top-level frame opens.
+                Inspector::<_, EthInterpreter>::call(
+                    &mut tracer,
+                    &mut ctx,
+                    &mut outer_inputs,
+                );
+
+                // depth 1: a plain nested CALL opens and closes within
+                // the same transaction.
+                ctx.journaled_state.checkpoint();
+                Inspector::<_, EthInterpreter>::call(
+                    &mut tracer,
+                    &mut ctx,
+                    &mut nested_inputs,
+                );
+                let mut nested_outcome = call_outcome(nested_gas_spent);
+                Inspector::<_, EthInterpreter>::call_end(
+                    &mut tracer,
+                    &mut ctx,
+                    &nested_inputs,
+                    &mut nested_outcome,
+                );
+                ctx.journaled_state.checkpoint_commit();
+
+                // depth 0: the top-level frame closes.
+                let mut outer_outcome = call_outcome(outer_gas_spent);
+                Inspector::<_, EthInterpreter>::call_end(
+                    &mut tracer,
+                    &mut ctx,
+                    &outer_inputs,
+                    &mut outer_outcome,
+                );
+            }
+
+            let result = ExecutionResult::Success {
+                reason: SuccessReason::Stop,
+                gas: ResultGas::new(1_000_000, outer_gas_spent, 0, 0, 0),
+                logs: vec![],
+                output: Output::Call(Bytes::new()),
+            };
+            tracer
+                .finalize(rk.host_mut(), &result)
+                .expect("tracer finalization should succeed");
+
+            let path =
+                trace_tx_path(&Some(tx_hash), &RefPath::assert_from(b"/call_trace"))
+                    .unwrap();
+            let storage = IndexableStorage::new_owned_path(path);
+            let length = storage.length(rk.host()).unwrap();
+            let traces: Vec<Vec<u8>> = (0..length)
+                .map(|index| storage.get_value(rk.host(), index).unwrap())
+                .collect();
+            assert_eq!(traces.len(), 2, "expected the outer and nested frames");
+
+            let nested_frame = traces
+                .iter()
+                .map(|bytes| Rlp::new(bytes))
+                .find(|trace| trace_depth(trace) == 1)
+                .expect("the nested frame should be recorded");
+
+            assert_eq!(
+                trace_gas_used(&nested_frame),
+                nested_gas_spent,
+                "a nested frame must report only its own spent gas, without \
+                 the transaction's intrinsic gas"
+            );
         }
     }
 
     #[test]
     fn test_osaka_clz_is_enabled() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = BlockConstants::test_block_with_fees();
 
         let caller =
@@ -2967,14 +5712,14 @@ mod test {
             balance: U256::MAX,
             nonce: 0,
             code_hash: Default::default(),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: None,
         };
 
         let mut caller_account = StorageAccount::from_address(&caller).unwrap();
 
         caller_account
-            .set_info_without_code(&mut host, caller_info)
+            .set_info_without_code(rk.eth_accounts_mut(), caller_info)
             .unwrap();
 
         let mut contract_account = StorageAccount::from_address(&contract).unwrap();
@@ -2991,19 +5736,20 @@ mod test {
             balance: U256::ZERO,
             nonce: 0,
             code_hash: bytes_hash(bytecode.original_byte_slice()),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: Some(bytecode),
         };
 
-        contract_account.set_info(&mut host, contract_info).unwrap();
+        contract_account
+            .set_info(rk.eth_accounts_mut(), contract_info)
+            .unwrap();
 
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let execution_result = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             caller,
@@ -3011,7 +5757,6 @@ mod test {
             Bytes::new(),
             GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
             value_sent,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -3035,37 +5780,51 @@ mod test {
     #[test]
     fn test_alias_forwarder_proxy_is_correctly_deployed() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         // Initialize all precompiles (including AliasForwarder)
-        init_precompile_bytecodes(&mut host, true).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
         // Native Tezos address
         let native_address = "tz1TestForwarder123";
 
         // Create the Ethereum alias for this native address
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let alias_bytes = registry
             .ensure_alias(
-                &mut host,
+                &mut rk,
                 &mut journal,
                 AliasInfo {
                     runtime: tezosx_interfaces::RuntimeId::Tezos,
-                    native_address: native_address.as_bytes().to_vec(),
+                    native_address: native_address.to_string(),
                 },
                 None,
                 tezosx_interfaces::RuntimeId::Ethereum,
                 test_alias_creation_context(),
-                1_000_000,
+                tezosx_interfaces::Gas::new(1_000_000, RuntimeId::Ethereum),
             )
             .expect("Failed to generate alias");
         let alias_bytes = alias_bytes.0;
         let alias_hex = alias_bytes.strip_prefix("0x").unwrap_or(&alias_bytes);
         let alias = Address::from_slice(&hex::decode(alias_hex).unwrap());
 
+        // Materialization is staged in the journal and written to durable
+        // storage only at commit; flush it as the kernel does on a
+        // successful parent operation.
+        let block_constants = BlockConstants::test_block_with_no_fees();
+        crate::journal::commit_evm_journal_from_external(
+            &mut rk,
+            &registry,
+            &block_constants,
+            &mut journal,
+            None,
+        )
+        .expect("flush evm journal");
+
         // Verify the alias has code (delegation bytecode)
         let alias_account = StorageAccount::from_address(&alias).unwrap();
-        let alias_info = alias_account.info(&mut host).unwrap();
+        let alias_info = alias_account.info(rk.eth_accounts_mut()).unwrap();
         assert_ne!(
             alias_info.code_hash,
             revm::primitives::KECCAK_EMPTY,
@@ -3086,7 +5845,7 @@ mod test {
         use crate::precompiles::constants::ALIAS_FORWARDER_PRECOMPILE_ADDRESS;
         let precompile_account =
             StorageAccount::from_address(&ALIAS_FORWARDER_PRECOMPILE_ADDRESS).unwrap();
-        let precompile_info = precompile_account.info(&mut host).unwrap();
+        let precompile_info = precompile_account.info(rk.eth_accounts_mut()).unwrap();
         assert_ne!(
             precompile_info.code_hash,
             revm::primitives::KECCAK_EMPTY,
@@ -3094,84 +5853,605 @@ mod test {
         );
     }
 
-    /// Test that pre-existing balance at the alias address is forwarded to the
-    /// native Tezos address when the alias is created.
+    /// ensure_alias must refuse an address whose info record is tagged
+    /// Native — a natively signing account cannot become an alias.
     #[test]
-    fn test_alias_forwarder_transfers_preexisting_balance() {
+    fn test_ensure_alias_refuses_native_tagged_address() {
         let mut host = MockKernelHost::default();
-        let mut block_constants = BlockConstants::test_block_with_no_fees();
-        block_constants.tezos_experimental_features = true;
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
-        // Initialize all precompiles (including AliasForwarder)
-        init_precompile_bytecodes(&mut host, true).unwrap();
+        let native_address = "tz1NativeTagged";
+        let alias = {
+            let hash = bytes_hash(native_address.as_bytes());
+            Address::from_slice(&hash.0[0..20])
+        };
+        StorageAccount::from_address(&alias)
+            .unwrap()
+            .set_info_without_code(
+                rk.eth_accounts_mut(),
+                AccountInfo {
+                    nonce: 1,
+                    origin: AccountOrigin::Native,
+                    ..AccountInfo::default()
+                },
+            )
+            .unwrap();
 
-        // Native Tezos address that should receive the funds
-        let native_address = "tz1PreexistingBal";
+        let registry = Registry::new();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let result = registry.ensure_alias(
+            &mut rk,
+            &mut journal,
+            AliasInfo {
+                runtime: tezosx_interfaces::RuntimeId::Tezos,
+                native_address: native_address.to_string(),
+            },
+            None,
+            tezosx_interfaces::RuntimeId::Ethereum,
+            test_alias_creation_context(),
+            tezosx_interfaces::Gas::new(1_000_000, RuntimeId::Ethereum),
+        );
+        assert!(
+            result.is_err(),
+            "a Native-tagged address must not be aliased"
+        );
+    }
 
-        // First, we need to compute the alias address to set pre-existing balance
-        // We use the same algorithm as ensure_alias: keccak256(native_address)[0..20]
+    /// Branch 2: a legacy forwarder already has the delegation code but no
+    /// Origin classification. ensure_alias stages the classification and
+    /// commits it durably without re-running init.
+    #[test]
+    fn test_alias_forwarder_branch2_classification_persists_on_commit() {
+        use crate::precompiles::constants::{
+            alias_forwarder_delegation, alias_forwarder_delegation_code_hash,
+        };
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let native_address = "tz1Branch2Forwarder";
         let alias = {
             let hash = bytes_hash(native_address.as_bytes());
             Address::from_slice(&hash.0[0..20])
         };
 
-        // Set pre-existing balance at the alias address BEFORE creating the alias
-        let preexisting_balance = U256::from(5_000_000_000_000_000_000u128); // 5 ETH
+        // Branch 2 precondition: delegation code present, classification empty.
+        CodeStorage::add(
+            rk.eth_accounts_mut(),
+            alias_forwarder_delegation().original_byte_slice(),
+            Some(alias_forwarder_delegation_code_hash()),
+        )
+        .unwrap();
         let mut alias_account = StorageAccount::from_address(&alias).unwrap();
-        let mut alias_info = alias_account.info(&mut host).unwrap();
-        alias_info.balance = preexisting_balance;
+        let mut info = alias_account.info(rk.eth_accounts_mut()).unwrap();
+        info.code_hash = alias_forwarder_delegation_code_hash();
         alias_account
-            .set_info_without_code(&mut host, alias_info)
+            .set_info_without_code(rk.eth_accounts_mut(), info)
             .unwrap();
-
-        // Verify pre-existing balance is set
-        let alias_info_before = alias_account.info(&mut host).unwrap();
+        let precondition_origin =
+            alias_account.info(rk.eth_accounts_mut()).unwrap().origin;
         assert_eq!(
-            alias_info_before.balance, preexisting_balance,
-            "Pre-existing balance should be set"
+            precondition_origin,
+            AccountOrigin::Unclassified,
+            "precondition: alias must have no classification yet"
         );
 
-        // Create the Ethereum alias - this should forward the pre-existing balance
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
-        let alias_bytes = registry
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        registry
             .ensure_alias(
-                &mut host,
+                &mut rk,
                 &mut journal,
                 AliasInfo {
                     runtime: tezosx_interfaces::RuntimeId::Tezos,
-                    native_address: native_address.as_bytes().to_vec(),
+                    native_address: native_address.to_string(),
                 },
                 None,
                 tezosx_interfaces::RuntimeId::Ethereum,
                 test_alias_creation_context(),
-                1_000_000,
+                tezosx_interfaces::Gas::new(1_000_000, RuntimeId::Ethereum),
+            )
+            .expect("Branch 2 ensure_alias should succeed");
+
+        // The classification is staged, not yet durable.
+        let staged_origin = StorageAccount::from_address(&alias)
+            .unwrap()
+            .info(rk.eth_accounts_mut())
+            .unwrap()
+            .origin;
+        assert_eq!(
+            staged_origin,
+            AccountOrigin::Unclassified,
+            "classification must be deferred until commit"
+        );
+
+        let block_constants = BlockConstants::test_block_with_no_fees();
+        crate::journal::commit_evm_journal_from_external(
+            &mut rk,
+            &registry,
+            &block_constants,
+            &mut journal,
+            None,
+        )
+        .expect("flush evm journal");
+
+        // The info record carries the alias classification and its
+        // payload even though the account itself was untouched by an
+        // EVM run (leftover staged alias).
+        let origin = StorageAccount::from_address(&alias)
+            .unwrap()
+            .info(rk.eth_accounts_mut())
+            .unwrap()
+            .origin;
+        match origin {
+            AccountOrigin::Alias(info) => assert_eq!(
+                info.native_address, native_address,
+                "classification must record the native address"
+            ),
+            other => {
+                panic!("expected an Alias classification after commit, got {other:?}")
+            }
+        }
+    }
+
+    /// An unclassified EOA that 7702-delegated to the forwarder
+    /// designator resolves to Native at commit through the has-code
+    /// rule: real aliases are classified through their staged alias,
+    /// never through code shape.
+    #[test]
+    fn test_commit_resolves_self_delegated_eoa_to_native() {
+        use crate::database::EtherlinkVMDB;
+        use crate::precompiles::constants::alias_forwarder_delegation_code_hash;
+        use revm::primitives::AddressMap;
+        use revm::state::{Account, AccountStatus};
+        use revm::DatabaseCommit;
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let block = BlockConstants::test_block_with_no_fees();
+        let registry = Registry::new();
+
+        let eoa = Address::from_slice(&[0x78; 20]);
+        let mut account = StorageAccount::from_address(&eoa).unwrap();
+        let info = AccountInfo {
+            balance: U256::from(1),
+            nonce: 1,
+            code_hash: alias_forwarder_delegation_code_hash(),
+            origin: AccountOrigin::Unclassified,
+            code: None,
+        };
+        account
+            .set_info_without_code(rk.eth_accounts_mut(), info.clone())
+            .unwrap();
+
+        let mut db = EtherlinkVMDB::new(&mut rk, &registry, &block, None).unwrap();
+        let mut touched = Account {
+            info: info.into(),
+            ..Account::default()
+        };
+        touched.status = AccountStatus::Touched;
+        DatabaseCommit::commit(&mut db, AddressMap::from_iter([(eoa, touched)]));
+
+        let origin = account.info(rk.eth_accounts_mut()).unwrap().origin;
+        assert_eq!(
+            origin,
+            AccountOrigin::Native,
+            "a self-delegated EOA without a staged alias is Native"
+        );
+    }
+
+    /// Cross-frame atomicity: a successful Branch 3 materialization that is
+    /// then discarded by an outer-frame revert must leave no durable alias,
+    /// even when the enclosing operation goes on to commit other work.
+    #[test]
+    fn test_alias_materialization_dropped_on_outer_frame_revert() {
+        use crate::precompiles::constants::alias_forwarder_delegation_code_hash;
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let native_address = "tz1OuterRevertForwarder";
+        let alias = {
+            let hash = bytes_hash(native_address.as_bytes());
+            Address::from_slice(&hash.0[0..20])
+        };
+
+        let registry = Registry::new();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+
+        // Mirror the gateway-precompile frame checkpoint: the layered_state
+        // overlay and the revm inner journal are checkpointed together.
+        journal.evm.layered_state.checkpoint();
+        let inner_cp = journal.evm.inner.checkpoint();
+
+        // Branch 3: full materialization of a fresh alias.
+        registry
+            .ensure_alias(
+                &mut rk,
+                &mut journal,
+                AliasInfo {
+                    runtime: tezosx_interfaces::RuntimeId::Tezos,
+                    native_address: native_address.to_string(),
+                },
+                None,
+                tezosx_interfaces::RuntimeId::Ethereum,
+                test_alias_creation_context(),
+                tezosx_interfaces::Gas::new(1_000_000, RuntimeId::Ethereum),
+            )
+            .expect("Branch 3 ensure_alias should succeed");
+
+        // Staged in the overlay, nothing durable yet.
+        assert!(journal
+            .evm
+            .layered_state
+            .pending_alias_origin(&alias)
+            .is_some());
+        let staged_origin = StorageAccount::from_address(&alias)
+            .unwrap()
+            .info(rk.eth_accounts_mut())
+            .unwrap()
+            .origin;
+        assert_eq!(staged_origin, AccountOrigin::Unclassified);
+
+        // Outer frame reverts: unwind both layers, as checkpoint_revert does.
+        journal.evm.layered_state.checkpoint_revert();
+        journal.evm.inner.checkpoint_revert(inner_cp);
+        assert!(
+            journal
+                .evm
+                .layered_state
+                .pending_alias_origin(&alias)
+                .is_none(),
+            "the staged alias must be dropped when its frame reverts"
+        );
+
+        // The enclosing operation still commits; the reverted alias must
+        // contribute nothing durable.
+        let block_constants = BlockConstants::test_block_with_no_fees();
+        crate::journal::commit_evm_journal_from_external(
+            &mut rk,
+            &registry,
+            &block_constants,
+            &mut journal,
+            None,
+        )
+        .expect("flush evm journal");
+
+        let alias_account = StorageAccount::from_address(&alias).unwrap();
+        assert_ne!(
+            alias_account.info(rk.eth_accounts_mut()).unwrap().code_hash,
+            alias_forwarder_delegation_code_hash(),
+            "no delegation code_hash may survive an outer-frame revert"
+        );
+        let reverted_origin = alias_account.info(rk.eth_accounts_mut()).unwrap().origin;
+        assert_eq!(
+            reverted_origin,
+            AccountOrigin::Unclassified,
+            "no Origin classification may survive an outer-frame revert"
+        );
+    }
+
+    /// Round-trip resolution must read a same-operation staged alias from the
+    /// overlay before durable storage, and fall back to durable after the
+    /// staging frame reverts.
+    #[test]
+    fn test_readonly_resolve_consults_staged_alias_overlay() {
+        use crate::database::EtherlinkVMDB;
+        use crate::journal::{CrossRuntimeCall, Journal};
+        use tezosx_interfaces::{Origin, RuntimeId};
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let source = Address::from_slice(&[0xab; 20]);
+
+        // Durable fallback classification: a distinct native address.
+        StorageAccount::from_address(&source)
+            .unwrap()
+            .set_info_without_code(
+                rk.eth_accounts_mut(),
+                AccountInfo {
+                    origin: AccountOrigin::Alias(AliasInfo {
+                        runtime: RuntimeId::Tezos,
+                        native_address: "tz1durable".to_string(),
+                    }),
+                    ..AccountInfo::default()
+                },
+            )
+            .unwrap();
+
+        let mut tj = TezosXJournal::mock(RuntimeId::Ethereum);
+        tj.evm.layered_state.checkpoint();
+        tj.evm.layered_state.create_alias(
+            source,
+            Origin::Alias(AliasInfo {
+                runtime: RuntimeId::Tezos,
+                native_address: "tz1staged".to_string(),
+            }),
+        );
+
+        let registry = Registry::new();
+        let block = BlockConstants::test_block_with_no_fees();
+
+        // Overlay hit: resolves to the staged native, not the durable one.
+        {
+            let db = EtherlinkVMDB::new(&mut rk, &registry, &block, None).unwrap();
+            let journal = Journal::new_with_inner(db, &mut tj);
+            let target = journal
+                .tezosx_resolve_source_alias_readonly(source, RuntimeId::Tezos, 1_000_000)
+                .unwrap();
+            assert_eq!(target, "tz1staged");
+        }
+
+        // Frame revert drops the staging; the same call falls back to durable.
+        tj.evm.layered_state.checkpoint_revert();
+        {
+            let db = EtherlinkVMDB::new(&mut rk, &registry, &block, None).unwrap();
+            let journal = Journal::new_with_inner(db, &mut tj);
+            let target = journal
+                .tezosx_resolve_source_alias_readonly(source, RuntimeId::Tezos, 1_000_000)
+                .unwrap();
+            assert_eq!(target, "tz1durable");
+        }
+    }
+
+    /// Reproduction for the CREATE-frame checkpoint imbalance (MR !22056
+    /// blocker). A CREATE frame opens via `create_account_checkpoint`,
+    /// which — unlike `checkpoint` — does NOT push a Michelson
+    /// `external_checkpoint` (nor a `layered_state` checkpoint), yet revm's
+    /// `return_create` still closes the frame with `checkpoint_commit` /
+    /// `checkpoint_revert`, both of which pop one. So a durable Michelson
+    /// write performed inside a nested-and-committed CRAC sub-call is
+    /// dropped from the snapshot stack at the sub-call's commit (it looks
+    /// "outermost") and is therefore NOT restored when the enclosing CREATE
+    /// frame reverts — exactly the alias-forwarder leak the Michelson-alias
+    /// journaling work is meant to prevent.
+    ///
+    /// Sequence modeled — a top-level contract-creation tx whose constructor
+    /// triggers an EVM->TEZ CRAC and then reverts:
+    ///   CREATE open            (create_account_checkpoint — no external push)
+    ///     gateway CALL open    (checkpoint — pushes external)
+    ///       ensure_alias       (michelson snapshot of world state, write fwd)
+    ///     gateway CALL commit  (checkpoint_commit — CRAC succeeds)
+    ///   CREATE revert          (checkpoint_revert — constructor reverts)
+    ///
+    /// The forwarder write must be rolled back. This test asserts that and
+    /// currently FAILS (the write survives), pinning the blocker. It will
+    /// PASS once `create_account_checkpoint` also pushes the external /
+    /// layered-state checkpoint so CREATE frames are balanced.
+    #[test]
+    fn create_frame_revert_drops_michelson_alias_snapshot() {
+        use revm::context_interface::journaled_state::JournalTr;
+        use revm::primitives::U256;
+        use tezos_smart_rollup_host::path::OwnedPath;
+        use tezos_smart_rollup_host::storage::StorageV1;
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let registry = Registry::new();
+        let block_constants = BlockConstants::test_block_with_no_fees();
+
+        // A durable Michelson path standing in for the alias forwarder
+        // under /tez/tez_accounts. v0 = pre-forwarder state.
+        let world =
+            OwnedPath::try_from("/tez/tez_accounts/forwarder".to_string()).unwrap();
+        rk.host_mut().store_write_all(&world, b"v0").unwrap();
+
+        let mut tjournal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let db = crate::database::EtherlinkVMDB::new(
+            &mut rk,
+            &registry,
+            &block_constants,
+            None,
+        )
+        .unwrap();
+        let mut journal = crate::journal::Journal::new_with_inner(db, &mut tjournal);
+
+        // 1) Constructor (CREATE) frame opens. revm uses
+        //    create_account_checkpoint for CREATE frames.
+        let caller = Address::from_slice(&[0x11; 20]);
+        let created = Address::from_slice(&[0x22; 20]);
+        journal.load_account(caller).unwrap();
+        journal.load_account(created).unwrap();
+        let create_cp = journal
+            .create_account_checkpoint(caller, created, U256::ZERO, DEFAULT_SPEC_ID)
+            .expect("create_account_checkpoint");
+
+        // 2) Constructor CALLs the gateway precompile: CALL frame opens.
+        let _gateway_call_cp = journal.checkpoint();
+
+        // 3) The gateway resolves an alias: ensure_alias snapshots the
+        //    world state, then writes the forwarder (v1).
+        journal
+            .journal
+            .michelson
+            .checkpoint(journal.database.rk.host_mut(), &world)
+            .expect("michelson world-state snapshot");
+        journal
+            .database
+            .rk
+            .host_mut()
+            .store_write_all(&world, b"v1")
+            .unwrap();
+
+        // 4) The CRAC and the gateway CALL frame commit successfully.
+        journal.checkpoint_commit();
+        assert!(
+            journal.take_deferred_error().is_none(),
+            "commit_frame surfaced a deferred error"
+        );
+
+        // 5) The constructor reverts: the CREATE frame reverts.
+        journal.checkpoint_revert(create_cp);
+        assert!(
+            journal.take_deferred_error().is_none(),
+            "revert_frame surfaced a deferred error"
+        );
+
+        // The forwarder write MUST be rolled back with the reverted
+        // constructor.
+        let after = journal.database.rk.host().store_read_all(&world).unwrap();
+        assert_eq!(
+            after, b"v0",
+            "BLOCKER: alias forwarder write survived the enclosing CREATE-frame \
+             revert — create_account_checkpoint omits push_external_checkpoint, \
+             so the nested CRAC commit prematurely drops the snapshot"
+        );
+    }
+
+    // One mutez expressed in wei (10^12), mirroring the forwarder's own
+    // `ONE_MUTEZ_IN_WEI` gate. Amounts below this are left resident instead
+    // of being forwarded.
+    const ONE_MUTEZ_WEI: u128 = 1_000_000_000_000;
+
+    /// Compute the deterministic Ethereum alias address for `native_address`,
+    /// mirroring `ensure_alias`'s `keccak256(native_address)[0..20]` scheme.
+    fn alias_address_for(native_address: &str) -> Address {
+        let hash = bytes_hash(native_address.as_bytes());
+        Address::from_slice(&hash.0[0..20])
+    }
+
+    /// Directly set an account's EVM balance, simulating value that landed
+    /// on the address (e.g. before the alias existed, or via a prior
+    /// sub-mutez transfer) without going through a transaction.
+    fn set_balance(eth_accounts: &mut impl KeySpace, address: Address, balance: U256) {
+        let mut account = StorageAccount::from_address(&address).unwrap();
+        let mut info = account.info(eth_accounts).unwrap();
+        info.balance = balance;
+        account.set_info_without_code(eth_accounts, info).unwrap();
+    }
+
+    /// Read an account's EVM balance.
+    fn get_balance(eth_accounts: &mut impl KeySpace, address: Address) -> U256 {
+        StorageAccount::from_address(&address)
+            .unwrap()
+            .info(eth_accounts)
+            .unwrap()
+            .balance
+    }
+
+    /// Read the mock Tezos balance recorded for `native_address`.
+    fn tezos_balance(
+        tez_accounts: &impl KeySpace,
+        registry: &Registry,
+        native_address: &str,
+    ) -> primitive_types::U256 {
+        registry
+            .get_balance(
+                tez_accounts,
+                native_address.as_bytes(),
+                tezosx_interfaces::RuntimeId::Tezos,
+            )
+            .unwrap_or(primitive_types::U256::zero())
+    }
+
+    /// Materialize the Ethereum alias for `native_address` and flush the EVM
+    /// journal, mirroring what the kernel does on a successful parent
+    /// operation: materialization is staged in the journal and only becomes
+    /// durable at commit.
+    fn materialize_alias(
+        rk: &mut MockRuntimeKeyspaces<'_>,
+        block_constants: &BlockConstants,
+        native_address: &str,
+    ) -> (Address, Registry, TezosXJournal) {
+        let registry = Registry::new();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let (alias_bytes, _) = registry
+            .ensure_alias(
+                rk,
+                &mut journal,
+                AliasInfo {
+                    runtime: tezosx_interfaces::RuntimeId::Tezos,
+                    native_address: native_address.to_string(),
+                },
+                None,
+                tezosx_interfaces::RuntimeId::Ethereum,
+                test_alias_creation_context(),
+                tezosx_interfaces::Gas::new(1_000_000, RuntimeId::Ethereum),
             )
             .expect("Failed to generate alias");
-        let alias_bytes = alias_bytes.0;
+        let alias_hex = alias_bytes.strip_prefix("0x").unwrap_or(&alias_bytes);
+        let alias = Address::from_slice(&hex::decode(alias_hex).unwrap());
 
-        // Verify the alias was created at the expected address
-        // (case-insensitive: ensure_alias returns lowercase, Address::to_string uses EIP-55 checksum)
+        crate::journal::commit_evm_journal_from_external(
+            rk,
+            &registry,
+            block_constants,
+            &mut journal,
+            None,
+        )
+        .expect("flush evm journal");
+
+        (alias, registry, journal)
+    }
+
+    // The `AliasForwarder` events, declared inline since the contract has no
+    // generated ABI binding in this crate. `nativeAddress` is indexed, so
+    // the generated `Forwarded` type carries its topic hash rather than the
+    // original string — irrelevant here, only `amount` is asserted.
+    sol! {
+        event Forwarded(string indexed nativeAddress, uint256 amount);
+    }
+
+    /// Whether `outcome` contains a `Forwarded` log.
+    fn has_forwarded_event(outcome: &ExecutionOutcome) -> bool {
+        outcome
+            .result
+            .logs()
+            .iter()
+            .any(|log| log.topics().first() == Some(&Forwarded::SIGNATURE_HASH))
+    }
+
+    /// Test that materializing an alias with a pre-existing balance writes
+    /// only system state: no value moves, and the residue stays resident on
+    /// the alias instead of being forwarded.
+    #[test]
+    fn test_alias_materialization_leaves_preexisting_balance_resident() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut block_constants = BlockConstants::test_block_with_no_fees();
+        block_constants.tezos_experimental_features = true;
+
+        // Initialize all precompiles (including AliasForwarder)
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        // Native Tezos address that should NOT receive the funds
+        let native_address = "tz1PreexistingBal";
+        let alias = alias_address_for(native_address);
+
+        // Set pre-existing balance at the alias address BEFORE creating the alias
+        let preexisting_balance = U256::from(5_000_000_000_000_000_000u128); // 5 ETH
+        set_balance(rk.eth_accounts_mut(), alias, preexisting_balance);
+
+        // Create the Ethereum alias
+        let (created_alias, registry, _journal) =
+            materialize_alias(&mut rk, &block_constants, native_address);
         assert_eq!(
-            alias_bytes.to_lowercase(),
-            alias.to_string().to_lowercase(),
+            created_alias, alias,
             "Alias should be at the computed address"
         );
 
-        // Check that the pre-existing balance was forwarded to the Tezos address
-        let native_addr_str = native_address.to_string();
-        let tezos_balance = registry
-            .get_balance(
-                &mut host,
-                native_addr_str.as_bytes(),
-                tezosx_interfaces::RuntimeId::Tezos,
-            )
-            .unwrap_or(primitive_types::U256::zero());
-
-        // The pre-existing balance should have been forwarded
+        // Materialization must not have triggered a gateway subcall: the
+        // mock Tezos runtime never recorded an incoming CRAC.
         assert!(
-            tezos_balance > primitive_types::U256::zero(),
-            "Pre-existing balance should have been forwarded to Tezos. Balance: {tezos_balance:?}"
+            utilities::last_recorded_source(rk.tez_accounts()).is_none(),
+            "materialization must not forward any balance to the gateway"
+        );
+
+        // The native Tezos side never received anything.
+        assert_eq!(
+            tezos_balance(rk.tez_accounts(), &registry, native_address),
+            primitive_types::U256::zero(),
+            "materialization must not move value to the native address"
+        );
+
+        // The residue stays resident on the alias.
+        assert_eq!(
+            get_balance(rk.eth_accounts_mut(), alias),
+            preexisting_balance,
+            "the pre-existing balance must stay resident on the alias"
         );
     }
 
@@ -3180,43 +6460,63 @@ mod test {
     #[test]
     fn test_alias_forwarder_forwards_funds_after_creation() {
         let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut block_constants = BlockConstants::test_block_with_no_fees();
         block_constants.tezos_experimental_features = true;
 
         // Initialize all precompiles (including AliasForwarder)
-        init_precompile_bytecodes(&mut host, true).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
 
         // Native Tezos address that should receive the funds
         let native_address = "tz1TestForwarder123";
 
         // Create the Ethereum alias for this native address
         let registry = Registry::new();
-        let mut journal = TezosXJournal::default();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
         let alias_bytes = registry
             .ensure_alias(
-                &mut host,
+                &mut rk,
                 &mut journal,
                 AliasInfo {
                     runtime: tezosx_interfaces::RuntimeId::Tezos,
-                    native_address: native_address.as_bytes().to_vec(),
+                    native_address: native_address.to_string(),
                 },
                 None,
                 tezosx_interfaces::RuntimeId::Ethereum,
                 test_alias_creation_context(),
-                1_000_000,
+                tezosx_interfaces::Gas::new(1_000_000, RuntimeId::Ethereum),
             )
             .expect("Failed to generate alias");
         let alias_bytes = alias_bytes.0;
         let alias_hex = alias_bytes.strip_prefix("0x").unwrap_or(&alias_bytes);
         let alias = Address::from_slice(&hex::decode(alias_hex).unwrap());
 
+        // Materialization is staged in the journal and written to durable
+        // storage only at commit; flush it as the kernel does on a
+        // successful parent operation.
+        crate::journal::commit_evm_journal_from_external(
+            &mut rk,
+            &registry,
+            &block_constants,
+            &mut journal,
+            None,
+        )
+        .expect("flush evm journal");
+
         // Verify the alias has code (EIP-7702 delegation bytecode)
         let alias_account = StorageAccount::from_address(&alias).unwrap();
-        let alias_info = alias_account.info(&mut host).unwrap();
+        let alias_info = alias_account.info(rk.eth_accounts_mut()).unwrap();
         assert_ne!(
             alias_info.code_hash,
             revm::primitives::KECCAK_EMPTY,
             "Alias should have delegation bytecode"
+        );
+
+        // Materializing with a zero balance must not trigger a gateway
+        // subcall either.
+        assert!(
+            utilities::last_recorded_source(rk.tez_accounts()).is_none(),
+            "materialization with zero balance must not forward anything"
         );
 
         // Set up a sender with balance
@@ -3225,12 +6525,12 @@ mod test {
             balance: U256::from(10_000_000_000_000_000_000u128), // 10 ETH
             nonce: 0,
             code_hash: Default::default(),
-            account_id: None,
+            origin: AccountOrigin::Unclassified,
             code: None,
         };
         let mut sender_account = StorageAccount::from_address(&sender).unwrap();
         sender_account
-            .set_info_without_code(&mut host, sender_info)
+            .set_info_without_code(rk.eth_accounts_mut(), sender_info)
             .unwrap();
 
         let value_to_send = U256::from(1_000_000_000_000_000_000u128); // 1 ETH
@@ -3238,10 +6538,9 @@ mod test {
         // Send funds to the alias address
         let registry = Registry::new();
         let execution_result = run_transaction(
-            &mut host,
+            &mut rk,
             &registry,
             &mut journal,
-            DEFAULT_SPEC_ID,
             &block_constants,
             None,
             sender,
@@ -3249,7 +6548,6 @@ mod test {
             Bytes::new(), // empty calldata triggers receive()
             GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
             value_to_send,
-            None,
             None,
             false,
             TransactionOrigin::UserInput {
@@ -3265,7 +6563,7 @@ mod test {
                 let native_addr_str = native_address.to_string();
                 let tezos_balance = registry
                     .get_balance(
-                        &mut host,
+                        rk.tez_accounts(),
                         native_addr_str.as_bytes(),
                         tezosx_interfaces::RuntimeId::Tezos,
                     )
@@ -3283,5 +6581,379 @@ mod test {
                 panic!("Transaction halted: {reason:?}");
             }
         }
+    }
+
+    /// A payment to a materialized alias that still holds resident residue
+    /// sweeps payment and residue together in the same forward.
+    #[test]
+    fn test_alias_forwarder_sweeps_payment_plus_resident_balance() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut block_constants = BlockConstants::test_block_with_no_fees();
+        block_constants.tezos_experimental_features = true;
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let native_address = "tz1ResidueThenPayment";
+        let alias = alias_address_for(native_address);
+
+        // Residue sent before the alias existed, left resident by
+        // materialization (see the previous test).
+        let residue = U256::from(2_000_000_000_000_000_001u128); // 2 ETH + 1 wei dust
+        set_balance(rk.eth_accounts_mut(), alias, residue);
+
+        let (_, registry, mut journal) =
+            materialize_alias(&mut rk, &block_constants, native_address);
+        assert_eq!(get_balance(rk.eth_accounts_mut(), alias), residue);
+
+        let sender = Address::from(&[0xBB; 20]);
+        utilities::fund(rk.eth_accounts_mut(), sender);
+
+        let payment = U256::from(1_000_000_000_000_000_000u128); // 1 ETH
+        let outcome = run_transaction(
+            &mut rk,
+            &registry,
+            &mut journal,
+            &block_constants,
+            None,
+            sender,
+            Some(alias),
+            Bytes::new(), // empty calldata triggers receive()
+            GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+            payment,
+            None,
+            false,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+        )
+        .expect("transaction should not fail");
+        assert!(
+            outcome.result.is_success(),
+            "expected success, got {:?}",
+            outcome.result
+        );
+
+        // The full resident balance (residue + payment) is swept out of the
+        // alias in one go; the mutez-precision remainder is burned at the
+        // gateway rather than left resident.
+        assert_eq!(
+            get_balance(rk.eth_accounts_mut(), alias),
+            U256::ZERO,
+            "the alias must be fully swept, remainder included"
+        );
+
+        let swept = residue + payment;
+        let expected_mutez =
+            crate::helpers::legacy::alloy_to_u256(&(swept / U256::from(ONE_MUTEZ_WEI)));
+        assert_eq!(
+            tezos_balance(rk.tez_accounts(), &registry, native_address),
+            expected_mutez,
+            "the native side receives the swept amount floored to mutez"
+        );
+
+        assert!(
+            has_forwarded_event(&outcome),
+            "expected a Forwarded event for the sweep"
+        );
+    }
+
+    /// A zero-value call ("poke") to a materialized alias holding resident
+    /// residue sweeps the residue on its own, with no payment attached.
+    #[test]
+    fn test_alias_forwarder_zero_value_poke_sweeps_resident_balance() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut block_constants = BlockConstants::test_block_with_no_fees();
+        block_constants.tezos_experimental_features = true;
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let native_address = "tz1ResidueZeroPoke";
+        let alias = alias_address_for(native_address);
+
+        let residue = U256::from(3_000_000_000_000u128); // 3 mutez, no dust
+        set_balance(rk.eth_accounts_mut(), alias, residue);
+
+        let (_, registry, mut journal) =
+            materialize_alias(&mut rk, &block_constants, native_address);
+        assert_eq!(get_balance(rk.eth_accounts_mut(), alias), residue);
+
+        let sender = Address::from(&[0xCC; 20]);
+        utilities::fund(rk.eth_accounts_mut(), sender);
+
+        let outcome = run_transaction(
+            &mut rk,
+            &registry,
+            &mut journal,
+            &block_constants,
+            None,
+            sender,
+            Some(alias),
+            Bytes::new(), // empty calldata, zero value: triggers receive()
+            GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+            U256::ZERO,
+            None,
+            false,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+        )
+        .expect("transaction should not fail");
+        assert!(
+            outcome.result.is_success(),
+            "expected success, got {:?}",
+            outcome.result
+        );
+
+        assert_eq!(
+            get_balance(rk.eth_accounts_mut(), alias),
+            U256::ZERO,
+            "the poke must sweep the full resident residue"
+        );
+        assert_eq!(
+            tezos_balance(rk.tez_accounts(), &registry, native_address),
+            primitive_types::U256::from(3u64),
+            "the residue lands on the native side, in mutez"
+        );
+        assert!(
+            has_forwarded_event(&outcome),
+            "expected a Forwarded event for the swept residue"
+        );
+    }
+
+    /// A zero-value call to a materialized alias with no resident balance
+    /// is a no-op: no forward, no event, no failure.
+    #[test]
+    fn test_alias_forwarder_zero_value_poke_on_empty_alias_is_noop() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut block_constants = BlockConstants::test_block_with_no_fees();
+        block_constants.tezos_experimental_features = true;
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let native_address = "tz1EmptyPoke";
+        let (alias, registry, mut journal) =
+            materialize_alias(&mut rk, &block_constants, native_address);
+        assert_eq!(get_balance(rk.eth_accounts_mut(), alias), U256::ZERO);
+
+        let sender = Address::from(&[0xDD; 20]);
+        utilities::fund(rk.eth_accounts_mut(), sender);
+
+        let outcome = run_transaction(
+            &mut rk,
+            &registry,
+            &mut journal,
+            &block_constants,
+            None,
+            sender,
+            Some(alias),
+            Bytes::new(),
+            GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+            U256::ZERO,
+            None,
+            false,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+        )
+        .expect("transaction should not fail");
+        assert!(
+            outcome.result.is_success(),
+            "expected success, got {:?}",
+            outcome.result
+        );
+
+        assert_eq!(get_balance(rk.eth_accounts_mut(), alias), U256::ZERO);
+        assert_eq!(
+            tezos_balance(rk.tez_accounts(), &registry, native_address),
+            primitive_types::U256::zero()
+        );
+        assert!(
+            outcome.result.logs().is_empty(),
+            "a no-op poke must not emit any event"
+        );
+    }
+
+    /// A sub-mutez resident balance is left untouched by an incoming
+    /// zero-value call: the amount would truncate to 0 mutez at the
+    /// gateway, so the forwarder leaves it resident instead of forwarding.
+    #[test]
+    fn test_alias_forwarder_leaves_sub_mutez_balance_resident_on_poke() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut block_constants = BlockConstants::test_block_with_no_fees();
+        block_constants.tezos_experimental_features = true;
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let native_address = "tz1DustPoke";
+        let (alias, registry, mut journal) =
+            materialize_alias(&mut rk, &block_constants, native_address);
+
+        let dust = U256::from(1u64); // 1 wei, far below one mutez
+        set_balance(rk.eth_accounts_mut(), alias, dust);
+
+        let sender = Address::from(&[0xEE; 20]);
+        utilities::fund(rk.eth_accounts_mut(), sender);
+
+        let outcome = run_transaction(
+            &mut rk,
+            &registry,
+            &mut journal,
+            &block_constants,
+            None,
+            sender,
+            Some(alias),
+            Bytes::new(),
+            GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+            U256::ZERO,
+            None,
+            false,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+        )
+        .expect("transaction should not fail");
+        assert!(
+            outcome.result.is_success(),
+            "expected success (no-op, not a revert), got {:?}",
+            outcome.result
+        );
+
+        assert_eq!(
+            get_balance(rk.eth_accounts_mut(), alias),
+            dust,
+            "sub-mutez dust must stay resident on the alias"
+        );
+        assert_eq!(
+            tezos_balance(rk.tez_accounts(), &registry, native_address),
+            primitive_types::U256::zero()
+        );
+        assert!(
+            outcome.result.logs().is_empty(),
+            "a sub-mutez no-op must not emit any event"
+        );
+    }
+
+    /// A resident balance of exactly one mutez (in wei) is forwarded by a
+    /// zero-value poke: the gate is `< ONE_MUTEZ_WEI`, so the boundary value
+    /// itself must sweep. Derived from `ONE_MUTEZ_WEI` so this test fails if
+    /// the Rust-side constant and the Solidity gate it mirrors drift apart.
+    #[test]
+    fn test_alias_forwarder_sweeps_balance_at_exactly_one_mutez_on_poke() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut block_constants = BlockConstants::test_block_with_no_fees();
+        block_constants.tezos_experimental_features = true;
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let native_address = "tz1ExactMutezPoke";
+        let (alias, registry, mut journal) =
+            materialize_alias(&mut rk, &block_constants, native_address);
+
+        let balance = U256::from(ONE_MUTEZ_WEI);
+        set_balance(rk.eth_accounts_mut(), alias, balance);
+
+        let sender = Address::from(&[0xFA; 20]);
+        utilities::fund(rk.eth_accounts_mut(), sender);
+
+        let outcome = run_transaction(
+            &mut rk,
+            &registry,
+            &mut journal,
+            &block_constants,
+            None,
+            sender,
+            Some(alias),
+            Bytes::new(),
+            GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+            U256::ZERO,
+            None,
+            false,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+        )
+        .expect("transaction should not fail");
+        assert!(
+            outcome.result.is_success(),
+            "expected success, got {:?}",
+            outcome.result
+        );
+
+        assert_eq!(
+            get_balance(rk.eth_accounts_mut(), alias),
+            U256::ZERO,
+            "a balance of exactly one mutez must be fully swept"
+        );
+        assert_eq!(
+            tezos_balance(rk.tez_accounts(), &registry, native_address),
+            primitive_types::U256::from(1u64),
+            "the swept mutez lands on the native side"
+        );
+        assert!(
+            has_forwarded_event(&outcome),
+            "expected a Forwarded event for the swept mutez"
+        );
+    }
+
+    /// A resident balance of one wei below one mutez is left untouched by a
+    /// zero-value poke: the gate is `< ONE_MUTEZ_WEI`, so the boundary value
+    /// minus one wei must stay resident. Derived from `ONE_MUTEZ_WEI` so this
+    /// test fails if the Rust-side constant and the Solidity gate it mirrors
+    /// drift apart.
+    #[test]
+    fn test_alias_forwarder_leaves_balance_below_one_mutez_resident_on_poke() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut block_constants = BlockConstants::test_block_with_no_fees();
+        block_constants.tezos_experimental_features = true;
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let native_address = "tz1BelowMutezPoke";
+        let (alias, registry, mut journal) =
+            materialize_alias(&mut rk, &block_constants, native_address);
+
+        let balance = U256::from(ONE_MUTEZ_WEI - 1);
+        set_balance(rk.eth_accounts_mut(), alias, balance);
+
+        let sender = Address::from(&[0xFB; 20]);
+        utilities::fund(rk.eth_accounts_mut(), sender);
+
+        let outcome = run_transaction(
+            &mut rk,
+            &registry,
+            &mut journal,
+            &block_constants,
+            None,
+            sender,
+            Some(alias),
+            Bytes::new(),
+            GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+            U256::ZERO,
+            None,
+            false,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+        )
+        .expect("transaction should not fail");
+        assert!(
+            outcome.result.is_success(),
+            "expected success (no-op, not a revert), got {:?}",
+            outcome.result
+        );
+
+        assert_eq!(
+            get_balance(rk.eth_accounts_mut(), alias),
+            balance,
+            "a balance one wei below one mutez must stay resident"
+        );
+        assert_eq!(
+            tezos_balance(rk.tez_accounts(), &registry, native_address),
+            primitive_types::U256::zero()
+        );
+        assert!(
+            outcome.result.logs().is_empty(),
+            "a below-mutez no-op must not emit any event"
+        );
     }
 }

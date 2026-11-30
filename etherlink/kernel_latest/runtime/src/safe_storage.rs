@@ -6,15 +6,18 @@
 // SPDX-License-Identifier: MIT
 
 use crate::extensions::WithGas;
-use crate::runtime::IsEvmNode;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::{
     path::{concat, OwnedPath, Path, RefPath},
     runtime::{RuntimeError, ValueType},
 };
+use tezos_smart_rollup_keyspace::{KeySpaceLoader, KeySpaceLoaderError, Name};
 
-pub const TMP_PATH: RefPath = RefPath::assert_from(b"/tmp");
-pub const TRACE_PATH: RefPath = RefPath::assert_from(b"/evm/trace");
+/// The prefix the mirror copies its roots under.
+const TMP: &str = "/tmp";
+pub const TMP_PATH: RefPath = RefPath::assert_from(TMP.as_bytes());
+pub const TRACE_PATH: RefPath = RefPath::assert_from(b"/base/trace");
+pub const HTTP_TRACE_PATH: RefPath = RefPath::assert_from(b"/base/__http_trace");
 pub const ETHERLINK_SAFE_STORAGE_ROOT_PATH: RefPath =
     RefPath::assert_from(b"/evm/world_state");
 
@@ -172,8 +175,42 @@ impl<Host: StorageV1> SafeStorage<&mut Host> {
         Ok(())
     }
 
+    // Per-tx HTTP trace replay output is captured under
+    // `/base/__http_trace` but written through the `SafeStorage`-wrapped
+    // host, so the writes land in `/tmp/base/__http_trace`. We promote
+    // them out of `/tmp/` at block end without making `/base/__http_trace`
+    // a SafeStorage root (which would copy/move the subtree on every
+    // block instead of only trace replays).
+    pub fn promote_http_trace(&mut self) -> Result<(), RuntimeError> {
+        let tmp_path = safe_path(&HTTP_TRACE_PATH)?;
+        if let Ok(Some(_)) = self.host.store_has(&tmp_path) {
+            self.host.store_move(&tmp_path, &HTTP_TRACE_PATH)?
+        }
+        Ok(())
+    }
+
     pub fn revert(&mut self) -> Result<(), RuntimeError> {
         self.host.store_delete(&TMP_PATH)
+    }
+}
+
+impl<Host: KeySpaceLoader> KeySpaceLoader for SafeStorage<&mut Host> {
+    type KeySpace = Host::KeySpace;
+
+    /// Loads `/tmp<name>`, so the keyspace writes into the mirror:
+    /// [`Self::revert`] drops its writes, and [`Self::promote`] carries them
+    /// back when `name` is one of `world_states`.
+    ///
+    /// Errors with [`KeySpaceLoaderError::InvalidName`] when the prefixed
+    /// name exceeds the name size limit, and otherwise with whatever the
+    /// wrapped loader returns, notably [`KeySpaceLoaderError::AlreadyLoaded`]
+    /// when a handle on the same prefixed name is still alive.
+    fn load_or_create(
+        &mut self,
+        name: Name,
+    ) -> Result<Self::KeySpace, KeySpaceLoaderError> {
+        let tmp_name = Name::try_from(format!("{TMP}{name}"))?;
+        self.host.load_or_create(tmp_name)
     }
 }
 
@@ -187,17 +224,68 @@ impl<Host: WithGas> WithGas for SafeStorage<&mut Host> {
     }
 }
 
-impl<Host: IsEvmNode> IsEvmNode for SafeStorage<&mut Host> {
-    fn is_evm_node(&self) -> bool {
-        self.host.is_evm_node()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::runtime::MockKernelHost;
+    use crate::runtime_keyspaces::{ETH_ACCOUNTS_KEYSPACE_NAME, ETH_ACCOUNTS_ROOT_PATH};
     use tezos_smart_rollup_host::storage::StorageV1;
+    use tezos_smart_rollup_keyspace::{Key, KeySpace, NameError, MAX_KEYSPACE_NAME_SIZE};
+
+    #[test]
+    fn keyspace_writes_follow_the_mirror() {
+        let mut host = MockKernelHost::default();
+        // `start` copies the root, so it has to exist.
+        host.store_write_all(&ETH_ACCOUNTS_ROOT_PATH, b"seed")
+            .unwrap();
+        let probe = Key::from_static(b"/probe");
+        let live_probe = RefPath::assert_from(b"/evm/eth_accounts/probe");
+        let mut safe = SafeStorage {
+            host: &mut host,
+            world_states: vec![OwnedPath::from(ETH_ACCOUNTS_ROOT_PATH)],
+        };
+
+        safe.start().unwrap();
+        {
+            let mut keyspace = safe.load_or_create(ETH_ACCOUNTS_KEYSPACE_NAME).unwrap();
+            assert_eq!(keyspace.name().to_string(), "/tmp/evm/eth_accounts");
+            keyspace.set(&probe, b"inside").unwrap();
+        }
+        assert!(safe.host.store_has(&live_probe).unwrap().is_none());
+        assert_eq!(
+            safe.host
+                .store_read_all(&safe_path(&live_probe).unwrap())
+                .unwrap(),
+            b"inside"
+        );
+        safe.revert().unwrap();
+        assert!(safe.host.store_has(&live_probe).unwrap().is_none());
+
+        safe.start().unwrap();
+        {
+            let mut keyspace = safe.load_or_create(ETH_ACCOUNTS_KEYSPACE_NAME).unwrap();
+            keyspace.set(&probe, b"kept").unwrap();
+        }
+        safe.promote().unwrap();
+        assert_eq!(safe.host.store_read_all(&live_probe).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn load_or_create_rejects_a_name_the_prefix_overflows() {
+        let mut host = MockKernelHost::default();
+        let mut safe = SafeStorage {
+            host: &mut host,
+            world_states: vec![],
+        };
+        // The longest name the loader takes on its own: `/tmp` on top of it
+        // does not fit any more.
+        let name = Name::try_from(format!("/{}", "a".repeat(MAX_KEYSPACE_NAME_SIZE - 1)))
+            .unwrap();
+        assert!(matches!(
+            safe.load_or_create(name),
+            Err(KeySpaceLoaderError::InvalidName(NameError::NameTooLong))
+        ));
+    }
 
     fn trace_call_trace_path() -> OwnedPath {
         // /tmp/evm/trace/call_trace — where traces land through SafeStorage
@@ -278,6 +366,99 @@ mod tests {
             safe.host.store_read_all(&tmp_accounts).unwrap(),
             b"some_account_data"
         );
+    }
+
+    fn http_trace_entry_path(tx_hash_hex: &str) -> OwnedPath {
+        let suffix: Vec<u8> = format!("/traces/{tx_hash_hex}").into();
+        concat(&HTTP_TRACE_PATH, &RefPath::assert_from(&suffix)).unwrap()
+    }
+
+    fn http_trace_tmp_entry_path(tx_hash_hex: &str) -> OwnedPath {
+        safe_path(&http_trace_entry_path(tx_hash_hex)).unwrap()
+    }
+
+    #[test]
+    fn promote_http_trace_moves_tmp_to_real_path() {
+        let mut host = MockKernelHost::default();
+        let mut safe = SafeStorage {
+            host: &mut host,
+            world_states: vec![OwnedPath::from(ETHERLINK_SAFE_STORAGE_ROOT_PATH)],
+        };
+
+        // Write through the SafeStorage wrap, so the data lands in /tmp.
+        let tx_hash = "deadbeef";
+        let traces_payload = b"rlp-encoded-traces";
+        let path = http_trace_entry_path(tx_hash);
+        safe.store_write_all(&path, traces_payload).unwrap();
+
+        // Confirm the write is shadowed in /tmp and not yet at the real path.
+        assert_eq!(
+            safe.host
+                .store_read_all(&http_trace_tmp_entry_path(tx_hash))
+                .unwrap(),
+            traces_payload
+        );
+        assert!(safe.host.store_has(&path).unwrap().is_none());
+
+        // Promote the trace subtree out of /tmp.
+        safe.promote_http_trace().unwrap();
+
+        // The data must now live at the real path, and /tmp must be empty
+        // for that subtree.
+        assert_eq!(safe.host.store_read_all(&path).unwrap(), traces_payload);
+        assert!(safe
+            .host
+            .store_has(&http_trace_tmp_entry_path(tx_hash))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn promote_http_trace_is_noop_when_tmp_empty() {
+        let mut host = MockKernelHost::default();
+        let mut safe = SafeStorage {
+            host: &mut host,
+            world_states: vec![OwnedPath::from(ETHERLINK_SAFE_STORAGE_ROOT_PATH)],
+        };
+
+        // No writes done — promote must be a no-op.
+        safe.promote_http_trace().unwrap();
+        assert!(safe.host.store_has(&HTTP_TRACE_PATH).unwrap().is_none());
+    }
+
+    #[test]
+    fn start_clears_stale_http_trace_data() {
+        let mut host = MockKernelHost::default();
+
+        // Pre-populate world_state so start()'s store_copy of the safe root
+        // succeeds (mirrors `start_clears_stale_trace_data`).
+        let world_state_data = RefPath::assert_from(b"/evm/world_state/accounts");
+        host.store_write_all(&world_state_data, b"account_data")
+            .unwrap();
+
+        let mut safe = SafeStorage {
+            host: &mut host,
+            world_states: vec![OwnedPath::from(ETHERLINK_SAFE_STORAGE_ROOT_PATH)],
+        };
+
+        // Simulate an interrupted block that left a /tmp/base/__http_trace entry.
+        safe.start().unwrap();
+        let tx_hash = "cafebabe";
+        let path = http_trace_entry_path(tx_hash);
+        safe.store_write_all(&path, b"orphan-traces").unwrap();
+        assert!(safe
+            .host
+            .store_has(&http_trace_tmp_entry_path(tx_hash))
+            .unwrap()
+            .is_some());
+
+        // A new start() must wipe /tmp, so the stale traces are gone.
+        safe.start().unwrap();
+        assert!(safe
+            .host
+            .store_has(&http_trace_tmp_entry_path(tx_hash))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

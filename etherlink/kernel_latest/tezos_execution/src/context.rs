@@ -1,164 +1,96 @@
+// SPDX-FileCopyrightText: 2022-2023 TriliTech <contact@trili.tech>
 // SPDX-FileCopyrightText: 2025 Functori <contact@functori.com>
+// SPDX-FileCopyrightText: 2026 Nomadic Labs <contact@nomadic-labs.com>
 //
 // SPDX-License-Identifier: MIT
 
-use mir::ast::{big_map::BigMapId, AddressHash, PublicKeyHash};
-use tezos_crypto_rs::hash::ContractKt1Hash;
+//! Account addressing, construction, and origin classification helpers.
+
+use crate::account_storage::{TezosImplicitAccount, TezosOriginatedAccount};
+use mir::ast::{big_map::BigMapId, AddressHash};
+use tezos_evm_runtime::runtime_keyspaces::TEZ_ACCOUNTS_ROOT_PATH;
 use tezos_protocol::contract::Contract;
-use tezos_smart_rollup_host::path::{concat, OwnedPath, Path, PathError, RefPath};
-use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup::types::PublicKeyHash;
+use tezos_smart_rollup_host::path::{concat, OwnedPath, PathError, RefPath};
+use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace};
 use tezosx_interfaces::Origin;
 
-use crate::account_storage::{
-    TezlinkImplicitAccount, TezlinkOriginatedAccount, TezosImplicitAccount,
-    TezosOriginatedAccount,
-};
+// Account resolution helpers.
 
-// TODO: https://gitlab.com/tezos/tezos/-/issues/7867: add the missing paths
-
-// Instead of using directly the paths, we construct a Context object that holds the
-// path to the context and does the concatenations.
-// This prevents the root path (e.g. '/tez/tez_accounts') from
-// appearing at multiple places in the codebase.
-pub struct TezlinkContext {
-    path: OwnedPath,
+/// Resolve the implicit (`tz1`/`tz2`/`tz3`) account for a public key hash.
+///
+/// Fails with a [`KeyError`] when a key of the account is not a valid key.
+pub fn implicit_from_public_key_hash(
+    pkh: &PublicKeyHash,
+) -> Result<TezosImplicitAccount, KeyError> {
+    let key = crate::account_storage::key_to_tezos_account(pkh)?;
+    Ok(TezosImplicitAccount {
+        pkh: pkh.clone(),
+        key,
+    })
 }
 
-pub trait Context {
-    type ImplicitAccountType: TezosImplicitAccount;
-
-    type OriginatedAccountType: TezosOriginatedAccount;
-
-    fn implicit_from_contract(
-        &self,
-        contract: &Contract,
-    ) -> Result<Self::ImplicitAccountType, tezos_storage::error::Error> {
-        match contract {
-            Contract::Implicit(pkh) => self.implicit_from_public_key_hash(pkh),
-            _ => Err(tezos_storage::error::Error::OriginatedToImplicit),
-        }
-    }
-
-    fn implicit_from_public_key_hash(
-        &self,
-        pkh: &PublicKeyHash,
-    ) -> Result<Self::ImplicitAccountType, tezos_storage::error::Error>;
-
-    fn originated_from_contract(
-        &self,
-        contract: &Contract,
-    ) -> Result<Self::OriginatedAccountType, tezos_storage::error::Error> {
-        match contract {
-            Contract::Originated(kt1) => self.originated_from_kt1(kt1),
-            _ => Err(tezos_storage::error::Error::ImplicitToOriginated),
-        }
-    }
-
-    fn originated_from_kt1(
-        &self,
-        kt1: &ContractKt1Hash,
-    ) -> Result<Self::OriginatedAccountType, tezos_storage::error::Error>;
-
-    /// Record that an originated account is recognized as native.
-    /// Default is a no-op for runtimes without classification storage.
-    /// TezosX overrides this to write Native at the origin storage path.
-    fn record_native_origin(
-        &self,
-        _host: &mut impl StorageV1,
-        _kt1: &ContractKt1Hash,
-    ) -> Result<(), tezos_storage::error::Error> {
-        Ok(())
-    }
-
-    /// Read the origin classification (native / alias) for the given address.
-    /// Default returns None for runtimes without classification storage.
-    /// TezosX overrides this to read the origin path.
-    fn read_origin_for_address(
-        &self,
-        _host: &impl StorageV1,
-        _address: &AddressHash,
-    ) -> Result<Option<Origin>, tezos_storage::error::Error> {
-        Ok(None)
-    }
-
-    fn path(&self) -> OwnedPath;
-
-    fn from_root(root: &impl Path) -> Result<Self, PathError>
-    where
-        Self: Sized;
-}
-
-impl Context for TezlinkContext {
-    type ImplicitAccountType = TezlinkImplicitAccount;
-
-    fn implicit_from_public_key_hash(
-        &self,
-        pkh: &PublicKeyHash,
-    ) -> Result<Self::ImplicitAccountType, tezos_storage::error::Error> {
-        let index = contracts::index(self)?;
-        let contract = Contract::Implicit(pkh.clone());
-        let path = concat(&index, &account::account_path(&contract)?)?;
-        Ok(TezlinkImplicitAccount {
-            path,
-            pkh: pkh.clone(),
-        })
-    }
-
-    type OriginatedAccountType = TezlinkOriginatedAccount;
-
-    fn originated_from_kt1(
-        &self,
-        kt1: &ContractKt1Hash,
-    ) -> Result<Self::OriginatedAccountType, tezos_storage::error::Error> {
-        let index = contracts::index(self)?;
-        let contract = Contract::Originated(kt1.clone());
-        let path = concat(&index, &account::account_path(&contract)?)?;
-        Ok(TezlinkOriginatedAccount {
-            path,
-            kt1: kt1.clone(),
-        })
-    }
-
-    fn from_root(root: &impl Path) -> Result<Self, PathError> {
-        Ok(Self {
-            path: OwnedPath::from(root),
-        })
-    }
-
-    fn path(&self) -> OwnedPath {
-        self.path.clone()
+/// Resolve the implicit account backing a [`Contract`]. Errors on an
+/// originated (`KT1`) contract.
+pub fn implicit_from_contract(
+    contract: &Contract,
+) -> Result<TezosImplicitAccount, tezos_storage::error::Error> {
+    match contract {
+        Contract::Implicit(pkh) => Ok(implicit_from_public_key_hash(pkh)?),
+        _ => Err(tezos_storage::error::Error::OriginatedToImplicit),
     }
 }
 
-impl TezlinkContext {
-    #[cfg(test)]
-    pub fn init_context() -> Self {
-        let path = RefPath::assert_from(b"/tez/tez_accounts");
-        Self {
-            path: OwnedPath::from(path),
+/// Resolve the originated account backing a [`Contract`] under the Tezos
+/// accounts root. Errors on an implicit contract.
+pub fn originated_from_contract(
+    contract: &Contract,
+) -> Result<TezosOriginatedAccount, tezos_storage::error::Error> {
+    match contract {
+        Contract::Originated(kt1) => Ok(TezosOriginatedAccount::from_kt1(kt1)?),
+        _ => Err(tezos_storage::error::Error::ImplicitToOriginated),
+    }
+}
+
+/// Read the origin classification (native / alias) for the given address.
+pub fn read_origin_for_address(
+    tez_accounts: &impl KeySpace,
+    address: &AddressHash,
+) -> Result<Option<Origin>, tezos_storage::error::Error> {
+    match address {
+        // A tz1/2/3 is a public-key hash: it is intrinsically Tezos-native
+        // and can never be an alias (aliases are materialized as KT1
+        // forwarders). Its classification is therefore [Origin::Native] by
+        // construction, with no durable read and no stored `/origin` record.
+        AddressHash::Implicit(_) => Ok(Some(Origin::Native)),
+        AddressHash::Kt1(kt1) => {
+            let originated = TezosOriginatedAccount::from_kt1(kt1)?;
+            Ok(originated.origin(tez_accounts)?)
         }
+        AddressHash::Sr1(_) => Ok(None),
     }
 }
 
 pub mod contracts {
+    use mir::ast::ByteReprTrait;
+
     use super::*;
 
-    const ROOT: RefPath = RefPath::assert_from(b"/contracts");
+    pub(crate) const BALANCE: Key = Key::from_static(b"/balance");
 
-    const INDEX: RefPath = RefPath::assert_from(b"/index");
+    /// The contract index, as a key of the accounts keyspace.
+    const INDEX_KEY: Key = Key::from_static(b"/contracts/index");
 
-    const GLOBAL_COUNTER: RefPath = RefPath::assert_from(b"/global_counter");
-
-    pub fn root<C: Context>(context: &C) -> Result<OwnedPath, PathError> {
-        concat(&context.path(), &ROOT)
-    }
-
-    pub fn index<C: Context>(context: &C) -> Result<OwnedPath, PathError> {
-        concat(&root(context)?, &INDEX)
-    }
-
-    pub fn global_counter<C: Context>(context: &C) -> Result<OwnedPath, PathError> {
-        concat(&root(context)?, &GLOBAL_COUNTER)
+    /// Returns the key of `contract` under the contract index of the accounts
+    /// keyspace, `/contracts/index/<hex>`. `<hex>` is the hex form of the
+    /// binary encoding that the context of the octez node uses (see
+    /// `octez-codec describe alpha.contract binary schema`). Every key of an
+    /// originated account starts with this key.
+    ///
+    /// Fails when the resulting key is invalid (for example, too long).
+    pub fn account_key(contract: &Contract) -> Result<Key, KeyError> {
+        let encoded = crate::address_from_contract(contract.clone()).to_bytes_vec();
+        INDEX_KEY.concat(format!("/{}", hex::encode(encoded)))
     }
 }
 
@@ -169,159 +101,312 @@ pub mod big_maps {
 
     const BIG_MAP_PATH: RefPath = RefPath::assert_from(b"/big_map");
 
-    const KEY_TYPE_PATH: RefPath = RefPath::assert_from(b"/key_type");
+    const KEY_TYPE: Key = Key::from_static(b"/key_type");
 
-    const VALUE_TYPE_PATH: RefPath = RefPath::assert_from(b"/value_type");
+    const VALUE_TYPE: Key = Key::from_static(b"/value_type");
 
-    const NEXT_ID_PATH: RefPath = RefPath::assert_from(b"/next_id");
+    const TOTAL_BYTES: Key = Key::from_static(b"/total_bytes");
 
-    const KEYS: RefPath = RefPath::assert_from(b"/keys");
+    /// The prefix of every big-map key in the accounts keyspace. It must name
+    /// the same segment as [`BIG_MAP_PATH`].
+    const BIG_MAP_KEY: Key = Key::from_static(b"/big_map");
 
-    fn root<C: Context>(context: &C) -> Result<OwnedPath, PathError> {
-        concat(&context.path(), &BIG_MAP_PATH)
+    fn root() -> Result<OwnedPath, PathError> {
+        concat(&TEZ_ACCOUNTS_ROOT_PATH, &BIG_MAP_PATH)
     }
 
-    pub fn next_id_path<C: Context>(context: &C) -> Result<OwnedPath, PathError> {
-        concat(&root(context)?, &NEXT_ID_PATH)
+    /// The key, in the accounts keyspace, of the counter that holds the next
+    /// permanent big-map ID.
+    pub const NEXT_ID_KEY: Key = Key::from_static(b"/big_map/next_id");
+
+    /// Returns the durable path that holds the whole storage of big map `id`.
+    ///
+    /// Every key that [`key_type_key`], [`value_type_key`], [`total_bytes_key`]
+    /// and [`value_key`] return for `id` resolves under this path. Fails with
+    /// [`PathError::PathTooLong`] when the path is longer than the maximum
+    /// length of a durable path.
+    pub fn big_map_path(id: &BigMapId) -> Result<OwnedPath, PathError> {
+        concat(&root()?, &OwnedPath::try_from(format!("/{id}"))?)
     }
 
-    pub fn big_map_path<C: Context>(
-        context: &C,
-        id: &BigMapId,
-    ) -> Result<OwnedPath, PathError> {
-        concat(&root(context)?, &OwnedPath::try_from(format!("/{id}"))?)
+    /// Converts a [`KeyError`] into a [`PathError`]: a [`KeyError::PathError`]
+    /// passes through unchanged, and [`KeyError::KeyTooLarge`] becomes
+    /// [`PathError::PathTooLong`].
+    fn path_error(error: KeyError) -> PathError {
+        match error {
+            KeyError::PathError(error) => error,
+            KeyError::KeyTooLarge => PathError::PathTooLong,
+        }
     }
 
-    pub fn key_type_path<C: Context>(
-        context: &C,
-        id: &BigMapId,
-    ) -> Result<OwnedPath, PathError> {
-        concat(&big_map_path(context, id)?, &KEY_TYPE_PATH)
+    /// Returns the prefix of every key of big map `id`, relative to the
+    /// accounts keyspace.
+    ///
+    /// Fails with [`PathError::PathTooLong`] when `id` has too many digits for
+    /// a key.
+    fn big_map_key(id: &BigMapId) -> Result<Key, PathError> {
+        BIG_MAP_KEY.concat(format!("/{id}")).map_err(path_error)
     }
 
-    pub fn keys_of_big_map<C: Context>(
-        context: &C,
-        id: &BigMapId,
-    ) -> Result<OwnedPath, PathError> {
-        concat(&big_map_path(context, id)?, &KEYS)
+    /// Returns the key of big map `id`'s key type, relative to the accounts
+    /// keyspace.
+    ///
+    /// Fails with [`PathError::PathTooLong`] when `id` has too many digits for
+    /// a key.
+    pub fn key_type_key(id: &BigMapId) -> Result<Key, PathError> {
+        big_map_key(id)?.concat(&KEY_TYPE).map_err(path_error)
     }
 
-    pub fn value_type_path<C: Context>(
-        context: &C,
-        id: &BigMapId,
-    ) -> Result<OwnedPath, PathError> {
-        concat(&big_map_path(context, id)?, &VALUE_TYPE_PATH)
+    /// Returns the key of big map `id`'s value type, relative to the accounts
+    /// keyspace.
+    ///
+    /// Fails with [`PathError::PathTooLong`] when `id` has too many digits for
+    /// a key.
+    pub fn value_type_key(id: &BigMapId) -> Result<Key, PathError> {
+        big_map_key(id)?.concat(&VALUE_TYPE).map_err(path_error)
     }
 
-    pub fn value_path<C: Context>(
-        context: &C,
+    /// Returns the key of big map `id`'s `total_bytes` counter, relative to the
+    /// accounts keyspace.
+    ///
+    /// Fails with [`PathError::PathTooLong`] when `id` has too many digits for
+    /// a key.
+    pub fn total_bytes_key(id: &BigMapId) -> Result<Key, PathError> {
+        big_map_key(id)?.concat(&TOTAL_BYTES).map_err(path_error)
+    }
+
+    /// Returns the key of the entry of big map `id` whose packed Michelson key
+    /// hashes to `key_hashed`, relative to the accounts keyspace.
+    ///
+    /// Fails with [`PathError::PathTooLong`] when `id` has too many digits for
+    /// a key.
+    pub fn value_key(
         id: &BigMapId,
         key_hashed: &ScriptExprHash,
-    ) -> Result<OwnedPath, PathError> {
-        let key_hex = hex::encode(key_hashed);
-        concat(
-            &big_map_path(context, id)?,
-            &OwnedPath::try_from(format!("/{key_hex}"))?,
-        )
+    ) -> Result<Key, PathError> {
+        big_map_key(id)?
+            .concat(format!("/{}", hex::encode(key_hashed)))
+            .map_err(path_error)
     }
+}
+
+pub mod address_registry {
+    use mir::ast::{AddressHash, ByteReprTrait};
+
+    use super::*;
+
+    /// The registry, as a key of the accounts keyspace.
+    const ROOT: Key = Key::from_static(b"/address_registry");
+
+    /// Returns the key of the registry entry of `address`, relative to the
+    /// accounts keyspace.
+    ///
+    /// Returns a [`KeyError`] if the key breaks the size or path limits of
+    /// [`Key`]. The hex encoding of an address hash stays within them.
+    pub fn entry_key(address: &AddressHash) -> Result<Key, KeyError> {
+        let addr_hex = hex::encode(address.to_bytes_vec());
+        ROOT.concat(format!("/{addr_hex}"))
+    }
+
+    /// Key of the registry counter (the next free index), relative to the
+    /// accounts keyspace.
+    pub const COUNTER_KEY: Key = Key::from_static(b"/address_registry/counter");
 }
 
 pub mod code {
-    use crate::account_storage::TezosOriginatedAccount;
-
     use super::*;
 
-    const CODE_PATH: RefPath = RefPath::assert_from(b"/data/code");
+    pub(crate) const CODE: Key = Key::from_static(b"/data/code");
 
-    const STORAGE_PATH: RefPath = RefPath::assert_from(b"/data/storage");
+    pub(crate) const STORAGE: Key = Key::from_static(b"/data/storage");
 
-    const CODE_SIZE_PATH: RefPath = RefPath::assert_from(b"/len/code");
+    /// Segment of the classification record ([`Origin`]) under the key of an
+    /// originated account.
+    pub(crate) const ORIGIN: Key = Key::from_static(b"/origin");
 
-    const STORAGE_SIZE_PATH: RefPath = RefPath::assert_from(b"/len/storage");
-
-    const PAID_BYTES_PATH: RefPath = RefPath::assert_from(b"/paid_bytes");
-
-    const USED_BYTES_PATH: RefPath = RefPath::assert_from(b"/used_bytes");
-
-    pub fn code_path<A: TezosOriginatedAccount>(
-        account: &A,
-    ) -> Result<OwnedPath, PathError> {
-        concat(account.path(), &CODE_PATH)
-    }
-
-    pub fn storage_path<A: TezosOriginatedAccount>(
-        account: &A,
-    ) -> Result<OwnedPath, PathError> {
-        concat(account.path(), &STORAGE_PATH)
-    }
-
-    pub fn code_size_path<A: TezosOriginatedAccount>(
-        account: &A,
-    ) -> Result<OwnedPath, PathError> {
-        concat(account.path(), &CODE_SIZE_PATH)
-    }
-
-    pub fn storage_size_path<A: TezosOriginatedAccount>(
-        account: &A,
-    ) -> Result<OwnedPath, PathError> {
-        concat(account.path(), &STORAGE_SIZE_PATH)
-    }
-
-    pub fn paid_bytes_path<A: TezosOriginatedAccount>(
-        account: &A,
-    ) -> Result<OwnedPath, PathError> {
-        concat(account.path(), &PAID_BYTES_PATH)
-    }
-
-    pub fn used_bytes_path<A: TezosOriginatedAccount>(
-        account: &A,
-    ) -> Result<OwnedPath, PathError> {
-        concat(account.path(), &USED_BYTES_PATH)
-    }
+    /// Aggregated storage-accounting record: holds [code_size],
+    /// [storage_size], [used_bytes] and [paid_bytes] in a single value, so
+    /// they can be read and written with one host call. The code and storage
+    /// *blobs* (`/data/code`, `/data/storage`) stay separate.
+    pub(crate) const INFO: Key = Key::from_static(b"/info");
 }
 
-pub mod account {
-    use mir::ast::BinWriter;
-
-    use crate::account_storage::TezlinkAccount;
-
+#[cfg(test)]
+mod tests {
     use super::*;
+    use mir::ast::{BinWriter, ByteReprTrait};
+    use tezos_crypto_rs::blake2b;
+    use tezos_crypto_rs::hash::ContractKt1Hash;
+    use tezos_crypto_rs::hash::ScriptExprHash;
+    use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+    use tezos_smart_rollup_host::path::Path;
 
-    const BALANCE_PATH: RefPath = RefPath::assert_from(b"/balance");
-
-    const COUNTER_PATH: RefPath = RefPath::assert_from(b"/counter");
-
-    const MANAGER_PATH: RefPath = RefPath::assert_from(b"/manager");
-
-    pub fn account_path(
-        contract: &Contract,
-    ) -> Result<OwnedPath, tezos_storage::error::Error> {
-        // uses the same encoding as in the octez node's representation of the context
-        // see `octez-codec describe alpha.contract binary schema`
-        let mut contract_encoded = Vec::new();
-        contract
-            .bin_write(&mut contract_encoded)
-            .map_err(|_| tezos_smart_rollup::host::RuntimeError::DecodingError)?;
-
-        let path_string = alloc::format!("/{}", hex::encode(&contract_encoded));
-        Ok(OwnedPath::try_from(path_string)?)
+    /// Returns the durable path that `key` resolves to in the accounts
+    /// keyspace, which prepends its name to every key. This function writes
+    /// the name in full, and it does not read the name from the keyspace.
+    fn durable(key: &Key) -> Vec<u8> {
+        [b"/tez/tez_accounts", key.as_bytes()].concat()
     }
 
-    pub fn balance_path<A: TezlinkAccount + ?Sized>(
-        account: &A,
-    ) -> Result<OwnedPath, PathError> {
-        concat(account.path(), &BALANCE_PATH)
+    /// Makes sure that every key of the address registry resolves to its
+    /// durable path under `/tez/tez_accounts/address_registry`. The expected
+    /// paths are literals, not rebuilt from the key builders, so a builder
+    /// that moves a key fails the test.
+    #[test]
+    fn address_registry_keys_keep_their_durable_paths() {
+        assert_eq!(
+            durable(&address_registry::COUNTER_KEY),
+            b"/tez/tez_accounts/address_registry/counter"
+        );
+        let zero = AddressHash::default();
+        assert_eq!(
+            durable(&address_registry::entry_key(&zero).unwrap()),
+            format!(
+                "/tez/tez_accounts/address_registry/{}",
+                hex::encode(zero.to_bytes_vec())
+            )
+            .into_bytes()
+        );
     }
 
-    pub fn counter_path<A: TezlinkAccount + ?Sized>(
-        account: &A,
-    ) -> Result<OwnedPath, PathError> {
-        concat(account.path(), &COUNTER_PATH)
+    /// Makes sure that the key of the next-ID counter resolves to its durable
+    /// path. The test writes the path in full, so it fails if the key changes.
+    #[test]
+    fn big_map_next_id_key_keeps_its_durable_path() {
+        assert_eq!(
+            durable(&big_maps::NEXT_ID_KEY),
+            b"/tez/tez_accounts/big_map/next_id"
+        );
     }
 
-    pub fn manager_path<A: TezlinkAccount + ?Sized>(
-        account: &A,
-    ) -> Result<OwnedPath, PathError> {
-        concat(account.path(), &MANAGER_PATH)
+    /// Makes sure that [`big_maps::big_map_path`] returns
+    /// `/tez/tez_accounts/big_map/<id>`, the parent path of every key of the big
+    /// map. The copy and the removal of a whole big map use this path.
+    #[test]
+    fn big_map_path_keeps_its_durable_path() {
+        let path = big_maps::big_map_path(&BigMapId::from(7)).unwrap();
+        assert_eq!(path.as_bytes(), b"/tez/tez_accounts/big_map/7");
+    }
+
+    /// Makes sure that the key of a big map's key type resolves to its durable
+    /// path. The test writes the path in full, so it fails if the key changes.
+    #[test]
+    fn big_map_key_type_key_keeps_its_durable_path() {
+        assert_eq!(
+            durable(&big_maps::key_type_key(&BigMapId::from(7)).unwrap()),
+            b"/tez/tez_accounts/big_map/7/key_type"
+        );
+    }
+
+    /// Makes sure that the key of a big map's value type resolves to its
+    /// durable path. The test writes the path in full, so it fails if the key
+    /// changes.
+    #[test]
+    fn big_map_value_type_key_keeps_its_durable_path() {
+        assert_eq!(
+            durable(&big_maps::value_type_key(&BigMapId::from(7)).unwrap()),
+            b"/tez/tez_accounts/big_map/7/value_type"
+        );
+    }
+
+    /// Makes sure that the key of a big map's `total_bytes` counter resolves to
+    /// its durable path. The test writes the path in full, so it fails if the
+    /// key changes.
+    #[test]
+    fn big_map_total_bytes_key_keeps_its_durable_path() {
+        assert_eq!(
+            durable(&big_maps::total_bytes_key(&BigMapId::from(7)).unwrap()),
+            b"/tez/tez_accounts/big_map/7/total_bytes"
+        );
+    }
+
+    /// Makes sure that the key of a big-map entry resolves to its durable path,
+    /// `/tez/tez_accounts/big_map/<id>/<hex of the key hash>`.
+    #[test]
+    fn big_map_value_key_keeps_its_durable_path() {
+        let key_hashed = ScriptExprHash::from([0u8; 32]);
+        assert_eq!(
+            durable(&big_maps::value_key(&BigMapId::from(7), &key_hashed).unwrap()),
+            format!("/tez/tez_accounts/big_map/7/{}", hex::encode([0u8; 32]))
+                .into_bytes()
+        );
+    }
+
+    /// Makes sure that the key of a contract resolves to
+    /// `/tez/tez_accounts/contracts/index/<hex>`, for an originated contract
+    /// and for an implicit one.
+    #[test]
+    fn account_key_keeps_its_durable_path() {
+        let contract =
+            Contract::from_b58check("KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT").unwrap();
+        let mut bytes = Vec::new();
+        contract.bin_write(&mut bytes).unwrap();
+        assert_eq!(
+            durable(&contracts::account_key(&contract).unwrap()),
+            format!("/tez/tez_accounts/contracts/index/{}", hex::encode(bytes))
+                .into_bytes()
+        );
+
+        let implicit =
+            Contract::from_b58check("tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx").unwrap();
+        let mut bytes = Vec::new();
+        implicit.bin_write(&mut bytes).unwrap();
+        assert_eq!(
+            durable(&contracts::account_key(&implicit).unwrap()),
+            format!("/tez/tez_accounts/contracts/index/{}", hex::encode(bytes))
+                .into_bytes()
+        );
+    }
+
+    /// The RLP info record of an implicit account resolves to
+    /// `/tez/tez_accounts/tezosx/<pkh>/info`.
+    #[test]
+    fn implicit_account_key_keeps_its_durable_path() {
+        let pkh =
+            PublicKeyHash::from_b58check("tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx").unwrap();
+        assert_eq!(
+            durable(&crate::account_storage::key_to_tezos_account(&pkh).unwrap()),
+            b"/tez/tez_accounts/tezosx/tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx/info"
+        );
+    }
+
+    #[test]
+    fn read_origin_for_address_implicit_is_native_by_construction() {
+        let mut host = MockKernelHost::default();
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let pkh =
+            PublicKeyHash::from_b58check("tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx").unwrap();
+        let address = AddressHash::Implicit(pkh);
+
+        // An implicit account is Native by construction: classification needs
+        // no durable read and stores no `/origin` record.
+        assert_eq!(
+            read_origin_for_address(rk.tez_accounts(), &address).unwrap(),
+            Some(Origin::Native),
+        );
+    }
+
+    #[test]
+    fn read_origin_for_address_kt1_round_trips_classification() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let kt1 = ContractKt1Hash::from(blake2b::digest_160(b"kt1-test-seed"));
+        let address = AddressHash::Kt1(kt1.clone());
+
+        // Unrecorded: returns None.
+        assert!(read_origin_for_address(rk.tez_accounts(), &address)
+            .unwrap()
+            .is_none());
+
+        // Native: returns Native.
+        TezosOriginatedAccount::from_kt1(&kt1)
+            .unwrap()
+            .set_origin(rk.tez_accounts_mut(), &Origin::Native)
+            .unwrap();
+        assert_eq!(
+            read_origin_for_address(rk.tez_accounts(), &address).unwrap(),
+            Some(Origin::Native),
+        );
     }
 }

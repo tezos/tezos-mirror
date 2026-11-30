@@ -10,6 +10,7 @@ use tezos_crypto_rs::{
 };
 use tezos_evm_logging::Level;
 use tezos_smart_rollup_host::{path::PathError, runtime::RuntimeError};
+use tezos_smart_rollup_keyspace::KeyError;
 use thiserror::Error;
 
 use crate::{
@@ -22,6 +23,8 @@ pub enum PrecompileStateError {
     Runtime(#[from] RuntimeError),
     #[error(transparent)]
     Path(#[from] PathError),
+    #[error(transparent)]
+    Key(#[from] KeyError),
     #[error("UTF-8 decode: {0}")]
     Utf8(#[from] std::str::Utf8Error),
     #[error("Base58Check decode: {0}")]
@@ -49,6 +52,9 @@ pub trait DatabasePrecompileStateChanges {
     ) -> Result<U256, PrecompileStateError>;
     fn sequencer(&self) -> Result<PublicKey, PrecompileStateError>;
     fn governance_sequencer_upgrade_exists(&self) -> Result<bool, PrecompileStateError>;
+    /// Counter the next sequencer key change must be signed against, used to
+    /// make a captured change calldata non-replayable once the key rotates again.
+    fn sequencer_change_counter(&self) -> Result<U256, PrecompileStateError>;
     fn deposit_in_queue(
         &self,
         deposit_id: &U256,

@@ -7,37 +7,33 @@
 
 use std::{
     borrow::{Borrow, BorrowMut},
-    cell::Cell,
-    collections::BTreeMap,
     marker::PhantomData,
-    ops::Bound,
-    rc::Rc,
 };
 
 use crate::extensions::WithGas;
-use crate::keyspace::StorageV1KeySpaceCompat;
 use tezos_evm_logging::{tracing::instrument, Level};
 use tezos_smart_rollup_core::PREIMAGE_HASH_SIZE;
-use tezos_smart_rollup_encoding::smart_rollup::SmartRollupAddress;
 use tezos_smart_rollup_host::{
     dal_parameters::RollupDalParameters,
     input::Message,
     metadata::RollupMetadata,
-    path::{Path, RefPath},
+    path::Path,
     reveal::HostReveal,
     runtime::{RuntimeError, ValueType},
     storage::{CoreStorage, StorageV1},
     wasm::WasmHost,
 };
-use tezos_smart_rollup_keyspace::{KeySpaceLoader, KeySpaceLoaderError, Name};
+use tezos_smart_rollup_keyspace::irmin_ds::{
+    IrminKeySpaceRegistry, StorageV1KeySpaceCompat,
+};
+use tezos_smart_rollup_keyspace::{
+    Key, KeySpace, KeySpaceLoader, KeySpaceLoaderError, Name,
+};
 use tezos_smart_rollup_mock::MockHost;
 
-// Set by the node, contains the verbosity for the logs
-pub const VERBOSITY_PATH: RefPath = RefPath::assert_from(b"/base/logging_verbosity");
-
-pub trait IsEvmNode {
-    fn is_evm_node(&self) -> bool;
-}
+// Set by the node, contains the verbosity for the logs. Key inside the `/base`
+// keyspace, resolving to `/base/logging_verbosity`.
+const VERBOSITY_KEY: Key = Key::from_static(b"/logging_verbosity");
 
 // This type has two interesting parts:
 // 1. Host: BorrowMut<R> + Borrow<R>
@@ -58,9 +54,8 @@ pub trait IsEvmNode {
 pub struct KernelHost<R, Host: BorrowMut<R> + Borrow<R>> {
     pub host: Host,
     pub execution_gas_used: u64,
-    pub is_evm_node: bool,
     pub _pd: PhantomData<R>,
-    loaded_keyspaces: BTreeMap<Name, Rc<Cell<bool>>>,
+    registry: IrminKeySpaceRegistry,
 }
 
 impl<R: HostReveal, Host: BorrowMut<R> + Borrow<R>> HostReveal for KernelHost<R, Host> {
@@ -247,10 +242,13 @@ impl<R: WasmHost, Host: BorrowMut<R> + Borrow<R>> WasmHost for KernelHost<R, Hos
     }
 
     #[inline(always)]
+    fn clear_reboot_mark(&mut self) -> Result<(), RuntimeError> {
+        self.host.borrow_mut().clear_reboot_mark()
+    }
+
+    #[inline(always)]
     fn last_run_aborted(&self) -> Result<bool, RuntimeError> {
-        // This function is never used by the kernel. Be aware that if you need to use it, you also
-        // need to modify the WASM Runtime.
-        unimplemented!()
+        self.host.borrow().last_run_aborted()
     }
 
     #[inline(always)]
@@ -280,23 +278,19 @@ impl<R: WasmHost, Host: BorrowMut<R> + Borrow<R>> WasmHost for KernelHost<R, Hos
     }
 }
 
-pub fn read_logs_verbosity(host: &impl StorageV1) -> Level {
-    match host.store_read(&VERBOSITY_PATH, 0, 1) {
-        Ok(value) if value.len() == 1 => {
-            Level::try_from(value[0]).unwrap_or(Level::default())
-        }
-        _ => Level::default(),
+pub fn read_logs_verbosity(base: &impl KeySpace) -> Level {
+    match base.get_prefix_exact::<1>(&VERBOSITY_KEY) {
+        Some([value]) => Level::try_from(value).unwrap_or(Level::default()),
+        None => Level::default(),
     }
 }
 
 // If the flag is set, the kernel consider that this is local evm node execution.
-const EVM_NODE_FLAG: RefPath = RefPath::assert_from(b"/base/__evm_node");
-// TODO: L2-1158 — remove legacy fallback once all kernels are past V51
-const LEGACY_EVM_NODE_FLAG: RefPath = RefPath::assert_from(b"/__evm_node");
+// Key inside the `/base` keyspace, resolving to `/base/__evm_node`.
+const EVM_NODE_FLAG_KEY: Key = Key::from_static(b"/__evm_node");
 
-pub fn evm_node_flag(host: &impl StorageV1) -> bool {
-    Ok(Some(ValueType::Value)) == host.store_has(&EVM_NODE_FLAG)
-        || Ok(Some(ValueType::Value)) == host.store_has(&LEGACY_EVM_NODE_FLAG)
+pub fn evm_node_flag(base: &impl KeySpace) -> bool {
+    base.contains(&EVM_NODE_FLAG_KEY)
 }
 
 impl<R, Host: BorrowMut<R> + Borrow<R>> WithGas for KernelHost<R, Host> {
@@ -309,24 +303,13 @@ impl<R, Host: BorrowMut<R> + Borrow<R>> WithGas for KernelHost<R, Host> {
     }
 }
 
-impl<R, Host: BorrowMut<R> + Borrow<R>> IsEvmNode for KernelHost<R, Host> {
-    fn is_evm_node(&self) -> bool {
-        self.is_evm_node
-    }
-}
-
-impl<R: StorageV1, Host: BorrowMut<R> + Borrow<R>> KernelHost<R, Host> {
+impl<R, Host: BorrowMut<R> + Borrow<R>> KernelHost<R, Host> {
     pub fn init(host: Host) -> Self {
-        let logs_verbosity = read_logs_verbosity(host.borrow());
-        tezos_evm_logging::set_global_verbosity(logs_verbosity);
-
-        let is_evm_node = evm_node_flag(host.borrow());
         Self {
             host,
             execution_gas_used: 0,
-            is_evm_node,
             _pd: PhantomData,
-            loaded_keyspaces: BTreeMap::new(),
+            registry: IrminKeySpaceRegistry::new(),
         }
     }
 }
@@ -337,27 +320,21 @@ impl Default for MockKernelHost {
         Self {
             host: MockHost::default(),
             execution_gas_used: 0,
-            is_evm_node: false,
             _pd: PhantomData,
-            loaded_keyspaces: BTreeMap::new(),
+            registry: IrminKeySpaceRegistry::new(),
         }
     }
 }
 
-impl MockKernelHost {
-    pub fn with_address(address: SmartRollupAddress) -> Self {
-        let host = MockHost::with_address(&address);
-        KernelHost {
-            host,
-            execution_gas_used: 0,
-            is_evm_node: false,
-            _pd: PhantomData,
-            loaded_keyspaces: BTreeMap::new(),
-        }
+impl<R: CoreStorage, Host: BorrowMut<R> + Borrow<R>> CoreStorage for KernelHost<R, Host> {
+    type Storage = R::Storage;
+
+    unsafe fn new_storage(&mut self) -> Self::Storage {
+        self.host.borrow_mut().new_storage()
     }
 }
 
-impl<R: StorageV1 + CoreStorage, Host: BorrowMut<R> + Borrow<R>> KeySpaceLoader
+impl<R: CoreStorage, Host: BorrowMut<R> + Borrow<R>> KeySpaceLoader
     for KernelHost<R, Host>
 {
     type KeySpace = StorageV1KeySpaceCompat<R::Storage>;
@@ -366,70 +343,10 @@ impl<R: StorageV1 + CoreStorage, Host: BorrowMut<R> + Borrow<R>> KeySpaceLoader
         &mut self,
         name: Name,
     ) -> Result<Self::KeySpace, KeySpaceLoaderError> {
-        // Check for exact duplicate or re-load a dropped keyspace.
-        if let Some(guard) = self.loaded_keyspaces.get(&name) {
-            if guard.get() {
-                return Err(KeySpaceLoaderError::AlreadyLoaded);
-            }
-            // Keyspace was previously loaded and dropped — re-load
-            // immediately. Overlap checks are unnecessary: the name was
-            // already validated, and overlapping names are permanently
-            // rejected.
-            guard.set(true);
-            let guard = Rc::clone(guard);
-            return Ok(StorageV1KeySpaceCompat::new(
-                // SAFETY: same as below — non-overlapping prefix.
-                unsafe { self.host.borrow_mut().new_storage() },
-                name,
-                guard,
-            ));
-        }
-
-        let name_str: &str = name.as_ref();
-
-        // Check for overlapping descendants using BTreeMap::range.
-        // In the sorted map, any name starting with `name/` sorts right
-        // after `name` (only '-' and '.' are valid path chars below '/').
-        for (existing, _) in self
-            .loaded_keyspaces
-            .range::<Name, _>((Bound::Excluded(&name), Bound::Unbounded))
-        {
-            let existing_str: &str = existing.as_ref();
-            if !existing_str.starts_with(name_str) {
-                break;
-            }
-            if existing_str.as_bytes()[name_str.len()] == b'/' {
-                return Err(KeySpaceLoaderError::Overlapping);
-            }
-        }
-
-        // Check for overlapping ancestors via point lookups at each '/'
-        // boundary. The number of lookups is bounded by the path depth.
-        for (i, &b) in name_str.as_bytes().iter().enumerate().skip(1) {
-            if b == b'/' {
-                if let Ok(ancestor) = name_str[..i].parse::<Name>() {
-                    if self.loaded_keyspaces.contains_key(&ancestor) {
-                        return Err(KeySpaceLoaderError::Overlapping);
-                    }
-                }
-            }
-        }
-
-        let guard = self
-            .loaded_keyspaces
-            .entry(name.clone())
-            .or_insert_with(|| Rc::new(Cell::new(false)));
-        guard.set(true);
-        let guard = Rc::clone(guard);
-
-        Ok(StorageV1KeySpaceCompat::new(
-            // SAFETY: each keyspace gets its own storage handle, scoped
-            // to a unique Name prefix. Handles access non-overlapping
-            // parts of the same underlying storage.
-            unsafe { self.host.borrow_mut().new_storage() },
-            name,
-            guard,
-        ))
+        // SAFETY: `KernelHost` owns exactly one registry, which therefore
+        // governs every keyspace minted from `self.host`, so `register`'s
+        // overlap checks cannot be bypassed.
+        unsafe { self.registry.load_or_create(self.host.borrow_mut(), name) }
     }
 }
 
@@ -440,7 +357,7 @@ mod tests {
         Key, KeySpace, KeySpaceLoader, KeySpaceLoaderError,
     };
 
-    fn key(s: &[u8]) -> &Key {
+    fn key(s: &[u8]) -> Key {
         Key::from_bytes(s).unwrap()
     }
 
@@ -448,8 +365,8 @@ mod tests {
     fn load_or_create_returns_usable_keyspace() {
         let mut host = MockKernelHost::default();
         let mut ks = host.load_or_create("/test".parse().unwrap()).unwrap();
-        ks.set(key(b"/a"), b"hello").unwrap();
-        assert_eq!(ks.get(key(b"/a")), Some(b"hello".to_vec()));
+        ks.set(&key(b"/a"), b"hello").unwrap();
+        assert_eq!(ks.get(&key(b"/a")), Some(b"hello".to_vec()));
     }
 
     #[test]
@@ -458,12 +375,12 @@ mod tests {
 
         host.load_or_create("/test".parse().unwrap())
             .unwrap()
-            .set(key(b"/a"), b"v1")
+            .set(&key(b"/a"), b"v1")
             .unwrap();
         // keyspace dropped here, name released
 
         let ks = host.load_or_create("/test".parse().unwrap()).unwrap();
-        assert_eq!(ks.get(key(b"/a")), Some(b"v1".to_vec()));
+        assert_eq!(ks.get(&key(b"/a")), Some(b"v1".to_vec()));
     }
 
     #[test]
@@ -515,11 +432,11 @@ mod tests {
         let mut ks1 = host.load_or_create("/evm".parse().unwrap()).unwrap();
         let mut ks2 = host.load_or_create("/evm-stuff".parse().unwrap()).unwrap();
 
-        ks1.set(key(b"/a"), b"v1").unwrap();
-        ks2.set(key(b"/a"), b"v2").unwrap();
+        ks1.set(&key(b"/a"), b"v1").unwrap();
+        ks2.set(&key(b"/a"), b"v2").unwrap();
 
-        assert_eq!(ks1.get(key(b"/a")), Some(b"v1".to_vec()));
-        assert_eq!(ks2.get(key(b"/a")), Some(b"v2".to_vec()));
+        assert_eq!(ks1.get(&key(b"/a")), Some(b"v1".to_vec()));
+        assert_eq!(ks2.get(&key(b"/a")), Some(b"v2".to_vec()));
     }
 
     // Same as above with '.' (0x2E < '/').
@@ -529,11 +446,11 @@ mod tests {
         let mut ks1 = host.load_or_create("/evm".parse().unwrap()).unwrap();
         let mut ks2 = host.load_or_create("/evm.backup".parse().unwrap()).unwrap();
 
-        ks1.set(key(b"/a"), b"v1").unwrap();
-        ks2.set(key(b"/a"), b"v2").unwrap();
+        ks1.set(&key(b"/a"), b"v1").unwrap();
+        ks2.set(&key(b"/a"), b"v2").unwrap();
 
-        assert_eq!(ks1.get(key(b"/a")), Some(b"v1".to_vec()));
-        assert_eq!(ks2.get(key(b"/a")), Some(b"v2".to_vec()));
+        assert_eq!(ks1.get(&key(b"/a")), Some(b"v1".to_vec()));
+        assert_eq!(ks2.get(&key(b"/a")), Some(b"v2".to_vec()));
     }
 
     // Ancestor point lookup: `/a/b` in map, loading `/a/b/c` must detect
@@ -554,11 +471,11 @@ mod tests {
         let mut ks1 = host.load_or_create("/ks1".parse().unwrap()).unwrap();
         let mut ks2 = host.load_or_create("/ks2".parse().unwrap()).unwrap();
 
-        ks1.set(key(b"/a"), b"from_ks1").unwrap();
-        ks2.set(key(b"/a"), b"from_ks2").unwrap();
+        ks1.set(&key(b"/a"), b"from_ks1").unwrap();
+        ks2.set(&key(b"/a"), b"from_ks2").unwrap();
 
-        assert_eq!(ks1.get(key(b"/a")), Some(b"from_ks1".to_vec()));
-        assert_eq!(ks2.get(key(b"/a")), Some(b"from_ks2".to_vec()));
+        assert_eq!(ks1.get(&key(b"/a")), Some(b"from_ks1".to_vec()));
+        assert_eq!(ks2.get(&key(b"/a")), Some(b"from_ks2".to_vec()));
     }
 
     #[test]
@@ -567,11 +484,11 @@ mod tests {
         let mut src = host.load_or_create("/src".parse().unwrap()).unwrap();
         let mut dst = host.load_or_create("/dst".parse().unwrap()).unwrap();
 
-        src.set(key(b"/a"), b"v1").unwrap();
+        src.set(&key(b"/a"), b"v1").unwrap();
         dst.copy_from(&src);
 
-        assert_eq!(dst.get(key(b"/a")), Some(b"v1".to_vec()));
-        assert_eq!(src.get(key(b"/a")), Some(b"v1".to_vec()));
+        assert_eq!(dst.get(&key(b"/a")), Some(b"v1".to_vec()));
+        assert_eq!(src.get(&key(b"/a")), Some(b"v1".to_vec()));
     }
 
     #[test]
@@ -580,11 +497,11 @@ mod tests {
         let mut src = host.load_or_create("/src".parse().unwrap()).unwrap();
         let mut dst = host.load_or_create("/dst".parse().unwrap()).unwrap();
 
-        src.set(key(b"/a"), b"v1").unwrap();
+        src.set(&key(b"/a"), b"v1").unwrap();
         dst.move_from(&mut src);
 
-        assert_eq!(dst.get(key(b"/a")), Some(b"v1".to_vec()));
-        assert!(!src.contains(key(b"/a")));
+        assert_eq!(dst.get(&key(b"/a")), Some(b"v1".to_vec()));
+        assert!(!src.contains(&key(b"/a")));
     }
 
     #[test]
@@ -593,14 +510,14 @@ mod tests {
         let mut src = host.load_or_create("/src".parse().unwrap()).unwrap();
         let mut dst = host.load_or_create("/dst".parse().unwrap()).unwrap();
 
-        src.set(key(b"/a"), b"v1").unwrap();
-        dst.set(key(b"/x"), b"old").unwrap();
+        src.set(&key(b"/a"), b"v1").unwrap();
+        dst.set(&key(b"/x"), b"old").unwrap();
 
         dst.clear();
         dst.copy_from(&src);
 
-        assert_eq!(dst.get(key(b"/a")), Some(b"v1".to_vec()));
-        assert!(!dst.contains(key(b"/x")));
+        assert_eq!(dst.get(&key(b"/a")), Some(b"v1".to_vec()));
+        assert!(!dst.contains(&key(b"/x")));
     }
 
     #[test]
@@ -609,15 +526,15 @@ mod tests {
         let mut src = host.load_or_create("/src".parse().unwrap()).unwrap();
         let mut dst = host.load_or_create("/dst".parse().unwrap()).unwrap();
 
-        src.set(key(b"/a"), b"v1").unwrap();
-        dst.set(key(b"/x"), b"old").unwrap();
+        src.set(&key(b"/a"), b"v1").unwrap();
+        dst.set(&key(b"/x"), b"old").unwrap();
 
         dst.clear();
         dst.move_from(&mut src);
 
-        assert_eq!(dst.get(key(b"/a")), Some(b"v1".to_vec()));
-        assert!(!dst.contains(key(b"/x")));
-        assert!(!src.contains(key(b"/a")));
+        assert_eq!(dst.get(&key(b"/a")), Some(b"v1".to_vec()));
+        assert!(!dst.contains(&key(b"/x")));
+        assert!(!src.contains(&key(b"/a")));
     }
 
     #[test]
@@ -626,13 +543,13 @@ mod tests {
         let src = host.load_or_create("/src".parse().unwrap()).unwrap();
         let mut dst = host.load_or_create("/dst".parse().unwrap()).unwrap();
 
-        dst.set(key(b"/a"), b"v1").unwrap();
-        dst.set(key(b"/b"), b"v2").unwrap();
+        dst.set(&key(b"/a"), b"v1").unwrap();
+        dst.set(&key(b"/b"), b"v2").unwrap();
 
         // src is empty (never written to), dst should be cleared.
         dst.copy_from(&src);
-        assert!(!dst.contains(key(b"/a")));
-        assert!(!dst.contains(key(b"/b")));
+        assert!(!dst.contains(&key(b"/a")));
+        assert!(!dst.contains(&key(b"/b")));
     }
 
     #[test]
@@ -641,9 +558,9 @@ mod tests {
         let mut src = host.load_or_create("/src".parse().unwrap()).unwrap();
         let mut dst = host.load_or_create("/dst".parse().unwrap()).unwrap();
 
-        dst.set(key(b"/a"), b"v1").unwrap();
+        dst.set(&key(b"/a"), b"v1").unwrap();
 
         dst.move_from(&mut src);
-        assert!(!dst.contains(key(b"/a")));
+        assert!(!dst.contains(&key(b"/a")));
     }
 }

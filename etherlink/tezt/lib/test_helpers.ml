@@ -42,6 +42,12 @@ let remove_0x s =
   if String.starts_with ~prefix:"0x" s then String.sub s 2 (String.length s - 2)
   else s
 
+let evm_alias_of_tezos_address address =
+  let hash =
+    Tezos_crypto.Hacl.Hash.Keccak_256.digest (Bytes.of_string address)
+  in
+  add_0x (Hex.show (Hex.of_bytes (Bytes.sub hash 0 20)))
+
 let mapping_position index map_position =
   Tezos_crypto.Hacl.Hash.Keccak_256.digest
     (Hex.to_bytes
@@ -72,8 +78,7 @@ let get_timestamp i =
 
 let produce_block ?timestamp evm_node =
   match Evm_node.mode evm_node with
-  | Sandbox _ | Tezlink_sandbox _ | Sequencer _ ->
-      Rpc.produce_block ?timestamp evm_node
+  | Sandbox _ | Sequencer _ -> Rpc.produce_block ?timestamp evm_node
   | _ -> assert false
 
 let check_chain_id ~expected_chain_id ~chain_id =
@@ -162,7 +167,7 @@ let check_block_info ~previous_block_info ~current_block_info ~chain_id
 
 let next_evm_level ~evm_node =
   match Evm_node.mode evm_node with
-  | Sequencer _ | Sandbox _ | Tezlink_sandbox _ ->
+  | Sequencer _ | Sandbox _ ->
       let open Rpc.Syntax in
       let*@ _l2_level = produce_block evm_node in
       unit
@@ -344,7 +349,17 @@ let bake_until ?__LOC__ ?(timeout_in_blocks = 20) ?(timeout = 30.) ~bake
 let bake_until_sync ?__LOC__ ?timeout_in_blocks ?timeout ~sc_rollup_node
     ~sequencer ~client () =
   let bake () =
-    let* _l1_lvl = Rollup.next_rollup_node_level ~sc_rollup_node ~client in
+    (* Open-coded [Rollup.next_rollup_node_level], which hardcodes a 30s
+       wait on the rollup node processing the baked level. Processing a
+       single level can legitimately exceed 30s (e.g. the level activating
+       a kernel upgrade pays an inline kernel compilation plus storage
+       migrations), so the per-level wait must share the caller-provided
+       [timeout] budget instead; the [Lwt.pick] in {!bake_until} still
+       bounds the overall wall-clock time. *)
+    let* l1_level = Client.bake_for_and_wait_level ~keys:[] client in
+    let* _l1_lvl =
+      Sc_rollup_node.wait_for_level ?timeout sc_rollup_node l1_level
+    in
     unit
   in
   let result_f () =
@@ -579,13 +594,14 @@ let init_sequencer_sandbox ?maximum_gas_per_transaction ?genesis_timestamp
     ?tx_queue_max_lifespan ?tx_queue_max_size ?tx_queue_tx_per_addr_limit
     ?set_account_code ?da_fee_per_byte ?minimum_base_fee_per_gas ?history_mode
     ?patch_config ?websockets ?(kernel = Kernel.Latest) ?evm_version
-    ?sequencer_pool_address ?chain_id
+    ?sequencer_pool_address ?chain_id ?time_between_blocks
     ?(eth_bootstrap_accounts =
       List.map
         (fun account -> account.Eth_account.address)
         (Array.to_list Eth_account.bootstrap_accounts))
     ?(tez_bootstrap_accounts = Evm_node.tez_default_bootstrap_accounts)
-    ?(sequencer_keys = []) ?with_runtimes ?enable_michelson_gas_refund () =
+    ?(sequencer_keys = []) ?with_runtimes ?enable_michelson_gas_refund
+    ?michelson_hard_gas_limit_per_block ?enable_debug_precompiles () =
   let patch_config =
     Option.map
       (fun input_patch json ->
@@ -616,6 +632,7 @@ let init_sequencer_sandbox ?maximum_gas_per_transaction ?genesis_timestamp
       ?with_runtimes
       ?chain_id
       ?enable_michelson_gas_refund
+      ?enable_debug_precompiles
       ?kernel_compat:(Kernel.name_of kernel)
       ?sequencer_pool_address
       ?sequencer:
@@ -636,7 +653,11 @@ let init_sequencer_sandbox ?maximum_gas_per_transaction ?genesis_timestamp
   let () = Account.write Constant.all_secret_keys ~base_dir:wallet_dir in
   let sequencer_config : Evm_node.sequencer_config =
     {
-      time_between_blocks = Some Nothing;
+      time_between_blocks =
+        Some
+          (match time_between_blocks with
+          | Some f -> Time_between_blocks f
+          | None -> Nothing);
       genesis_timestamp;
       max_number_of_chunks = None;
       wallet_dir = Some wallet_dir;
@@ -652,6 +673,7 @@ let init_sequencer_sandbox ?maximum_gas_per_transaction ?genesis_timestamp
           List.map
             (fun k -> Account.uri_of_secret_key k.Account.secret_key)
             sequencer_keys;
+        michelson_hard_gas_limit_per_block;
       }
   in
   let node_setup =
@@ -762,9 +784,10 @@ let produce_block_and_wait_for ?timestamp ~sequencer n =
 
 let register_sandbox ~__FILE__ ?(uses_client = false) ?kernel
     ?tx_queue_tx_per_addr_limit ~title ?tez_bootstrap_accounts ?set_account_code
-    ?da_fee_per_byte ?minimum_base_fee_per_gas ~tags ?patch_config ?websockets
-    ?sequencer_keys ?(regression = false) ?with_runtimes ?chain_id
-    ?enable_michelson_gas_refund body =
+    ?da_fee_per_byte ?minimum_base_fee_per_gas ?sequencer_pool_address ~tags
+    ?patch_config ?websockets ?sequencer_keys ?(regression = false)
+    ?with_runtimes ?chain_id ?enable_michelson_gas_refund
+    ?enable_debug_precompiles ?time_between_blocks body =
   let register =
     if regression then Regression.register ?file:None
     else Test.register ?seed:None
@@ -795,6 +818,7 @@ let register_sandbox ~__FILE__ ?(uses_client = false) ?kernel
       ?set_account_code
       ?da_fee_per_byte
       ?minimum_base_fee_per_gas
+      ?sequencer_pool_address
       ?patch_config
       ?websockets
       ?sequencer_keys
@@ -802,6 +826,8 @@ let register_sandbox ~__FILE__ ?(uses_client = false) ?kernel
       ?with_runtimes
       ?chain_id
       ?enable_michelson_gas_refund
+      ?enable_debug_precompiles
+      ?time_between_blocks
       ()
   in
   body sequencer
@@ -853,7 +879,131 @@ let register_sandbox_with_observer ~__FILE__ ?(uses_client = false) ?kernel
     Setup.run_new_observer_node
       ?patch_config
       ?fail_on_divergence
+      ?websockets
       ~sc_rollup_node:None
       sandbox
   in
   body {sandbox; observer}
+
+let tezlink_foreign_endpoint evm_node =
+  let evm_node_endpoint = Evm_node.rpc_endpoint_record evm_node in
+  {evm_node_endpoint with path = "/tezlink"}
+
+let tezlink_endpoint evm_node =
+  Client.Foreign_endpoint (tezlink_foreign_endpoint evm_node)
+
+let tezlink_client evm_node =
+  Client.init ~endpoint:(tezlink_endpoint evm_node) ()
+
+module Sequencer_rpc = struct
+  let get_blueprint sequencer number =
+    Runnable.run
+    @@ Curl.get
+         ~name:("curl#" ^ Evm_node.name sequencer)
+         ~args:["--fail"]
+         (Evm_node.endpoint sequencer
+         ^ "/evm/blueprint/" ^ Int64.to_string number)
+
+  let get_smart_rollup_address sequencer =
+    let* res =
+      Runnable.run
+      @@ Curl.get
+           ~name:("curl#" ^ Evm_node.name sequencer)
+           ~args:["--fail"]
+           (Evm_node.endpoint sequencer ^ "/evm/smart_rollup_address")
+    in
+    return (JSON.as_string res)
+end
+
+let get_rollup_kernel_version ?(kernel = Kernel.Latest) ~sc_rollup_node () =
+  let* kernel_version =
+    Sc_rollup_node.RPC.call sc_rollup_node
+    @@ Sc_rollup_rpc.get_global_block_durable_state_value
+         ~pvm_kind:"wasm_2_0_0"
+         ~operation:Sc_rollup_rpc.Value
+         ~key:(Durable_storage_path.kernel_version kernel)
+         ()
+  in
+  match kernel_version with
+  | None -> Test.fail "Kernel version not found in rollup node durable storage"
+  | Some hex -> return (Hex.to_string (`Hex hex))
+
+let check_kernel_version ~evm_node ~equal expected =
+  let open Rpc.Syntax in
+  let*@ kernel_version = Rpc.tez_kernelVersion evm_node in
+  if equal then
+    Check.((kernel_version = expected) string)
+      ~error_msg:"Expected kernelVersion to be %R, got %L"
+  else
+    Check.((kernel_version <> expected) string)
+      ~error_msg:"Expected kernelVersion to be different than %R" ;
+  return kernel_version
+
+let base_fee_for_hardcoded_tx = Wei.to_wei_z @@ Z.of_int 21000
+
+let arb_da_fee_for_delayed_inbox = Wei.of_eth_int 10_000
+(* da fee doesn't apply to delayed inbox, set it arbitrarily high
+   to prove this *)
+
+let get_one_receipt_from_latest_or_fail evm_node =
+  let open Rpc.Syntax in
+  let*@ block =
+    Rpc.get_block_by_number ~full_tx_objects:false ~block:"latest" evm_node
+  in
+  match block.transactions with
+  | Hash [tx_hash] -> (
+      let*@ rpc_res = Rpc.get_transaction_receipt ~tx_hash evm_node in
+      match rpc_res with
+      | Some receipt -> return receipt
+      | None -> Test.fail "Could not fetch the transaction receipt")
+  | Hash _ | Empty ->
+      Test.fail
+        "Received a block with a transaction count different than the one \
+         expected"
+  | Full _ ->
+      Test.fail
+        "The EVM node returned the full transaction objects while it was \
+         expected to return only the hashes"
+
+let expect_failure msg k =
+  Lwt.catch
+    (fun () ->
+      let* _ = k () in
+      Test.fail msg)
+    (fun _ -> unit)
+
+let trace_log_body log =
+  let open JSON in
+  ( String.lowercase_ascii (log |-> "address" |> as_string),
+    List.map
+      (fun t -> String.lowercase_ascii (as_string t))
+      (log |-> "topics" |> as_list),
+    String.lowercase_ascii (log |-> "data" |> as_string) )
+
+let trace_frame_has_logs_field frame =
+  List.mem_assoc "logs" (JSON.as_object frame)
+
+module Protocol_no_direct_register = struct
+  include Protocol
+
+  let register_test ~__FILE__ ~title ~tags ?uses ?uses_node ?uses_client
+      ?uses_admin_client ?supports ?additional_tags
+      (_body : Protocol.t -> unit Lwt.t) protocols =
+    Protocol.register_test
+      ~__FILE__
+      ~title
+      ~tags
+      ?uses
+      ?uses_node
+      ?uses_client
+      ?uses_admin_client
+      ?supports
+      ?additional_tags
+      (fun _protocol ->
+        Test.fail
+          ~loc:__LOC__
+          "Do not call Protocol.register_test directly. Use register_test, or \
+           register_both instead.")
+      protocols
+  [@@warning "-unused-value-declaration"]
+end

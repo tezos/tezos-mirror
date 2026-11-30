@@ -33,6 +33,25 @@ let reconstruct_replace_mainnet_kernel =
     ~level:Info
     ()
 
+let gc_scheduled =
+  declare_1
+    ~section
+    ~name:"evm_context_gc_scheduled"
+    ~msg:"history garbage collection scheduled daily at {time_of_day} (UTC)"
+    ~level:Notice
+    ("time_of_day", Data_encoding.string)
+    ~pp1:Format.pp_print_string
+
+let gc_time_ignored_in_archive =
+  declare_0
+    ~section
+    ~name:"evm_context_gc_time_ignored_in_archive"
+    ~msg:
+      "history mode is archive: no garbage collection is performed, the \
+       configured GC time of day is discarded"
+    ~level:Warning
+    ()
+
 let gc_split =
   declare_2
     ~section
@@ -253,12 +272,25 @@ let ic_execute_skipped =
     ~msg:"skipping single transaction execution for {hash}, IC is not ready"
     ("hash", Ethereum_types.hash_encoding)
 
+let observer_applied_finalized_levels =
+  declare_1
+    ~section
+    ~name:"evm_context_observer_applied_finalized_levels"
+    ~level:Info
+    ~msg:"observer applied finalized levels up to {level}"
+    ~pp1:Z.pp_print
+    ("level", Data_encoding.n)
+
 let ready () = emit ready ()
 
 let shutdown () = emit shutdown ()
 
 let reconstruct_replace_mainnet_kernel () =
   emit reconstruct_replace_mainnet_kernel ()
+
+let gc_scheduled ~time_of_day = emit gc_scheduled time_of_day
+
+let gc_time_ignored_in_archive () = emit gc_time_ignored_in_archive ()
 
 let gc_split level timestamp = emit gc_split (level, timestamp)
 
@@ -312,3 +344,6 @@ let ic_reset level = emit ic_reset level
 let ic_reset_unexpected_level level = emit ic_reset_unexpected_level level
 
 let ic_execute_skipped hash = emit ic_execute_skipped hash
+
+let observer_applied_finalized_levels Ethereum_types.(Qty level) =
+  emit observer_applied_finalized_levels level

@@ -52,6 +52,8 @@ type t
 
 val encoding : t Data_encoding.t
 
+val pp : Format.formatter -> t -> unit
+
 (** The empty controller; a controller with this profile does nothing *)
 val empty : t
 
@@ -90,6 +92,10 @@ val observer_slot_out_of_bounds : int -> t -> int option
 (** [is_observed_slot i op] returns true if and only if [op] contains an
     observer for slot index [i] *)
 val is_observed_slot : int -> t -> bool
+
+(** [is_operator_slot i op] returns true if and only if [op] contains an
+    operator for slot index [i]. *)
+val is_operator_slot : int -> t -> bool
 
 (** [can_publish_on_slot_index slot_index op] returns true if and only
     if [op] contains an observer or an operator for slot index

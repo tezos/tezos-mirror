@@ -28,18 +28,25 @@
 (** The rollup node stores and publishes commitments for the PVM every
     [Constants.sc_rollup_commitment_period_in_blocks] levels.
 
-    Every time a finalized block is processed by the rollup node, the latter
-    determines whether the last commitment that the node has produced referred
-    to [sc_rollup.commitment_period_in_blocks] blocks earlier. For mainnet,
-    [sc_rollup.commitment_period_in_blocks = 30]. In this case, it computes and
-    stores a new commitment in a level-indexed map.
+    Every time a head is processed by the rollup node, the latter determines
+    whether the last commitment that the node has produced referred to
+    [sc_rollup.commitment_period_in_blocks] blocks earlier. In this case, it
+    computes and stores a new commitment in a level-indexed map. Local
+    storage happens for every processed head at a period boundary, regardless
+    of finality.
 
-    Stored commitments are signed by the rollup node operator
-    and published on the layer1 chain. To ensure that commitments
-    produced by the rollup node are eventually published,
-    storing and publishing commitments are decoupled. Every time
-    a new head is processed, the node tries to publish the oldest
-    commitment that was not published already.
+    Stored commitments are signed by the rollup node operator and published
+    on the layer 1 chain. To ensure that commitments produced by the rollup
+    node are eventually published, storing and publishing commitments are
+    decoupled. Every time a new head is processed, the node tries to publish
+    the oldest commitment that was not published already.
+
+    Crucially, only commitments whose inbox level is finalized on L1 (i.e. at
+    or below the locally observed finalized level) are published. See
+    [missing_commitments] below. This finality gate is what makes the
+    refutation-time tick caches (see [Interpreter.global_tick_state_cache])
+    reorg-safe: an honest node never becomes a party to a refutation game for
+    a tick range that an L1 reorg could invalidate.
 *)
 
 open Publisher_worker_types
@@ -84,12 +91,22 @@ let sc_rollup_challenge_window node_ctxt =
   (Reference.get node_ctxt.Node_context.current_protocol).constants.sc_rollup
     .challenge_window_in_blocks
 
+let sc_rollup_max_lookahead node_ctxt =
+  (Reference.get node_ctxt.Node_context.current_protocol).constants.sc_rollup
+    .max_lookahead_in_blocks
+
 let next_commitment_level node_ctxt last_commitment_level =
   add_level last_commitment_level (sc_rollup_commitment_period node_ctxt)
 
 type state = {
   node_ctxt : Node_context.rw;
   inbox_checked : unit Commitment.Hash.Table.t;
+  mutable reported_delayed_level : int32;
+      (** Highest inbox level for which a [publish_commitment_delayed] event
+          has been emitted (0 if none was). Since the LCC and the L1
+          finalized level only increase, commitments enter the withheld set
+          at strictly increasing inbox levels, so this high-water mark is
+          enough to report each delayed commitment at most once. *)
 }
 
 let tick_of_level (node_ctxt : _ Node_context.t) inbox_level =
@@ -245,7 +262,36 @@ let process_head plugin (node_ctxt : _ Node_context.t) ~predecessor
       in
       return_some commitment_hash
 
-let missing_commitments (node_ctxt : _ Node_context.t) =
+(* Emit [publish_commitment_delayed] for the commitments of [delayed] whose
+   inbox level is above the [reported_delayed_level] high-water mark.
+   [missing_commitments] runs on every publisher tick, so without this
+   deduplication a node that is far behind on cementation would re-emit the
+   event for every out-of-window commitment on every tick. A commitment is
+   withheld iff [lcc.level + max_lookahead < inbox_level <= finalized_level]
+   and both bounds only increase, so commitments enter the withheld set at
+   strictly increasing inbox levels: everything at or below the mark has
+   already been reported (or can never become withheld). *)
+let report_delayed_commitments state delayed =
+  let newly_delayed =
+    List.filter
+      (fun (_, (commitment : Commitment.t)) ->
+        commitment.inbox_level > state.reported_delayed_level)
+      delayed
+  in
+  state.reported_delayed_level <-
+    List.fold_left
+      (fun level (_, (commitment : Commitment.t)) ->
+        if commitment.inbox_level > level then commitment.inbox_level else level)
+      state.reported_delayed_level
+      newly_delayed ;
+  List.iter_s
+    (fun (commitment_hash, (commitment : Commitment.t)) ->
+      Commitment_event.publish_commitment_delayed
+        commitment_hash
+        commitment.inbox_level)
+    newly_delayed
+
+let missing_commitments ({node_ctxt; _} as state) =
   let open Lwt_result_syntax in
   let lpc_level =
     match Reference.get node_ctxt.lpc with
@@ -260,7 +306,9 @@ let missing_commitments (node_ctxt : _ Node_context.t) =
   let sc_rollup_challenge_window_int32 =
     sc_rollup_challenge_window node_ctxt |> Int32.of_int
   in
-  let rec gather acc (commitment_hash : Commitment.Hash.t) =
+  let max_lookahead = sc_rollup_max_lookahead node_ctxt in
+  let rec gather ((to_publish, delayed) as acc)
+      (commitment_hash : Commitment.Hash.t) =
     let* commitment = Node_context.find_commitment node_ctxt commitment_hash in
     let lcc = Reference.get node_ctxt.lcc in
     match commitment with
@@ -285,13 +333,38 @@ let missing_commitments (node_ctxt : _ Node_context.t) =
               > sc_rollup_challenge_window_int32
         in
         let is_finalized = commitment.inbox_level <= finalized_level in
-        (* Only publish commitments that are finalized and not past the curfew *)
+        (* The protocol rejects the publication of commitments whose inbox
+           level is more than [max_lookahead] blocks after the LCC (with
+           [Sc_rollup_too_far_ahead], see
+           [Sc_rollup_stake_storage.assert_commitment_not_too_far_ahead]). *)
+        let within_lookahead =
+          commitment.inbox_level <= Int32.add lcc.level max_lookahead
+        in
+        (* Only publish commitments whose inbox level is finalized on L1,
+           that are not past the curfew and that are within the maximum
+           lookahead window. Commitments beyond the lookahead window are not
+           enqueued: they can only be published once cementation advances the
+           LCC, and enqueueing them would only fill the injector queue with
+           operations that fail with [Sc_rollup_too_far_ahead].
+
+           The finality gate is load-bearing for refutation-time cache safety
+           (see [Interpreter.global_tick_state_cache]): by never publishing a
+           commitment for a non-final inbox level, an honest node guarantees
+           it can never become a party to a refutation game over a tick range
+           that an L1 reorg could invalidate. *)
         let acc =
           if is_finalized && not past_curfew then
-            (commitment_hash, commitment) :: acc
+            if within_lookahead then
+              ((commitment_hash, commitment) :: to_publish, delayed)
+            else
+              (* The commitment is withheld solely because of the lookahead
+                 window. *)
+              (to_publish, (commitment_hash, commitment) :: delayed)
           else acc
         in
-        (* We keep the commitment and go back to the previous one. *)
+        (* We keep walking to the previous commitment even when this one is
+           not gathered: older commitments, closer to the LCC, may still be
+           publishable. *)
         gather acc commitment.predecessor
   in
   let* finalized_block = Node_context.get_finalized_head_opt node_ctxt in
@@ -303,7 +376,9 @@ let missing_commitments (node_ctxt : _ Node_context.t) =
       let commitment =
         Sc_rollup_block.most_recent_commitment finalized.header
       in
-      gather [] commitment
+      let* to_publish, delayed = gather ([], []) commitment in
+      let*! () = report_delayed_commitments state delayed in
+      return to_publish
 
 let publish_commitment (node_ctxt : _ Node_context.t)
     (commitment_hash, (commitment : Octez_smart_rollup.Commitment.t)) =
@@ -345,7 +420,7 @@ let check_l1_inbox (module Plugin : Protocol_plugin_sig.S) node_ctxt
   in
   Plugin.Inbox.same_as_layer_1 node_ctxt commitment.inbox_level inbox
 
-let run_inbox_checks {node_ctxt; inbox_checked} commitments =
+let run_inbox_checks {node_ctxt; inbox_checked; _} commitments =
   let open Lwt_result_syntax in
   unless (commitments = []) @@ fun () ->
   let commitments = List.to_seq commitments in
@@ -374,7 +449,7 @@ let run_inbox_checks {node_ctxt; inbox_checked} commitments =
 
 let on_publish_commitments ({node_ctxt; _} as state) =
   let open Lwt_result_syntax in
-  let* commitments = missing_commitments node_ctxt in
+  let* commitments = missing_commitments state in
   let* () = run_inbox_checks state commitments in
   List.iter_es (publish_commitment node_ctxt) commitments
 
@@ -665,7 +740,11 @@ module Handlers = struct
 
   let on_launch _w () Types.{node_ctxt} =
     Lwt_result.return
-      {node_ctxt; inbox_checked = Commitment.Hash.Table.create 31}
+      {
+        node_ctxt;
+        inbox_checked = Commitment.Hash.Table.create 31;
+        reported_delayed_level = 0l;
+      }
 
   let on_error (type a b) _w st (r : (a, b) Request.t) (errs : b) :
       [`Continue | `Shutdown] tzresult Lwt.t =

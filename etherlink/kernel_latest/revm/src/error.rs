@@ -3,6 +3,7 @@
 //
 // SPDX-License-Identifier: MIT
 
+use evm_inspectors::error::InspectorError;
 use evm_types::{CustomPrecompileError, IntoWithRemainder};
 use revm::{
     bytecode::BytecodeDecodeError,
@@ -13,16 +14,21 @@ use revm::{
 };
 use tezos_indexable_storage::IndexableStorageError;
 use tezos_smart_rollup_host::{path::PathError, runtime::RuntimeError};
-use tezosx_interfaces::TezosXRuntimeError;
+use tezos_smart_rollup_keyspace::{KeyError, KeySpaceError};
+use tezosx_interfaces::{KernelStorageError, TezosXRuntimeError};
 use thiserror::Error;
 
 /// Failures from the EVM database when reading or writing storage
-#[derive(Error, Debug, PartialEq, Eq, Clone)]
+#[derive(Error, Debug, PartialEq, Eq)]
 pub enum EvmDbError {
     #[error("Runtime error: {0}")]
     Runtime(#[from] RuntimeError),
     #[error("Path error: {0}")]
     Path(#[from] PathError),
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    #[error(transparent)]
+    KeySpace(#[from] KeySpaceError),
     #[error("Bytecode at {hash} failed validation: {source}")]
     InvalidBytecode {
         hash: B256,
@@ -43,47 +49,14 @@ pub enum EvmDbError {
     BalanceUnderflow { current: U256, amount: U256 },
     #[error("Commit ended in an inconsistent state")]
     CommitMismatch,
-    #[error("Origin storage: {0}")]
-    Origin(OriginStorageError),
 }
 
 impl DBErrorMarker for EvmDbError {}
 
-/// Failures from origin storage reads and writes.
-///
-/// The origin path is the only storage location reachable from an EVM
-/// precompile whose writes bypass the journal. State set there persists
-/// even when the surrounding precompile reverts. This dedicated type
-/// lets callers lift it into either EvmDbError or CustomPrecompileError
-/// depending on context.
-#[derive(Error, Debug, PartialEq, Eq, Clone)]
-pub enum OriginStorageError {
-    #[error("Runtime error: {0}")]
-    Runtime(#[from] RuntimeError),
-    #[error("Path error: {0}")]
-    Path(#[from] PathError),
-    #[error("decoding Origin failed: {0}")]
-    Decode(String),
-    #[error("remaining bytes after decoding Origin")]
-    DecodeTrailing,
-    #[error("encoding Origin failed: {0}")]
-    Encode(String),
-}
-
-impl From<OriginStorageError> for EvmDbError {
-    fn from(value: OriginStorageError) -> Self {
-        match value {
-            OriginStorageError::Runtime(e) => EvmDbError::Runtime(e),
-            OriginStorageError::Path(e) => EvmDbError::Path(e),
-            other => EvmDbError::Origin(other),
-        }
-    }
-}
-
-impl IntoWithRemainder for OriginStorageError {
+impl IntoWithRemainder for EvmDbError {
     fn into_with_remainder(self, gas: Gas) -> CustomPrecompileError {
         match self {
-            OriginStorageError::Runtime(e) => e.into_with_remainder(gas),
+            EvmDbError::Runtime(e) => e.into_with_remainder(gas),
             other => CustomPrecompileError::Revert(other.to_string(), gas),
         }
     }
@@ -95,7 +68,7 @@ impl IntoWithRemainder for OriginStorageError {
 /// - parsing
 /// - encoding
 /// - validation
-#[derive(Error, Debug, PartialEq, Eq, Clone)]
+#[derive(Error, Debug, PartialEq, Eq)]
 pub enum EvmKernelError {
     #[error("Runtime error: {0}")]
     Runtime(#[from] RuntimeError),
@@ -128,7 +101,7 @@ pub enum EvmKernelError {
 }
 
 /// Top-level error from an EVM transaction run
-#[derive(Error, Debug, Clone, PartialEq, Eq)]
+#[derive(Error, Debug, PartialEq, Eq)]
 pub enum EvmRunError {
     #[error(transparent)]
     Kernel(#[from] EvmKernelError),
@@ -140,11 +113,17 @@ pub enum EvmRunError {
     DB(#[from] EvmDbError),
 }
 
+impl From<EvmDbError> for KernelStorageError {
+    fn from(e: EvmDbError) -> Self {
+        KernelStorageError(e.to_string())
+    }
+}
+
 impl From<EvmDbError> for TezosXRuntimeError {
     fn from(value: EvmDbError) -> Self {
         match value {
             EvmDbError::Runtime(err) => TezosXRuntimeError::Runtime(err),
-            other => TezosXRuntimeError::Custom(other.to_string()),
+            other => TezosXRuntimeError::Storage(other.into()),
         }
     }
 }
@@ -155,5 +134,23 @@ impl From<EvmKernelError> for TezosXRuntimeError {
             EvmKernelError::Runtime(err) => TezosXRuntimeError::Runtime(err),
             other => TezosXRuntimeError::Custom(other.to_string()),
         }
+    }
+}
+
+impl From<InspectorError> for EvmKernelError {
+    fn from(value: InspectorError) -> Self {
+        match value {
+            InspectorError::Runtime(err) => EvmKernelError::Runtime(err),
+            InspectorError::Path(err) => EvmKernelError::Path(err),
+            InspectorError::IndexableStorage(err) => {
+                EvmKernelError::IndexableStorage(err)
+            }
+        }
+    }
+}
+
+impl From<InspectorError> for EvmRunError {
+    fn from(value: InspectorError) -> Self {
+        EvmRunError::Kernel(value.into())
     }
 }

@@ -2,6 +2,9 @@
 //
 // SPDX-License-Identifier: MIT
 
+use std::{cell::Cell, rc::Rc};
+
+use tezos_crypto_rs::hash::OperationHash;
 use tezos_smart_rollup_host::{
     path::{concat, OwnedPath, Path, RefPath},
     runtime::RuntimeError,
@@ -9,7 +12,9 @@ use tezos_smart_rollup_host::{
 };
 use tezos_tezlink::{
     block::AppliedOperation,
-    operation_result::{OperationDataAndMetadata, OperationResultSum},
+    operation_result::{
+        InternalOperationSum, OperationDataAndMetadata, OperationResultSum,
+    },
 };
 
 /// Walk an `AppliedOperation` and transform every `Applied` result —
@@ -42,31 +47,65 @@ struct ExternalCheckpoint {
     /// Length of `pending_crac_receipts` at the time the checkpoint was
     /// created.  On revert, receipts are truncated back to this count.
     receipt_count: usize,
-    /// Payload deposited by Michelson via `%collect_result` during this
-    /// frame.  Populated at most once per frame; dropped (alongside the
-    /// checkpoint) on `commit_frame`/`revert_frame`.
-    frame_result: Option<Vec<u8>>,
+    /// `origination_index` at the time the checkpoint was created.
+    /// On revert, the index is rolled back to this value so that
+    /// `CREATE_CONTRACT` slots consumed inside the reverted EVM frame
+    /// are freed for reuse by subsequent inbound CRACs.  On commit
+    /// the saved value is dropped (the index already reflects the
+    /// post-frame state).
+    origination_index: u32,
+    /// `internal_operation_counter` at the time the checkpoint was
+    /// created.  Threaded identically to `origination_index`: on
+    /// revert it is rolled back so MIR counters consumed inside the
+    /// reverted EVM frame are released, and on commit the saved value
+    /// is dropped (the counter already reflects the post-frame state).
+    /// See the field of the same name on [`MichelsonJournal`] (L2-1676).
+    internal_operation_counter: u128,
+    /// Length of `pending_alias_origination_internals` at the time the
+    /// checkpoint was created. On revert the list is truncated back to
+    /// this count; on commit the saved value is dropped.
+    alias_internals_count: usize,
 }
 
-/// Error returned by [`MichelsonJournal::set_frame_result`].
+/// Error returned by [`MichelsonJournal::set_dispatch_result`].
 #[derive(Debug, PartialEq, Eq)]
-pub enum SetFrameResultError {
-    /// No external checkpoint is active — there is no frame to write to.
-    NoFrame,
-    /// The current frame already holds a result (once-per-frame invariant).
+pub enum DispatchSlotError {
+    /// No dispatch slot is open — there is nothing to write to.
+    NoSlot,
+    /// The current dispatch slot already holds a result
+    /// (once-per-dispatch invariant).
     AlreadySet,
 }
 
-impl core::fmt::Display for SetFrameResultError {
+impl core::fmt::Display for DispatchSlotError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::NoFrame => f.write_str("no active external checkpoint"),
-            Self::AlreadySet => f.write_str("frame result already set"),
+            Self::NoSlot => f.write_str("no active dispatch slot"),
+            Self::AlreadySet => f.write_str("dispatch result already set"),
         }
     }
 }
 
-impl std::error::Error for SetFrameResultError {}
+/// A single dispatch slot: the `%collect_result` payload, plus the
+/// address of the contract that owns the slot.
+///
+/// The owner is the serve target — the contract whose code the current
+/// `serve` invocation is running. Only that contract's own
+/// `%collect_result` may write the slot; `owner: None` means the slot
+/// has not been assigned yet (e.g. the view/GET path, which never
+/// assigns an owner because views cannot emit `%collect_result`).
+///
+/// Stored as the canonical `AddressHash::to_bytes` encoding rather
+/// than the typed Michelson address: the journal only ever stores the
+/// owner and compares it for equality, so it has no need to depend on
+/// the Michelson interpreter crate to interpret it.
+#[derive(Debug, PartialEq, Eq, Default)]
+struct DispatchSlot {
+    owner: Option<Vec<u8>>,
+    payload: Option<Vec<u8>>,
+}
+
+impl std::error::Error for DispatchSlotError {}
 
 /// A pending revert target: the indexed location where the world-state
 /// subtree was copied at checkpoint time, paired with the original path
@@ -81,10 +120,17 @@ struct Snapshot {
     from_path: OwnedPath,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct MichelsonJournal {
     snapshots: Vec<Snapshot>,
     external_checkpoints: Vec<ExternalCheckpoint>,
+    /// Per-Michelson-dispatch slot stack for the `%collect_result`
+    /// payload.  Pushed and popped exclusively by `TezosRuntime::serve`,
+    /// independently of REVM's `external_checkpoints` stack: the slot's
+    /// lifecycle is Michelson-dispatch-shaped (at most one deposit per
+    /// `serve` invocation) whereas `external_checkpoints` is shaped by
+    /// EVM call boundaries.
+    dispatch_result_slots: Vec<DispatchSlot>,
     /// Currently-applied CRAC receipts (EVM → Michelson).  Subject to
     /// revert: when the calling EVM frame reverts, `revert_frame`
     /// drains the entries pushed during the frame, transforms every
@@ -114,11 +160,142 @@ pub struct MichelsonJournal {
     /// shared across pending, failed, and backtracked lists so that
     /// merging them recovers execution order.
     next_receipt_seq: u64,
+    /// Internal `Origination` ops produced by alias-forwarder
+    /// materialization (`ensure_alias` branch 3) that have not yet
+    /// been folded into a CRAC receipt. The Tezos runtime's
+    /// `execute_entrypoint_call` drains this list at the start of
+    /// each cross-runtime call it serves, so each CRAC receipt only
+    /// picks up the aliases the gateway precompile materialized for
+    /// IT (the aliases of its sender and source). Nested CRACs
+    /// work naturally: each inner call drains the entries pushed
+    /// for its own precompile invocation, leaving any outer-CRAC
+    /// entries that were drained at the outer's entry point alone.
+    /// Nonces here are 0 placeholders; `renumber_nonces` rewrites
+    /// them block-wide from the flat list order at block
+    /// finalization.
+    pending_alias_origination_internals: Vec<InternalOperationSum>,
+    /// Operation hash of this Michelson manager operation — the seed
+    /// half of the operation's single origination nonce.  Set once at
+    /// construction and never mutated thereafter; read through
+    /// [`Self::operation_hash`].  A child KT1 originated by a
+    /// `CREATE_CONTRACT` is `digest_160(operation_hash[32] ||
+    /// index[4])`, so this value MUST be deterministic AND unique: two
+    /// child KT1s may collide only when their indices collide, never
+    /// across two distinct operations.  For a Tezos-entered operation
+    /// this is the real `Operation::hash()`, matching L1; for an
+    /// EVM-entered synthetic operation — which has no real hash — see
+    /// [`crate::TezosXJournal::synthetic_operation_hash`].
+    operation_hash: OperationHash,
+    /// Index half of the operation's single origination nonce:
+    /// monotonic, incremented once per `CREATE_CONTRACT`, whether the
+    /// origination is native Michelson or reached through an inbound
+    /// CRAC.  This journal is the *sole* owner — indices are claimed
+    /// through [`Self::next_origination_index`], never copied into a
+    /// local and written back — so nested and sequential frames alike
+    /// (`EVM → Michelson → EVM → Michelson`, or a native origination
+    /// after a CRAC-reached one) draw from one sequence and cannot
+    /// collide on a child KT1.  Rolled back by `revert_frame` for
+    /// EVM-driven frames, and by
+    /// [`Self::restore_origination_index`] on the native path, which
+    /// opens no journal frame.
+    origination_index: u32,
+    /// Monotonic MIR internal-operation counter — the replay identity
+    /// L1 enforces for internal operations (`Internal_operation_replay`).
+    /// Persisted across reentrant inbound Michelson frames within the
+    /// same synthetic manager operation so that, in an
+    /// `EVM → Michelson → EVM → Michelson` chain, each Michelson frame
+    /// resumes from the previous frame's value instead of restarting
+    /// from 0.  Without this, two internal operations in distinct
+    /// reentrant frames would share the same MIR counter, breaking L1's
+    /// single internal-nonce namespace for the manager operation's
+    /// internal-op tree (L2-1676).  Threaded exactly like
+    /// `origination_index`: read with
+    /// [`internal_operation_counter`](Self::internal_operation_counter),
+    /// written back with
+    /// [`set_internal_operation_counter`](Self::set_internal_operation_counter),
+    /// rolled back on `revert_frame`, kept on `commit_frame`.
+    internal_operation_counter: u128,
+    /// Temporary big map IDs of this manager operation, shared by every
+    /// one of its Michelson frames.
+    ///
+    /// Deliberately *not* captured in [`ExternalCheckpoint`]: the
+    /// counter only ever moves forward, even when a frame reverts.
+    temporary_big_map_id_allocator: TemporaryBigMapIdAllocator,
+}
+
+/// Counter value while a manager operation has been handed out no
+/// temporary big map ID. Temporary IDs are negative and progress away
+/// from 0: the opposite of permanent IDs.
+const NO_TEMPORARY_BIG_MAP_ID: i64 = 0;
+
+/// Handle on a manager operation's temporary big map ID counter, cloned
+/// into every context that allocates temporary big maps for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemporaryBigMapIdAllocator(Rc<Cell<i64>>);
+
+impl TemporaryBigMapIdAllocator {
+    /// A fresh counter, no ID handed out yet.
+    pub fn new() -> Self {
+        Self(Rc::new(Cell::new(NO_TEMPORARY_BIG_MAP_ID)))
+    }
+
+    /// Hand out the next temporary big map ID.
+    pub fn allocate(&self) -> i64 {
+        let id = self.0.get() - 1;
+        self.0.set(id);
+        id
+    }
+
+    /// The last ID handed out, [`NO_TEMPORARY_BIG_MAP_ID`] — which is
+    /// not a temporary ID — while there is none.
+    pub fn last_allocated(&self) -> i64 {
+        self.0.get()
+    }
+}
+
+impl Default for TemporaryBigMapIdAllocator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Default for MichelsonJournal {
+    /// `Default` constructs the journal with `OperationHash::default()`
+    /// (32 zero bytes) as the operation hash.  This is **not safe for
+    /// production**: every inbound-CRAC `CREATE_CONTRACT` will collide
+    /// on the same KT1.  Use [`MichelsonJournal::new`] in production
+    /// with a deterministically-derived seed; the `Default` impl
+    /// exists purely to keep tests that don't exercise origination
+    /// paths terse.
+    fn default() -> Self {
+        Self::new(OperationHash::default())
+    }
 }
 
 impl MichelsonJournal {
-    pub fn new() -> Self {
-        Self::default()
+    /// Construct a fresh Michelson journal for one Michelson manager
+    /// operation.  [`operation_hash`] seeds the operation's single
+    /// origination nonce, shared by native and CRAC-reached
+    /// originations alike; it MUST be deterministic and unique per
+    /// operation.  Pass the real `Operation::hash()` when the operation
+    /// is Tezos-entered; for an EVM-entered synthetic operation, which
+    /// has no real hash, derive it with
+    /// [`crate::TezosXJournal::synthetic_operation_hash`].
+    pub fn new(operation_hash: OperationHash) -> Self {
+        Self {
+            snapshots: Vec::new(),
+            external_checkpoints: Vec::new(),
+            dispatch_result_slots: Vec::new(),
+            pending_crac_receipts: Vec::new(),
+            failed_crac_receipts: Vec::new(),
+            backtracked_crac_receipts: Vec::new(),
+            next_receipt_seq: 0,
+            pending_alias_origination_internals: Vec::new(),
+            operation_hash,
+            origination_index: 0,
+            internal_operation_counter: 0,
+            temporary_big_map_id_allocator: TemporaryBigMapIdAllocator::new(),
+        }
     }
 
     /// Claim the next execution-order sequence number.  `u64` overflow
@@ -131,8 +308,15 @@ impl MichelsonJournal {
         self.next_receipt_seq = self
             .next_receipt_seq
             .checked_add(1)
-            .expect("CRAC receipt sequence counter overflowed u64");
+            .expect("cross-runtime call receipt sequence counter overflowed u64");
         seq
+    }
+
+    /// Number of EVM frames still open. Non-zero at the end of an operation
+    /// means a frame leaked its checkpoint, which mis-points the CRAC receipt
+    /// watermarks. Reported by `close_tezosx_journal`.
+    pub fn open_frame_count(&self) -> usize {
+        self.external_checkpoints.len()
     }
 
     /// Push a successful CRAC receipt, tagging it with the next
@@ -152,6 +336,135 @@ impl MichelsonJournal {
         let seq = self.claim_receipt_seq();
         self.failed_crac_receipts.push((seq, receipt));
     }
+
+    /// Record an internal `Origination` op produced by alias-forwarder
+    /// materialization. The Tezos runtime drains this list at the
+    /// start of each cross-runtime call and folds the entries into
+    /// the CRAC receipt that call eventually emits.
+    pub fn push_pending_alias_origination_internal(
+        &mut self,
+        internal: InternalOperationSum,
+    ) {
+        self.pending_alias_origination_internals.push(internal);
+    }
+
+    /// Drain the pending alias-forwarder origination internal ops in
+    /// FIFO order. Called by the Tezos runtime at the entry of every
+    /// cross-runtime call it serves, so each CRAC receipt only
+    /// inherits the aliases its gateway precompile materialized for
+    /// it. Drain-on-entry is what scopes outer-CRAC aliases out of
+    /// any inner CRAC the outer call may spawn.
+    pub fn take_pending_alias_origination_internals(
+        &mut self,
+    ) -> Vec<InternalOperationSum> {
+        std::mem::take(&mut self.pending_alias_origination_internals)
+    }
+
+    /// Number of alias originations pending, to be passed to
+    /// [`Self::take_pending_alias_origination_internals_from`].
+    pub fn pending_alias_origination_count(&self) -> usize {
+        self.pending_alias_origination_internals.len()
+    }
+
+    /// Take the alias originations pushed since `watermark` (a
+    /// [`Self::pending_alias_origination_count`]), leaving the earlier ones
+    /// to whoever took that watermark first.
+    pub fn take_pending_alias_origination_internals_from(
+        &mut self,
+        watermark: usize,
+    ) -> Vec<InternalOperationSum> {
+        let start = watermark.min(self.pending_alias_origination_internals.len());
+        self.pending_alias_origination_internals
+            .drain(start..)
+            .collect()
+    }
+
+    /// Operation hash of this synthetic Michelson manager operation.
+    /// Set once at construction and stable for the journal's life.
+    pub fn operation_hash(&self) -> &OperationHash {
+        &self.operation_hash
+    }
+
+    /// Current origination-nonce index — the count of
+    /// `CREATE_CONTRACT`s already performed in this Michelson manager
+    /// operation, native and CRAC-reached alike.  Combined with
+    /// [`Self::operation_hash`] to derive the next child KT1 as
+    /// `digest_160(operation_hash || index)`.
+    ///
+    /// Read this only to snapshot the value; claim indices with
+    /// [`next_origination_index`](Self::next_origination_index) so no
+    /// caller ever holds a stale local copy.
+    pub fn origination_index(&self) -> u32 {
+        self.origination_index
+    }
+
+    /// Restore the origination-nonce index to a previously snapshotted
+    /// value.  Needed on the native Michelson path, which reverts
+    /// through `SafeStorage` without opening a journal frame, so the
+    /// checkpoint machinery that rolls this back for EVM-driven frames
+    /// does not fire: a backtracked batch must not consume indices, as
+    /// on L1 the nonce dies with the reverted context.
+    pub fn restore_origination_index(&mut self, index: u32) {
+        self.origination_index = index;
+    }
+
+    /// Claim the next origination-nonce index, use-then-increment like
+    /// L1 (`raw_context.ml increment_origination_nonce`): the first
+    /// `CREATE_CONTRACT` of the operation gets index 0.
+    ///
+    /// This is the single source of truth for the whole manager
+    /// operation.  Native originations and those reached through an
+    /// inbound CRAC claim from the same sequence, so an
+    /// `EVM → Michelson → EVM → Michelson` chain — or a native
+    /// origination following a CRAC-reached one — can never collide on
+    /// a child KT1.  Claiming (rather than a read/write-back pair) is
+    /// what makes that safe under nesting: an outer frame holding a
+    /// local copy while an inner frame bumps the journal is exactly the
+    /// collision this avoids.
+    ///
+    /// `u32` overflow would need 2^32 originations in a single manager
+    /// operation, which no gas limit permits — use `checked_add` so the
+    /// invariant is explicit rather than saturating, which would tie two
+    /// originations to the same index and collide their KT1s.
+    pub fn next_origination_index(&mut self) -> u32 {
+        let current = self.origination_index;
+        self.origination_index = self
+            .origination_index
+            .checked_add(1)
+            .expect("origination nonce index overflowed u32");
+        current
+    }
+
+    /// Current MIR internal-operation counter — the highest replay
+    /// identity assigned to an internal operation so far in this
+    /// synthetic manager operation.  An inbound CRAC handler resumes
+    /// from this value so that internal operations keep a monotonic,
+    /// collision-free identity across reentrant Michelson frames,
+    /// matching L1's single internal-nonce namespace (L2-1676).  Pair
+    /// every read with
+    /// [`set_internal_operation_counter`](Self::set_internal_operation_counter)
+    /// to write the post-execution value back.
+    pub fn internal_operation_counter(&self) -> u128 {
+        self.internal_operation_counter
+    }
+
+    /// Persist `counter` as the new MIR internal-operation counter,
+    /// called by the inbound-CRAC handler at the end of an
+    /// `execute_entrypoint_call` to record the highest counter the
+    /// frame's Michelson execution reached.  The next reentrant
+    /// Michelson frame resumes from this value rather than restarting
+    /// from 0 (L2-1676).
+    pub fn set_internal_operation_counter(&mut self, counter: u128) {
+        self.internal_operation_counter = counter;
+    }
+
+    /// Handle on the operation-wide temporary big map ID counter, to be
+    /// cloned into every `TcCtx` built for this manager operation, so
+    /// all its frames — native and inbound CRAC alike — allocate from
+    /// one sequence.
+    pub fn temporary_big_map_id_allocator(&self) -> TemporaryBigMapIdAllocator {
+        self.temporary_big_map_id_allocator.clone()
+    }
 }
 
 pub fn indexed_path<T: Path>(depth: usize, path: &T) -> Result<OwnedPath, RuntimeError> {
@@ -162,41 +475,98 @@ pub fn indexed_path<T: Path>(depth: usize, path: &T) -> Result<OwnedPath, Runtim
 
 impl MichelsonJournal {
     // Called by an external journal on checkpoint creation.
-    // Records the current snapshot count and receipt count as the
-    // lower boundary for this call frame.
+    // Records the current snapshot count, receipt count and
+    // origination-nonce index as the lower boundary for this call
+    // frame.
     pub fn push_external_checkpoint(&mut self) {
         self.external_checkpoints.push(ExternalCheckpoint {
             snapshot_watermark: self.snapshots.len(),
             receipt_count: self.pending_crac_receipts.len(),
-            frame_result: None,
+            origination_index: self.origination_index,
+            internal_operation_counter: self.internal_operation_counter,
+            alias_internals_count: self.pending_alias_origination_internals.len(),
         });
     }
 
-    /// Returns the current frame's `%collect_result` payload, if one has
-    /// been set.  Non-destructive: repeated calls observe the same value
-    /// until the frame is committed or reverted.
-    pub fn frame_result(&self) -> Option<&[u8]> {
-        self.external_checkpoints.last()?.frame_result.as_deref()
+    /// Open a fresh dispatch slot for the current `serve` invocation.
+    /// Paired with [`take_dispatch_result`]; not touched by REVM
+    /// checkpoints. The slot has no owner until
+    /// [`set_current_dispatch_owner`] assigns one.
+    pub fn push_dispatch_slot(&mut self) {
+        self.dispatch_result_slots.push(DispatchSlot::default());
     }
 
-    /// Deposit the `%collect_result` payload on the topmost frame.
+    /// Assign the owner of the topmost dispatch slot: the contract
+    /// whose code is about to run for this `serve` invocation. Only
+    /// this address's own `%collect_result` may write the slot.
     ///
-    /// Fails with [`SetFrameResultError::NoFrame`] if called outside an
-    /// external checkpoint, or [`SetFrameResultError::AlreadySet`] if the
-    /// current frame already holds a result (once-per-frame invariant).
-    pub fn set_frame_result(
+    /// A no-op if no slot is open — a POST request always has one
+    /// open at this point, so an empty stack here is a kernel bug,
+    /// not a state this method needs to surface as an error.
+    pub fn set_current_dispatch_owner(&mut self, owner: Vec<u8>) {
+        if let Some(top) = self.dispatch_result_slots.last_mut() {
+            top.owner = Some(owner);
+        }
+    }
+
+    /// The owner of the topmost dispatch slot, if any. `None` if no
+    /// slot is open, or if the slot's owner hasn't been assigned yet.
+    pub fn dispatch_slot_owner(&self) -> Option<&[u8]> {
+        self.dispatch_result_slots.last()?.owner.as_deref()
+    }
+
+    /// Whether a dispatch slot is currently open. Lets a caller
+    /// distinguish "no slot at all" (an unbalanced call outside
+    /// `serve` — a kernel bug) from "a slot is open but its owner
+    /// doesn't match" (an unauthorized `%collect_result`, expected to
+    /// happen under normal operation and handled by dropping the
+    /// write rather than erroring).
+    pub fn has_dispatch_slot(&self) -> bool {
+        !self.dispatch_result_slots.is_empty()
+    }
+
+    /// Deposit the `%collect_result` payload on the topmost dispatch
+    /// slot.
+    ///
+    /// Fails with [`DispatchSlotError::NoSlot`] if no dispatch slot
+    /// is open (i.e. called outside `serve`), or
+    /// [`DispatchSlotError::AlreadySet`] if the current slot already
+    /// holds a payload (once-per-dispatch invariant).
+    ///
+    /// Identity-agnostic: this method does not check the caller
+    /// against the slot's owner. The owner check is the
+    /// `%collect_result` handler's responsibility (via
+    /// [`dispatch_slot_owner`]); the view (GET) path calls this
+    /// method directly with no sender to authenticate.
+    pub fn set_dispatch_result(
         &mut self,
         bytes: Vec<u8>,
-    ) -> Result<(), SetFrameResultError> {
+    ) -> Result<(), DispatchSlotError> {
         let top = self
-            .external_checkpoints
+            .dispatch_result_slots
             .last_mut()
-            .ok_or(SetFrameResultError::NoFrame)?;
-        if top.frame_result.is_some() {
-            return Err(SetFrameResultError::AlreadySet);
+            .ok_or(DispatchSlotError::NoSlot)?;
+        if top.payload.is_some() {
+            return Err(DispatchSlotError::AlreadySet);
         }
-        top.frame_result = Some(bytes);
+        top.payload = Some(bytes);
         Ok(())
+    }
+
+    /// Pop the topmost dispatch slot and return whatever was deposited.
+    ///
+    /// `Ok(Some(_))` — the slot held a payload.
+    /// `Ok(None)` — the slot was open but never written to.
+    /// `Err(NoSlot)` — no slot was open: an unbalanced call, paired
+    /// neither with a prior `push_dispatch_slot` nor following an
+    /// already-consumed slot. A kernel bug; surfaced as `Err` rather
+    /// than collapsed into `None` so the caller can distinguish
+    /// "no `%collect_result`" from "no slot at all".
+    pub fn take_dispatch_result(&mut self) -> Result<Option<Vec<u8>>, DispatchSlotError> {
+        self.dispatch_result_slots
+            .pop()
+            .ok_or(DispatchSlotError::NoSlot)
+            .map(|slot| slot.payload)
     }
 
     // Called by EVM journal on checkpoint commit.
@@ -215,10 +585,25 @@ impl MichelsonJournal {
             .unwrap_or(ExternalCheckpoint {
                 snapshot_watermark: 0,
                 receipt_count: 0,
-                frame_result: None,
+                origination_index: 0,
+                internal_operation_counter: 0,
+                alias_internals_count: 0,
             });
+        // The saved origination index is dropped on commit: any
+        // increments performed during this frame are kept, so a later
+        // CRAC in the same synthetic op continues from the post-frame
+        // value rather than re-using already-burned indices.
+        let _ = checkpoint.origination_index;
+        // Likewise the saved MIR internal-operation counter is dropped
+        // on commit: counters consumed in this frame stay consumed, so
+        // a later reentrant frame keeps a monotonic, collision-free
+        // replay identity (L2-1676).
+        let _ = checkpoint.internal_operation_counter;
+        let _ = checkpoint.alias_internals_count;
+        // Clamp both branches. The `+ 1` overshoots on purpose: the snapshot
+        // at the watermark is left for the parent.
         let drain_from = if self.external_checkpoints.is_empty() {
-            checkpoint.snapshot_watermark
+            checkpoint.snapshot_watermark.min(self.snapshots.len())
         } else {
             (checkpoint.snapshot_watermark + 1).min(self.snapshots.len())
         };
@@ -251,18 +636,40 @@ impl MichelsonJournal {
             .unwrap_or(ExternalCheckpoint {
                 snapshot_watermark: 0,
                 receipt_count: 0,
-                frame_result: None,
+                origination_index: 0,
+                internal_operation_counter: 0,
+                alias_internals_count: 0,
             });
+        // Roll the origination-nonce index back to its value at
+        // checkpoint entry: any `CREATE_CONTRACT` performed inside the
+        // reverted EVM frame is undone (the child KT1 was never
+        // durably written, since Michelson is all-or-nothing inside a
+        // CRAC and the snapshot mechanism above also reverts the
+        // durable state), and the freed indices are reusable by the
+        // next CRAC.  Done unconditionally so a partial inbound CRAC
+        // followed by a caller-side EVM revert does not leak burned
+        // indices.
+        self.origination_index = checkpoint.origination_index;
+        // Roll the MIR internal-operation counter back the same way:
+        // the internal operations applied inside the reverted frame are
+        // backtracked, so their replay identities are released and the
+        // next reentrant frame resumes from the pre-frame counter
+        // (L2-1676).
+        self.internal_operation_counter = checkpoint.internal_operation_counter;
+        self.pending_alias_origination_internals
+            .truncate(checkpoint.alias_internals_count);
         // Drain (not truncate) the CRAC receipts pushed during this
         // frame, transform their statuses to `BackTracked`, and
         // migrate them to the backtracked list.  Like
         // `failed_crac_receipts`, the backtracked list is NOT subject
         // to further revert: once migrated, a subsequent inner revert
         // does not re-delete the entry.
-        let drained: Vec<(u64, AppliedOperation)> = self
-            .pending_crac_receipts
-            .drain(checkpoint.receipt_count..)
-            .collect();
+        // Clamped like `commit_frame`: `receipt_count` can outlive the list.
+        let drain_from = checkpoint
+            .receipt_count
+            .min(self.pending_crac_receipts.len());
+        let drained: Vec<(u64, AppliedOperation)> =
+            self.pending_crac_receipts.drain(drain_from..).collect();
         for (seq, mut receipt) in drained {
             backtrack_receipt(&mut receipt);
             self.backtracked_crac_receipts.push((seq, receipt));
@@ -320,6 +727,79 @@ impl MichelsonJournal {
         Ok(())
     }
 
+    /// Number of snapshots currently held, to be passed to
+    /// [`Self::release_snapshots_from`].
+    pub fn snapshot_count(&self) -> usize {
+        self.snapshots.len()
+    }
+
+    /// Whether the snapshot at `index` is the revert point of the open EVM
+    /// frame, which [`Self::revert_frame`] restores: it must outlive the work
+    /// that took it.
+    fn is_frame_revert_point(&self, index: usize) -> bool {
+        self.external_checkpoints
+            .last()
+            .is_some_and(|frame| frame.snapshot_watermark == index)
+    }
+
+    /// Release the snapshots taken since `watermark` (a [`Self::snapshot_count`])
+    /// by work that succeeded, e.g. an alias materialized from a Michelson
+    /// operation, whose snapshot no EVM frame would otherwise clean up.
+    ///
+    /// The revert point of an open EVM frame is kept. It is one of these
+    /// snapshots only if the work took the first snapshot of the frame: on the
+    /// paths that reach this, a cross-runtime transfer took one before, so all
+    /// of them are released.
+    pub fn release_snapshots_from<Host>(
+        &mut self,
+        host: &mut Host,
+        watermark: usize,
+    ) -> Result<(), RuntimeError>
+    where
+        Host: StorageV1,
+    {
+        let start = if self.is_frame_revert_point(watermark) {
+            watermark.saturating_add(1)
+        } else {
+            watermark
+        }
+        .min(self.snapshots.len());
+        for snapshot in self.snapshots.drain(start..) {
+            host.store_delete(&snapshot.snapshot_path)?;
+        }
+        Ok(())
+    }
+
+    /// Undo work that failed after taking snapshots since `watermark` (a
+    /// [`Self::snapshot_count`]): restore the world state from the first of
+    /// them, and release them. Nothing is restored if the work took none.
+    ///
+    /// As in [`Self::release_snapshots_from`], the revert point of an open EVM
+    /// frame is restored from but kept.
+    pub fn revert_snapshots_from<Host>(
+        &mut self,
+        host: &mut Host,
+        watermark: usize,
+    ) -> Result<(), RuntimeError>
+    where
+        Host: StorageV1,
+    {
+        if self.snapshots.len() <= watermark {
+            return Ok(());
+        }
+        for snapshot in self.snapshots.drain(watermark.saturating_add(1)..) {
+            host.store_delete(&snapshot.snapshot_path)?;
+        }
+        if self.is_frame_revert_point(watermark) {
+            if let Some(snapshot) = self.snapshots.last() {
+                host.store_copy(&snapshot.snapshot_path, &snapshot.from_path)?;
+            }
+        } else if let Some(snapshot) = self.snapshots.pop() {
+            host.store_move(&snapshot.snapshot_path, &snapshot.from_path)?;
+        }
+        Ok(())
+    }
+
     // Called by Michelson CRAC logic.
     //
     // Removes snapshots taken after checkpoint_index, then restores durable
@@ -372,7 +852,7 @@ mod tests {
     fn test_us1_evm_calls_mich_failwith() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -400,7 +880,7 @@ mod tests {
     fn test_us2_evm_calls_deep_mich_chain_all_revert() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -443,7 +923,7 @@ mod tests {
     fn test_us3_mich_nested_in_inner_evm_failwith_caught() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -486,7 +966,7 @@ mod tests {
     fn test_us4_mich_outer_evm_no_catch_mich_failwith_all_revert() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -522,7 +1002,7 @@ mod tests {
     fn test_us5_evm_try_mich_succeeds_then_evm_op_fails() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -548,7 +1028,7 @@ mod tests {
     fn test_us6_deep_alternating_stack_innermost_failwith() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -604,7 +1084,7 @@ mod tests {
     fn test_us7_mich_evm_succeed_then_outer_evm_reverts() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -637,7 +1117,7 @@ mod tests {
     fn test_us8_mich_outer_second_evm_call_reverts_all() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -680,7 +1160,7 @@ mod tests {
     fn test_us9_evm_subcall_crac_commits_then_outer_reverts() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -713,7 +1193,7 @@ mod tests {
     fn test_edge_revert_on_empty_journal() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -728,7 +1208,7 @@ mod tests {
     fn test_edge_external_frame_no_cracs_revert_noop() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -750,7 +1230,7 @@ mod tests {
     fn test_edge_external_frame_no_cracs_commit_noop() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -772,7 +1252,7 @@ mod tests {
     fn test_edge_watermark_isolates_earlier_snapshots() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -821,7 +1301,7 @@ mod tests {
     fn test_us9b_evm_subcall_crac_commits_then_outer_commits() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -850,7 +1330,7 @@ mod tests {
     fn test_sequential_subcalls_with_cracs_outer_reverts() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -885,7 +1365,7 @@ mod tests {
     fn test_sequential_subcalls_with_cracs_outer_commits() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -917,7 +1397,7 @@ mod tests {
     fn test_subcall_two_cracs_outer_reverts() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -948,7 +1428,7 @@ mod tests {
     fn test_subcall_two_cracs_outer_commits() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -977,7 +1457,7 @@ mod tests {
     fn test_three_nested_evm_frames_outer_reverts() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -1009,7 +1489,7 @@ mod tests {
     fn test_subcall_reverts_then_outer_reverts() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -1036,7 +1516,7 @@ mod tests {
     fn test_subcall_reverts_then_outer_commits() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
 
         write_data(&mut host, &world, b"v0");
 
@@ -1144,7 +1624,7 @@ mod tests {
     fn test_revert_frame_migrates_receipts_to_backtracked() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
         write_data(&mut host, &world, b"v0");
 
         // A checkpoint
@@ -1190,7 +1670,7 @@ mod tests {
     fn test_revert_frame_does_not_re_revert_backtracked() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
         write_data(&mut host, &world, b"v0");
 
         // A checkpoint
@@ -1208,111 +1688,616 @@ mod tests {
         assert_eq!(receipt_id(&journal.backtracked_crac_receipts[0].1), 7);
     }
 
-    // --- frame result slot ---
+    // --- dispatch result slot ---
 
-    // With no active frame, `frame_result` observes nothing and
-    // `set_frame_result` refuses to write.
+    // With no open slot, `set_dispatch_result` and
+    // `take_dispatch_result` both signal `NoSlot`.
     #[test]
-    fn test_frame_result_no_frame() {
-        let mut journal = MichelsonJournal::new();
-        assert_eq!(journal.frame_result(), None);
+    fn test_dispatch_result_no_slot() {
+        let mut journal = MichelsonJournal::new(OperationHash::default());
         assert_eq!(
-            journal.set_frame_result(vec![1, 2, 3]),
-            Err(SetFrameResultError::NoFrame)
+            journal.set_dispatch_result(vec![1, 2, 3]),
+            Err(DispatchSlotError::NoSlot)
+        );
+        assert_eq!(
+            journal.take_dispatch_result(),
+            Err(DispatchSlotError::NoSlot)
         );
     }
 
-    // A payload deposited on the top frame is visible to repeated reads
-    // until the frame is dropped.
+    // A payload deposited on the top slot is taken out by the next
+    // `take_dispatch_result`; a follow-up take with no slot open
+    // signals `NoSlot`.
     #[test]
-    fn test_frame_result_set_is_observable() {
-        let mut journal = MichelsonJournal::new();
-        journal.push_external_checkpoint();
-        assert_eq!(journal.frame_result(), None);
-
-        journal.set_frame_result(vec![0xCA, 0xFE]).unwrap();
-        assert_eq!(journal.frame_result(), Some(&[0xCA, 0xFE][..]));
-        // Non-destructive: still there on re-read.
-        assert_eq!(journal.frame_result(), Some(&[0xCA, 0xFE][..]));
+    fn test_dispatch_result_set_then_take() {
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        journal.push_dispatch_slot();
+        journal.set_dispatch_result(vec![0xCA, 0xFE]).unwrap();
+        assert_eq!(journal.take_dispatch_result(), Ok(Some(vec![0xCA, 0xFE])));
+        // Slot is gone; a follow-up take is now an unbalanced call.
+        assert_eq!(
+            journal.take_dispatch_result(),
+            Err(DispatchSlotError::NoSlot)
+        );
     }
 
-    // `commit_frame` drops the slot: after commit, the parent frame's
-    // (absent) payload is what `frame_result` observes.
+    // An open slot with no deposit yields `Ok(None)` on take —
+    // distinct from `Err(NoSlot)` which means no slot at all.
     #[test]
-    fn test_frame_result_commit_drops_slot() {
+    fn test_dispatch_result_take_empty_slot() {
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        journal.push_dispatch_slot();
+        assert_eq!(journal.take_dispatch_result(), Ok(None));
+    }
+
+    // Second call to `set_dispatch_result` on the same slot fails; the
+    // first value survives and is what `take_dispatch_result` yields.
+    #[test]
+    fn test_dispatch_result_double_set_fails() {
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        journal.push_dispatch_slot();
+        journal.set_dispatch_result(vec![0x01]).unwrap();
+        assert_eq!(
+            journal.set_dispatch_result(vec![0x02]),
+            Err(DispatchSlotError::AlreadySet)
+        );
+        assert_eq!(journal.take_dispatch_result(), Ok(Some(vec![0x01])));
+    }
+
+    // Nested slots are independent: the inner deposit is taken at the
+    // inner level, and the outer slot survives untouched.
+    #[test]
+    fn test_dispatch_result_nested_slots_independent() {
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+
+        // Outer slot deposits its payload.
+        journal.push_dispatch_slot();
+        journal.set_dispatch_result(vec![0xAA]).unwrap();
+
+        // Inner slot starts empty and holds its own payload.
+        journal.push_dispatch_slot();
+        journal.set_dispatch_result(vec![0xBB]).unwrap();
+        assert_eq!(journal.take_dispatch_result(), Ok(Some(vec![0xBB])));
+
+        // Outer slot is intact and still refuses a second set.
+        assert_eq!(
+            journal.set_dispatch_result(vec![0xCC]),
+            Err(DispatchSlotError::AlreadySet)
+        );
+        assert_eq!(journal.take_dispatch_result(), Ok(Some(vec![0xAA])));
+    }
+
+    // Dispatch slots are disjoint from REVM's external_checkpoints
+    // stack: pushing an external checkpoint must not satisfy the
+    // dispatch-slot invariant.
+    #[test]
+    fn test_dispatch_result_disjoint_from_external_checkpoint() {
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        journal.push_external_checkpoint();
+        assert_eq!(
+            journal.set_dispatch_result(vec![0x01]),
+            Err(DispatchSlotError::NoSlot)
+        );
+    }
+
+    // --- dispatch slot owner ---
+
+    fn owner_a() -> Vec<u8> {
+        vec![1, 2, 3]
+    }
+
+    fn owner_b() -> Vec<u8> {
+        vec![4, 5, 6]
+    }
+
+    // A freshly-pushed slot has no owner until explicitly assigned.
+    #[test]
+    fn test_dispatch_slot_owner_unset_by_default() {
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        journal.push_dispatch_slot();
+        assert_eq!(journal.dispatch_slot_owner(), None);
+    }
+
+    // `set_current_dispatch_owner` assigns the topmost slot's owner,
+    // observable via `dispatch_slot_owner`.
+    #[test]
+    fn test_dispatch_slot_owner_set_and_get() {
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        journal.push_dispatch_slot();
+        journal.set_current_dispatch_owner(owner_a());
+        assert_eq!(journal.dispatch_slot_owner(), Some(owner_a().as_slice()));
+    }
+
+    // `set_current_dispatch_owner` with no open slot is a no-op — it
+    // must not panic and must not create a slot.
+    #[test]
+    fn test_dispatch_slot_owner_set_without_slot_is_noop() {
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        journal.set_current_dispatch_owner(owner_a());
+        assert_eq!(journal.dispatch_slot_owner(), None);
+        assert_eq!(
+            journal.take_dispatch_result(),
+            Err(DispatchSlotError::NoSlot)
+        );
+    }
+
+    // `set_dispatch_result` remains identity-agnostic: it writes
+    // regardless of the slot's owner. The sender check is the
+    // caller's (the `%collect_result` handler's) responsibility, not
+    // the journal's — this is what lets the view path keep depositing
+    // via `set_dispatch_result` with no owner assigned at all.
+    #[test]
+    fn test_dispatch_result_set_is_owner_agnostic() {
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        journal.push_dispatch_slot();
+        journal.set_current_dispatch_owner(owner_a());
+        // No sender check here: the write succeeds regardless of who
+        // "would" be calling — the journal only enforces the
+        // once-per-dispatch invariant.
+        journal.set_dispatch_result(vec![0x01]).unwrap();
+        assert_eq!(journal.take_dispatch_result(), Ok(Some(vec![0x01])));
+    }
+
+    // Nested slots each carry their own independent owner.
+    #[test]
+    fn test_dispatch_slot_owner_nested_independent() {
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        journal.push_dispatch_slot();
+        journal.set_current_dispatch_owner(owner_a());
+
+        journal.push_dispatch_slot();
+        journal.set_current_dispatch_owner(owner_b());
+        assert_eq!(journal.dispatch_slot_owner(), Some(owner_b().as_slice()));
+
+        journal.take_dispatch_result().unwrap();
+        assert_eq!(journal.dispatch_slot_owner(), Some(owner_a().as_slice()));
+    }
+
+    // --- origination nonce state ---
+
+    fn dummy_hash(b: u8) -> OperationHash {
+        OperationHash::from([b; 32])
+    }
+
+    // `operation_hash` is set by the constructor and stable for the
+    // life of the journal; subsequent inbound CRACs all see the same
+    // seed.
+    #[test]
+    fn test_operation_hash_set_by_constructor() {
+        let journal = MichelsonJournal::new(dummy_hash(0xAA));
+        assert_eq!(*journal.operation_hash(), dummy_hash(0xAA));
+    }
+
+    // Indices are claimed, use-then-increment: the first
+    // `CREATE_CONTRACT` of the operation gets 0, and every subsequent
+    // claim — from a later CRAC, a nested frame, or the native path —
+    // draws the next one from the same sequence.
+    #[test]
+    fn test_origination_nonce_index_is_claimed_in_sequence() {
+        let mut journal = MichelsonJournal::new(dummy_hash(0x01));
+        assert_eq!(journal.origination_index(), 0);
+        // CRAC A originates three children.
+        assert_eq!(journal.next_origination_index(), 0);
+        assert_eq!(journal.next_origination_index(), 1);
+        assert_eq!(journal.next_origination_index(), 2);
+        assert_eq!(journal.origination_index(), 3);
+        // CRAC B continues from there rather than restarting at 0.
+        assert_eq!(journal.next_origination_index(), 3);
+        assert_eq!(journal.next_origination_index(), 4);
+        assert_eq!(journal.origination_index(), 5);
+    }
+
+    // Reverting an EVM frame rolls the origination index back to the
+    // value at frame entry, so child-KT1 slots burned inside the
+    // reverted frame are released for reuse.
+    #[test]
+    fn test_origination_index_rolls_back_on_revert_frame() {
         let mut host = MockHost::default();
-        let world = world_path();
-        let mut journal = MichelsonJournal::new();
-        write_data(&mut host, &world, b"v0");
-
+        let mut journal = MichelsonJournal::new(dummy_hash(0x42));
+        // Outer EVM frame enters at index 0.
         journal.push_external_checkpoint();
-        journal.push_external_checkpoint();
-        journal.set_frame_result(vec![0xAA]).unwrap();
-        assert_eq!(journal.frame_result(), Some(&[0xAA][..]));
+        // Inbound CRAC inside that frame originated two children.
+        journal.next_origination_index();
+        journal.next_origination_index();
+        assert_eq!(journal.origination_index(), 2);
+        // Outer frame reverts: index must drop back to 0.
+        journal.revert_frame(&mut host).unwrap();
+        assert_eq!(journal.origination_index(), 0);
+    }
 
+    // Committing an EVM frame keeps the increments performed inside
+    // it.  The next inbound CRAC continues from the post-frame
+    // index, never re-using already-burned KT1 slots.
+    #[test]
+    fn test_origination_index_persists_on_commit_frame() {
+        let mut host = MockHost::default();
+        let mut journal = MichelsonJournal::new(dummy_hash(0x42));
+        journal.push_external_checkpoint();
+        journal.next_origination_index();
+        journal.next_origination_index();
         journal.commit_frame(&mut host).unwrap();
-        // Outer frame has no result of its own.
-        assert_eq!(journal.frame_result(), None);
+        assert_eq!(journal.origination_index(), 2);
     }
 
-    // `revert_frame` drops the slot just like `commit_frame`.  A fresh
-    // frame pushed afterwards starts empty.
+    // Nested frames: an inner revert only rolls back the inner
+    // frame's increments; the outer's prior increments survive.
     #[test]
-    fn test_frame_result_revert_drops_slot() {
+    fn test_origination_index_nested_revert_only_inner() {
+        let mut host = MockHost::default();
+        let mut journal = MichelsonJournal::new(dummy_hash(0x42));
+        // Outer frame: outer CRAC originates 2.
+        journal.push_external_checkpoint();
+        journal.next_origination_index();
+        journal.next_origination_index();
+        // Inner frame: inner CRAC originates 3 more.
+        journal.push_external_checkpoint();
+        journal.next_origination_index();
+        journal.next_origination_index();
+        journal.next_origination_index();
+        assert_eq!(journal.origination_index(), 5);
+        // Inner reverts: index back to 2 (outer's tail), NOT to 0.
+        journal.revert_frame(&mut host).unwrap();
+        assert_eq!(journal.origination_index(), 2);
+        // Outer commits: index stays at 2.
+        journal.commit_frame(&mut host).unwrap();
+        assert_eq!(journal.origination_index(), 2);
+    }
+
+    // The native Michelson path opens no journal frame (it reverts
+    // through `SafeStorage`), so it hands indices back explicitly. A
+    // backtracked batch must not consume any.
+    #[test]
+    fn test_restore_origination_index_releases_claimed_indices() {
+        let mut journal = MichelsonJournal::new(dummy_hash(0x42));
+        journal.next_origination_index();
+        let before = journal.origination_index();
+        journal.next_origination_index();
+        journal.next_origination_index();
+        assert_eq!(journal.origination_index(), 3);
+        journal.restore_origination_index(before);
+        assert_eq!(journal.origination_index(), 1);
+        // The released slot is handed out again.
+        assert_eq!(journal.next_origination_index(), 1);
+    }
+
+    // L2-1676: the MIR internal-operation counter is the replay
+    // identity L1 enforces. The value returned by
+    // `internal_operation_counter()` is the value last written via
+    // `set_internal_operation_counter`; reentrant inbound Michelson
+    // frames in the same synthetic op resume from it instead of
+    // restarting at 0, so internal-operation identities stay monotonic
+    // across the whole NAC transaction.
+    #[test]
+    fn test_internal_operation_counter_persists_across_calls() {
+        let mut journal = MichelsonJournal::new(dummy_hash(0x01));
+        assert_eq!(journal.internal_operation_counter(), 0);
+        journal.set_internal_operation_counter(2); // frame A emitted 2 internal ops
+        assert_eq!(journal.internal_operation_counter(), 2);
+        journal.set_internal_operation_counter(3); // frame B emitted 1 more
+        assert_eq!(journal.internal_operation_counter(), 3);
+    }
+
+    // Reverting an EVM frame rolls the MIR counter back to the value at
+    // frame entry: the internal operations applied inside the reverted
+    // frame are backtracked, so their replay identities are released and
+    // the next reentrant frame resumes from the pre-frame counter.
+    #[test]
+    fn test_internal_operation_counter_rolls_back_on_revert_frame() {
+        let mut host = MockHost::default();
+        let mut journal = MichelsonJournal::new(dummy_hash(0x42));
+        // Outer EVM frame enters at counter 0.
+        journal.push_external_checkpoint();
+        // Inbound CRAC inside that frame emitted two internal ops.
+        journal.set_internal_operation_counter(2);
+        assert_eq!(journal.internal_operation_counter(), 2);
+        // Outer frame reverts: counter must drop back to 0.
+        journal.revert_frame(&mut host).unwrap();
+        assert_eq!(journal.internal_operation_counter(), 0);
+    }
+
+    // Committing an EVM frame keeps the increments performed inside it.
+    // The next reentrant frame continues from the post-frame counter,
+    // never re-using an already-assigned replay identity.
+    #[test]
+    fn test_internal_operation_counter_persists_on_commit_frame() {
+        let mut host = MockHost::default();
+        let mut journal = MichelsonJournal::new(dummy_hash(0x42));
+        journal.push_external_checkpoint();
+        journal.set_internal_operation_counter(2);
+        journal.commit_frame(&mut host).unwrap();
+        assert_eq!(journal.internal_operation_counter(), 2);
+    }
+
+    // Nested frames: an inner revert only rolls back the inner frame's
+    // increments; the outer frame's prior increments survive.
+    #[test]
+    fn test_internal_operation_counter_nested_revert_only_inner() {
+        let mut host = MockHost::default();
+        let mut journal = MichelsonJournal::new(dummy_hash(0x42));
+        // Outer frame
+        journal.push_external_checkpoint();
+        journal.set_internal_operation_counter(2); // outer frame emitted 2
+                                                   // Inner frame
+        journal.push_external_checkpoint();
+        journal.set_internal_operation_counter(5); // inner frame emitted 3 more
+                                                   // Inner reverts: counter back to 2 (outer's tail), NOT to 0.
+        journal.revert_frame(&mut host).unwrap();
+        assert_eq!(journal.internal_operation_counter(), 2);
+        // Outer commits: counter stays at 2.
+        journal.commit_frame(&mut host).unwrap();
+        assert_eq!(journal.internal_operation_counter(), 2);
+    }
+
+    fn dummy_alias_internal() -> InternalOperationSum {
+        use tezos_crypto_rs::hash::ContractKt1Hash;
+        use tezos_data_encoding::types::Narith;
+        use tezos_protocol::contract::Contract;
+        use tezos_tezlink::operation::{Parameters, TransferContent};
+        use tezos_tezlink::operation_result::{
+            ContentResult, InternalContentWithMetadata,
+        };
+        let kt1 = Contract::Originated(
+            ContractKt1Hash::from_base58_check("KT1RJ6PbjHpwc3M5rw5s2Nbmefwbuwbdxton")
+                .unwrap(),
+        );
+        InternalOperationSum::Transfer(InternalContentWithMetadata {
+            sender: kt1.clone(),
+            nonce: 0,
+            content: TransferContent {
+                amount: Narith(0u64.into()),
+                destination: kt1,
+                parameters: Parameters::default(),
+            },
+            result: ContentResult::Skipped,
+        })
+    }
+
+    // Outside an EVM frame, nothing else would delete the snapshots: they are
+    // all released, and the world state is left as written.
+    #[test]
+    fn release_snapshots_from_deletes_them_outside_an_evm_frame() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
         write_data(&mut host, &world, b"v0");
 
+        let watermark = journal.snapshot_count();
+        journal.checkpoint(&mut host, &world).unwrap();
+        write_data(&mut host, &world, b"v1");
+        journal
+            .release_snapshots_from(&mut host, watermark)
+            .unwrap();
+
+        assert_eq!(journal.snapshot_count(), 0);
+        assert!(!has_snap(&host, 0, &world));
+        assert_eq!(read_data(&host, &world), b"v1");
+    }
+
+    // Inside an EVM frame whose first snapshot the work took, that snapshot
+    // is kept so the frame can still revert through it, and later ones are
+    // released.
+    #[test]
+    fn release_snapshots_from_keeps_the_frame_revert_point() {
+        let mut host = MockHost::default();
+        let world = world_path();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        write_data(&mut host, &world, b"v0");
         journal.push_external_checkpoint();
-        journal.set_frame_result(vec![0xBB]).unwrap();
+
+        let watermark = journal.snapshot_count();
+        journal.checkpoint(&mut host, &world).unwrap();
+        journal.checkpoint(&mut host, &world).unwrap();
+        write_data(&mut host, &world, b"v1");
+        journal
+            .release_snapshots_from(&mut host, watermark)
+            .unwrap();
+
+        assert_eq!(journal.snapshot_count(), 1);
+        assert!(has_snap(&host, 0, &world));
+        assert!(!has_snap(&host, 1, &world));
+        journal.revert_frame(&mut host).unwrap();
+        assert_eq!(read_data(&host, &world), b"v0");
+    }
+
+    // The usual case inside an EVM frame: a cross-runtime transfer took the
+    // frame's revert point first, so all the work's snapshots are released.
+    #[test]
+    fn release_snapshots_from_releases_all_after_the_frame_revert_point() {
+        let mut host = MockHost::default();
+        let world = world_path();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        write_data(&mut host, &world, b"v0");
+        journal.push_external_checkpoint();
+        journal.checkpoint(&mut host, &world).unwrap();
+
+        let watermark = journal.snapshot_count();
+        journal.checkpoint(&mut host, &world).unwrap();
+        write_data(&mut host, &world, b"v1");
+        journal
+            .release_snapshots_from(&mut host, watermark)
+            .unwrap();
+
+        assert_eq!(journal.snapshot_count(), 1);
+        assert!(!has_snap(&host, 1, &world));
+        journal.revert_frame(&mut host).unwrap();
+        assert_eq!(read_data(&host, &world), b"v0");
+    }
+
+    // A failed work is undone without relying on an enclosing rollback.
+    #[test]
+    fn revert_snapshots_from_restores_the_state_before_the_work() {
+        let mut host = MockHost::default();
+        let world = world_path();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        write_data(&mut host, &world, b"v0");
+
+        let watermark = journal.snapshot_count();
+        journal.checkpoint(&mut host, &world).unwrap();
+        write_data(&mut host, &world, b"v1");
+        journal.revert_snapshots_from(&mut host, watermark).unwrap();
+
+        assert_eq!(read_data(&host, &world), b"v0");
+        assert_eq!(journal.snapshot_count(), 0);
+        assert!(!has_snap(&host, 0, &world));
+    }
+
+    // A work that failed before taking any snapshot must not restore one taken
+    // by its caller.
+    #[test]
+    fn revert_snapshots_from_without_snapshot_leaves_the_caller_one() {
+        let mut host = MockHost::default();
+        let world = world_path();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        write_data(&mut host, &world, b"v0");
+        journal.checkpoint(&mut host, &world).unwrap();
+        write_data(&mut host, &world, b"v1");
+
+        let watermark = journal.snapshot_count();
+        journal.revert_snapshots_from(&mut host, watermark).unwrap();
+
+        assert_eq!(read_data(&host, &world), b"v1");
+        assert_eq!(journal.snapshot_count(), 1);
+    }
+
+    // Undoing a work that took the frame's first snapshot restores from it
+    // but keeps it, so the frame can still revert through it.
+    #[test]
+    fn revert_snapshots_from_keeps_the_frame_revert_point() {
+        let mut host = MockHost::default();
+        let world = world_path();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        write_data(&mut host, &world, b"v0");
+        journal.push_external_checkpoint();
+
+        let watermark = journal.snapshot_count();
+        journal.checkpoint(&mut host, &world).unwrap();
+        write_data(&mut host, &world, b"v1");
+        journal.revert_snapshots_from(&mut host, watermark).unwrap();
+
+        assert_eq!(read_data(&host, &world), b"v0");
+        assert_eq!(journal.snapshot_count(), 1);
+        assert!(has_snap(&host, 0, &world));
+    }
+
+    // Only the originations pushed since the watermark are taken: the earlier
+    // ones belong to whoever took that watermark first.
+    #[test]
+    fn take_pending_alias_origination_internals_from_leaves_earlier_ones() {
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        journal.push_pending_alias_origination_internal(dummy_alias_internal());
+        let watermark = journal.pending_alias_origination_count();
+        journal.push_pending_alias_origination_internal(dummy_alias_internal());
+
+        assert_eq!(
+            journal.take_pending_alias_origination_internals_from(watermark),
+            vec![dummy_alias_internal()]
+        );
+        assert_eq!(journal.pending_alias_origination_count(), 1);
+        // A watermark past the end takes nothing.
+        assert!(journal
+            .take_pending_alias_origination_internals_from(5)
+            .is_empty());
+    }
+
+    #[test]
+    fn test_pending_alias_originations_roll_back_on_revert_frame() {
+        let mut host = MockHost::default();
+        let mut journal = MichelsonJournal::new(dummy_hash(0x42));
+        journal.push_external_checkpoint();
+        journal.push_pending_alias_origination_internal(dummy_alias_internal());
+        journal.revert_frame(&mut host).unwrap();
+        assert!(journal
+            .take_pending_alias_origination_internals()
+            .is_empty());
+    }
+
+    #[test]
+    fn test_pending_alias_originations_persist_on_commit_frame() {
+        let mut host = MockHost::default();
+        let mut journal = MichelsonJournal::new(dummy_hash(0x42));
+        journal.push_external_checkpoint();
+        journal.push_pending_alias_origination_internal(dummy_alias_internal());
+        journal.commit_frame(&mut host).unwrap();
+        assert_eq!(journal.take_pending_alias_origination_internals().len(), 1);
+    }
+
+    #[test]
+    fn test_pending_alias_originations_nested_revert_only_inner() {
+        let mut host = MockHost::default();
+        let mut journal = MichelsonJournal::new(dummy_hash(0x42));
+        journal.push_external_checkpoint();
+        journal.push_pending_alias_origination_internal(dummy_alias_internal());
+        journal.push_external_checkpoint();
+        journal.push_pending_alias_origination_internal(dummy_alias_internal());
+        journal.push_pending_alias_origination_internal(dummy_alias_internal());
+        journal.revert_frame(&mut host).unwrap();
+        journal.commit_frame(&mut host).unwrap();
+        assert_eq!(journal.take_pending_alias_origination_internals().len(), 1);
+    }
+
+    /// Regression: a checkpoint whose `receipt_count` outlives the list it
+    /// indexes must not trap the kernel.
+    ///
+    /// `push_external_checkpoint` records the pending list's length, and the
+    /// list is shared with the Tezos runtime, whose
+    /// `drain_reentrant_crac_ops` takes receipts back out of it. Should the
+    /// frame stack ever be unbalanced, `receipt_count` outlives what it
+    /// indexes, and `Vec::drain(start..)` panics when `start > len` — in WASM
+    /// an uncatchable trap, re-fired on every replay of the same immutable
+    /// inbox level, i.e. a permanent wedge.
+    ///
+    /// Twin of the kernel-side
+    /// `drain_reentrant_crac_ops_survives_a_watermark_past_the_end`: that one
+    /// guards the derived drain, this one the drain at the source.
+    #[test]
+    fn revert_frame_with_a_receipt_count_past_the_end_does_not_trap() {
+        let mut host = MockHost::default();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+
+        journal.push_pending_crac_receipt(dummy_receipt(0));
+        journal.push_pending_crac_receipt(dummy_receipt(1));
+        // The checkpoint records `receipt_count = 2`.
+        journal.push_external_checkpoint();
+        // The re-entrant drain empties the list before the frame closes, so
+        // the recorded count now points past the end.
+        journal.pending_crac_receipts.clear();
+
         journal.revert_frame(&mut host).unwrap();
 
-        journal.push_external_checkpoint();
-        assert_eq!(journal.frame_result(), None);
-    }
-
-    // Second call to `set_frame_result` on the same frame fails; the
-    // first value is kept intact.
-    #[test]
-    fn test_frame_result_double_set_fails() {
-        let mut journal = MichelsonJournal::new();
-        journal.push_external_checkpoint();
-        journal.set_frame_result(vec![0x01]).unwrap();
-        assert_eq!(
-            journal.set_frame_result(vec![0x02]),
-            Err(SetFrameResultError::AlreadySet)
+        assert!(
+            journal.pending_crac_receipts.is_empty(),
+            "there was nothing left to drain"
         );
-        assert_eq!(journal.frame_result(), Some(&[0x01][..]));
+        assert!(
+            journal.backtracked_crac_receipts.is_empty(),
+            "a stale receipt_count must migrate nothing, not trap"
+        );
     }
 
-    // Nested frames get independent slots: the inner payload is never
-    // observable from the outer frame, and vice versa.
+    /// `commit_frame`'s outermost-frame branch used to pass its watermark raw,
+    /// so it trapped on the same imbalance the other branch already guarded.
+    ///
+    /// Sequence: a snapshot is taken, a frame opens over it (watermark = 1), the
+    /// snapshot is consumed by a revert (length back to 0), then the frame
+    /// commits with an empty checkpoint stack — `drain(1..)` over no snapshots.
     #[test]
-    fn test_frame_result_nested_frames_independent() {
+    fn commit_frame_with_a_snapshot_watermark_past_the_end_does_not_trap() {
         let mut host = MockHost::default();
         let world = world_path();
-        let mut journal = MichelsonJournal::new();
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+
         write_data(&mut host, &world, b"v0");
+        let idx = journal.checkpoint(&mut host, &world).unwrap();
+        journal.push_external_checkpoint(); // snapshot_watermark = 1
+        journal.checkpoint_revert(&mut host, idx).unwrap(); // snapshots back to 0
 
-        // Outer frame sets its payload.
-        journal.push_external_checkpoint();
-        journal.set_frame_result(vec![0xAA]).unwrap();
-
-        // Inner frame starts empty and can hold its own payload.
-        journal.push_external_checkpoint();
-        assert_eq!(journal.frame_result(), None);
-        journal.set_frame_result(vec![0xBB]).unwrap();
-        assert_eq!(journal.frame_result(), Some(&[0xBB][..]));
-
-        // Committing the inner frame uncovers the outer's payload.
         journal.commit_frame(&mut host).unwrap();
-        assert_eq!(journal.frame_result(), Some(&[0xAA][..]));
 
-        // Outer frame still refuses a second set.
         assert_eq!(
-            journal.set_frame_result(vec![0xCC]),
-            Err(SetFrameResultError::AlreadySet)
+            journal.open_frame_count(),
+            0,
+            "the frame was popped; reaching this line at all is the point, the \
+             unclamped drain panicked here"
         );
     }
 }

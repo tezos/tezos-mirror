@@ -364,6 +364,148 @@ let test_contract_error_opening ~protocol () =
   assert (b_init && b_guess && b_result) ;
   unit
 
+(* A minimal contract that opens the chest given as parameter with a time bound
+   of [0]. The [0] is pushed by the contract itself; the [chest] and
+   [chest_key] parameters are well-formed. A successful opening ([IF_SOME])
+   stores the revealed bytes, a failed one stores [0x00]. *)
+let open_chest_zero_script =
+  "storage bytes; parameter (pair (chest_key) (chest)); code { CAR ; UNPAIR ; \
+   DIP 2 { PUSH nat 0 } ; OPEN_CHEST ; IF_SOME {} { PUSH bytes 0x00 } ; NIL \
+   operation ; PAIR }"
+
+(* Wait until [node] reaches [level], failing after [timeout] seconds if the
+   chain stops advancing. On a protocol without the fix, the baker's proposal
+   including the bogus operation fails to apply and no new block is produced, so
+   this fails instead of hanging forever. *)
+let wait_for_level_or_stall ?(timeout = 60.) node level =
+  Lwt.pick
+    [
+      (let* (_ : int) = Node.wait_for_level node level in
+       unit);
+      (let* () = Lwt_unix.sleep timeout in
+       Test.fail
+         "chain stalled: level %d was not reached within %g s (OPEN_CHEST with \
+          a time bound of 0 made block application fail)"
+         level
+         timeout);
+    ]
+
+(* Collect the hashes of all the operations included in [block]. *)
+let block_operation_hashes client block =
+  let* json =
+    Client.RPC.call client @@ RPC.get_chain_block_operations ~block ()
+  in
+  (* [json] is an array (one entry per validation pass) of arrays of
+     operations. *)
+  JSON.as_list json
+  |> List.concat_map (fun pass ->
+         JSON.as_list pass
+         |> List.map (fun op -> JSON.(op |-> "hash" |> as_string)))
+  |> return
+
+(* Regression test for [OPEN_CHEST] executed with a time bound of [0].
+
+   Up to environment V16, [Timelock.open_chest] raises [Invalid_argument] when
+   the time bound is not positive, and the interpreter does not catch it. The
+   exception
+   escaped at *application* time only: the prevalidator merely *validates*
+   operations (signature, counter, fees) without applying them, so it accepts
+   such an operation. A real baker then includes it in a block proposal whose
+   application fails, and the chain stalls.
+
+   This test starts a real baker with realistic timestamps, force-injects a
+   call to the contract above directly into the mempool, and checks that the
+   chain keeps advancing and that the operation is included and applied (the
+   contract takes the failed-opening branch and overwrites its [0xaa] storage
+   with [0x00]). Without the fix in the environment -- [open_chest] returning
+   [Bogus_opening] on a non-positive time -- the chain stalls and this test
+   times out. *)
+let test_open_chest_time_zero ~protocol () =
+  let* node, client =
+    Client.init_with_protocol `Client ~protocol ~timestamp:Client.Now ()
+  in
+  (* Produce blocks with a real baker and realistic timestamps: this is what
+     exposes the stall, which [Client.bake_for] (its own operation selection)
+     does not. *)
+  let delegates =
+    Array.to_list Account.Bootstrap.keys
+    |> List.map (fun key -> key.Account.alias)
+  in
+  let* baker = Agnostic_baker.init ~delegates node client in
+  let* _ = Node.wait_for_level node 2 in
+  (* Originate the contract. Its initial storage [0xaa] is distinct from the
+     [0x00] a failed opening stores, so the storage witnesses the application. *)
+  let prg = Temp.file "open_chest_zero.tz" in
+  let () = write_file prg ~contents:open_chest_zero_script in
+  let* receiver =
+    Client.originate_contract
+      ~wait:"1"
+      ~init:"0xaa"
+      ~alias:"open_chest_zero"
+      ~amount:Tez.zero
+      ~burn_cap:(Tez.of_int 2)
+      ~src:Constant.bootstrap1.alias
+      ~prg
+      client
+  in
+  Log.info "  - Originated open_chest_zero contract at %s." receiver ;
+  (* Build a well-formed chest and chest_key. These values are valid; only the
+     time bound of [0] hard-coded in the contract is problematic. *)
+  let chest, chest_key =
+    let rng_state = Random.get_state () in
+    Tezos_crypto.Timelock.chest_sampler
+      ~rng_state
+      ~plaintext_size:10
+      ~time:(int_of_string time)
+  in
+  let michelson_arg =
+    sf "Pair %s %s" (chest_key_to_string chest_key) (chest_to_string chest)
+  in
+  let* arg = Client.convert_data_to_json ~data:michelson_arg client in
+  let op =
+    Operation.Manager.(
+      make
+        ~fee:1_000_000
+        ~gas_limit:100_000
+        ~source:Constant.bootstrap2
+        (call ~dest:receiver ~arg ()))
+  in
+  (* Force-inject the call directly into the mempool, bypassing the client's
+     simulation. The prevalidator validates it, so the baker will try to
+     include it. *)
+  let* injection_level = Node.get_level node in
+  let* (`OpHash oph) = Operation.Manager.inject ~force:true [op] client in
+  Log.info "  - Operation %s force-injected into the mempool." oph ;
+  (* The chain must keep advancing. Without the fix, the baker's proposal
+     including this operation fails to apply, no block is produced, and this
+     wait times out. *)
+  let* () = wait_for_level_or_stall node (injection_level + 3) in
+  let* () = Agnostic_baker.terminate baker in
+  (* The operation was included in one of the blocks baked since its
+     injection. The baker may have produced more blocks before being stopped,
+     so scan up to the current head rather than a fixed window. *)
+  let* head_level = Node.get_level node in
+  let* included =
+    Lwt_list.exists_s
+      (fun level ->
+        let* hashes = block_operation_hashes client (string_of_int level) in
+        return (List.mem oph hashes))
+      (range (injection_level + 1) head_level)
+  in
+  Check.(
+    (included = true)
+      bool
+      ~error_msg:"the operation should have been included in a block") ;
+  (* ... and applied: [OPEN_CHEST] returned [None] (failed opening), so the
+     contract overwrote its [0xaa] storage with [0x00]. *)
+  let* storage = Client.contract_storage receiver client in
+  Check.(
+    (String.trim storage = "0x00")
+      string
+      ~error_msg:"unexpected contract storage: got %L, expected %R") ;
+  Log.info "  - Chain kept advancing; the operation was included and applied." ;
+  unit
+
 let register ~protocols =
   List.iter
     (fun (title, test_function, uses_node) ->
@@ -379,4 +521,18 @@ let register ~protocols =
       ("Incorrect guess test on timelock", test_contract_incorrect_guess, false);
       ("Guess too late test on timelock", test_contract_guess_too_late, true);
       ("Error opening test on timelock", test_contract_error_opening, false);
-    ]
+    ] ;
+  (* The fix lives in environments V17 and V18 only, so the regression test is
+     restricted to the protocols using them (U026 and above). *)
+  Protocol.register_test
+    ~__FILE__
+    ~title:"Open chest with null time is rejected"
+      (* Flaky: the test relies on a real baker with wall-clock timestamps and
+       on a wall-clock timeout to detect the stall, so it depends on the
+       performance of the machine. *)
+    ~tags:["client"; "michelson"; "timelock"; Tag.flaky]
+    ~uses_node:true
+    ~uses:(fun _protocol -> [Constant.octez_agnostic_baker])
+    ~supports:(From_protocol 026)
+    (fun protocol -> test_open_chest_time_zero ~protocol ())
+    protocols

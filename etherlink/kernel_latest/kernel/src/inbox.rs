@@ -7,10 +7,8 @@
 
 use crate::blueprint_storage::store_sequencer_blueprint;
 use crate::bridge::Deposit;
-use crate::chains::{
-    ChainConfigTrait, EvmChainConfig, ExperimentalFeatures, TezosXTransaction,
-};
-use crate::configuration::{DalConfiguration, TezosContracts};
+use crate::chains::{ExperimentalFeatures, TezosXTransaction};
+use crate::configuration::{CommonConfig, SequencerConfig, TezosContracts};
 use crate::dal::fetch_and_parse_sequencer_blueprint_from_dal;
 use crate::dal_slot_import_signal::DalSlotImportSignals;
 use crate::delayed_inbox::DelayedInbox;
@@ -35,16 +33,16 @@ use crate::Error;
 use primitive_types::U256;
 use revm_etherlink::helpers::legacy::FaDeposit;
 use sha3::{Digest, Keccak256};
-use tezos_crypto_rs::hash::ContractKt1Hash;
 use tezos_ethereum::transaction::{TransactionHash, TRANSACTION_HASH_SIZE};
 use tezos_ethereum::tx_common::EthereumTransactionCommon;
 use tezos_evm_logging::{log, Level::*};
+#[cfg(test)]
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 
-use tezos_evm_runtime::runtime::IsEvmNode;
-use tezos_smart_rollup_encoding::public_key::PublicKey;
 use tezos_smart_rollup_host::reveal::HostReveal;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
+use tezos_smart_rollup_keyspace::KeySpace;
 
 #[derive(Debug, PartialEq)]
 pub struct ProxyInboxContent {
@@ -89,29 +87,35 @@ where
 
     fn handle_input<Host>(
         host: &mut Host,
+        base: &mut impl KeySpace,
         input: Self,
         inbox_content: &mut Self::Inbox,
+        common: &CommonConfig,
     ) -> anyhow::Result<()>
     where
-        Host: StorageV1 + HostReveal + IsEvmNode;
+        Host: StorageV1 + HostReveal;
 
     fn handle_deposit<Host>(
         host: &mut Host,
+        base: &mut impl KeySpace,
         deposit: Deposit,
         chain_id: Option<U256>,
         inbox_content: &mut Self::Inbox,
+        common: &CommonConfig,
     ) -> anyhow::Result<()>
     where
-        Host: StorageV1 + HostReveal + IsEvmNode;
+        Host: StorageV1 + HostReveal;
 
     fn handle_fa_deposit<Host>(
         host: &mut Host,
+        base: &mut impl KeySpace,
         fa_deposit: FaDeposit,
         chain_id: Option<U256>,
         inbox_content: &mut Self::Inbox,
+        common: &CommonConfig,
     ) -> anyhow::Result<()>
     where
-        Host: StorageV1 + HostReveal + IsEvmNode;
+        Host: StorageV1 + HostReveal;
 }
 
 impl InputHandler for ProxyInput {
@@ -121,8 +125,10 @@ impl InputHandler for ProxyInput {
 
     fn handle_input<Host>(
         host: &mut Host,
+        _base: &mut impl KeySpace,
         input: Self,
         inbox_content: &mut Self::Inbox,
+        _common_config: &CommonConfig,
     ) -> anyhow::Result<()>
     where
         Host: StorageV1,
@@ -152,12 +158,17 @@ impl InputHandler for ProxyInput {
         Ok(())
     }
 
-    fn handle_deposit<Host: HostReveal>(
+    fn handle_deposit<Host>(
         host: &mut Host,
+        _base: &mut impl KeySpace,
         deposit: Deposit,
         _chain_id: Option<U256>,
         inbox_content: &mut Self::Inbox,
-    ) -> anyhow::Result<()> {
+        _common_config: &CommonConfig,
+    ) -> anyhow::Result<()>
+    where
+        Host: HostReveal,
+    {
         inbox_content
             .transactions
             .push(handle_deposit(host, deposit)?);
@@ -165,12 +176,17 @@ impl InputHandler for ProxyInput {
     }
 
     #[cfg_attr(feature = "benchmark", inline(never))]
-    fn handle_fa_deposit<Host: HostReveal>(
+    fn handle_fa_deposit<Host>(
         host: &mut Host,
+        _base: &mut impl KeySpace,
         fa_deposit: FaDeposit,
         _chain_id: Option<U256>,
         inbox_content: &mut Self::Inbox,
-    ) -> anyhow::Result<()> {
+        _common_config: &CommonConfig,
+    ) -> anyhow::Result<()>
+    where
+        Host: HostReveal,
+    {
         inbox_content
             .transactions
             .push(handle_fa_deposit(host, fa_deposit)?);
@@ -178,13 +194,10 @@ impl InputHandler for ProxyInput {
     }
 }
 
-fn handle_blueprint_chunk<Host>(
-    host: &mut Host,
+fn handle_blueprint_chunk(
+    base: &mut impl KeySpace,
     blueprint: UnsignedSequencerBlueprint,
-) -> anyhow::Result<()>
-where
-    Host: StorageV1,
-{
+) -> anyhow::Result<()> {
     log!(Benchmarking, "Handling a blueprint input");
     log!(
         Debug,
@@ -192,7 +205,7 @@ where
         blueprint.chunk_index,
         blueprint.number
     );
-    store_sequencer_blueprint(host, blueprint).map_err(Error::into)
+    store_sequencer_blueprint(base, blueprint).map_err(Error::into)
 }
 
 impl InputHandler for SequencerInput {
@@ -203,27 +216,31 @@ impl InputHandler for SequencerInput {
 
     fn handle_input<Host>(
         host: &mut Host,
+        base: &mut impl KeySpace,
         input: Self,
         delayed_inbox: &mut Self::Inbox,
+        common: &CommonConfig,
     ) -> anyhow::Result<()>
     where
-        Host: StorageV1 + HostReveal + IsEvmNode,
+        Host: StorageV1 + HostReveal,
     {
         log!(Debug, "Handling input in sequencer mode: {:?}", input);
         match input {
             Self::DelayedInput(tx) => {
-                let previous_timestamp = read_last_info_per_level_timestamp(host)?;
-                let level = read_l1_level(host)?;
+                let previous_timestamp = read_last_info_per_level_timestamp(base)?;
+                let level = read_l1_level(base)?;
                 log!(Benchmarking, "Handling a delayed input");
                 delayed_inbox.save_transaction(
                     host,
+                    base,
                     TezosXTransaction::Ethereum(tx),
                     previous_timestamp,
                     level,
+                    common,
                 )
             }
             Self::SequencerBlueprint(SequencerBlueprint(seq_blueprint)) => {
-                handle_blueprint_chunk(host, seq_blueprint)
+                handle_blueprint_chunk(base, seq_blueprint)
             }
             Self::SequencerBlueprint(
                 InvalidNumberOfChunks | InvalidSignature | InvalidNumber | Unparsable,
@@ -240,7 +257,7 @@ impl InputHandler for SequencerInput {
                 let slot_size = params.slot_size;
                 let page_size = params.page_size;
                 let next_blueprint_number: U256 =
-                    crate::blueprint_storage::read_next_blueprint_number(host)?;
+                    crate::blueprint_storage::read_next_blueprint_number(base)?;
                 for signal in signals.0.iter() {
                     let published_level = signal.published_level;
                     let slot_indices = &signal.slot_indices;
@@ -267,7 +284,7 @@ impl InputHandler for SequencerInput {
                                 unsigned_seq_blueprints.len()
                             );
                             for chunk in unsigned_seq_blueprints {
-                                handle_blueprint_chunk(host, chunk)?
+                                handle_blueprint_chunk(base, chunk)?
                             }
                         }
                     }
@@ -279,33 +296,37 @@ impl InputHandler for SequencerInput {
 
     fn handle_deposit<Host>(
         host: &mut Host,
+        base: &mut impl KeySpace,
         deposit: Deposit,
         _chain_id: Option<U256>,
         delayed_inbox: &mut Self::Inbox,
+        common: &CommonConfig,
     ) -> anyhow::Result<()>
     where
-        Host: StorageV1 + HostReveal + IsEvmNode,
+        Host: StorageV1 + HostReveal,
     {
-        let previous_timestamp = read_last_info_per_level_timestamp(host)?;
-        let level = read_l1_level(host)?;
+        let previous_timestamp = read_last_info_per_level_timestamp(base)?;
+        let level = read_l1_level(base)?;
         let tx = handle_deposit(host, deposit)?;
-        delayed_inbox.save_transaction(host, tx, previous_timestamp, level)
+        delayed_inbox.save_transaction(host, base, tx, previous_timestamp, level, common)
     }
 
     #[cfg_attr(feature = "benchmark", inline(never))]
     fn handle_fa_deposit<Host>(
         host: &mut Host,
+        base: &mut impl KeySpace,
         fa_deposit: FaDeposit,
         _chain_id: Option<U256>,
         delayed_inbox: &mut Self::Inbox,
+        common: &CommonConfig,
     ) -> anyhow::Result<()>
     where
-        Host: StorageV1 + HostReveal + IsEvmNode,
+        Host: StorageV1 + HostReveal,
     {
-        let previous_timestamp = read_last_info_per_level_timestamp(host)?;
-        let level = read_l1_level(host)?;
+        let previous_timestamp = read_last_info_per_level_timestamp(base)?;
+        let level = read_l1_level(base)?;
         let tx = handle_fa_deposit(host, fa_deposit)?;
-        delayed_inbox.save_transaction(host, tx, previous_timestamp, level)
+        delayed_inbox.save_transaction(host, base, tx, previous_timestamp, level, common)
     }
 }
 
@@ -389,19 +410,22 @@ fn handle_fa_deposit(
     .into())
 }
 
-fn force_kernel_upgrade<Host>(host: &mut Host) -> anyhow::Result<()>
+fn force_kernel_upgrade<Host>(
+    host: &mut Host,
+    base: &mut impl KeySpace,
+) -> anyhow::Result<()>
 where
     Host: StorageV1 + HostReveal + WasmHost,
 {
-    match upgrade::read_kernel_upgrade(host)? {
+    match upgrade::read_kernel_upgrade(base)? {
         Some(kernel_upgrade) => {
-            let current_timestamp = read_last_info_per_level_timestamp(host)?.i64();
+            let current_timestamp = read_last_info_per_level_timestamp(base)?.i64();
             let activation_timestamp = kernel_upgrade.activation_timestamp.i64();
 
             if current_timestamp >= (activation_timestamp + 86400i64) {
                 // If the kernel upgrade still exist 1 day after it was supposed
                 // to be activated. It is possible to force its execution.
-                upgrade::upgrade(host, kernel_upgrade.preimage_hash)?
+                upgrade::upgrade(host, base, kernel_upgrade.preimage_hash)?
             };
             Ok(())
         }
@@ -413,6 +437,7 @@ where
 /// This is called when processing DalAttestedSlots internal messages.
 fn import_dal_attested_slots<Host>(
     host: &mut Host,
+    base: &mut impl KeySpace,
     published_level: i32,
     slot_size: u64,
     page_size: u64,
@@ -427,7 +452,7 @@ where
     }
 
     let next_blueprint_number: U256 =
-        crate::blueprint_storage::read_next_blueprint_number(host)?;
+        crate::blueprint_storage::read_next_blueprint_number(base)?;
 
     log!(
         Debug,
@@ -461,7 +486,7 @@ where
                 unsigned_seq_blueprints.len()
             );
             for chunk in unsigned_seq_blueprints {
-                if let Err(e) = handle_blueprint_chunk(host, chunk) {
+                if let Err(e) = handle_blueprint_chunk(base, chunk) {
                     log!(
                         Error,
                         "Failed to handle blueprint chunk from slot {}: {:?}",
@@ -479,33 +504,44 @@ where
 
 pub fn handle_input<Host, Mode>(
     host: &mut Host,
+    base: &mut impl KeySpace,
     input: Input<Mode>,
     inbox_content: &mut Mode::Inbox,
+    common: &CommonConfig,
 ) -> anyhow::Result<()>
 where
-    Host: StorageV1 + HostReveal + WasmHost + IsEvmNode,
+    Host: StorageV1 + HostReveal + WasmHost,
     Mode: Parsable + InputHandler,
 {
     match input {
-        Input::ModeSpecific(input) => Mode::handle_input(host, input, inbox_content)?,
-        Input::Upgrade(kernel_upgrade) => store_kernel_upgrade(host, &kernel_upgrade)?,
+        Input::ModeSpecific(input) => {
+            Mode::handle_input(host, base, input, inbox_content, common)?
+        }
+        Input::Upgrade(kernel_upgrade) => {
+            store_kernel_upgrade(base, &kernel_upgrade, common)?
+        }
         Input::SequencerUpgrade(sequencer_upgrade) => {
-            store_sequencer_upgrade(host, sequencer_upgrade)?
+            store_sequencer_upgrade(host, base, sequencer_upgrade, common)?
         }
         Input::RemoveSequencer => remove_sequencer(host)?,
         Input::Info(info) => {
             // New inbox level detected, remove all previous events.
-            clear_events(host)?;
-            store_last_info_per_level_timestamp(host, info.info.predecessor_timestamp)?;
-            store_l1_level(host, info.level)?
+            clear_events(base)?;
+            store_last_info_per_level_timestamp(base, info.info.predecessor_timestamp)?;
+            store_l1_level(base, info.level)?
         }
         Input::Deposit((deposit, chain_id)) => {
-            Mode::handle_deposit(host, deposit, chain_id, inbox_content)?
+            Mode::handle_deposit(host, base, deposit, chain_id, inbox_content, common)?
         }
-        Input::FaDeposit((fa_deposit, chain_id)) => {
-            Mode::handle_fa_deposit(host, fa_deposit, chain_id, inbox_content)?
-        }
-        Input::ForceKernelUpgrade => force_kernel_upgrade(host)?,
+        Input::FaDeposit((fa_deposit, chain_id)) => Mode::handle_fa_deposit(
+            host,
+            base,
+            fa_deposit,
+            chain_id,
+            inbox_content,
+            common,
+        )?,
+        Input::ForceKernelUpgrade => force_kernel_upgrade(host, base)?,
         Input::DalAttestedSlots {
             published_level,
             slot_size,
@@ -514,6 +550,7 @@ where
         } => {
             import_dal_attested_slots(
                 host,
+                base,
                 published_level,
                 slot_size,
                 page_size,
@@ -528,31 +565,29 @@ enum ReadStatus {
     FinishedIgnore,
     FinishedRead,
     Ongoing,
+    Simulation,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn read_and_dispatch_input<Host, Mode, ChainConfig>(
+fn read_and_dispatch_input<Host, Mode>(
     host: &mut Host,
+    base: &mut impl KeySpace,
     smart_rollup_address: [u8; 20],
-    tezos_contracts: &TezosContracts,
+    common: &CommonConfig,
     parsing_context: &mut Mode::Context,
     inbox_is_empty: &mut bool,
     res: &mut Mode::Inbox,
-    enable_fa_bridge: bool,
-    chain_configuration: &ChainConfig,
 ) -> anyhow::Result<ReadStatus>
 where
-    Host: StorageV1 + HostReveal + WasmHost + IsEvmNode,
+    Host: StorageV1 + HostReveal + WasmHost,
     Mode: Parsable + InputHandler,
-    ChainConfig: ChainConfigTrait,
 {
     let input: InputResult<Mode> = read_input(
         host,
         smart_rollup_address,
-        tezos_contracts,
+        &common.tezos_contracts,
         inbox_is_empty,
         parsing_context,
-        enable_fa_bridge,
+        common.enable_fa_bridge,
     )?;
     match input {
         InputResult::NoInput => {
@@ -570,16 +605,9 @@ where
             }
         }
         InputResult::Unparsable => Ok(ReadStatus::Ongoing),
-        InputResult::Simulation => {
-            // kernel enters in simulation mode, reading will be done by the
-            // simulation and all the previous and next transactions are
-            // discarded.
-            let registry = chain_configuration.init_registry();
-            chain_configuration.start_simulation_mode(host, &registry)?;
-            Ok(ReadStatus::FinishedIgnore)
-        }
+        InputResult::Simulation => Ok(ReadStatus::Simulation),
         InputResult::Input(input) => {
-            handle_input(host, input, res)?;
+            handle_input(host, base, input, res, common)?;
             Ok(ReadStatus::Ongoing)
         }
     }
@@ -587,13 +615,12 @@ where
 
 pub fn read_proxy_inbox<Host>(
     host: &mut Host,
+    base: &mut impl KeySpace,
     smart_rollup_address: [u8; 20],
-    tezos_contracts: &TezosContracts,
-    enable_fa_bridge: bool,
-    chain_configuration: &EvmChainConfig,
+    common: &CommonConfig,
 ) -> Result<Option<ProxyInboxContent>, anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost + IsEvmNode,
+    Host: StorageV1 + HostReveal + WasmHost,
 {
     let mut res = ProxyInboxContent {
         transactions: vec![],
@@ -604,15 +631,14 @@ where
     // during this kernel run.
     let mut inbox_is_empty = true;
     loop {
-        match read_and_dispatch_input::<Host, ProxyInput, EvmChainConfig>(
+        match read_and_dispatch_input::<Host, ProxyInput>(
             host,
+            base,
             smart_rollup_address,
-            tezos_contracts,
+            common,
             &mut (),
             &mut inbox_is_empty,
             &mut res,
-            enable_fa_bridge,
-            chain_configuration,
         ) {
             Err(err) =>
             // If we failed to read or dispatch the input.
@@ -629,17 +655,24 @@ where
             Ok(ReadStatus::Ongoing) => (),
             Ok(ReadStatus::FinishedRead) => return Ok(Some(res)),
             Ok(ReadStatus::FinishedIgnore) => return Ok(None),
+            // The EVM node no longer drives proxy mode, so no simulation
+            // trigger reaches this loop.
+            Ok(ReadStatus::Simulation) => return Ok(None),
         }
     }
 }
 
-/// The StageOne can yield with three possible states:
+/// The StageOne can yield with four possible states:
 ///
 /// - Done: the inbox has been fully read during the current `kernel_run`
 ///
 /// - Reboot: the inbox cannot been read further as there are not enough ticks
 ///   and needs a reboot before continuing. This is only supported in sequencer
 ///   mode as the inputs are stored directly in the process.
+///
+/// - Simulation: a simulation trigger was read from the inbox. Simulation
+///   mode is started for the current `kernel_run`, which then finishes
+///   immediately without entering stage two.
 ///
 /// - Skipped: the inbox was empty during the current `kernel_run`, implying it
 ///   has been emptied during a previous `kernel_run` and the kernel is
@@ -649,25 +682,19 @@ where
 pub enum StageOneStatus {
     Done,
     Reboot,
+    Simulation,
     Skipped,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn read_sequencer_inbox<Host, ChainConfig>(
+pub fn read_sequencer_inbox<Host>(
     host: &mut Host,
+    base: &mut impl KeySpace,
     smart_rollup_address: [u8; 20],
-    tezos_contracts: &TezosContracts,
-    delayed_bridge: ContractKt1Hash,
-    sequencer: PublicKey,
-    delayed_inbox: &mut DelayedInbox,
-    enable_fa_bridge: bool,
-    maximum_allowed_ticks: u64,
-    dal: Option<DalConfiguration>,
-    chain_configuration: &ChainConfig,
+    config_common: &CommonConfig,
+    config_sequencer: &mut SequencerConfig,
 ) -> Result<StageOneStatus, anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost + IsEvmNode,
-    ChainConfig: ChainConfigTrait,
+    Host: StorageV1 + HostReveal + WasmHost,
 {
     // The mutable variable is used to retrieve the information of whether the
     // inbox was empty or not. As we consume all the inbox in one go, if the
@@ -675,18 +702,19 @@ where
     // during this kernel run.
     let mut inbox_is_empty = true;
     let next_blueprint_number: U256 =
-        crate::blueprint_storage::read_next_blueprint_number(host)?;
-    let experimental_features = ExperimentalFeatures::read_from_storage(host);
-    let legacy_dal_signals_disabled =
-        crate::storage::is_legacy_dal_signals_disabled(host).unwrap_or(false);
-    let dal_publishers_whitelist =
-        crate::storage::read_dal_publishers_whitelist(host).unwrap_or_default();
+        crate::blueprint_storage::read_next_blueprint_number(base)?;
+    let experimental_features = ExperimentalFeatures::read_from_storage(base);
+    let (legacy_dal_signals_disabled, dal_publishers_whitelist) = (
+        crate::storage::is_legacy_dal_signals_disabled(base),
+        crate::storage::read_dal_publishers_whitelist(base).unwrap_or_default(),
+    );
+    let maximum_allowed_ticks = config_common.maximum_allowed_ticks;
     let mut parsing_context = SequencerParsingContext {
-        sequencer,
-        delayed_bridge,
+        sequencer: config_sequencer.sequencer.clone(),
+        delayed_bridge: config_sequencer.delayed_bridge.clone(),
         allocated_ticks: maximum_allowed_ticks
             .saturating_sub(TICKS_FOR_BLUEPRINT_INTERCEPT),
-        dal_configuration: dal,
+        dal_configuration: config_sequencer.dal.clone(),
         buffer_transaction_chunks: None,
         next_blueprint_number,
         experimental_features,
@@ -704,15 +732,14 @@ where
             );
             return Ok(StageOneStatus::Reboot);
         };
-        match read_and_dispatch_input::<Host, SequencerInput, ChainConfig>(
+        match read_and_dispatch_input::<Host, SequencerInput>(
             host,
+            base,
             smart_rollup_address,
-            tezos_contracts,
+            config_common,
             &mut parsing_context,
             &mut inbox_is_empty,
-            delayed_inbox,
-            enable_fa_bridge,
-            chain_configuration,
+            &mut config_sequencer.delayed_inbox,
         ) {
             Err(err) =>
             // If we failed to read or dispatch the input.
@@ -736,6 +763,9 @@ where
                 return Ok(StageOneStatus::Done);
             }
             Ok(ReadStatus::FinishedIgnore) => return Ok(StageOneStatus::Skipped),
+            Ok(ReadStatus::Simulation) => {
+                return Ok(StageOneStatus::Simulation);
+            }
         }
     }
 }
@@ -743,11 +773,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::load_base;
+
     use crate::blueprint_storage::{
-        blueprint_path, store_current_block_header, BlockHeader, BlueprintHeader,
+        blueprint_exists, store_current_block_header, BlockHeader, BlueprintHeader,
         ChainHeader, EVMBlockHeader,
     };
-    use crate::chains::test_evm_chain_config;
     use crate::configuration::TezosContracts;
     use crate::dal_slot_import_signal::{
         DalSlotIndicesList, DalSlotIndicesOfLevel, UnsignedDalSlotSignals,
@@ -761,7 +792,7 @@ mod tests {
     use std::fmt::Write;
     use tezos_crypto_rs::hash::SmartRollupHash;
     use tezos_crypto_rs::hash::UnknownSignature;
-    use tezos_crypto_rs::hash::{HashTrait, SecretKeyEd25519};
+    use tezos_crypto_rs::hash::{ContractKt1Hash, HashTrait, SecretKeyEd25519};
     use tezos_data_encoding::types::Bytes;
     use tezos_ethereum::transaction::TRANSACTION_HASH_SIZE;
     use tezos_evm_runtime::runtime::MockKernelHost;
@@ -769,11 +800,11 @@ mod tests {
     use tezos_smart_rollup_core::PREIMAGE_HASH_SIZE;
     use tezos_smart_rollup_encoding::inbox::ExternalMessageFrame;
     use tezos_smart_rollup_encoding::michelson::{MichelsonBytes, MichelsonOr};
+    use tezos_smart_rollup_encoding::public_key::PublicKey;
     use tezos_smart_rollup_encoding::public_key_hash::PublicKeyHash;
     use tezos_smart_rollup_encoding::smart_rollup::SmartRollupAddress;
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
-    use tezos_smart_rollup_host::storage::StorageV1;
-    use tezos_smart_rollup_mock::TransferMetadata;
+    use tezos_smart_rollup_mock::{MockHost, TransferMetadata};
 
     const SMART_ROLLUP_ADDRESS: [u8; 20] = [
         20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1,
@@ -884,6 +915,8 @@ mod tests {
     #[test]
     fn parse_valid_simple_transaction() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let tx_bytes = &hex::decode("f86d80843b9aca00825208940b52d4d3be5d18a7ab5e4476a2f5382bbf2b38d888016345785d8a000080820a95a0d9ef1298c18c88604e3f08e14907a17dfa81b1dc6b37948abe189d8db5cb8a43a06fc7040a71d71d3cb74bd05ead7046b10668ad255da60391c017eea31555f156").unwrap();
         let tx = EthereumTransactionCommon::from_bytes(tx_bytes).unwrap();
@@ -894,15 +927,14 @@ mod tests {
                 content: Ethereum(tx.clone()),
             })));
 
-        host.host
+        rk.host_mut()
+            .host
             .add_external(Bytes::from(input_to_bytes(SMART_ROLLUP_ADDRESS, input)));
-
         let inbox_content = read_proxy_inbox(
-            &mut host,
+            rk.host_mut(),
+            &mut base,
             SMART_ROLLUP_ADDRESS,
-            &TezosContracts::default(),
-            false,
-            &test_evm_chain_config(),
+            &CommonConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -917,7 +949,9 @@ mod tests {
     #[test]
     fn parse_valid_chunked_transaction() {
         let address = smart_rollup_address();
-        let mut host = MockKernelHost::with_address(address);
+        let mut host = MockKernelHost::init(MockHost::with_address(&address));
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let (data, tx) = large_transaction();
         let tx_hash: [u8; TRANSACTION_HASH_SIZE] = Keccak256::digest(data.clone()).into();
@@ -925,19 +959,16 @@ mod tests {
         let inputs = make_chunked_transactions(tx_hash, data);
 
         for input in inputs {
-            host.host
+            rk.host_mut()
+                .host
                 .add_external(Bytes::from(input_to_bytes(SMART_ROLLUP_ADDRESS, input)))
         }
 
-        let inbox_content = read_proxy_inbox(
-            &mut host,
-            SMART_ROLLUP_ADDRESS,
-            &TezosContracts::default(),
-            false,
-            &test_evm_chain_config(),
-        )
-        .unwrap()
-        .unwrap();
+        let (host, base) = (rk.host_mut(), &mut base);
+        let inbox_content =
+            read_proxy_inbox(host, base, SMART_ROLLUP_ADDRESS, &CommonConfig::default())
+                .unwrap()
+                .unwrap();
         let expected_transactions = vec![Transaction {
             tx_hash,
             content: Ethereum(tx),
@@ -949,6 +980,8 @@ mod tests {
     #[test]
     fn parse_valid_kernel_upgrade() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         // Prepare the upgrade's payload
         let preimage_hash: [u8; PREIMAGE_HASH_SIZE] = hex::decode(
@@ -979,19 +1012,22 @@ mod tests {
             MichelsonOr::Right(MichelsonBytes(kernel_upgrade_payload));
 
         let transfer_metadata = TransferMetadata::new(sender.clone(), source);
-        host.host.add_transfer(payload, &transfer_metadata);
+        rk.host_mut().host.add_transfer(payload, &transfer_metadata);
+        let (host, base) = (rk.host_mut(), &mut base);
         let _inbox_content = read_proxy_inbox(
-            &mut host,
+            host,
+            base,
             [0; 20],
-            &TezosContracts {
-                ticketer: None,
-                admin: Some(sender),
-                sequencer_governance: None,
-                kernel_governance: None,
-                kernel_security_governance: None,
+            &CommonConfig {
+                tezos_contracts: TezosContracts {
+                    ticketer: None,
+                    admin: Some(sender),
+                    sequencer_governance: None,
+                    kernel_governance: None,
+                    kernel_security_governance: None,
+                },
+                ..CommonConfig::default()
             },
-            false,
-            &test_evm_chain_config(),
         )
         .unwrap()
         .unwrap();
@@ -1000,7 +1036,7 @@ mod tests {
             activation_timestamp,
         });
 
-        let stored_kernel_upgrade = crate::upgrade::read_kernel_upgrade(&host).unwrap();
+        let stored_kernel_upgrade = crate::upgrade::read_kernel_upgrade(&base).unwrap();
         assert_eq!(stored_kernel_upgrade, expected_upgrade);
     }
 
@@ -1009,6 +1045,8 @@ mod tests {
     // the first `NewChunkedTransaction` should be considered.
     fn recreate_chunked_transaction() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let chunk_hashes = vec![[1; TRANSACTION_HASH_SIZE], [2; TRANSACTION_HASH_SIZE]];
         let tx_hash = [0; TRANSACTION_HASH_SIZE];
@@ -1023,25 +1061,21 @@ mod tests {
             chunk_hashes,
         });
 
-        host.host.add_external(Bytes::from(input_to_bytes(
+        rk.host_mut().host.add_external(Bytes::from(input_to_bytes(
             SMART_ROLLUP_ADDRESS,
             new_chunk1,
         )));
-        host.host.add_external(Bytes::from(input_to_bytes(
+        rk.host_mut().host.add_external(Bytes::from(input_to_bytes(
             SMART_ROLLUP_ADDRESS,
             new_chunk2,
         )));
 
-        let _inbox_content = read_proxy_inbox(
-            &mut host,
-            SMART_ROLLUP_ADDRESS,
-            &TezosContracts::default(),
-            false,
-            &test_evm_chain_config(),
-        )
-        .unwrap();
+        let (host, base) = (rk.host_mut(), &mut base);
+        let _inbox_content =
+            read_proxy_inbox(host, base, SMART_ROLLUP_ADDRESS, &CommonConfig::default())
+                .unwrap();
 
-        let num_chunks = chunked_transaction_num_chunks(&mut host, &tx_hash)
+        let num_chunks = chunked_transaction_num_chunks(rk.host_mut(), &tx_hash)
             .expect("The number of chunks should exist");
         // Only the first `NewChunkedTransaction` should be considered.
         assert_eq!(num_chunks, 2);
@@ -1052,6 +1086,8 @@ mod tests {
     // not make the kernel fail.
     fn out_of_bound_chunk_is_ignored() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let (data, _tx) = large_transaction();
         let tx_hash = ZERO_TX_HASH;
@@ -1061,7 +1097,8 @@ mod tests {
         let chunk = inputs.remove(0);
 
         // Announce a chunked transaction.
-        host.host
+        rk.host_mut()
+            .host
             .add_external(Bytes::from(input_to_bytes(SMART_ROLLUP_ADDRESS, new_chunk)));
 
         // Give a chunk with an invalid `i`.
@@ -1080,23 +1117,20 @@ mod tests {
             }),
             _ => panic!("Expected a transaction chunk"),
         };
-        host.host
+        rk.host_mut()
+            .host
             .add_external(Bytes::from(input_to_bytes(SMART_ROLLUP_ADDRESS, chunk)));
 
-        let _inbox_content = read_proxy_inbox(
-            &mut host,
-            SMART_ROLLUP_ADDRESS,
-            &TezosContracts::default(),
-            false,
-            &test_evm_chain_config(),
-        )
-        .unwrap();
+        let (host, base) = (rk.host_mut(), &mut base);
+        let _inbox_content =
+            read_proxy_inbox(host, base, SMART_ROLLUP_ADDRESS, &CommonConfig::default())
+                .unwrap();
 
         // The out of bounds chunk should not exist.
         let chunked_transaction_path = chunked_transaction_path(&tx_hash).unwrap();
         let transaction_chunk_path =
             transaction_chunk_path(&chunked_transaction_path, out_of_bound_i).unwrap();
-        if read_transaction_chunk_data(&mut host, &transaction_chunk_path).is_ok() {
+        if read_transaction_chunk_data(rk.host_mut(), &transaction_chunk_path).is_ok() {
             panic!("The chunk should not exist in the storage")
         }
     }
@@ -1106,6 +1140,8 @@ mod tests {
     // not make the kernel fail.
     fn unknown_chunk_is_ignored() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let (data, _tx) = large_transaction();
         let tx_hash = ZERO_TX_HASH;
@@ -1119,23 +1155,20 @@ mod tests {
             _ => panic!("Expected a transaction chunk"),
         };
 
-        host.host
+        rk.host_mut()
+            .host
             .add_external(Bytes::from(input_to_bytes(SMART_ROLLUP_ADDRESS, chunk)));
 
-        let _inbox_content = read_proxy_inbox(
-            &mut host,
-            SMART_ROLLUP_ADDRESS,
-            &TezosContracts::default(),
-            false,
-            &test_evm_chain_config(),
-        )
-        .unwrap();
+        let (host, base) = (rk.host_mut(), &mut base);
+        let _inbox_content =
+            read_proxy_inbox(host, base, SMART_ROLLUP_ADDRESS, &CommonConfig::default())
+                .unwrap();
 
         // The unknown chunk should not exist.
         let chunked_transaction_path = chunked_transaction_path(&tx_hash).unwrap();
         let transaction_chunk_path =
             transaction_chunk_path(&chunked_transaction_path, index).unwrap();
-        if read_transaction_chunk_data(&mut host, &transaction_chunk_path).is_ok() {
+        if read_transaction_chunk_data(rk.host_mut(), &transaction_chunk_path).is_ok() {
             panic!("The chunk should not exist in the storage")
         }
     }
@@ -1160,6 +1193,8 @@ mod tests {
     // |--> Fails because the chunk is unknown
     fn transaction_is_complete_when_each_chunk_is_stored() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let (data, tx) = large_transaction();
         let tx_hash: [u8; TRANSACTION_HASH_SIZE] = Keccak256::digest(data.clone()).into();
@@ -1172,21 +1207,19 @@ mod tests {
         let new_chunk = inputs[0].clone();
         let chunk0 = inputs[1].clone();
 
-        host.host
+        rk.host_mut()
+            .host
             .add_external(Bytes::from(input_to_bytes(SMART_ROLLUP_ADDRESS, new_chunk)));
 
-        host.host
+        rk.host_mut()
+            .host
             .add_external(Bytes::from(input_to_bytes(SMART_ROLLUP_ADDRESS, chunk0)));
 
-        let inbox_content = read_proxy_inbox(
-            &mut host,
-            SMART_ROLLUP_ADDRESS,
-            &TezosContracts::default(),
-            false,
-            &test_evm_chain_config(),
-        )
-        .unwrap()
-        .unwrap();
+        let (host, base) = (rk.host_mut(), &mut base);
+        let inbox_content =
+            read_proxy_inbox(host, base, SMART_ROLLUP_ADDRESS, &CommonConfig::default())
+                .unwrap()
+                .unwrap();
         assert_eq!(
             inbox_content,
             ProxyInboxContent {
@@ -1196,18 +1229,15 @@ mod tests {
 
         // On the next level, try to re-give the chunks, but this time in full:
         for input in inputs {
-            host.host
+            rk.host_mut()
+                .host
                 .add_external(Bytes::from(input_to_bytes(SMART_ROLLUP_ADDRESS, input)))
         }
-        let inbox_content = read_proxy_inbox(
-            &mut host,
-            SMART_ROLLUP_ADDRESS,
-            &TezosContracts::default(),
-            false,
-            &test_evm_chain_config(),
-        )
-        .unwrap()
-        .unwrap();
+        let (host, base) = (rk.host_mut(), base);
+        let inbox_content =
+            read_proxy_inbox(host, base, SMART_ROLLUP_ADDRESS, &CommonConfig::default())
+                .unwrap()
+                .unwrap();
 
         let expected_transactions = vec![Transaction {
             tx_hash,
@@ -1223,7 +1253,9 @@ mod tests {
         // parsing. This won't happen in practice, though
         let address = smart_rollup_address();
 
-        let mut host = MockKernelHost::with_address(address.clone());
+        let mut host = MockKernelHost::init(MockHost::with_address(&address));
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let tx_bytes = &hex::decode("f86d80843b9aca00825208940b52d4d3be5d18a7ab5\
         e4476a2f5382bbf2b38d888016345785d8a000080820a95a0d9ef1298c18c88604e3f08e14907a17dfa81b1dc6b37948abe189d8db5cb8a43a06\
@@ -1260,17 +1292,13 @@ mod tests {
             contents: buffer,
         };
 
-        host.host.add_external(framed);
+        rk.host_mut().host.add_external(framed);
 
-        let inbox_content = read_proxy_inbox(
-            &mut host,
-            SMART_ROLLUP_ADDRESS,
-            &TezosContracts::default(),
-            false,
-            &test_evm_chain_config(),
-        )
-        .unwrap()
-        .unwrap();
+        let (host, base) = (rk.host_mut(), &mut base);
+        let inbox_content =
+            read_proxy_inbox(host, base, SMART_ROLLUP_ADDRESS, &CommonConfig::default())
+                .unwrap()
+                .unwrap();
         let expected_transactions = vec![Transaction {
             tx_hash,
             content: Ethereum(tx),
@@ -1282,30 +1310,24 @@ mod tests {
     #[test]
     fn empty_inbox_returns_none() {
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         // Even reading the inbox with only the default elements returns
         // an empty inbox content. As we test in isolation there is nothing
         // in the inbox, we mock it by adding a single input.
-        host.host.add_external(Bytes::from(vec![]));
-        let inbox_content = read_proxy_inbox(
-            &mut host,
-            SMART_ROLLUP_ADDRESS,
-            &TezosContracts::default(),
-            false,
-            &test_evm_chain_config(),
-        )
-        .unwrap();
+        rk.host_mut().host.add_external(Bytes::from(vec![]));
+        let (host, base) = (rk.host_mut(), &mut base);
+        let inbox_content =
+            read_proxy_inbox(host, base, SMART_ROLLUP_ADDRESS, &CommonConfig::default())
+                .unwrap();
         assert!(inbox_content.is_some());
 
         // Reading again the inbox returns no inbox content at all.
-        let inbox_content = read_proxy_inbox(
-            &mut host,
-            SMART_ROLLUP_ADDRESS,
-            &TezosContracts::default(),
-            false,
-            &test_evm_chain_config(),
-        )
-        .unwrap();
+        let (host, base) = (rk.host_mut(), base);
+        let inbox_content =
+            read_proxy_inbox(host, base, SMART_ROLLUP_ADDRESS, &CommonConfig::default())
+                .unwrap();
         assert!(inbox_content.is_none());
     }
 
@@ -1365,6 +1387,8 @@ mod tests {
     ) -> bool {
         // Prepare the host.
         let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let address = smart_rollup_address();
         let evm_block_header = EVMBlockHeader {
             hash: crate::block::GENESIS_PARENT_HASH,
@@ -1372,7 +1396,7 @@ mod tests {
             transactions_root: vec![],
         };
         store_current_block_header(
-            &mut host,
+            &mut base,
             &BlockHeader {
                 blueprint_header: BlueprintHeader {
                     number: head_level,
@@ -1395,27 +1419,31 @@ mod tests {
             contents: blueprint_bytes,
         };
         // Add to the inbox.
-        host.host.add_external(framed);
+        rk.host_mut().host.add_external(framed);
         // Consume the inbox
-        let mut delayed_inbox = DelayedInbox::new(&mut host).unwrap();
-        let _ = read_sequencer_inbox(
-            &mut host,
-            SMART_ROLLUP_ADDRESS,
-            &TezosContracts::default(),
-            ContractKt1Hash::from_b58check("KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT")
-                .unwrap(),
-            pk.clone(),
-            &mut delayed_inbox,
-            false,
-            MAX_ALLOWED_TICKS,
-            None,
-            &test_evm_chain_config(),
-        )
-        .unwrap();
+        let delayed_inbox = DelayedInbox::from_base(&base).unwrap();
+        let common = CommonConfig {
+            tezos_contracts: TezosContracts::default(),
+            maximum_allowed_ticks: MAX_ALLOWED_TICKS,
+            enable_fa_bridge: false,
+            evm_node_flag: false,
+        };
+        let mut seq = SequencerConfig {
+            delayed_bridge: ContractKt1Hash::from_b58check(
+                "KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT",
+            )
+            .unwrap(),
+            delayed_inbox: Box::new(delayed_inbox),
+            sequencer: pk.clone(),
+            dal: None,
+            max_blueprint_lookahead_in_seconds: 100_000i64,
+        };
+        let (host, base) = (rk.host_mut(), &mut base);
+        let _ = read_sequencer_inbox(host, base, SMART_ROLLUP_ADDRESS, &common, &mut seq)
+            .unwrap();
 
-        let path = blueprint_path(unsigned_blueprint.number).unwrap();
         // The blueprint was valid if it was stored in the storage.
-        host.host.store_has(&path).unwrap().is_some()
+        blueprint_exists(&base, unsigned_blueprint.number).unwrap()
     }
 
     #[test]

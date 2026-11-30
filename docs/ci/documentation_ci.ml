@@ -52,7 +52,7 @@ let job_rst_check =
   CI.job
     "rst-check"
     ~__POS__
-    ~image:Tezos_ci.Images.CI.test_master
+    ~image:Tezos_ci.Images.Base_images.alpine_test
     ~stage:Test
     ~description:"Check ReStructured Text files."
     ~only_if_changed:Files.rst
@@ -64,9 +64,9 @@ let job_install_python =
   let os_distribution_name, image =
     let open Tezos_ci in
     match os_distribution with
-    | `ubuntu_22_04 -> ("22_04", Images.Base_images.ubuntu_24_04)
-    | `ubuntu_24_04 -> ("24_04", Images.Base_images.ubuntu_22_04)
-    | `debian_bookworm -> ("bookworm", Images.Base_images.debian_bookworm)
+    | `ubuntu_22_04 -> ("22_04", Images.Base_images.ubuntu_22_04)
+    | `ubuntu_24_04 -> ("24_04", Images.Base_images.ubuntu_24_04)
+    | `debian_trixie -> ("trixie", Images.Base_images.debian_trixie)
   in
   let project, branch =
     match branch with
@@ -99,7 +99,7 @@ let job_odoc =
   CI.job
     "odoc"
     ~__POS__
-    ~image:Tezos_ci.Images.CI.test
+    ~image:Tezos_ci.Images.Base_images.alpine_test
     ~stage:Build
     ~description:
       ("Build the documentation of our OCaml libraries (make -C docs " ^ target
@@ -121,7 +121,7 @@ let job_manuals =
   CI.job
     "manuals"
     ~__POS__
-    ~image:Tezos_ci.Images.CI.test
+    ~image:Tezos_ci.Images.Base_images.alpine_test
     ~stage:Build
     ~description:
       "Build the command-line interface manuals (man pages) of Octez \
@@ -130,6 +130,10 @@ let job_manuals =
       [
         (Artifacts, Tezos_ci_jobs.Build.job_build_released Amd64);
         (Artifacts, Tezos_ci_jobs.Build.job_build_extra_dev Amd64);
+        (* octez-smart-rollup-node is an experimental executable (released on
+           its own dated tag), and [make -C docs octez-gen] runs it to generate
+           developer/rollup_metrics.csv. *)
+        (Artifacts, Tezos_ci_jobs.Build.job_build_exp Amd64);
       ]
     ~only_if_changed:Files.odoc
     ~force_if_label:["ci--docs"]
@@ -149,7 +153,7 @@ let job_docgen =
   CI.job
     "docgen"
     ~__POS__
-    ~image:Tezos_ci.Images.CI.test
+    ~image:Tezos_ci.Images.Base_images.alpine_test
     ~stage:Build
     ~description:
       "Build various generated reference material. This includes the RPC, P2P \
@@ -176,7 +180,7 @@ let job_build_all =
   CI.job
     "build_all"
     ~__POS__
-    ~image:Tezos_ci.Images.CI.test
+    ~image:Tezos_ci.Images.Base_images.alpine_test
     ~stage:Build
     ~description:"Build the RSTs. Include material from previous build jobs."
     ~only_if_changed:Files.odoc
@@ -206,7 +210,7 @@ let job_linkcheck =
   CI.job
     "linkcheck"
     ~__POS__
-    ~image:Tezos_ci.Images.CI.test
+    ~image:Tezos_ci.Images.Base_images.alpine_test
     ~stage:Test
     ~description:"Check links in the documentation."
     ~only_if_changed:Files.odoc
@@ -231,7 +235,7 @@ let job_publish =
   CI.job
     "publish"
     ~__POS__
-    ~image:Tezos_ci.Images.CI.test
+    ~image:Tezos_ci.Images.Base_images.alpine_test
     ~stage:Publish
     ~description:"Publish the documentation to octez.com/docs."
     ~needs:[(Artifacts, job_build_all `full)]
@@ -256,11 +260,11 @@ let job_publish =
         "./scripts/ci/doc_publish.sh";
       ]
 
-let register () =
-  Cacio.register_merge_request_jobs
+let () =
+  Tezos_ci_pipelines.register_merge_request_jobs
     [
       (Immediate, job_rst_check);
-      (Auto, job_install_python `debian_bookworm `current_branch);
+      (Auto, job_install_python `debian_trixie `current_branch);
       (Auto, job_build_all `lite);
       (Manual, job_linkcheck `lite);
     ] ;
@@ -271,14 +275,14 @@ let register () =
       (Auto, job_rst_check);
       (Auto, job_install_python `ubuntu_22_04 `master);
       (Auto, job_install_python `ubuntu_24_04 `master);
-      (Auto, job_install_python `debian_bookworm `master);
+      (Auto, job_install_python `debian_trixie `master);
       (Auto, job_build_all `lite);
       (Auto, job_linkcheck `lite);
     ] ;
   CI.register_scheduled_pipeline
     "update"
     ~description:
-      "Generate and push the documentation to octez.com/docs without being \
-       interrupted."
+      "Generate and push the documentation to octez.tezos.com/docs without \
+       being interrupted."
     [(Auto, job_publish)] ;
   ()

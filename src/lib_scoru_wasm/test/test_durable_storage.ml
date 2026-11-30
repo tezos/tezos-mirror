@@ -321,14 +321,14 @@ let test_v1_and_above ~version test =
   | Wasm_pvm_state.V0 ->
       (* the host function is not available before [V1]. *)
       Lwt.return_ok ()
-  | V1 | V2 | V3 | V4 | V5 | V6 | VExperimental -> test ~version
+  | V1 | V2 | V3 | V4 | V5 | V6 | V7 | VExperimental -> test ~version
 
 let test_v2_and_above ~version test =
   match version with
   | Wasm_pvm_state.V0 | V1 ->
       (* the host function is not available before [V1]. *)
       Lwt.return_ok ()
-  | V2 | V3 | V4 | V5 | V6 | VExperimental -> test ~version
+  | V2 | V3 | V4 | V5 | V6 | V7 | VExperimental -> test ~version
 
 let test_store_get_hash ~version =
   let open Lwt_syntax in
@@ -626,6 +626,45 @@ let test_durable_count_subtrees_and_list () =
   let* () = assert_list tree ["something"] "/long/path/to" in
   let* () = assert_list tree [""] "/long/path/to/something" in
   let* () = assert_list tree [] "/long/path/to/something/unexisting" in
+  Lwt.return_ok ()
+
+(* Test that [fold] visits every value stored in the durable storage exactly
+   once, passing the correct key and content. The traversal order is
+   unspecified, so results are compared as sorted lists. *)
+let test_durable_fold () =
+  let open Lwt_syntax in
+  let entries =
+    [
+      ("/hello/world", "first value");
+      ("/hello/you", "second value");
+      ("/hello/you/too", "third value");
+      ("/long/path/to/something", "fourth value");
+    ]
+  in
+  let* durable = make_durable entries in
+  let durable = Durable.of_storage_exn durable in
+  (* [make_durable] injects a non-value sentinel ("@"/"keep_me") at the durable
+     root to keep the storage non-empty. It is not a chunked byte vector, so we
+     remove it (the root value, key "") to fold over genuine values only. *)
+  let* durable =
+    Durable.delete
+      ~edit_readonly:true
+      ~kind:Value
+      durable
+      (Durable.key_of_string_exn "")
+  in
+  let* collected =
+    Durable.fold durable ~init:[] ~f:(fun key value acc ->
+        let+ value = Chunked_byte_vector.to_string value in
+        ("/" ^ String.concat "/" key, value) :: acc)
+  in
+  let to_strings l = List.map (fun (k, v) -> k ^ " = " ^ v) l in
+  let sorted l = List.sort String.compare (to_strings l) in
+  Assert.equal_list
+    ~loc:__LOC__
+    ~msg:"fold visits every stored value exactly once"
+    (sorted entries)
+    (sorted collected) ;
   Lwt.return_ok ()
 
 (* Test checking that [store_copy from_key to_key] copies the subtree at
@@ -1312,6 +1351,71 @@ let test_readonly_key () =
   assert (not @@ is_readonly "/readonly.actually.writeable") ;
   Lwt.return_ok ()
 
+let test_store_write_too_large ~version () =
+  let open Lwt_syntax in
+  let key = "/a/path" in
+  let new_key = "/a/new/path" in
+  let contents = "a value of sorts" in
+  let* durable = make_durable [(key, contents)] in
+  let src = 20l in
+  let module_reg, module_key, host_funcs_registry =
+    make_module_inst ~version [key; new_key] src
+  in
+  let key_src = src in
+  let new_key_src = Int32.add src @@ Int32.of_int @@ String.length key in
+  let max_size = Int64.to_int32 Durable.max_store_io_size in
+  let too_large = Host_funcs.Error.(code Input_output_too_large) in
+  let store_write ~key ~key_src ~num_bytes =
+    let values =
+      Values.
+        [
+          Num (I32 key_src);
+          Num (I32 (Int32.of_int @@ String.length key));
+          Num (I32 0l);
+          Num (I32 100l);
+          Num (I32 num_bytes);
+        ]
+    in
+    let* storage, result =
+      Eval.invoke
+        ~module_reg
+        ~caller:module_key
+        ~storage:(Eval_storage.Durable_only durable)
+        host_funcs_registry
+        Host_funcs.Internal_for_tests.store_write
+        values
+    in
+    match result with
+    | [Values.Num (I32 code)] -> return (Eval_storage.durable_of storage, code)
+    | _ -> assert false
+  in
+  let value_length durable' key =
+    let* value =
+      Durable.find_value_exn (Durable.of_storage_exn durable')
+      @@ Durable.key_of_string_exn key
+    in
+    return (Chunked_byte_vector.length value)
+  in
+  let* durable', code = store_write ~key ~key_src ~num_bytes:max_size in
+  assert (code = 0l) ;
+  let* len = value_length durable' key in
+  assert (len = Durable.max_store_io_size) ;
+  let* durable', code =
+    store_write ~key ~key_src ~num_bytes:(Int32.succ max_size)
+  in
+  assert (code = too_large) ;
+  let* len = value_length durable' key in
+  assert (len = Int64.of_int (String.length contents)) ;
+  let huge_code =
+    if Wasm_pvm_state.at_least version V7 then too_large
+    else Host_funcs.Error.(code Memory_invalid_access)
+  in
+  let* _durable', code =
+    store_write ~key:new_key ~key_src:new_key_src ~num_bytes:Int32.max_int
+  in
+  assert (code = huge_code) ;
+  Lwt.return_ok ()
+
 let tests =
   Tztest_helper.tztests_with_all_pvms
     [
@@ -1328,6 +1432,7 @@ let tests =
       ("store_read", `Quick, test_store_read);
       ("store_read on non-value", `Quick, test_store_read_non_value);
       ("store_write", `Quick, test_store_write);
+      ("store_write too large", `Quick, test_store_write_too_large);
       ("store_value_size", `Quick, test_store_value_size);
       ("store_get_hash", `Quick, test_store_get_hash);
       ("store_delete_value removes only value", `Quick, test_store_delete_value);
@@ -1340,6 +1445,7 @@ let tests =
         "Durable: count subtrees and list"
         `Quick
         test_durable_count_subtrees_and_list;
+      tztest "Durable: fold" `Quick test_durable_fold;
       tztest "Durable: invalid keys" `Quick test_durable_invalid_keys;
       tztest "Durable: readonly keys" `Quick test_readonly_key;
     ]

@@ -1171,7 +1171,7 @@ module Scripts = struct
       | IAdd_seconds_to_timestamp _ -> pp_print_string fmt "ADD"
       | IAdd_timestamp_to_seconds _ -> pp_print_string fmt "ADD"
       | ISub_timestamp_seconds _ -> pp_print_string fmt "SUB"
-      | IDiff_timestamps _ -> pp_print_string fmt "DIFF"
+      | IDiff_timestamps _ -> pp_print_string fmt "SUB"
       | IAdd_tez _ -> pp_print_string fmt "ADD"
       | ISub_tez _ -> pp_print_string fmt "SUB_MUTEZ"
       | ISub_tez_legacy _ -> pp_print_string fmt "SUB"
@@ -1220,7 +1220,7 @@ module Scripts = struct
       | ILe _ -> pp_print_string fmt "LE"
       | IGe _ -> pp_print_string fmt "GE"
       | IAddress _ -> pp_print_string fmt "ADDRESS"
-      | IContract _ -> pp_print_string fmt "CONTACT"
+      | IContract _ -> pp_print_string fmt "CONTRACT"
       | IView _ -> pp_print_string fmt "VIEW"
       | ITransfer_tokens _ -> pp_print_string fmt "TRANSFER_TOKENS"
       | IImplicit_account _ -> pp_print_string fmt "IMPLICIT_ACCOUNT"
@@ -1527,8 +1527,8 @@ module Scripts = struct
     let sender_and_payer ~sender_opt ~payer_opt ~default_sender =
       match (sender_opt, payer_opt) with
       | None, None ->
-          (Contract.Originated default_sender, Signature.Public_key_hash.zero)
-      | Some c, None -> (c, Signature.Public_key_hash.zero)
+          (Contract.Originated default_sender, Implicit_account_repr.zero)
+      | Some c, None -> (c, Implicit_account_repr.zero)
       | None, Some c -> (Contract.Implicit c, c)
       | Some sender, Some payer -> (sender, payer)
     in
@@ -1617,18 +1617,7 @@ module Scripts = struct
       in
       entrypoint_type ctxt arg_type entrypoint entrypoints
     in
-    let script_view_type ctxt contract expr view =
-      let ctxt = Gas.set_unlimited ctxt in
-      let open Script_ir_translator in
-      let* {views; _}, _ = parse_toplevel ctxt expr in
-      let*? view_name = Script_string.of_string view in
-      match Script_map.get view_name views with
-      | None ->
-          Environment.Error_monad.tzfail
-            (View_helpers.View_not_found (contract, view))
-      | Some Script_typed_ir.{input_ty; output_ty; _} ->
-          return (input_ty, output_ty)
-    in
+    let script_view_type = View_helpers.script_view_type in
     let native_view_type ctxt contract kind view =
       let*? (Ex_kind_and_types (kind, _)) =
         Script_native_types.get_typed_kind_and_types kind
@@ -1860,10 +1849,13 @@ module Scripts = struct
             ~now_opt
             ~level_opt
         in
+        (* Cap the gas at the per-operation hard limit, as in
+           [run_script_view] below. *)
+        let hard_gas_limit = Constants.hard_gas_limit_per_operation ctxt in
         let gas =
-          Option.value
-            ~default:(Constants.hard_gas_limit_per_operation ctxt)
-            gas
+          match gas with
+          | Some gas -> Gas.Arith.min gas hard_gas_limit
+          | None -> hard_gas_limit
         in
         let ctxt = Gas.set_limit ctxt gas in
         let parameter =
@@ -1937,6 +1929,21 @@ module Scripts = struct
         in
         let contract = Contract.Originated contract_hash in
         let* balance = Contract.get_balance ctxt contract in
+        (* To execute the view and get the result, we use a wrapper
+           contract executing the VIEW instruction and storing the
+           result. Most step constants of the view execution are
+           inherited from the ones of the call to the wrapper script,
+           the notable exception is that the [SENDER] of the view is
+           the [SELF] of the wrapper script. *)
+        let*? sender_hash =
+          match sender_opt with
+          | None -> Result_syntax.return contract_hash
+          | Some (Contract.Originated sender_hash) ->
+              Result_syntax.return sender_hash
+          | Some (Contract.Implicit _ as sender) ->
+              Error_monad.error
+                (View_helpers.View_sender_must_be_originated sender)
+        in
         let ctxt, step_constants =
           compute_step_constants
             ctxt
@@ -1945,25 +1952,26 @@ module Scripts = struct
             ~chain_id
             ~sender_opt
             ~payer_opt
-            ~self:contract_hash
+            ~self:sender_hash
             ~now_opt
             ~level_opt
         in
-        (* Using [Gas.set_unlimited] won't work, since the interpreter doesn't
-           use this mode (see !4034#note_774734253) and still consumes gas.
-           Our best shot to emulate this is to use the maximum amount of
-           milligas possible which is represented by [2^62 - 1] according to
-           [Saturation_repr.saturated], which is [max_int]. *)
-        let max_gas = Gas.fp_of_milligas_int max_int in
+        (* Cap the gas of the view simulation at the per-operation hard gas
+           limit, also when [unlimited_gas] is set or when the request gives a
+           larger [gas]. [run_code] has the same cap (see
+           [configure_gas_and_step_constants]).
+
+           The [unlimited_gas] field stays in the input encoding for backward
+           compatibility. It now selects [hard_gas_limit_per_operation]. *)
+        let hard_gas_limit = Constants.hard_gas_limit_per_operation ctxt in
         let gas =
-          Option.value
-            ~default:(Constants.hard_gas_limit_per_operation ctxt)
-            gas
+          if unlimited_gas then hard_gas_limit
+          else
+            match gas with
+            | Some gas -> Gas.Arith.min gas hard_gas_limit
+            | None -> hard_gas_limit
         in
-        let ctxt =
-          if unlimited_gas then Gas.set_limit ctxt max_gas
-          else Gas.set_limit ctxt gas
-        in
+        let ctxt = Gas.set_limit ctxt gas in
         let viewer_script =
           View_helpers.make_michelson_viewer_script
             contract
@@ -3593,8 +3601,10 @@ module Dal = struct
     let all_delegates =
       Signature.Public_key_hash.Set.is_empty query_delegates
     in
-    Signature.Public_key_hash.Map.fold
+    Implicit_account_repr.Map.fold
       (fun delegate indexes acc ->
+        (* FIXME-PA *)
+        let delegate = Implicit_account_repr.Forbidden.to_pkh delegate in
         if
           all_delegates
           || Signature.Public_key_hash.Set.mem delegate query_delegates
@@ -4100,8 +4110,8 @@ let requested_levels ~default_level ctxt cycles levels =
 module Baking_rights = struct
   type t = {
     level : Raw_level.t;
-    delegate : public_key_hash;
-    consensus_key : public_key_hash;
+    delegate : Implicit_account_repr.t;
+    consensus_key : Signature.Public_key_hash.t;
     round : Round.t;
     timestamp : Timestamp.t option;
   }
@@ -4115,7 +4125,7 @@ module Baking_rights = struct
         {level; delegate; consensus_key; round; timestamp})
       (obj5
          (req "level" Raw_level.encoding)
-         (req "delegate" Signature.Public_key_hash.encoding)
+         (req "delegate" Implicit_account_repr.encoding)
          (req "round" Round.encoding)
          (opt "estimated_time" Timestamp.encoding)
          (req "consensus_key" Signature.Public_key_hash.encoding))
@@ -4130,7 +4140,7 @@ module Baking_rights = struct
     type baking_rights_query = {
       levels : Raw_level.t list;
       cycle : Cycle.t option;
-      delegates : Signature.Public_key_hash.t list;
+      delegates : Implicit_account_repr.t list;
       consensus_keys : Signature.Public_key_hash.t list;
       max_round : int option;
       all : bool;
@@ -4142,7 +4152,7 @@ module Baking_rights = struct
           {levels; cycle; delegates; consensus_keys; max_round; all})
       |+ multi_field "level" Raw_level.rpc_arg (fun t -> t.levels)
       |+ opt_field "cycle" Cycle.rpc_arg (fun t -> t.cycle)
-      |+ multi_field "delegate" Signature.Public_key_hash.rpc_arg (fun t ->
+      |+ multi_field "delegate" Implicit_account_repr.rpc_arg (fun t ->
              t.delegates)
       |+ multi_field "consensus_key" Signature.Public_key_hash.rpc_arg (fun t ->
              t.consensus_keys)
@@ -4229,12 +4239,12 @@ module Baking_rights = struct
     @@ List.fold_left
          (fun (acc, previous) r ->
            if
-             Signature.Public_key_hash.Set.exists
-               (Signature.Public_key_hash.equal r.delegate)
+             Implicit_account_repr.Set.exists
+               (Implicit_account_repr.equal r.delegate)
                previous
            then (acc, previous)
-           else (r :: acc, Signature.Public_key_hash.Set.add r.delegate previous))
-         ([], Signature.Public_key_hash.Set.empty)
+           else (r :: acc, Implicit_account_repr.Set.add r.delegate previous))
+         ([], Implicit_account_repr.Set.empty)
          rights
 
   let register () =
@@ -4272,9 +4282,7 @@ module Baking_rights = struct
           | [] -> rights
           | _ :: _ as delegates ->
               let is_requested p =
-                List.exists
-                  (Signature.Public_key_hash.equal p.delegate)
-                  delegates
+                List.exists (Implicit_account_repr.equal p.delegate) delegates
               in
               List.filter is_requested rights
         in
@@ -4303,7 +4311,7 @@ end
 
 module Attestation_rights = struct
   type delegate_rights = {
-    delegate : Signature.Public_key_hash.t;
+    delegate : Implicit_account_repr.t;
     consensus_key : Signature.Public_key_hash.t;
     first_slot : Slot.t;
     attesting_power : int;
@@ -4323,7 +4331,7 @@ module Attestation_rights = struct
       (fun (delegate, first_slot, attesting_power, consensus_key) ->
         {delegate; first_slot; attesting_power; consensus_key})
       (obj4
-         (req "delegate" Signature.Public_key_hash.encoding)
+         (req "delegate" Implicit_account_repr.encoding)
          (req "first_slot" Slot.encoding)
          (req "attesting_power" uint16)
          (req "consensus_key" Signature.Public_key_hash.encoding))
@@ -4348,7 +4356,7 @@ module Attestation_rights = struct
     type attestation_rights_query = {
       levels : Raw_level.t list;
       cycle : Cycle.t option;
-      delegates : Signature.Public_key_hash.t list;
+      delegates : Implicit_account_repr.t list;
       consensus_keys : Signature.Public_key_hash.t list;
     }
 
@@ -4358,7 +4366,7 @@ module Attestation_rights = struct
           {levels; cycle; delegates; consensus_keys})
       |+ multi_field "level" Raw_level.rpc_arg (fun t -> t.levels)
       |+ opt_field "cycle" Cycle.rpc_arg (fun t -> t.cycle)
-      |+ multi_field "delegate" Signature.Public_key_hash.rpc_arg (fun t ->
+      |+ multi_field "delegate" Implicit_account_repr.rpc_arg (fun t ->
              t.delegates)
       |+ multi_field "consensus_key" Signature.Public_key_hash.rpc_arg (fun t ->
              t.consensus_keys)
@@ -4459,9 +4467,7 @@ module Attestation_rights = struct
             List.exists
               (Signature.Public_key_hash.equal p.consensus_key)
               q.consensus_keys
-            || List.exists
-                 (Signature.Public_key_hash.equal p.delegate)
-                 q.delegates
+            || List.exists (Implicit_account_repr.equal p.delegate) q.delegates
           in
           List.filter_map
             (fun rights_at_level ->
@@ -4490,7 +4496,7 @@ end
 
 module Validators = struct
   type delegate = {
-    delegate : Signature.Public_key_hash.t;
+    delegate : Implicit_account_repr.t;
     consensus_key : Signature.public_key_hash;
     companion_key : Bls.Public_key_hash.t option;
     rounds : Round.t list;
@@ -4540,7 +4546,7 @@ module Validators = struct
           attestation_slot;
         })
       (obj6
-         (req "delegate" Signature.Public_key_hash.encoding)
+         (req "delegate" Implicit_account_repr.encoding)
          (req "rounds" (list Round.encoding))
          (req "consensus_key" Signature.Public_key_hash.encoding)
          (opt "companion_key" Bls.Public_key_hash.encoding)
@@ -4590,7 +4596,7 @@ module Validators = struct
 
     type validators_query = {
       levels : Raw_level.t list;
-      delegates : Signature.Public_key_hash.t list;
+      delegates : Implicit_account_repr.t list;
       consensus_keys : Signature.Public_key_hash.t list;
     }
 
@@ -4599,7 +4605,7 @@ module Validators = struct
       query (fun levels delegates consensus_keys ->
           {levels; delegates; consensus_keys})
       |+ multi_field "level" Raw_level.rpc_arg (fun t -> t.levels)
-      |+ multi_field "delegate" Signature.Public_key_hash.rpc_arg (fun t ->
+      |+ multi_field "delegate" Implicit_account_repr.rpc_arg (fun t ->
              t.delegates)
       |+ multi_field "consensus_key" Signature.Public_key_hash.rpc_arg (fun t ->
              t.consensus_keys)
@@ -4628,7 +4634,7 @@ module Validators = struct
     let* ctxt, rights = Baking.attesting_rights ctxt ~attested_level in
     return
       ( ctxt,
-        Signature.Public_key_hash.Map.fold
+        Implicit_account_repr.Map.fold
           (fun _pkh
                {
                  Baking.delegate;
@@ -4703,9 +4709,7 @@ module Validators = struct
           | [] -> rights
           | _ :: _ as delegates ->
               let is_requested p =
-                List.exists
-                  (Signature.Public_key_hash.equal p.delegate)
-                  delegates
+                List.exists (Implicit_account_repr.equal p.delegate) delegates
               in
               filter_with is_requested rights
         in
@@ -4746,14 +4750,14 @@ let get_blocks_preservation_cycles ~get_context =
   in
   return constants_parametrics.blocks_preservation_cycles
 
-type swrr_credit_entry = {delegate : Signature.Public_key_hash.t; credit : Z.t}
+type swrr_credit_entry = {delegate : Implicit_account_repr.t; credit : Z.t}
 
 let swrr_credit_entry_encoding =
   let open Data_encoding in
   conv
     (fun {delegate; credit} -> (delegate, credit))
     (fun (delegate, credit) -> {delegate; credit})
-    (obj2 (req "delegate" Signature.Public_key_hash.encoding) (req "credit" z))
+    (obj2 (req "delegate" Implicit_account_repr.encoding) (req "credit" z))
 
 module S = struct
   open Data_encoding
@@ -4962,19 +4966,10 @@ let register () =
           (Contract_services.Non_activated_feature SWRR)
       else
         let ctxt = Alpha_context.Internal_for_tests.to_raw ctxt in
-        Stake_storage.fold_on_active_delegates_with_minimal_stake_es
-          ctxt
-          ~order:`Undefined
-          ~init:[]
-          ~f:(fun pkh acc ->
-            let* credit_opt =
-              Storage.Contract.SWRR_credit.find
-                ctxt
-                (Contract_repr.Implicit pkh)
-            in
-            let credit = Option.value ~default:Z.zero credit_opt in
-            let entry = {delegate = pkh; credit} in
-            return (entry :: acc))) ;
+        let* credits_list = Storage.Stake.SWRR_credits.find ctxt in
+        let credits_list = Option.value ~default:[] credits_list in
+        return
+          (List.map (fun (delegate, credit) -> {delegate; credit}) credits_list)) ;
   Registration.register0
     ~chunked:false
     S.tz4_baker_number_ratio
@@ -5024,6 +5019,12 @@ let baking_power_distribution_for_current_cycle ctxt block =
 
 let tz4_baker_number_ratio ctxt ?cycle block =
   RPC_context.make_call0 S.tz4_baker_number_ratio ctxt block cycle ()
+
+let swrr_selected_bakers ctxt ?cycle block =
+  RPC_context.make_call0 S.swrr_selected_bakers ctxt block cycle ()
+
+let swrr_credits ctxt block =
+  RPC_context.make_call0 S.swrr_credits ctxt block () ()
 
 let rpc_services =
   register () ;

@@ -100,6 +100,10 @@ val find_value :
 val find_value_exn :
   t -> key -> Tezos_lazy_containers.Chunked_byte_vector.t Lwt.t
 
+(** [find_value_as_bytes durable key] is {!find_value} with the looked-up value
+    materialised as [bytes]. *)
+val find_value_as_bytes : t -> key -> bytes option Lwt.t
+
 (** [copy_tree_exn tree ?edit_readonly from_key to_key] produces a new tree in which a copy of
     the entire subtree at from_key is copied to to_key.
 
@@ -118,6 +122,23 @@ val move_tree_exn : t -> key -> key -> t Lwt.t
 
 (** [list durable key] returns the subkeys under [key]. *)
 val list : t -> key -> string list Lwt.t
+
+(** [fold durable ~init ~f] folds [f] over every value stored in [durable],
+    passing each value's key and its content. The traversal order is
+    unspecified.
+
+    Values are decoded and handed to [f] one at a time, so [fold] does not read
+    the whole durable state into memory: the only memory it retains is whatever
+    [f] accumulates into its result. *)
+val fold :
+  t ->
+  init:'a ->
+  f:
+    (string list ->
+    Tezos_lazy_containers.Chunked_byte_vector.t ->
+    'a ->
+    'a Lwt.t) ->
+  'a Lwt.t
 
 (** [count_subtrees durable key] returns the number of subtrees under [key]. *)
 val count_subtrees : t -> key -> int Lwt.t
@@ -162,6 +183,10 @@ val set_value_exn : t -> ?edit_readonly:bool -> key -> string -> t Lwt.t
 *)
 val create_value_exn :
   t -> ?edit_readonly:bool -> key -> int64 -> t option Lwt.t
+
+(** [max_store_io_size] is the largest number of bytes a single [store_read]
+    or [store_write] host call can transfer. *)
+val max_store_io_size : int64
 
 (** [write_value_exn ?edit_readonly durable key offset bytes] writes
     [bytes] to [key], starting at the given [offset].

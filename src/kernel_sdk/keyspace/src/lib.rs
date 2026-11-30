@@ -9,111 +9,199 @@
 //! for a given [`Key`]. Kernels can create and delete [`KeySpace`] instances as required
 //! and can generate hashes representing the entire state of a [`KeySpace`].
 
+use std::borrow::Cow;
 use std::str::FromStr;
 
+use tezos_smart_rollup_host::storage::v2;
+
+pub mod error;
+pub mod extensions;
+#[cfg(feature = "irmin-compat")]
+pub mod irmin_ds;
 #[cfg(feature = "irmin-compat")]
 mod irmin_path_validator;
+pub mod wasm_nds;
 
-/// The maximum size that a V2 durable storage key can have.
-#[cfg(not(feature = "irmin-compat"))]
-pub const MAX_STORE_V2_KEY_SIZE: usize = 256;
+/// The budget a caller building names has to stay within.
+#[cfg(feature = "irmin-compat")]
+pub use irmin_path_validator::{MAX_KEYSPACE_NAME_SIZE, MAX_KEY_SIZE};
+
+pub use error::{
+    ErrorKind, ExtensionError, KeySpaceError, KeySpaceLoaderError, ReadKind, WriteKind,
+};
 
 /// Key creation error
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum KeyError {
     /// Attempted to create a key that exceeds the maximum allowed size.
+    #[error("key exceeds the maximum allowed size")]
     KeyTooLarge,
     /// Path validation error (e.g. missing leading `/`, invalid bytes, empty step,
     /// or reserved `/readonly` prefix).
     #[cfg(feature = "irmin-compat")]
+    #[error("invalid irmin-durable path: {0}")]
     PathError(tezos_smart_rollup_host::path::PathError),
 }
 
 /// Key used to access data in a [`KeySpace`].
-#[repr(transparent)]
-pub struct Key([u8]);
+///
+/// A `Key` owns its validated bytes: borrowed for compile-time constants
+/// (see [`Key::from_static`]), owned for keys built dynamically (see
+/// [`Key::from_bytes`]). Being a sized, owned type, a key can be returned from
+/// a builder and passed by reference wherever a `&Key` is expected.
+///
+/// `Key` is guaranteed compatible with `WasmNds` key, regardless of whether
+/// `irmin-compat` feature is enabled.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Key(Cow<'static, [u8]>);
 
 impl Key {
-    // Fallback: when `irmin-compat` is not enabled, only a size check is performed.
-    // The full validation logic lives in `irmin_path_validator::Key::check_bytes`.
+    /// `Key` must be a valid [`v2::Key`].
     #[cfg(not(feature = "irmin-compat"))]
     const fn check_bytes(bytes: &[u8]) -> Result<(), KeyError> {
-        if bytes.len() > MAX_STORE_V2_KEY_SIZE {
-            return Err(KeyError::KeyTooLarge);
+        match v2::Key::new(bytes) {
+            Some(_key) => Ok(()),
+            None => Err(KeyError::KeyTooLarge),
         }
-        Ok(())
     }
 
-    /// Create a key from raw bytes.
+    /// Create a key from raw bytes, taking ownership of them.
     ///
-    /// Returns an error if `key` fails validation (see `Key::check_bytes` for rules).
-    pub fn from_bytes(key: &[u8]) -> Result<&Self, KeyError> {
-        Self::check_bytes(key)?;
-        // SAFETY: `Key` is `repr(transparent)` over `[u8]`, so `&[u8]` can be safely transmuted to `&Key`.
-        Ok(unsafe { std::mem::transmute::<&[u8], &Key>(key) })
+    /// Returns an error if `bytes` fails validation (see `Key::check_bytes`).
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, KeyError> {
+        Self::check_bytes(bytes)?;
+        Ok(Key(Cow::Owned(bytes.to_vec())))
     }
 
-    /// Create a key from raw bytes. Should only be used to create constant keys.
+    /// Create a key from static bytes without allocating. Should only be used
+    /// for constant keys.
     ///
-    /// Panics if `key` is an invalid set of bytes.
-    pub const fn from_static(key: &'static [u8]) -> &'static Self {
-        assert!(Self::check_bytes(key).is_ok(), "Invalid key");
-        // SAFETY: `Key` is `repr(transparent)` over `[u8]`, so `&[u8]` can be safely transmuted to `&Key`.
-        unsafe { std::mem::transmute(key) }
+    /// Panics if `bytes` is an invalid key.
+    pub const fn from_static(bytes: &'static [u8]) -> Self {
+        assert!(Self::check_bytes(bytes).is_ok(), "Invalid key");
+        Key(Cow::Borrowed(bytes))
+    }
+
+    /// The raw bytes of the key.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_ref()
+    }
+
+    /// A key made of `self` followed by `suffix`.
+    ///
+    /// Takes anything that reads as bytes, so a constant segment (`Key`) and a
+    /// computed one (a `String` from `format!`) compose the same way.
+    // TODO: https://linear.app/tezos/issue/L2-1971
+    // A key builder would take over the composition rules this leaves to the
+    // caller: irmin separators, prefix overlap, and bytes hex-encoded only to
+    // survive path validation.
+    pub fn concat(&self, suffix: impl AsRef<[u8]>) -> Result<Self, KeyError> {
+        let mut bytes = self.as_bytes().to_vec();
+        bytes.extend_from_slice(suffix.as_ref());
+        Self::try_from(bytes)
     }
 }
 
-impl core::fmt::Debug for Key {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "Key({self})")
+impl AsRef<[u8]> for Key {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl AsRef<v2::Key> for Key {
+    fn as_ref(&self) -> &v2::Key {
+        v2::Key::new(self.as_bytes())
+            .expect("KeySpace Key is guaranteed to always be a valid WasmNds Key")
+    }
+}
+
+impl TryFrom<Vec<u8>> for Key {
+    type Error = KeyError;
+
+    /// Create a key from owned bytes without reallocating.
+    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+        Self::check_bytes(&bytes)?;
+        Ok(Key(Cow::Owned(bytes)))
+    }
+}
+
+impl TryFrom<String> for Key {
+    type Error = KeyError;
+
+    /// Create a key from an owned string without reallocating.
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        Self::try_from(s.into_bytes())
     }
 }
 
 impl core::fmt::Display for Key {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        // SAFETY: with irmin-compat, Key bytes are valid ASCII path characters.
-        // Without irmin-compat, we print hex-encoded bytes directly.
-        match core::str::from_utf8(&self.0) {
+        // With irmin-compat, key bytes are valid ASCII path characters;
+        // otherwise we print the hex-encoded bytes.
+        match core::str::from_utf8(self.as_bytes()) {
             Ok(s) => f.write_str(s),
-            Err(_) => write!(f, "Key({:02x?})", &self.0),
+            Err(_) => write!(f, "{:02x?}", self.as_bytes()),
         }
     }
 }
 
 /// Name creation error
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NameError {
     /// Attempted to create a name that exceeds the maximum allowed size.
-    #[cfg(feature = "irmin-compat")]
+    #[error("name exceeds the maximum allowed size")]
     NameTooLong,
     /// Path validation error (e.g. missing leading `/`, trailing `/`, invalid bytes,
     /// or reserved `/readonly` prefix).
     #[cfg(feature = "irmin-compat")]
+    #[error("invalid irmin-durable storage path: {0}")]
     PathError(tezos_smart_rollup_host::path::PathError),
 }
 
 /// A validated keyspace name, used as a path prefix in durable storage.
+///
+/// Like [`Key`], a `Name` owns its validated bytes: borrowed for constants
+/// (see [`Name::from_static`]), owned when parsed at runtime (see its
+/// [`FromStr`] implementation).
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub struct Name(String);
+pub struct Name(Cow<'static, str>);
 
-impl core::fmt::Display for Name {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(&self.0)
+impl Name {
+    // [`Name`] must be a valid [`v2::Key`].
+    #[cfg(not(feature = "irmin-compat"))]
+    const fn check_bytes(bytes: &[u8]) -> Result<(), NameError> {
+        match v2::Key::new(bytes) {
+            Some(_key) => Ok(()),
+            None => Err(NameError::NameTooLong),
+        }
+    }
+
+    /// Create a name from a static string without allocating. Should only be
+    /// used for constant names.
+    ///
+    /// Panics if `name` is an invalid keyspace name.
+    pub const fn from_static(name: &'static str) -> Self {
+        assert!(Self::check_bytes(name.as_bytes()).is_ok(), "Invalid name");
+        Name(Cow::Borrowed(name))
+    }
+
+    #[cfg(all(pvm_kind = "wasm", not(feature = "irmin-compat")))]
+    fn as_key(&self) -> &v2::Key {
+        let name: &str = self.as_ref();
+        v2::Key::new(name.as_bytes())
+            .expect("KeySpace Name is guaranteed to always be a valid WasmNds key")
     }
 }
 
-impl Name {
-    // Fallback: when `irmin-compat` is not enabled, no validation is performed.
-    // The actual validation logic lives in `irmin_path_validator::Name::check_bytes`.
-    #[cfg(not(feature = "irmin-compat"))]
-    const fn check_bytes(_bytes: &[u8]) -> Result<(), NameError> {
-        Ok(())
+impl core::fmt::Display for Name {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.0.as_ref())
     }
 }
 
 impl AsRef<str> for Name {
     fn as_ref(&self) -> &str {
-        &self.0
+        self.0.as_ref()
     }
 }
 
@@ -122,16 +210,18 @@ impl FromStr for Name {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::check_bytes(s.as_bytes())?;
-        Ok(Name(s.to_owned()))
+        Ok(Name(Cow::Owned(s.to_owned())))
     }
 }
 
-#[derive(Debug)]
-pub enum KeySpaceWriteError {
-    /// Attempted to write more than the maximum allowed bytes at a given key.
-    ValueSizeExceeded,
-    /// The write offset exceeds the current length of the stored value.
-    InvalidOffset,
+impl TryFrom<String> for Name {
+    type Error = NameError;
+
+    /// Create a name from an owned string without reallocating.
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        Self::check_bytes(s.as_bytes())?;
+        Ok(Name(Cow::Owned(s)))
+    }
 }
 
 /// A key space in the durable storage.
@@ -139,29 +229,80 @@ pub enum KeySpaceWriteError {
 /// A `KeySpace` is a flat key-value store. Instances are created via
 /// [`KeySpaceLoader::load_or_create`].
 pub trait KeySpace {
+    /// The name this key space was loaded under, i.e. the [`Name`] passed to
+    /// [`KeySpaceLoader::load_or_create`] when this handle was created.
+    fn name(&self) -> &Name;
+
     /// Read the whole value associated with the key.
     /// Returns `None` if the key does not exist.
     fn get(&self, key: &Key) -> Option<Vec<u8>>;
 
-    /// Read a portion of the value associated with the key and return the number of bytes written.
-    /// Returns `None` if the key does not exist.
+    /// Read the first `N` bytes of the value associated with the key and return them in a fixed-size array.
+    /// Returns `None` if the key does not exist or if the value is shorter than `N` bytes.
+    ///
+    /// *NB* care should be taken that `N` is small - certainly smaller than a page on the current
+    /// architecture. Otherwise, it may be possible to trigger a stack overflow, by allocating too
+    /// much on the stack in one go - and bypassing rust's [guard page](https://doc.rust-lang.org/rustc/exploit-mitigations.html#stack-clashing-protection).
+    fn get_prefix_exact<const N: usize>(&self, key: &Key) -> Option<[u8; N]> {
+        self.read_exact_in(key, 0)
+    }
+
+    /// Reads the value at `key` into `buffer`, starting at `offset`, and
+    /// returns how many bytes it wrote there.
+    ///
+    /// `buffer` is a ceiling rather than a demand: at most its length is
+    /// read, and a shorter count means the value ended first, not that the
+    /// read fell short. `None` when the key is absent, or when `offset` is
+    /// past the end of the value.
     fn read(&self, key: &Key, offset: usize, buffer: &mut [u8]) -> Option<usize>;
 
-    /// Write the given value to the key.
-    fn set(
-        &mut self,
-        key: &Key,
-        value: impl AsRef<[u8]>,
-    ) -> Result<(), KeySpaceWriteError>;
+    /// Read the exact number of bytes from a portion of the value associated with the key and return them in a fixed-size array.
+    /// Returns `None` if the key does not exist or if the value is not long enough to read N bytes from the given offset.
+    ///
+    /// *NB* care should be taken that `N` is small - certainly smaller than a page on the current
+    /// architecture. Otherwise, it may be possible to trigger a stack overflow, by allocating too
+    /// much on the stack in one go - and bypassing rust's [guard page](https://doc.rust-lang.org/rustc/exploit-mitigations.html#stack-clashing-protection).
+    fn read_exact_in<const N: usize>(&self, key: &Key, offset: usize) -> Option<[u8; N]> {
+        let mut buffer = [0u8; N];
+        match self.read(key, offset, &mut buffer) {
+            Some(bytes_read) if bytes_read == N => Some(buffer),
+            _ => None,
+        }
+    }
 
-    /// Write data to the value at the given key starting at the given offset.
-    /// Returns the number of bytes written.
+    /// Replaces the whole value at `key`, creating the key if absent.
+    ///
+    /// Use [`Self::write`] to overwrite part of a value and keep the rest.
+    ///
+    /// # Errors
+    ///
+    /// - [`WriteKind::ValueSizeExceeded`] when `value` exceeds the largest
+    ///   value the key space accepts.
+    fn set(&mut self, key: &Key, value: impl AsRef<[u8]>) -> Result<(), KeySpaceError>;
+
+    /// Overwrites the `data.len()` bytes of the value at `key` that start at
+    /// `offset`, and returns `data.len()`.
+    ///
+    /// - Never truncates: the bytes before `offset` and those past
+    ///   `offset + data.len()` stay as they are. Writing a shorter encoding
+    ///   at `offset` 0 therefore leaves the tail of the longer one it
+    ///   replaced behind, where [`Self::set`] drops it.
+    /// - Extends the value when the write runs past its end; an `offset`
+    ///   equal to the current length appends.
+    /// - `offset` 0 on an absent key creates it.
+    ///
+    /// # Errors
+    ///
+    /// - [`WriteKind::InvalidOffset`] when `offset` is past the current
+    ///   length of the value, an absent key counting as length 0.
+    /// - [`WriteKind::ValueSizeExceeded`] when the write would push the
+    ///   value past the largest the key space accepts.
     fn write(
         &mut self,
         key: &Key,
         offset: usize,
         data: impl AsRef<[u8]>,
-    ) -> Result<usize, KeySpaceWriteError>;
+    ) -> Result<usize, KeySpaceError>;
 
     /// Retrieve the length of the value associated with the key.
     /// Returns `None` if the key does not exist.
@@ -189,15 +330,62 @@ pub trait KeySpace {
     fn hash(&self) -> Vec<u8>;
 }
 
-/// Error returned by [`KeySpaceLoader::load_or_create`].
-#[derive(Debug)]
-pub enum KeySpaceLoaderError {
-    /// A key space whose name overlaps (is a prefix of, or has as prefix) the
-    /// requested name is already loaded.
-    Overlapping,
-    /// A key space with this exact name is already loaded and has not been
-    /// dropped yet.
-    AlreadyLoaded,
+/// A mutable borrow of a [`KeySpace`] is itself a [`KeySpace`], forwarding to
+/// the borrowed handle. A caller holding a key space can therefore lend it to a
+/// structure that takes one by value, and keep it once that structure dies.
+impl<KS: KeySpace> KeySpace for &mut KS {
+    fn name(&self) -> &Name {
+        (**self).name()
+    }
+
+    fn get(&self, key: &Key) -> Option<Vec<u8>> {
+        (**self).get(key)
+    }
+
+    fn read(&self, key: &Key, offset: usize, buffer: &mut [u8]) -> Option<usize> {
+        (**self).read(key, offset, buffer)
+    }
+
+    fn set(&mut self, key: &Key, value: impl AsRef<[u8]>) -> Result<(), KeySpaceError> {
+        (**self).set(key, value)
+    }
+
+    fn write(
+        &mut self,
+        key: &Key,
+        offset: usize,
+        data: impl AsRef<[u8]>,
+    ) -> Result<usize, KeySpaceError> {
+        (**self).write(key, offset, data)
+    }
+
+    fn value_length(&self, key: &Key) -> Option<usize> {
+        (**self).value_length(key)
+    }
+
+    fn contains(&self, key: &Key) -> bool {
+        (**self).contains(key)
+    }
+
+    fn delete(&mut self, key: &Key) -> bool {
+        (**self).delete(key)
+    }
+
+    fn clear(&mut self) {
+        (**self).clear()
+    }
+
+    fn copy_from(&mut self, other: &Self) {
+        (**self).copy_from(other)
+    }
+
+    fn move_from(&mut self, other: &mut Self) {
+        (**self).move_from(other)
+    }
+
+    fn hash(&self) -> Vec<u8> {
+        (**self).hash()
+    }
 }
 
 /// A loader for [`KeySpace`] instances backed by a specific storage implementation.
@@ -216,10 +404,145 @@ pub trait KeySpaceLoader {
     /// key spaces simultaneously as long as their names do not overlap.
     ///
     /// Returns an error if the requested name overlaps with any
-    /// previously loaded key space, or if a key space with this exact
-    /// name is already loaded.
+    /// previously loaded key space, if a key space with this exact
+    /// name is already loaded, or if a loader that derives a name from
+    /// `name` (a mirroring wrapper) ends up with an invalid one, see
+    /// [`KeySpaceLoaderError::InvalidName`].
     fn load_or_create(
         &mut self,
         name: Name,
     ) -> Result<Self::KeySpace, KeySpaceLoaderError>;
+}
+
+/// Tests for [`KeySpace`] served through a mutable borrow. Keep the helpers
+/// generic: called on a `&mut KS` value directly, the `&mut self` methods
+/// resolve to `KS`'s own impl and skip the forwarder.
+#[cfg(all(test, feature = "irmin-compat"))]
+mod tests {
+    use super::*;
+    use crate::irmin_ds::{IrminKeySpaceRegistry, StorageV1KeySpaceCompat};
+    use tezos_smart_rollup_mock::{InMemoryStore, MockHost};
+
+    type MockKeySpace = StorageV1KeySpaceCompat<InMemoryStore>;
+
+    fn key(s: &[u8]) -> Key {
+        Key::from_bytes(s).unwrap()
+    }
+
+    /// Load `name` over `host`. Key spaces minted over one `host` share its
+    /// durable tree; the registry only keeps their names from overlapping.
+    fn load(
+        registry: &mut IrminKeySpaceRegistry,
+        host: &mut MockHost,
+        name: &str,
+    ) -> MockKeySpace {
+        // SAFETY: this registry is the only one minting key spaces over `host`,
+        // and it rejects overlapping names.
+        unsafe { registry.load_or_create(host, name.parse().unwrap()) }
+            .expect("name does not overlap a loaded one")
+    }
+
+    fn lent_reads_and_writes<KS: KeySpace>(mut base: KS) {
+        assert_eq!(base.name(), &"/lent".parse().unwrap());
+        assert_eq!(base.get(&key(b"/kept")), Some(b"before".to_vec()));
+        assert_eq!(base.value_length(&key(b"/kept")), Some(6));
+        assert!(base.contains(&key(b"/kept")));
+        assert!(!base.contains(&key(b"/absent")));
+
+        let mut buffer = [0u8; 3];
+        assert_eq!(base.read(&key(b"/kept"), 3, &mut buffer), Some(3));
+        assert_eq!(&buffer, b"ore");
+
+        base.set(&key(b"/added"), b"hello").unwrap();
+        assert_eq!(base.write(&key(b"/added"), 0, b"HELL").unwrap(), 4);
+        assert!(base.delete(&key(b"/kept")));
+        assert!(!base.delete(&key(b"/kept")));
+    }
+
+    fn lent_clear<KS: KeySpace>(mut base: KS) {
+        base.clear()
+    }
+
+    fn lent_hash<KS: KeySpace>(base: KS) -> Vec<u8> {
+        base.hash()
+    }
+
+    /// At `KS = &mut MockKeySpace`, `other: &KS` is a `&&mut MockKeySpace`,
+    /// hence `&&mut src` at the call site (`&mut &mut src` for `move_from`).
+    fn lent_copy_from<KS: KeySpace>(mut base: KS, other: &KS) {
+        base.copy_from(other)
+    }
+
+    fn lent_move_from<KS: KeySpace>(mut base: KS, other: &mut KS) {
+        base.move_from(other)
+    }
+
+    #[test]
+    fn borrowed_key_space_forwards_reads_and_writes() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut ks = load(&mut registry, &mut host, "/lent");
+        ks.set(&key(b"/kept"), b"before").unwrap();
+        let hash_before = ks.hash();
+
+        // The caller lends its key space, and keeps it.
+        lent_reads_and_writes(&mut ks);
+        assert_eq!(lent_hash(&mut ks), ks.hash());
+
+        // Every mutation made through the borrow is visible on the key space,
+        // and it is writable again now that the borrow is over.
+        assert_eq!(ks.get(&key(b"/added")), Some(b"HELLo".to_vec()));
+        assert!(!ks.contains(&key(b"/kept")));
+        assert_ne!(ks.hash(), hash_before);
+        ks.set(&key(b"/after"), b"again").unwrap();
+        assert!(ks.contains(&key(b"/after")));
+    }
+
+    #[test]
+    fn borrowed_key_space_forwards_clear() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut ks = load(&mut registry, &mut host, "/lent");
+        ks.set(&key(b"/a"), b"1").unwrap();
+        ks.set(&key(b"/b"), b"2").unwrap();
+
+        lent_clear(&mut ks);
+
+        assert!(!ks.contains(&key(b"/a")));
+        assert!(!ks.contains(&key(b"/b")));
+    }
+
+    #[test]
+    fn borrowed_key_space_forwards_copy_from() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut dst = load(&mut registry, &mut host, "/dst");
+        let mut src = load(&mut registry, &mut host, "/src");
+        dst.set(&key(b"/old"), b"dst").unwrap();
+        src.set(&key(b"/new"), b"src").unwrap();
+
+        lent_copy_from(&mut dst, &&mut src);
+
+        // `dst` holds `src`'s associations and only them, `src` holds its own.
+        assert_eq!(dst.get(&key(b"/new")), Some(b"src".to_vec()));
+        assert!(!dst.contains(&key(b"/old")));
+        assert_eq!(src.get(&key(b"/new")), Some(b"src".to_vec()));
+    }
+
+    #[test]
+    fn borrowed_key_space_forwards_move_from() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut dst = load(&mut registry, &mut host, "/dst");
+        let mut src = load(&mut registry, &mut host, "/src");
+        dst.set(&key(b"/old"), b"dst").unwrap();
+        src.set(&key(b"/new"), b"src").unwrap();
+
+        lent_move_from(&mut dst, &mut &mut src);
+
+        // `dst` holds `src`'s associations, and `src` is left empty.
+        assert_eq!(dst.get(&key(b"/new")), Some(b"src".to_vec()));
+        assert!(!dst.contains(&key(b"/old")));
+        assert!(!src.contains(&key(b"/new")));
+    }
 }

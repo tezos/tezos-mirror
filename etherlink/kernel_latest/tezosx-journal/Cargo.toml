@@ -20,12 +20,17 @@ rlp.workspace = true
 
 # Types
 evm-types.workspace = true
+tezos_ethereum.workspace = true
 michelson-types.workspace = true
+tezosx-types.workspace = true
 anyhow.workspace = true
 tezos-smart-rollup-host.workspace = true
 
 # Error handling
 thiserror.workspace = true
+
+# EVM inspectors
+evm-inspectors.workspace = true
 
 # Michelson runtime types (for CRAC receipt storage)
 tezos_tezlink.workspace = true
@@ -35,6 +40,7 @@ tezos_crypto_rs.workspace = true
 tezos_crypto_rs.workspace = true
 tezos-evm-logging.workspace = true
 tezos-smart-rollup-mock.workspace = true
+tezos-smart-rollup-encoding.workspace = true
 tezos_data_encoding.workspace = true
 tezos-protocol.workspace = true
 mir.workspace = true

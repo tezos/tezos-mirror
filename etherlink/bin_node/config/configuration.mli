@@ -41,7 +41,16 @@ type kernel_execution_config = {
   native_execution_policy : native_execution_policy;
       (** Policy deciding when to use the native execution for supported
           kernels. *)
+  preimages_download_concurrency : int;
+      (** Number of preimages fetched at a time when downloading a kernel from
+          [preimages_endpoint]. *)
 }
+
+(** Default value of [preimages_download_concurrency]. *)
+val default_preimages_download_concurrency : int
+
+(** Largest value accepted for [preimages_download_concurrency]. *)
+val max_preimages_download_concurrency : int
 
 type blueprints_publisher_config = {
   max_blueprints_lag : int;
@@ -122,6 +131,25 @@ type websockets_config = {
   rate_limit : websocket_rate_limit option;
 }
 
+(** Optional zstd compression of the large BLOB columns in
+    {!val:Evm_store.Transactions.store}, {!val:Evm_store.Blocks.store},
+    and {!val:Evm_store.Blueprints.store}. All fields have sensible
+    defaults. Because this sits under {!type:experimental_features}
+    the shape is allowed to evolve without a backward-compatibility
+    promise.
+
+    Note: a disable→re-enable cycle does not re-migrate. Any rows
+    written while the flag was off remain uncompressed, the cursor
+    table's fast path skips the migration on next startup, and the
+    storage savings on those rows are only realized when they are
+    rewritten. *)
+type sqlite_compression_config = {
+  compression_level : int;  (** zstd compression level used at INSERT time. *)
+  batch_size : int;
+      (** Maximum number of rows processed in a single migration batch
+          UPDATE. *)
+}
+
 (** Configuration settings for experimental features, with no backward
     compatibility guarantees. *)
 type experimental_features = {
@@ -135,7 +163,12 @@ type experimental_features = {
   periodic_snapshot_path : string option;
   preconfirmation_stream_enabled : bool;
   compact_receipt_encoding : bool;
+  sqlite_compression : sqlite_compression_config option;
 }
+
+(** Default zstd compression configuration (compression level 3,
+    10000-row batch size). *)
+val default_sqlite_compression_config : sqlite_compression_config
 
 type gcp_key = {
   project : string;
@@ -229,6 +262,10 @@ type t = {
   fee_history : fee_history;
   finalized_view : bool;
   history_mode : history_mode option;
+  gc_time_of_day : int option;
+      (** Time of day, in seconds since UTC midnight (0..86399), at which
+          the daily history garbage collection is performed. When [None],
+          the GC drifts relative to the previous garbage collection. *)
   db : db;
   opentelemetry : telemetry_config;
   tx_queue : tx_queue;
@@ -300,6 +337,19 @@ val string_of_history_mode_info : history_mode -> string
 
 val history_mode_of_string_opt : string -> history_mode option
 
+(** [gc_time_of_day_of_string s] parses a time of day ["HH:MM"] (or
+    ["HH:MM:SS"]), interpreted in UTC, into the number of seconds since
+    midnight. Returns [None] if [s] is malformed or out of range. *)
+val gc_time_of_day_of_string : string -> int option
+
+(** [string_of_gc_time_of_day seconds] renders [seconds] since UTC midnight
+    as ["HH:MM"] (or ["HH:MM:SS"] when there is a non-zero seconds part). *)
+val string_of_gc_time_of_day : int -> string
+
+(** Encoding for a GC time of day, serialized as a ["HH:MM"] (or ["HH:MM:SS"])
+    string. *)
+val gc_time_of_day_encoding : int Data_encoding.t
+
 (** [retention ~days] returns the GC parameters to retain [days] of history
     when provided or the default otherwise. *)
 val gc_param_from_retention_period : days:int -> garbage_collector_parameters
@@ -352,6 +402,7 @@ module Cli : sig
     ?dal_slots:int list ->
     ?network:supported_network ->
     ?history_mode:history_mode ->
+    ?gc_time_of_day:int ->
     ?sunset_sec:int64 ->
     ?rpc_timeout:float ->
     ?fail_on_divergence:bool ->
@@ -392,6 +443,7 @@ module Cli : sig
     ?restricted_rpcs:restricted_rpcs ->
     ?finalized_view:bool ->
     ?history_mode:history_mode ->
+    ?gc_time_of_day:int ->
     ?dal_slots:int list ->
     ?sunset_sec:int64 ->
     ?rpc_timeout:float ->
@@ -435,6 +487,7 @@ module Cli : sig
     ?dal_slots:int list ->
     ?network:supported_network ->
     ?history_mode:history_mode ->
+    ?gc_time_of_day:int ->
     ?sunset_sec:int64 ->
     ?rpc_timeout:float ->
     ?fail_on_divergence:bool ->

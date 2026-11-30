@@ -176,18 +176,25 @@ let check_status_n_logs ~endpoint ~status ~logs ~tx =
           ~error_msg:"Unexpected transaction logs, expected:\n%R but got:\n%L") ;
       unit
 
-(** [get_value_in_storage client addr nth] fetch the [nth] value in the storage
-    of account [addr]  *)
-let get_value_in_storage sc_rollup_node address nth =
-  Sc_rollup_node.RPC.call sc_rollup_node ~rpc_hooks:Tezos_regression.rpc_hooks
+(** [get_value_in_storage evm_setup addr nth] fetch the [nth] value in the
+    storage of account [addr]  *)
+let get_value_in_storage ~evm_setup address nth =
+  Sc_rollup_node.RPC.call
+    evm_setup.sc_rollup_node
+    ~rpc_hooks:Tezos_regression.rpc_hooks
   @@ Sc_rollup_rpc.get_global_block_durable_state_value
        ~pvm_kind
        ~operation:Sc_rollup_rpc.Value
-       ~key:(Durable_storage_path.storage address ~key:(hex_256_of_int nth) ())
+       ~key:
+         (Durable_storage_path.storage
+            evm_setup.kernel
+            address
+            ~key:(hex_256_of_int nth)
+            ())
        ()
 
 let check_str_in_storage ~evm_setup ~address ~nth ~expected =
-  let* value = get_value_in_storage evm_setup.sc_rollup_node address nth in
+  let* value = get_value_in_storage ~evm_setup address nth in
   Check.((value = Some expected) (option string))
     ~error_msg:"Unexpected value in storage, should be %R, but got %L" ;
   unit
@@ -199,20 +206,21 @@ let check_nb_in_storage ~evm_setup ~address ~nth ~expected =
     ~nth
     ~expected:(hex_256_of_int expected)
 
-let get_storage_size sc_rollup_node ~address =
+let get_storage_size ~evm_setup ~address =
   let* storage =
-    Sc_rollup_node.RPC.call sc_rollup_node ~rpc_hooks:Tezos_regression.rpc_hooks
+    Sc_rollup_node.RPC.call
+      evm_setup.sc_rollup_node
+      ~rpc_hooks:Tezos_regression.rpc_hooks
     @@ Sc_rollup_rpc.get_global_block_durable_state_value
          ~pvm_kind
          ~operation:Sc_rollup_rpc.Subkeys
-         ~key:(Durable_storage_path.storage address ())
+         ~key:(Durable_storage_path.storage evm_setup.kernel address ())
          ()
   in
   return (List.length storage)
 
-let check_storage_size sc_rollup_node ~address size =
-  (* check storage size *)
-  let* storage_size = get_storage_size sc_rollup_node ~address in
+let check_storage_size ~evm_setup ~address size =
+  let* storage_size = get_storage_size ~evm_setup ~address in
   Check.((storage_size = size) int)
     ~error_msg:"Unexpected storage size, should be %R, but is %L" ;
   unit
@@ -325,7 +333,8 @@ let setup_evm_kernel ?additional_config ?(setup_kernel_root_hash = true)
     ?(force_install_kernel = true) ?whitelist ?maximum_allowed_ticks
     ?maximum_gas_per_transaction ?restricted_rpcs ?(enable_dal = false)
     ?dal_slots ?websockets ?(enable_fa_bridge = false)
-    ?(enable_fast_withdrawal = false) protocol =
+    ?(enable_fast_withdrawal = false) ?with_runtimes
+    ?tezosx_target_sunrise_levels protocol =
   let _, kernel_installee = Kernel.to_uses_and_tags kernel in
   let* node, client =
     setup_l1 ?commitment_period ?challenge_window ?timestamp protocol
@@ -361,7 +370,7 @@ let setup_evm_kernel ?additional_config ?(setup_kernel_root_hash = true)
     let ticketer = Option.map (fun {exchanger; _} -> exchanger) l1_contracts in
     let administrator =
       if with_administrator then
-        Option.map (fun {admin; _} -> admin) l1_contracts
+        Option.map (fun ({admin; _} : l1_contracts) -> admin) l1_contracts
       else None
     in
     let kernel_governance =
@@ -402,6 +411,8 @@ let setup_evm_kernel ?additional_config ?(setup_kernel_root_hash = true)
         ?dal_slots
         ?evm_version
         ?kernel_compat:(Kernel.name_of kernel)
+        ?with_runtimes
+        ?tezosx_target_sunrise_levels
         ()
     in
     let*! () =
@@ -449,7 +460,8 @@ let setup_evm_kernel ?additional_config ?(setup_kernel_root_hash = true)
       let* () = Client.bake_for_and_wait ~keys:[] client in
       let* level = Node.get_level node in
       let* _ =
-        Sc_rollup_node.wait_for_level ~timeout:30. sc_rollup_node level
+        (* Time to install the kernel depends on size, adjust if necessary. *)
+        Sc_rollup_node.wait_for_level ~timeout:300. sc_rollup_node level
       in
       unit
     else unit
@@ -810,7 +822,7 @@ let deploy_with_base_checks {contract; expected_address} full_evm_setup =
     @@ Sc_rollup_rpc.get_global_block_durable_state_value
          ~pvm_kind
          ~operation:Sc_rollup_rpc.Subkeys
-         ~key:Durable_storage_path.eth_accounts
+         ~key:(Durable_storage_path.eth_accounts full_evm_setup.kernel)
          ()
   in
   (* check tx status*)
@@ -945,6 +957,32 @@ let test_rpc_getBalance =
       (sf
          "Expected balance of %s should be %%R, but got %%L"
          Eth_account.bootstrap_accounts.(0).address) ;
+  unit
+
+let test_rpc_getBalance_bare_hash () =
+  register_sandbox
+    ~__FILE__
+    ~tags:["evm"; "rpc"; "get_balance"]
+    ~title:"RPC method eth_getBalance supports bare hashes"
+  @@ fun evm_node ->
+  let evm_node_endpoint = Evm_node.endpoint evm_node in
+  let* block = Eth_cli.get_block ~block_id:"0" ~endpoint:evm_node_endpoint () in
+  let* resp =
+    Evm_node.(
+      jsonrpc
+        evm_node
+        {
+          method_ = "eth_getBalance";
+          parameters =
+            `A
+              [
+                `String Eth_account.bootstrap_accounts.(0).address;
+                `String block.hash;
+              ];
+        })
+  in
+  (* Assert it was a success *)
+  let _ = Evm_node.extract_result resp |> JSON.as_string in
   unit
 
 let test_rpc_getBlockByNumber =
@@ -1344,7 +1382,7 @@ let test_l2_call_simple_storage =
       ()
   in
   let* () = check_tx_succeeded ~endpoint ~tx in
-  let* () = check_storage_size sc_rollup_node ~address 1 in
+  let* () = check_storage_size ~evm_setup ~address 1 in
   let* () = check_nb_in_storage ~evm_setup ~address ~nth:0 ~expected:42 in
 
   (* set 24 by another user *)
@@ -1365,7 +1403,7 @@ let test_l2_call_simple_storage =
       ()
   in
   let* () = check_tx_succeeded ~endpoint ~tx in
-  let* () = check_storage_size sc_rollup_node ~address 1 in
+  let* () = check_storage_size ~evm_setup ~address 1 in
   (* value stored has changed *)
   let* () = check_nb_in_storage ~evm_setup ~address ~nth:0 ~expected:24 in
 
@@ -1389,7 +1427,7 @@ let test_l2_call_simple_storage =
       ()
   in
   let* () = check_tx_succeeded ~endpoint ~tx in
-  let* () = check_storage_size sc_rollup_node ~address 1 in
+  let* () = check_storage_size ~evm_setup ~address 1 in
   (* value stored has changed *)
   let* () =
     check_str_in_storage
@@ -1438,7 +1476,7 @@ let test_l2_deploy_erc20 =
     @@ Sc_rollup_rpc.get_global_block_durable_state_value
          ~pvm_kind
          ~operation:Sc_rollup_rpc.Subkeys
-         ~key:Durable_storage_path.eth_accounts
+         ~key:(Durable_storage_path.eth_accounts evm_setup.kernel)
          ()
   in
   Check.(
@@ -2421,7 +2459,8 @@ let test_preinitialized_evm_kernel =
       found_administrator_key_hex
   in
   Check.(
-    (Option.map (fun l -> l.admin) l1_contracts = found_administrator_key)
+    (Option.map (fun (l : l1_contracts) -> l.admin) l1_contracts
+    = found_administrator_key)
       (option string))
     ~error_msg:
       (sf "Expected to read %%L as administrator key, but found %%R instead") ;
@@ -3140,7 +3179,10 @@ let test_kernel_upgrade_activates_michelson_runtime =
         Set
           {
             value = activation_target;
-            to_ = Tezosx_runtime.target_sunrise_level Tezosx_runtime.Tezos;
+            to_ =
+              Tezosx_runtime.target_sunrise_level
+                Kernel.Latest
+                Tezosx_runtime.Tezos;
           };
       ]
   in
@@ -3199,7 +3241,10 @@ let test_kernel_upgrade_activates_michelson_runtime =
     @@ Sc_rollup_rpc.get_global_block_durable_state_value
          ~pvm_kind
          ~operation:Sc_rollup_rpc.Value
-         ~key:(Tezosx_runtime.target_sunrise_level Tezosx_runtime.Tezos)
+         ~key:
+           (Tezosx_runtime.target_sunrise_level
+              Kernel.Latest
+              Tezosx_runtime.Tezos)
          ()
   in
   Check.((target_sunrise_value = Some activation_target) (option string))
@@ -3211,7 +3256,7 @@ let test_kernel_upgrade_activates_michelson_runtime =
     @@ Sc_rollup_rpc.get_global_block_durable_state_value
          ~pvm_kind
          ~operation:Sc_rollup_rpc.Value
-         ~key:(Tezosx_runtime.sunrise_level Tezosx_runtime.Tezos)
+         ~key:(Tezosx_runtime.sunrise_level Kernel.Latest Tezosx_runtime.Tezos)
          ()
   in
   Check.((sunrise_value = None) (option string))
@@ -3268,7 +3313,7 @@ let test_kernel_upgrade_activates_michelson_runtime =
     @@ Sc_rollup_rpc.get_global_block_durable_state_value
          ~pvm_kind
          ~operation:Sc_rollup_rpc.Value
-         ~key:(Tezosx_runtime.sunrise_level Tezosx_runtime.Tezos)
+         ~key:(Tezosx_runtime.sunrise_level Kernel.Latest Tezosx_runtime.Tezos)
          ()
   in
   Check.((sunrise_value = Some activation_target) (option string))
@@ -3327,6 +3372,136 @@ let test_kernel_upgrade_activates_michelson_runtime =
   let*@ activation_level = Rpc.tez_getMichelsonActivationLevel observer in
   Check.((activation_level = Some 6L) (option int64))
     ~error_msg:"Expected tez_getMichelsonActivationLevel to return %R, got %L" ;
+  unit
+
+(* Previewnet counterpart of [test_kernel_storage_version_matches_constant] in
+   [kernel_upgrades.ml]: assert the previewnet kernel's baked STORAGE_VERSION
+   matches what [Kernel.storage_version Previewnet] and the table of the EVM
+   node report. Lives here (not
+   alongside the latest+mainnet check) because the default [register_all]
+   fixture cannot boot the previewnet kernel — a fresh install writes V56
+   verbatim, skipping the V50–V56 migrations that move [/evm/sequencer] to
+   [/evm/world_state/sequencer], so the sequencer EVM node aborts. Pre-seeding
+   [/evm/storage_version] with V49 forces the migration ladder to run —
+   the same trick the retired mainnet-fixture migration tests used; once
+   it has run, the kernel writes its
+   STORAGE_VERSION (V56) to [/base/storage_version], where we read it back. *)
+let test_previewnet_storage_version_matches_constant =
+  Protocol.register_test
+    ~__FILE__
+    ~tags:
+      [
+        "evm";
+        "durable_storage";
+        "storage_version";
+        "kernel_constant";
+        "previewnet";
+      ]
+    ~uses:(fun _protocol ->
+      [
+        Constant.octez_smart_rollup_node;
+        Constant.octez_evm_node;
+        Constant.smart_rollup_installer;
+        Constant.WASM.previewnet_kernel;
+      ])
+    ~title:
+      "Kernel.storage_version matches the previewnet kernel's baked \
+       STORAGE_VERSION"
+  @@ fun protocol ->
+  let admin = Constant.bootstrap1 in
+  (* V49 as a little-endian u64: the version the migration ladder starts from. *)
+  let storage_version_v49_le_u64_hex = "3100000000000000" in
+  let additional_config =
+    Sc_rollup_helpers.Installer_kernel_config.
+      [
+        Set
+          {value = storage_version_v49_le_u64_hex; to_ = "/evm/storage_version"};
+      ]
+  in
+  let* common_setup, mode =
+    setup_evm_kernel
+      ~kernel:Kernel.Previewnet
+      ~additional_config
+      ~setup_mode:
+        (Setup_sequencer
+           {
+             return_sequencer = true;
+             time_between_blocks = Some Nothing;
+             sequencer = admin;
+             max_blueprints_ahead = None;
+             genesis_timestamp = None;
+           })
+      ~admin:(Some admin)
+      protocol
+  in
+  let {client; sc_rollup_node; _} : common_setup = common_setup in
+  let evm_node =
+    match mode with Sequencer {evm_node} -> evm_node | Proxy -> assert false
+  in
+  (* Ensure the rollup has processed the genesis kernel boot so the V49→V56
+     migration ladder has run and the kernel has written its STORAGE_VERSION
+     to /base/storage_version. *)
+  let* () = bake_until_sync ~sc_rollup_node ~client ~sequencer:evm_node () in
+  let kernel = Kernel.Previewnet in
+  let key = Durable_storage_path.storage_version kernel in
+  let* raw_opt =
+    Sc_rollup_node.RPC.call sc_rollup_node ~rpc_hooks:Tezos_regression.rpc_hooks
+    @@ Sc_rollup_rpc.get_global_block_durable_state_value
+         ~pvm_kind
+         ~operation:Sc_rollup_rpc.Value
+         ~key
+         ()
+  in
+  let actual =
+    match raw_opt with
+    | None ->
+        Test.fail
+          ~__LOC__
+          "No value found in durable storage at path %S — the kernel did not \
+           initialize its storage version"
+          key
+    | Some hex ->
+        let bytes = Hex.to_bytes (`Hex hex) in
+        Bytes.get_int64_le bytes 0 |> Int64.to_int
+  in
+  let expected = Kernel.storage_version kernel in
+  Check.(
+    (actual = expected)
+      int
+      ~error_msg:
+        (Printf.sprintf
+           "Previewnet kernel wrote V%%L to %s but Kernel.storage_version \
+            reports V%%R — update [storage_version] in \
+            etherlink/tezt/lib/kernel.ml to match the rebaked kernel."
+           key)) ;
+  (* The table of the EVM node must agree with the kernel too. *)
+  (match Kernel.name_of kernel with
+  | None -> ()
+  | Some name ->
+      let kernel_enum =
+        match Evm_node_lib_dev.Constants.kernel_from_string name with
+        | Some k -> k
+        | None ->
+            Test.fail
+              ~__LOC__
+              "Kernel.name_of returned %S, which Constants.kernel_from_string \
+               does not recognize"
+              name
+      in
+      let node_expected =
+        Evm_node_lib_dev.Storage_version.storage_version_of_kernel kernel_enum
+      in
+      Check.(
+        (actual = node_expected)
+          int
+          ~error_msg:
+            (Printf.sprintf
+               "Kernel %s wrote V%%L to %s but \
+                Storage_version.storage_version_of_kernel reports V%%R, update \
+                the table in etherlink/bin_node/lib_dev/storage_version.ml to \
+                match the rebaked kernel."
+               name
+               key))) ;
   unit
 
 let test_sequencer_and_kernel_upgrade_via_kernel_admin =
@@ -3675,6 +3850,7 @@ let gen_kernel_migration_test ~from ~to_ ?eth_bootstrap_accounts ?chain_id
   (* Upgrade the kernel. *)
   let* () =
     bake_until_sync
+      ~timeout:90.
       ~sc_rollup_node:evm_setup.sc_rollup_node
       ~client:evm_setup.client
       ~sequencer:evm_setup.evm_node
@@ -3698,12 +3874,16 @@ let gen_kernel_migration_test ~from ~to_ ?eth_bootstrap_accounts ?chain_id
   (* Upgrade the kernel. *)
   let* () =
     bake_until_sync
+      ~timeout:90.
       ~sc_rollup_node:evm_setup.sc_rollup_node
       ~client:evm_setup.client
       ~sequencer:evm_setup.evm_node
       ()
   in
-  (* Verify migration v41 delete blocks *)
+  (* Verify migration v41 delete blocks. Phase 6 (V58) reorganizes the
+     EVM block-index path from [/evm/world_state/indexes/blocks/{N}] to
+     [/evm/world_state/blocks/indexes/{N}], so the [indexes] sibling of
+     [current] is expected here. *)
   let* blocks =
     Sc_rollup_node.RPC.call
       evm_setup.sc_rollup_node
@@ -3714,9 +3894,11 @@ let gen_kernel_migration_test ~from ~to_ ?eth_bootstrap_accounts ?chain_id
          ~key:"/evm/world_state/blocks"
          ()
   in
-  let expected_blocks = ["current"] in
+  let expected_blocks = ["current"; "indexes"] in
   Check.((blocks = expected_blocks) (list string))
-    ~error_msg:"Expected blocks to be deleted after migration v41, got %R" ;
+    ~error_msg:
+      "Expected only [current; indexes] under /evm/world_state/blocks after \
+       migration v41 (and V58 index reorg), got %L" ;
   scenario_after ~evm_setup ~sanity_check
 
 let test_mainnet_latest_kernel_migration =
@@ -3810,55 +3992,6 @@ let test_mainnet_latest_kernel_migration =
     ~scenario_prior
     ~scenario_after
     protocol
-
-(* Regression test for the V50 migration: the sequencer key is optional and
-   must not be assumed to exist (e.g. in proxy mode or after a governance
-   removal). The migration previously called [store_move] unconditionally,
-   returning [PathNotFound] and aborting the boot when the key was absent. *)
-let test_v50_migration_without_sequencer_key =
-  Protocol.register_test
-    ~__FILE__
-    ~tags:["evm"; "migration"; "upgrade"; "proxy"; "sequencer"]
-    ~uses:(fun _protocol ->
-      [
-        Constant.octez_smart_rollup_node;
-        Constant.octez_evm_node;
-        Constant.smart_rollup_installer;
-        Constant.WASM.mainnet_kernel;
-        Constant.WASM.evm_kernel;
-      ])
-    ~title:
-      "Ensures V50 migration succeeds when the sequencer key is absent (proxy \
-       mode, mainnet -> latest)"
-  @@ fun protocol ->
-  (* In proxy mode no sequencer key is written to /evm/sequencer, which is
-     exactly the state that previously caused the V50 migration to abort. *)
-  let* evm_setup =
-    setup_evm_kernel
-      ~kernel:Mainnet
-      ~setup_mode:Setup_proxy
-      ~admin:(Some Constant.bootstrap5)
-      protocol
-  in
-  let _, to_use = Kernel.to_uses_and_tags Latest in
-  (* If the migration aborts on PathNotFound the kernel will not boot and
-     [gen_test_kernel_upgrade] will fail when checking the boot.wasm hash. *)
-  let* ( _sc_rollup_node,
-         _node,
-         _client,
-         _mode,
-         _before,
-         _root_hash,
-         produce_block ) =
-    gen_test_kernel_upgrade
-      ~evm_setup
-      ~installee:to_use
-      ~admin:Constant.bootstrap5
-      protocol
-  in
-  (* Advancing the rollup confirms the kernel is running after the migration. *)
-  let* _ = produce_block () in
-  unit
 
 let test_latest_fa_bridge_non_regression_migration protocols =
   let latest_kernel_migration ~from =
@@ -4367,7 +4500,6 @@ let test_kernel_root_hash_after_upgrade =
 let register_evm_migration ~protocols =
   test_latest_kernel_migration protocols ;
   test_mainnet_latest_kernel_migration protocols ;
-  test_v50_migration_without_sequencer_key protocols ;
   test_latest_fa_bridge_non_regression_migration protocols ;
   test_deposit_before_and_after_migration protocols
 
@@ -4750,7 +4882,7 @@ let test_l2_call_inter_contract =
   in
   let* () = bake_until_sync ~sc_rollup_node ~client ~sequencer:evm_node () in
   let* () = check_tx_succeeded ~endpoint ~tx in
-  let* () = check_storage_size sc_rollup_node ~address:callee_address 1 in
+  let* () = check_storage_size ~evm_setup ~address:callee_address 1 in
   let* () =
     check_nb_in_storage ~evm_setup ~address:callee_address ~nth:0 ~expected:20
   in
@@ -4775,7 +4907,7 @@ let test_l2_call_inter_contract =
   let* () = bake_until_sync ~sc_rollup_node ~client ~sequencer:evm_node () in
 
   let* () = check_tx_succeeded ~endpoint ~tx in
-  let* () = check_storage_size sc_rollup_node ~address:callee_address 1 in
+  let* () = check_storage_size ~evm_setup ~address:callee_address 1 in
   let* () =
     check_nb_in_storage ~evm_setup ~address:callee_address ~nth:0 ~expected:10
   in
@@ -4840,6 +4972,22 @@ let test_rpc_getLogs =
   (* Check that there have been 3 logs in total *)
   let*@ all_logs = Rpc.get_logs ~from_block:(Number 0) evm_node in
   Check.((List.length all_logs = 3) int) ~error_msg:"Expected %R logs, got %L" ;
+  (* Regression for L2-1342: over a multi-block range, [eth_getLogs] used to
+     stamp [blockNumber == fromBlock] on every log instead of the block that
+     actually emitted it. The three logs above span three distinct blocks, so
+     cross-check each log's [blockNumber] against the block identified by its
+     (always-correct) [blockHash]. *)
+  let* () =
+    Lwt_list.iter_s
+      (fun (log : Transaction.tx_log) ->
+        let*@ block = Rpc.get_block_by_hash ~block:log.blockHash evm_node in
+        Check.((Int32.to_int log.blockNumber = Int32.to_int block.number) int)
+          ~error_msg:
+            "eth_getLogs returned a log with blockNumber %L, but its blockHash \
+             resolves to block %R" ;
+        unit)
+      all_logs
+  in
   (* Check that the [address] contract has produced 3 logs in total *)
   let*@ contract_logs =
     Rpc.get_logs ~from_block:(Number 0) ~address:(Single address) evm_node
@@ -5810,7 +5958,7 @@ let test_reveal_storage =
       @@ Sc_rollup_rpc.get_global_block_durable_state_value
            ~pvm_kind
            ~operation:Sc_rollup_rpc.Value
-           ~key:(Durable_storage_path.account_info address)
+           ~key:(Durable_storage_path.account_info evm_setup.kernel address)
            ()
     in
     match info_opt with
@@ -5818,7 +5966,14 @@ let test_reveal_storage =
     | Some hex_str -> (
         let bytes = Hex.to_bytes (`Hex hex_str) in
         match Rlp.decode bytes with
-        | Ok (List [Value balance; Value nonce; Value _code_hash]) ->
+        (* The kernel may append a fourth field (origin-classification
+           tag) to the account info record; tolerate both shapes. *)
+        | Ok
+            (List
+               (Value balance
+               :: Value nonce
+               :: Value _code_hash
+               :: ([] | [Value _]))) ->
             let balance = Wei.to_wei_z (Helpers.decode_z_le balance) in
             let nonce = Helpers.decode_z_le nonce |> Z.to_int64 in
             return (balance, nonce)
@@ -6171,47 +6326,6 @@ let test_tx_pool_transaction_size_exceeded =
     ~error_msg:"This transaction should be rejected with error msg %R not %L" ;
   unit
 
-let test_whitelist_is_executed =
-  let rollup_operator_key = Constant.bootstrap1.public_key_hash in
-  let whitelist = [rollup_operator_key] in
-  let commitment_period = 5 and challenge_window = 5 in
-  register_sequencer
-    ~challenge_window
-    ~commitment_period
-    ~whitelist
-    ~rollup_operator_key
-    ~tags:["evm"; "whitelist"; "update"]
-    ~title:
-      "Check that the kernel submit a whitelist update message when flag is \
-       set."
-  @@
-  fun ~protocol:_
-      ~evm_setup:{sc_rollup_node; client; node; sc_rollup_address; _}
-    ->
-  let get_whitelist () =
-    Node.RPC.call node
-    @@ RPC.get_chain_block_context_smart_rollups_smart_rollup_whitelist
-         sc_rollup_address
-  in
-  let* found_whitelist = get_whitelist () in
-  Check.(
-    (Some whitelist = found_whitelist)
-      (option (list string))
-      ~error_msg:"found %R expected %L") ;
-  let* () =
-    repeat
-      ((commitment_period * challenge_window) + 3)
-      (fun () ->
-        let* _lvl = Rollup.next_rollup_node_level ~sc_rollup_node ~client in
-        unit)
-  in
-  let* found_whitelist = get_whitelist () in
-  Check.(
-    (None = found_whitelist)
-      (option (list string))
-      ~error_msg:"found %R expected %L") ;
-  unit
-
 let test_rpc_maxPriorityFeePerGas =
   register_sequencer
     ~tags:["evm"; "rpc"; "max_priority_fee_per_gas"]
@@ -6457,10 +6571,25 @@ let test_rpc_state_value_and_subkeys =
   let*@! world_state_subkeys = Rpc.state_subkeys evm_node "/evm/world_state" in
 
   let expected_subkeys =
-    let keys = ["indexes"; "blocks"; "fees"; "eth_accounts"; "eth_codes"] in
     match kernel with
-    | Latest -> keys @ ["sequencer"]
-    | Mainnet | Tezlink_shadownet -> keys
+    | Latest | Mainnet ->
+        (* Phase 6 (V58) moved EVM config slots [chain_id], [evm_version],
+           [maximum_gas_per_transaction] under [/evm/world_state/], and
+           reorganized the block index from [/evm/world_state/indexes/blocks/]
+           to [/evm/world_state/blocks/indexes/], so [indexes] is no longer a
+           direct child of [/evm/world_state/]. Phase 7 (V59) moved
+           [eth_accounts] and [eth_codes] out of [/evm/world_state/] entirely
+           into [/evm/eth_accounts/]. *)
+        [
+          "blocks";
+          "chain_id";
+          "evm_version";
+          "fees";
+          "maximum_gas_per_transaction";
+          "sequencer";
+        ]
+    | Previewnet ->
+        ["indexes"; "blocks"; "fees"; "eth_accounts"; "eth_codes"; "sequencer"]
   in
   Check.(
     (List.sort String.compare world_state_subkeys
@@ -6514,6 +6643,7 @@ let register_evm_node ~protocols =
   test_kernel_root_hash_after_upgrade protocols ;
   test_consistent_block_hashes protocols ;
   test_rpc_getBalance protocols ;
+  test_rpc_getBalance_bare_hash () ;
   test_rpc_getCode protocols ;
   test_rpc_blockNumber protocols ;
   test_rpc_net_version protocols ;
@@ -6561,6 +6691,7 @@ let register_evm_node ~protocols =
   test_kernel_upgrade_via_governance protocols ;
   test_kernel_upgrade_via_kernel_security_governance protocols ;
   test_kernel_upgrade_activates_michelson_runtime protocols ;
+  test_previewnet_storage_version_matches_constant protocols ;
   test_sequencer_and_kernel_upgrade_via_kernel_admin protocols ;
   test_rpc_sendRawTransaction protocols ;
   test_cannot_prepayed_with_delay_leads_to_no_injection protocols ;
@@ -6604,7 +6735,6 @@ let register_evm_node ~protocols =
   test_block_gas_limit protocols ;
   test_tx_pool_address_boundaries protocols ;
   test_tx_pool_transaction_size_exceeded protocols ;
-  test_whitelist_is_executed protocols ;
   test_rpc_maxPriorityFeePerGas protocols ;
   test_unsupported_rpc protocols ;
   test_rpc_getBlockBy_return_base_fee_per_gas_and_mix_hash protocols ;

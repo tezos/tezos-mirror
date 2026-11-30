@@ -24,7 +24,7 @@
 (*                                                                           *)
 (*****************************************************************************)
 
-type version = V0 | V1 | V2 | V3 | V4 | V5 | V6 | VExperimental
+type version = V0 | V1 | V2 | V3 | V4 | V5 | V6 | V7 | VExperimental
 
 (** [int_of_version v] is the rank of [v] in the linear order
     [V0 < V1 < V2 < V3 < V4 < V5 < V6 < ... < VExperimental].
@@ -45,6 +45,7 @@ let int_of_version = function
   | V4 -> 4
   | V5 -> 5
   | V6 -> 6
+  | V7 -> 7
   | VExperimental -> max_int
 
 (** [compare_version va vb] is negative if [va] is a less recent
@@ -70,6 +71,7 @@ let versions =
     ("2.0.0-r4", V4);
     ("2.0.0-r5", V5);
     ("2.0.0-r6", V6);
+    ("2.0.0-r7", V7);
     ("2.0.0-experimental", VExperimental);
   ]
 

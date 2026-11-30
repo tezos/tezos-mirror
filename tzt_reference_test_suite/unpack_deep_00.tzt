@@ -27,11 +27,6 @@
 #   - a stack of ~20 MB or more survives k=24 entirely (the issue's operational
 #     stopgap), so on such a machine this test passes even against an unbounded
 #     decoder. If the CI stack size changes, re-verify against an unfixed build.
-#
-# NB this test is excluded from the file list handed to MIR's tzt_runner (see
-# etherlink/ci/etherlink_ci.ml): MIR still decodes Micheline recursively and
-# does not meter decoding gas, so it aborts on this input rather than reporting
-# a result. Only the octez-client TZT runner exercises it here.
 input { Stack_elt int 24 };
 output Gas_exhaustion;
 code { PUSH bytes 0x0500 ; SWAP ; PUSH bool True ;
