@@ -82,6 +82,9 @@ The smart rollup node exposes different RPCs depending on the underlying L1
 protocol in use. Their specification is given in the sections below.
 (The exact versions of the rollup node for which these files are produced can be
 seen in the field ``.info.version`` within each file.)
+The smart rollup node is released separately from Octez, with versions of the
+form ``YYYYMMDD`` (see :doc:`../releases/smart_rollup_node_changelog`), so the
+versions below are rollup node versions.
 
 .. TODO #2170: add/remove section(s)
 
@@ -91,7 +94,7 @@ Ushuaia RPCs
 The OpenAPI specifications for the RPCs of the smart rollup node for the Ushuaia
 (``PsUshuai``) protocol proposal can be found at:
 
-- `ushuaia-smart-rollup-node-openapi <../_static/ushuaia-smart-rollup-node-openapi.html>`__ (version 25.3)
+- `ushuaia-smart-rollup-node-openapi <../_static/ushuaia-smart-rollup-node-openapi.html>`__ (version 20261130)
 
 Alpha RPCs
 ----------
