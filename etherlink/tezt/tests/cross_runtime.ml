@@ -2969,7 +2969,7 @@ end
  *  a {!CracRunnerWrapper.S} and passes it to [body]. *)
 let register_crac_runner_test ~title ?(tags = [])
     ?(minimum_base_fee_per_gas = crac_minimum_base_fee_per_gas) ?da_fee_per_byte
-    ?sequencer_pool_address body =
+    ?sequencer_pool_address ?evm_version body =
   let with_runtimes = Tezosx_runtime.[Tezos] in
   let tags =
     ["tezosx"]
@@ -2986,6 +2986,7 @@ let register_crac_runner_test ~title ?(tags = [])
     ~minimum_base_fee_per_gas
     ?da_fee_per_byte
     ?sequencer_pool_address
+    ?evm_version
     ~tez_bootstrap_accounts:Evm_node.tez_default_bootstrap_accounts
   @@ fun sequencer ->
   let sender = Eth_account.bootstrap_accounts.(0) in
@@ -3002,7 +3003,7 @@ let register_crac_runner_test ~title ?(tags = [])
       ~sequencer
       ~client
       ~client_tezlink
-      ~evm_version:(Kernel.select_evm_version Kernel.Latest)
+      ~evm_version:(Kernel.select_evm_version ?evm_version Kernel.Latest)
       ~sender
       ~source
       Michelson_contracts.tezlink_protocol
@@ -17351,6 +17352,62 @@ let test_residue_sweep_with_zero_value_poke () =
       ~error_msg:(prefix ^ ": native balance delta %L mutez, expected %R mutez")) ;
   unit
 
+(** A Michelson operation reaches the gateway, which runs an EVM leg that
+    creates a funded child selfdestructing to itself in its creation: the
+    child keeps its balance (as an empty, nonce-0 account) on Amsterdam and
+    the balance is burned before. *)
+let test_selfdestruct_to_self_in_creation_in_crac_leg ~evm_version =
+  let version = Evm_version.to_string evm_version in
+  register_crac_runner_test
+    ~title:
+      (sf "CRAC: SELFDESTRUCT to self in creation in an EVM leg (%s)" version)
+    ~tags:["selfdestruct"; version]
+    ~evm_version
+  @@ fun (module Wrapper) ->
+  let open Wrapper in
+  let prefix = "SELFDESTRUCT-CRAC-LEG" in
+  let* creator =
+    EvmContract.deploy_solidity_contract
+      ~evm_version
+      ~sequencer
+      ~sender
+      ~nonce:(evm_nonce ())
+      ~contract:Solidity_contracts.selfdestruct_to_self_in_creation
+      ()
+  in
+  let funding_mutez = 3 in
+  let* () =
+    Gateway.call_evm
+      ~evm_target:(`Evm_runner creator)
+      ~method_sig:"run()"
+      ~abi_params:""
+      ~amount:funding_mutez
+      ()
+  in
+  let endpoint = Evm_node.endpoint sequencer in
+  let* child = Cast.call "child()(address)" ~endpoint ~address:creator in
+  let child = String.trim child in
+  let funding = Wei.of_tez (Tez.of_mutez_int funding_mutez) in
+  let expected_balance =
+    match evm_version with
+    | Evm_version.Amsterdam -> funding
+    | Shanghai | Cancun | Prague | Osaka -> Wei.zero
+  in
+  let*@ balance = Rpc.get_balance ~address:child sequencer in
+  Check.(
+    (balance = expected_balance)
+      Wei.typ
+      ~error_msg:(prefix ^ ": child balance %L, expected %R")) ;
+  let*@ code = Rpc.get_code ~address:child sequencer in
+  Check.(
+    (code = "0x")
+      string
+      ~error_msg:(prefix ^ ": child has code %L, expected none")) ;
+  let*@ nonce = Rpc.get_transaction_count ~address:child sequencer in
+  Check.(
+    (nonce = 0L) int64 ~error_msg:(prefix ^ ": child nonce %L, expected 0")) ;
+  unit
+
 (** A contract SELFDESTRUCTs its balance onto a materialized alias: the
     transfer bypasses the alias's receive()/fallback() entirely, so the
     balance is stranded there until a later poke recovers it. *)
@@ -19752,6 +19809,10 @@ let () =
   test_residue_sweep_with_payment () ;
   test_residue_sweep_with_zero_value_poke () ;
   test_selfdestruct_residue_recovered_by_poke () ;
+  test_selfdestruct_to_self_in_creation_in_crac_leg
+    ~evm_version:Evm_version.Osaka ;
+  test_selfdestruct_to_self_in_creation_in_crac_leg
+    ~evm_version:Evm_version.Amsterdam ;
   test_amount_sensitive_default_dust_shifts_required_payment () ;
   test_zero_value_poke_reverts_when_native_default_failwiths () ;
   test_priming_gas_identical_with_and_without_residue () ;

@@ -415,6 +415,7 @@ val register_sandbox :
   ?enable_michelson_gas_refund:bool ->
   ?enable_debug_precompiles:bool ->
   ?time_between_blocks:float ->
+  ?evm_version:Evm_version.t ->
   (Evm_node.t -> unit Lwt.t) ->
   unit
 
