@@ -88,7 +88,7 @@ aws s3 cp "./${release}.tar.gz" "s3://${S3_BUCKET}${BUCKET_PATH:-}/octez-smart-r
 echo "Generating checksums for x86_64 binaries"
 for binary in ./octez-binaries/x86_64/*; do
   filename=$(basename "$binary")
-  [ -f "$binary" ] && sha256sum "$binary" | awk -v name="$filename" '{print $1, name}' >> "./x86_64_sha256sums.txt"
+  [ -f "$binary" ] && sha256sum "$binary" | awk -v name="$filename" '{print $1 "  " name}' >> "./x86_64_sha256sums.txt"
 done
 aws s3 cp "./x86_64_sha256sums.txt" "s3://${S3_BUCKET}${BUCKET_PATH:-}/octez-smart-rollup-node/octez-smart-rollup-node-v${release_no_v}/binaries/x86_64/sha256sums.txt"
 
@@ -96,7 +96,7 @@ aws s3 cp "./x86_64_sha256sums.txt" "s3://${S3_BUCKET}${BUCKET_PATH:-}/octez-sma
 echo "Generating checksums for arm64 binaries"
 for binary in ./octez-binaries/arm64/*; do
   filename=$(basename "$binary")
-  [ -f "$binary" ] && sha256sum "$binary" | awk -v name="$filename" '{print $1, name}' >> "./arm64_sha256sums.txt"
+  [ -f "$binary" ] && sha256sum "$binary" | awk -v name="$filename" '{print $1 "  " name}' >> "./arm64_sha256sums.txt"
 done
 aws s3 cp "./arm64_sha256sums.txt" "s3://${S3_BUCKET}${BUCKET_PATH:-}/octez-smart-rollup-node/octez-smart-rollup-node-v${release_no_v}/binaries/arm64/sha256sums.txt"
 
