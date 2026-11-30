@@ -77,7 +77,7 @@ sha256sum "grafazos-v${release_no_v}.tar.gz" >> "./sha256sums.txt"
 echo "Generating checksums for dashboards"
 for dashboard in ./grafazos/output/*.json ./grafazos/output/**/*.json; do
   filename=$(basename "$dashboard")
-  [ -f "$dashboard" ] && sha256sum "$dashboard" | awk -v name="$filename" '{print $1, name}' >> "./sha256sums.txt"
+  [ -f "$dashboard" ] && sha256sum "$dashboard" | awk -v name="$filename" '{print $1 "  " name}' >> "./sha256sums.txt"
 done
 aws s3 cp "./sha256sums.txt" "s3://${S3_BUCKET}${BUCKET_PATH:-}/grafazos/grafazos-v${release_no_v}/dashboards/sha256sums.txt"
 
