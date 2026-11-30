@@ -81,7 +81,7 @@ pub use crate::mir_ctx::address_from_contract;
 use crate::mir_ctx::{
     convert_big_map_diff, BlockCtx, Ctx, ExecCtx, InterpretContext, OperationCtx, TcCtx,
 };
-use crate::scope::{Close, CracOperationScope, OperationScope, Phase};
+use crate::scope::{Close, CracOperationScope, OperationScope};
 
 /// Result of applying a single operation within a batch.
 ///
@@ -2944,29 +2944,15 @@ where
 {
     log!(Debug, "Verifying that the batch is valid");
 
-    let validation_info = OperationScope::run(
-        &mut *rk,
-        &mut *journal,
-        Phase::Validation,
-        |validation| -> Result<Close<_>, OperationError> {
-            // The validation writes the counter and the balance of the source
-            // on the validation scope. When the batch is invalid, the error
-            // reverts the scope and drops these writes.
-            let (rk, _) = validation.parts_mut();
-            match validate::execute_validation(
-                rk.tez_accounts_mut(),
-                operation,
-                skip_signature_check,
-                required_fees,
-            ) {
-                Ok(validation_info) => Ok(Close::Commit(validation_info)),
-                Err(validity_err) => {
-                    log!(Debug, "Reverting the changes because the batch is invalid.");
-                    Err(OperationError::Validation(validity_err))
-                }
-            }
-        },
-    )?;
+    // `execute_validation` writes to `rk` only once every check has passed:
+    // an invalid batch leaves `rk` as it was.
+    let validation_info = validate::execute_validation(
+        rk.tez_accounts_mut(),
+        operation,
+        skip_signature_check,
+        required_fees,
+    )
+    .map_err(OperationError::Validation)?;
 
     let fee_refund_config =
         fee_refund_config.map(|config| (config, validation_info.total_fees));
@@ -2981,7 +2967,6 @@ where
     let mut processed_ops = OperationScope::run(
         &mut *rk,
         &mut *journal,
-        Phase::Application,
         |application| -> Result<Close<_>, OperationError> {
             let (rk, journal) = application.parts_mut();
             // The scope releases the savepoints left open in the safe copy
@@ -3013,9 +2998,9 @@ where
         },
     )?;
 
-    // `apply_fee_refund` writes through `rk` outside the safe copies of the
-    // batch, so a failed operation keeps the refund. A rollback of the storage
-    // under `rk` drops the refund too.
+    // `apply_fee_refund` writes through `rk` outside the safe copy of the
+    // application, so a failed operation keeps the refund. A rollback of the
+    // storage under `rk` drops the refund too.
     if let Some((config, total_fees)) = fee_refund_config {
         let fee_refund = compute_fee_refund(total_fees, &processed_ops, &config);
         // The refund credit is a `BlockAbort` on failure: it runs after
@@ -5126,8 +5111,8 @@ mod tests {
         );
     }
 
-    // Each operation is validated and applied in a safe copy of `rk`, which
-    // nothing outlives, whether the batch is applied, backtracked or invalid.
+    // Each operation is applied in a safe copy of `rk`, which nothing
+    // outlives, whether the batch is applied, backtracked or invalid.
     #[test]
     fn operations_leave_no_safe_copy() {
         use tezos_evm_runtime::runtime_keyspaces::TMP_PATH;
@@ -12716,7 +12701,7 @@ mod tests {
         assert_eq!(rk.tez_accounts().name().to_string(), "/tez/tez_accounts");
         assert_eq!(rk.tez_accounts_snapshot().len(), 0);
         assert_eq!(rk.host().store_has(&TMP_PATH).unwrap(), None);
-        // The validation was promoted: the fee is paid, the amount is not.
+        // The validation writes stay: the fee is paid, the amount is not.
         assert_eq!(
             source_account
                 .balance(rk.tez_accounts())

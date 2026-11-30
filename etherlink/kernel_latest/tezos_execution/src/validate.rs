@@ -106,7 +106,7 @@ fn get_revealed_key(
             // could authenticate a batch with their own key while charging the
             // victim's fee/counter: application would later reject the reveal
             // with InconsistentPublicKey, but the fee/counter debit is already
-            // promoted. Reject here, before any state change (mirrors the
+            // written. Reject here, before any state change (mirrors the
             // application-phase check in `reveal`).
             if pk.pk_hash() != *account.pkh() {
                 return Err(ValidityError::InconsistentPublicKey(account.pkh().clone()));
