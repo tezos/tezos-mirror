@@ -563,10 +563,7 @@ fn transfer_error(error: TokenError<Mutez, AccountsLedgerError>) -> TransferErro
         // TODO: https://linear.app/tezos/issue/ENG-530
         //   Remove the unreachable cases once the token module's types
         //   exclude them.
-        TokenError::Backend(
-            AccountsLedgerError::UnsupportedSource(_)
-            | AccountsLedgerError::UnsupportedSink(_),
-        )
+        TokenError::Backend(AccountsLedgerError::UnsupportedSink(_))
         | TokenError::BalanceTooLow { .. }
         | TokenError::BalanceOverflow { .. }
         | TokenError::NotDrained { .. } => {
