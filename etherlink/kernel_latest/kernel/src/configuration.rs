@@ -197,7 +197,7 @@ fn read_and_log_b58<T, E: std::fmt::Display>(
 fn fetch_tezos_contracts(bk: &BlueprintKeyspaces<impl KeySpace>) -> TezosContracts {
     // 1. Fetch the kernel's ticketer.
     let ticketer = read_and_log_b58(
-        read_ticketer(bk.evm_world_state()),
+        read_ticketer(bk.common_world_state()),
         &NATIVE_TOKEN_TICKETER_KEY,
     );
     // 2. Fetch the kernel's administrator, returns `None` if it is badly
@@ -444,5 +444,22 @@ mod tests {
         let conf =
             configuration_with(&[(b"/evm/world_state/sequencer_governance", GOVERNANCE)]);
         assert_eq!(conf.common.tezos_contracts.sequencer_governance, None);
+    }
+
+    const TICKETER: &str = "KT1DWVsu4Jtu2ficZ1qtNheGPunm5YVniegT";
+
+    #[test]
+    fn ticketer_is_read_in_common_world_state() {
+        let conf = configuration_with(&[(b"/common_world_state/ticketer", TICKETER)]);
+        assert_eq!(
+            conf.common.tezos_contracts.ticketer,
+            Some(ContractKt1Hash::from_base58_check(TICKETER).unwrap())
+        );
+    }
+
+    #[test]
+    fn ticketer_only_in_evm_world_state_is_not_read() {
+        let conf = configuration_with(&[(b"/evm/world_state/ticketer", TICKETER)]);
+        assert_eq!(conf.common.tezos_contracts.ticketer, None);
     }
 }

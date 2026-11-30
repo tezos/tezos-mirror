@@ -120,6 +120,12 @@ mod legacy {
     pub const COMMON_SEQUENCER_POOL_ADDRESS_PATH: RefPath =
         RefPath::assert_from(b"/common_world_state/sequencer_pool_address");
 
+    pub const EVM_TICKETER_PATH: RefPath =
+        RefPath::assert_from(b"/evm/world_state/ticketer");
+
+    pub const COMMON_TICKETER_PATH: RefPath =
+        RefPath::assert_from(b"/common_world_state/ticketer");
+
     pub fn migration_read_storage_version(
         host: &impl StorageV1,
     ) -> Result<StorageVersion, Error> {
@@ -707,6 +713,16 @@ where
                 &legacy::EVM_SEQUENCER_POOL_ADDRESS_PATH,
                 &legacy::COMMON_SEQUENCER_POOL_ADDRESS_PATH,
             ))?;
+            Ok(MigrationStatus::Done)
+        }
+        StorageVersion::V77 => {
+            // Moves the ticketer; a network without bridge has none.
+            allow_path_not_found(
+                host.store_move(
+                    &legacy::EVM_TICKETER_PATH,
+                    &legacy::COMMON_TICKETER_PATH,
+                ),
+            )?;
             Ok(MigrationStatus::Done)
         }
     }
@@ -1506,6 +1522,42 @@ mod tests {
         let status = migrate_to(&mut host, StorageVersion::V76).unwrap();
         assert!(matches!(status, MigrationStatus::Done));
         for path in [&EVM_POOL_ADDRESS, &COMMON_POOL_ADDRESS] {
+            assert!(host.store_has(path).unwrap().is_none());
+        }
+    }
+
+    const EVM_TICKETER: RefPath = RefPath::assert_from(b"/evm/world_state/ticketer");
+    const COMMON_TICKETER: RefPath =
+        RefPath::assert_from(b"/common_world_state/ticketer");
+
+    /// V77 moves the ticketer over any value at the destination, keeps its siblings, and is idempotent.
+    #[test]
+    fn v77_migration_moves_the_ticketer() {
+        let mut host = MockKernelHost::default();
+        let sibling = RefPath::assert_from(b"/evm/world_state/chain_id");
+        let ticketer = b"KT1DWVsu4Jtu2ficZ1qtNheGPunm5YVniegT";
+        host.store_write_all(&EVM_TICKETER, ticketer).unwrap();
+        host.store_write_all(&COMMON_TICKETER, b"stale destination")
+            .unwrap();
+        host.store_write_all(&sibling, b"sibling").unwrap();
+
+        for _ in 0..2 {
+            let status = migrate_to(&mut host, StorageVersion::V77).unwrap();
+            assert!(matches!(status, MigrationStatus::Done));
+            assert!(host.store_has(&EVM_TICKETER).unwrap().is_none());
+            assert_eq!(host.store_read_all(&COMMON_TICKETER).unwrap(), ticketer);
+            assert_eq!(host.store_read_all(&sibling).unwrap(), b"sibling");
+        }
+    }
+
+    /// V77 is a no-op on a state without ticketer.
+    #[test]
+    fn v77_migration_without_ticketer_is_a_no_op() {
+        let mut host = MockKernelHost::default();
+
+        let status = migrate_to(&mut host, StorageVersion::V77).unwrap();
+        assert!(matches!(status, MigrationStatus::Done));
+        for path in [&EVM_TICKETER, &COMMON_TICKETER] {
             assert!(host.store_has(path).unwrap().is_none());
         }
     }

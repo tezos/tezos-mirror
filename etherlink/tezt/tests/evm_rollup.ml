@@ -3777,12 +3777,15 @@ type storage_migration_results = {
      MUST be generated. *)
 let gen_kernel_migration_test ~from ~to_ ?eth_bootstrap_accounts ?chain_id
     ?(admin = Constant.bootstrap5) ?enable_fa_bridge ?sequencer_pool_address
-    ~scenario_prior ~scenario_after protocol =
+    ?commitment_period ?challenge_window ~scenario_prior ~scenario_after
+    protocol =
   let* common_setup, mode =
     setup_evm_kernel
       ?chain_id
       ?eth_bootstrap_accounts
       ?sequencer_pool_address
+      ?commitment_period
+      ?challenge_window
       ~da_fee_per_byte:Wei.zero
       ~minimum_base_fee_per_gas:(Wei.of_string "21000")
       ?enable_fa_bridge
@@ -4320,6 +4323,7 @@ let test_deposit_before_and_after_migration =
   let admin = Constant.bootstrap5 in
   let receiver = "0x119811f34EF4491014Fbc3C969C426d37067D6A4" in
   let amount_mutez = Tez.of_mutez_int 50_000_000 in
+  let commitment_period = 5 and challenge_window = 5 in
 
   let scenario_prior
       ~evm_setup:
@@ -4341,9 +4345,17 @@ let test_deposit_before_and_after_migration =
   in
   let scenario_after
       ~evm_setup:
-        {l1_contracts; sc_rollup_address; client; endpoint; produce_block; _}
-      ~sanity_check:() =
-    let {bridge; _} =
+        {
+          l1_contracts;
+          sc_rollup_address;
+          sc_rollup_node;
+          client;
+          endpoint;
+          evm_node;
+          produce_block;
+          _;
+        } ~sanity_check:() =
+    let {bridge; exchanger; _} =
       match l1_contracts with Some x -> x | None -> assert false
     in
     let* () =
@@ -4356,12 +4368,51 @@ let test_deposit_before_and_after_migration =
         ~sc_rollup_address
         client
     in
-    check_balance ~receiver ~endpoint Tez.(amount_mutez + amount_mutez)
+    let* () =
+      check_balance ~receiver ~endpoint Tez.(amount_mutez + amount_mutez)
+    in
+    let durable_value key =
+      Sc_rollup_node.RPC.call
+        sc_rollup_node
+        ~rpc_hooks:Tezos_regression.rpc_hooks
+      @@ Sc_rollup_rpc.get_global_block_durable_state_value
+           ~pvm_kind
+           ~operation:Sc_rollup_rpc.Value
+           ~key
+           ()
+    in
+    let* ticketer = durable_value "/common_world_state/ticketer" in
+    Check.((ticketer = Some Hex.(show (of_string exchanger))) (option string))
+      ~error_msg:"The migrated ticketer should be %R, got %L" ;
+    let* old_ticketer = durable_value "/evm/world_state/ticketer" in
+    Check.((old_ticketer = None) (option string))
+      ~error_msg:"The ticketer should be gone from its old path, got %L" ;
+    let withdraw_receiver = "tz1fp5ncDmqYwYC568fREYz9iwQTgGQuKZqX" in
+    let* () =
+      withdraw
+        ~produce_block
+        ~sc_rollup_address
+        ~commitment_period
+        ~challenge_window
+        ~amount_wei:(Wei.of_tez amount_mutez)
+        ~sender:Eth_account.bootstrap_accounts.(0)
+        ~receiver:withdraw_receiver
+        ~sc_rollup_node
+        ~client
+        ~endpoint
+    in
+    let* () = bake_until_sync ~sc_rollup_node ~client ~sequencer:evm_node () in
+    let* balance = Client.get_balance_for ~account:withdraw_receiver client in
+    Check.((balance = amount_mutez) Tez.typ)
+      ~error_msg:"Expected %R amount instead of %L after withdrawal" ;
+    unit
   in
   gen_kernel_migration_test
     ~from:Mainnet
     ~to_:Latest
     ~admin
+    ~commitment_period
+    ~challenge_window
     ~scenario_prior
     ~scenario_after
     protocol

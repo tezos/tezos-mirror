@@ -68,7 +68,7 @@ create_kernel_config() {
   add_kernel_config_set "$file" /evm/world_state/chain_id "${evm_chain_id}" "Chain ID: ${EVM_CHAIN_ID}"
 
   # ticketer config
-  add_kernel_config_contract "$file" /evm/world_state/ticketer "${BRIDGE_ALIAS}" "BRIDGE"
+  add_kernel_config_contract "$file" /common_world_state/ticketer "${BRIDGE_ALIAS}" "BRIDGE"
 
   # evm admin config
   add_kernel_config_contract "$file" /base/admin "${EVM_ADMIN_ALIAS}_contract" "ADMIN"

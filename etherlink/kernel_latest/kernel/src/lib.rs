@@ -604,7 +604,7 @@ mod tests {
         let level;
         {
             let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-            rk.evm_world_state_mut()
+            rk.common_world_state_mut()
                 .set(
                     &NATIVE_TOKEN_TICKETER_KEY,
                     b"KT1DWVsu4Jtu2ficZ1qtNheGPunm5YVniegT",

@@ -2483,10 +2483,12 @@ mod test {
         }
     }
 
-    #[test]
-    fn test_withdrawal_contract() {
-        let mut host = MockKernelHost::default();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+    const WITHDRAWAL_TICKETER: &str = "KT1BjtrJYcknDALNGhUqtdHwbrFW1AcsUJo4";
+
+    /// Funds a caller and runs its XTZ withdrawal of one mutez; returns the caller's account and the outcome of the run.
+    fn run_xtz_withdrawal(
+        rk: &mut MockRuntimeKeyspaces<'_>,
+    ) -> (StorageAccount, Result<ExecutionOutcome, EvmRunError>) {
         let block_constants = BlockConstants::test_block_with_no_fees();
 
         init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
@@ -2506,27 +2508,15 @@ mod test {
             .set_info_without_code(rk.eth_accounts_mut(), caller_info)
             .unwrap();
 
-        // Store the ticketer address required to build the outbox message
-        rk.evm_world_state_mut()
-            .set(
-                &NATIVE_TOKEN_TICKETER_KEY,
-                "KT1BjtrJYcknDALNGhUqtdHwbrFW1AcsUJo4".as_bytes(),
-            )
-            .unwrap();
-
         // Call the created address with data generated from:
         // $ cast calldata "withdraw_base58(string)" "tz1fp5ncDmqYwYC568fREYz9iwQTgGQuKZqX"
 
         let calldata = "0xcda4fee200000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000024747a316670356e63446d7159775943353638665245597a3969775154674751754b5a715800000000000000000000000000000000000000000000000000000000";
-        let withdrawn_amount = U256::from(ONE_MUTEZ_WEI);
 
         let registry = Registry::new();
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        let ExecutionOutcome {
-            result,
-            withdrawals,
-        } = run_transaction(
-            &mut rk,
+        let outcome = run_transaction(
+            rk,
             &registry,
             &mut journal,
             &block_constants,
@@ -2535,14 +2525,31 @@ mod test {
             Some(XTZ_BRIDGE_SOL_ADDR),
             Bytes::from_hex(calldata).unwrap(),
             GasData::new(10_000_000, 0, GAS_LIMIT),
-            withdrawn_amount,
+            U256::from(ONE_MUTEZ_WEI),
             None,
             false,
             TransactionOrigin::UserInput {
                 access_list: AccessList::default(),
             },
-        )
-        .unwrap();
+        );
+        (storage_account, outcome)
+    }
+
+    #[test]
+    fn test_withdrawal_contract() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        // Store the ticketer address required to build the outbox message
+        rk.common_world_state_mut()
+            .set(&NATIVE_TOKEN_TICKETER_KEY, WITHDRAWAL_TICKETER.as_bytes())
+            .unwrap();
+
+        let (storage_account, outcome) = run_xtz_withdrawal(&mut rk);
+        let ExecutionOutcome {
+            result,
+            withdrawals,
+        } = outcome.unwrap();
+        let withdrawn_amount = U256::from(ONE_MUTEZ_WEI);
 
         // Verify that:
         //  - caller is deducted
@@ -2561,6 +2568,27 @@ mod test {
         assert_eq!(zero_account_info.balance, withdrawn_amount);
         let raw_expected_withdrawals = r#"[Standard(AtomicTransactionBatch(OutboxMessageTransactionBatch { batch: [OutboxMessageTransaction { parameters: MichelsonPair(MichelsonContract(Implicit(Ed25519(ContractTz1Hash("tz1fp5ncDmqYwYC568fREYz9iwQTgGQuKZqX")))), Ticket(MichelsonPair(MichelsonContract(Originated(ContractKt1Hash("KT1BjtrJYcknDALNGhUqtdHwbrFW1AcsUJo4"))), MichelsonPair(MichelsonPair(MichelsonNat(Zarith(0)), MichelsonOption(None)), MichelsonInt(Zarith(1)))))), destination: Originated(ContractKt1Hash("KT1BjtrJYcknDALNGhUqtdHwbrFW1AcsUJo4")), entrypoint: Entrypoint { name: "burn" } }] }))]"#;
         assert_eq!(format!("{withdrawals:?}"), raw_expected_withdrawals);
+    }
+
+    /// An XTZ withdrawal with the ticketer only in `/evm/world_state` aborts on a read of `/common_world_state`.
+    #[test]
+    fn test_withdrawal_without_ticketer_in_the_common_world_state_aborts() {
+        use revm::context::result::EVMError;
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        rk.evm_world_state_mut()
+            .set(&NATIVE_TOKEN_TICKETER_KEY, WITHDRAWAL_TICKETER.as_bytes())
+            .unwrap();
+
+        let (_, outcome) = run_xtz_withdrawal(&mut rk);
+        match outcome {
+            Err(EvmRunError::RevmDB(EVMError::Custom(message))) => assert_eq!(
+                message,
+                "at key /ticketer of key space /common_world_state: no value at the key"
+            ),
+            other => panic!("expected an abort on the ticketer read, got {other:?}"),
+        }
     }
 
     const SEQUENCER_SECRET_KEY: &str =

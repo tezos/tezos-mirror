@@ -2193,6 +2193,39 @@ mod tests {
         assert!(host.store_has(&EVM_POOL_ADDRESS_PATH).unwrap().is_none());
     }
 
+    /// The V77 migration under a pending block moves the ticketer, and the rebuilt block keeps it.
+    #[test]
+    fn v77_migration_under_a_pending_block_keeps_the_ticketer() {
+        let (mut host, chain_config, mut configuration) = host_with_pending_block();
+        let ticketer = "KT1DWVsu4Jtu2ficZ1qtNheGPunm5YVniegT";
+        let evm_ticketer_path = RefPath::assert_from(b"/evm/world_state/ticketer");
+        let common_ticketer_path = RefPath::assert_from(b"/common_world_state/ticketer");
+        for path in [
+            &evm_ticketer_path,
+            &RefPath::assert_from(b"/tmp/evm/world_state/ticketer"),
+        ] {
+            host.store_write_all(path, ticketer.as_bytes()).unwrap();
+        }
+
+        migrate_from(&mut host, StorageVersion::V76);
+
+        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
+        assert_eq!(
+            host.store_read_all(&common_ticketer_path).unwrap(),
+            ticketer.as_bytes()
+        );
+        assert!(host.store_has(&evm_ticketer_path).unwrap().is_none());
+
+        produce_until_finished(&mut host, &chain_config, &mut configuration);
+
+        assert_eq!(current_number(&mut host).unwrap(), U256::one());
+        let bk = load_keyspaces(&mut host).unwrap();
+        assert_eq!(
+            fetch_configuration(&bk).common.tezos_contracts.ticketer,
+            Some(ContractKt1Hash::from_b58check(ticketer).unwrap())
+        );
+    }
+
     fn dummy_configuration() -> Configuration {
         Configuration::default()
     }

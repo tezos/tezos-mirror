@@ -173,6 +173,10 @@ hdr "V76 sequencer pool address: /common_world_state/sequencer_pool_address"
 gone /evm/world_state/sequencer_pool_address
 if exists /common_world_state/sequencer_pool_address; then ok "present /common_world_state/sequencer_pool_address"; else info "/common_world_state/sequencer_pool_address absent (may be unset on this network)"; fi
 
+hdr "V77 ticketer: /common_world_state/ticketer"
+gone /evm/world_state/ticketer
+if exists /common_world_state/ticketer; then ok "present /common_world_state/ticketer"; else info "/common_world_state/ticketer absent (no bridge on this network)"; fi
+
 hdr "V58 block-index inversion: blocks/indexes (not indexes/blocks)"
 echo "    /evm/world_state/blocks -> $(echo "$BLOCKS_LS" | head -5 | tr '\n' ' ')$([ "$(wc -l <<< "$BLOCKS_LS")" -gt 5 ] && echo '...')"
 if in_list indexes "$BLOCKS_LS"; then ok "present /evm/world_state/blocks/indexes"; else bad "MISSING /evm/world_state/blocks/indexes"; fi

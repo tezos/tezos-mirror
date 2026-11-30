@@ -485,7 +485,9 @@ let make ~storage_version ~eth_bootstrap_balance ?l2_chain_ids
       with_runtimes
   in
   let instrs =
-    (if Storage_version.ticketer_moved_to_world_state ~storage_version then
+    (if Storage_version.ticketer_moved_to_common_world_state ~storage_version
+     then make_common_world_state_instr ticketer
+     else if Storage_version.ticketer_moved_to_world_state ~storage_version then
        make_instr ~path_prefix:["evm"; "world_state"] ticketer
      else make_instr ticketer)
     @ (if sequencer_state_moved then make_common_world_state_instr sequencer
