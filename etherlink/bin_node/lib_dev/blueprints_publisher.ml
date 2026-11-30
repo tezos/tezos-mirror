@@ -240,8 +240,11 @@ module Worker = struct
         {key = path}
         ()
     in
+    (* At most one of these paths holds the header: try the newest first. *)
     let* finalized_current_block_header =
-      read_from_rollup_node Durable_storage_path.BlockHeader.current
+      List.find_map_es
+        read_from_rollup_node
+        Durable_storage_path.BlockHeader.locations
     in
     match finalized_current_block_header with
     | Some bytes -> (
@@ -252,10 +255,9 @@ module Worker = struct
             return_unit
         | _ -> return_unit)
     | None -> (
-        (* The rollup node has no block header under /base before the
-           first block, and when its kernel is older than storage version
-           54. Then we read the current number from the Etherlink block
-           storage. *)
+        (* The rollup node has no block header before the first block, and
+           when its kernel is older than storage version 54. Then we read
+           the current number from the Etherlink block storage. *)
         let* finalized_current_number =
           read_from_rollup_node
           @@ Durable_storage_path.Block.current_number

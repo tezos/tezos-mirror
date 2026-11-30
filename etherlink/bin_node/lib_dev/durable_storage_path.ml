@@ -467,7 +467,11 @@ module Block = struct
 end
 
 module BlockHeader = struct
-  let current = BASE.make "/current_block_header"
+  let locations =
+    [
+      Common_world_state.make "/current_block_header";
+      BASE.make "/current_block_header";
+    ]
 end
 
 module Indexes = struct
