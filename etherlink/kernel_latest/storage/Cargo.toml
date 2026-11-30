@@ -11,13 +11,11 @@ license = "MIT"
 [dependencies]
 thiserror.workspace = true
 
-primitive-types.workspace = true
 num-bigint.workspace = true
 
 rlp.workspace = true
 
 tezos_crypto_rs.workspace = true
-sha3.workspace = true
 
 tezos-smart-rollup-host.workspace = true
 tezos-smart-rollup-storage.workspace = true

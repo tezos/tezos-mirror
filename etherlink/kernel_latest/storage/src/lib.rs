@@ -6,7 +6,6 @@
 // SPDX-License-Identifier: MIT
 
 pub mod error;
-pub mod helpers;
 pub mod keyspace;
 
 /// The size of contract hash encoded in base58.
