@@ -727,9 +727,10 @@ mod tests {
     use revm_etherlink::storage::world_state_handler::StorageAccount;
 
     use super::{
-        apply_tezosx_xtz_deposit, execute_tezlink_deposit, BridgeError, ContentResult,
-        Deposit, Mutez, OperationDataAndMetadata, OperationResult, OperationResultSum,
-        TezosRuntime, TransferError, Wei,
+        apply_tezosx_xtz_deposit, execute_tezlink_deposit, BalanceUpdate, BridgeError,
+        ContentResult, Deposit, InternalOperationSum, ManagerOperationContent, Mutez,
+        NomReader, OperationDataAndMetadata, OperationResult, OperationResultSum,
+        TezosRuntime, TransferError, TransferTarget, Wei,
     };
     use tezos_crypto_rs::public_key_hash::PublicKeyHash;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
@@ -1233,6 +1234,119 @@ mod tests {
             ))]
         ));
         assert_eq!(tezos_balance(rk.tez_accounts(), &pkh), Mutez::MAX);
+    }
+
+    /// The account that deposit receipts show as the depositor: the
+    /// implicit account encoded as zero bytes.
+    fn zero_depositor() -> PublicKeyHash {
+        PublicKeyHash::nom_read_exact(&[0u8; 21]).unwrap()
+    }
+
+    #[test]
+    fn tezosx_deposit_receipt_shows_the_zero_depositor() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let registry = &RegistryImpl::default();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let pkh =
+            PublicKeyHash::from_b58check("tz1NiaviJwtMbpEcNqSP6neeoBYj8Brb3QPv").unwrap();
+        let receiver = Contract::Implicit(pkh.clone());
+        let amount = Mutez::try_from(5u64).unwrap();
+        let deposit = Deposit {
+            amount: amount.to_wei(),
+            receiver: DepositReceiver::Tezos(receiver.clone()),
+            ..dummy_deposit()
+        };
+
+        let limits = EvmLimits::default();
+        let execution_result = apply_tezosx_xtz_deposit(
+            &mut rk,
+            registry,
+            &deposit,
+            &BlockConstants::first_block(
+                U256::zero(),
+                U256::zero(),
+                BlockFees::new(
+                    limits.minimum_base_fee_per_gas,
+                    U256::zero(),
+                    U256::zero(),
+                ),
+                limits.maximum_gas_limit,
+                H160::zero(),
+                &SpecId::default(),
+            ),
+            [0; TRANSACTION_HASH_SIZE],
+            None,
+            &limits,
+        )
+        .unwrap();
+        let ExecutionResult::Valid(RuntimeTransactionResult::Tezos { op, .. }) =
+            execution_result
+        else {
+            panic!("Deposit is invalid")
+        };
+        let OperationDataAndMetadata::OperationWithMetadata(batch) = op.op_and_receipt;
+        let [operation] = batch.operations.as_slice() else {
+            panic!("A deposit is one operation")
+        };
+        let ManagerOperationContent::Transaction(transaction) = &operation.content else {
+            panic!("A deposit is a transaction")
+        };
+        let OperationResultSum::Transfer(OperationResult {
+            result: ContentResult::Applied(TransferTarget::ToContract(success)),
+            internal_operation_results,
+            ..
+        }) = &operation.receipt
+        else {
+            panic!("A deposit to an implicit account is applied")
+        };
+        let [InternalOperationSum::Event(event)] = internal_operation_results.as_slice()
+        else {
+            panic!("A deposit emits one event")
+        };
+
+        let depositor = Contract::Implicit(zero_depositor());
+        assert_eq!(transaction.source, zero_depositor());
+        assert_eq!(
+            success.balance_updates,
+            BalanceUpdate::transfer(depositor.clone(), receiver, amount)
+        );
+        assert_eq!(event.sender, depositor);
+        assert_eq!(tezos_balance(rk.tez_accounts(), &pkh), amount);
+    }
+
+    #[test]
+    fn tezlink_deposit_receipt_shows_the_zero_depositor() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+
+        let pkh =
+            PublicKeyHash::from_b58check("tz1NiaviJwtMbpEcNqSP6neeoBYj8Brb3QPv").unwrap();
+        let receiver = Contract::Implicit(pkh.clone());
+        let amount = Mutez::try_from(5u64).unwrap();
+        let deposit = Deposit {
+            amount: amount.to_wei(),
+            receiver: DepositReceiver::Tezos(receiver.clone()),
+            ..dummy_deposit()
+        };
+
+        let result = execute_tezlink_deposit(rk.tez_accounts_mut(), &deposit).unwrap();
+        let (ContentResult::Applied(TransferTarget::ToContract(success)), _) =
+            result.outcome
+        else {
+            panic!("A deposit to an implicit account is applied")
+        };
+
+        assert_eq!(
+            success.balance_updates,
+            BalanceUpdate::transfer(
+                Contract::Implicit(zero_depositor()),
+                receiver,
+                amount
+            )
+        );
+        assert_eq!(tezos_balance(rk.tez_accounts(), &pkh), amount);
     }
 
     #[test]
