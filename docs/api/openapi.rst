@@ -96,6 +96,14 @@ The OpenAPI specifications for the RPCs of the smart rollup node for the Ushuaia
 
 - `ushuaia-smart-rollup-node-openapi <../_static/ushuaia-smart-rollup-node-openapi.html>`__ (version 20261130)
 
+Ushuaia2 RPCs
+-------------
+
+The OpenAPI specifications for the RPCs of the smart rollup node for the
+Ushuaia2 (``PtUSHuai``) protocol can be found at:
+
+- `ushuaia2-smart-rollup-node-openapi <../_static/ushuaia2-smart-rollup-node-openapi.html>`__ (version 20261130)
+
 Alpha RPCs
 ----------
 
