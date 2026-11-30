@@ -319,8 +319,11 @@ end
 
 (** Paths related to block headers. *)
 module BlockHeader : sig
-  (** Path to the current block header. *)
-  val current : path
+  (** The paths of the current block header, newest first:
+      [/common_world_state/current_block_header] on V74+ kernels,
+      [/base/current_block_header] on V54 to V73 kernels. At most one of them
+      holds the header. *)
+  val locations : path list
 end
 
 (** Can't be used if storage version >= 41 *)

@@ -1710,7 +1710,7 @@ let ensure_current_block_header_integrity evm_setup =
     @@ Sc_rollup_rpc.get_global_block_durable_state_value
          ~pvm_kind
          ~operation:Sc_rollup_rpc.Value
-         ~key:"/base/current_block_header"
+         ~key:"/common_world_state/current_block_header"
          ()
   in
   let block_header =

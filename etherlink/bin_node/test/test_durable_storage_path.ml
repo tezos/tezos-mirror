@@ -12,7 +12,8 @@
                   dune exec ./test_durable_storage_path.exe
     Subject:      Storage-version gating of the trace paths
                   ([Durable_storage_path.Trace] and [Http_trace]) and of
-                  the gas backlog path. *)
+                  the gas backlog path, and the current block header
+                  locations. *)
 
 open Evm_node_lib_dev
 
@@ -89,6 +90,14 @@ let test_backlog () =
       (73, "/common_world_state/fees/backlog");
     ]
 
+let test_current_block_header_locations () =
+  Check.(
+    (Durable_storage_path.BlockHeader.locations
+    = ["/common_world_state/current_block_header"; "/base/current_block_header"]
+    )
+      (list string)
+      ~error_msg:"expected %R, got %L")
+
 let tests =
   [
     ( "durable_storage_path",
@@ -97,6 +106,9 @@ let tests =
         ("trace root", `Quick, test_trace_root);
         ("http trace per transaction", `Quick, test_http_trace_for_tx);
         ("gas backlog", `Quick, test_backlog);
+        ( "current block header locations",
+          `Quick,
+          test_current_block_header_locations );
       ] );
   ]
 

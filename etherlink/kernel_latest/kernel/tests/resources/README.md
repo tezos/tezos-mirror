@@ -118,11 +118,11 @@ diff --git a/etherlink/kernel_latest/kernel/src/block.rs b/etherlink/kernel_late
 index 5c5086b640e..941b593fb29 100644
 --- a/etherlink/kernel_latest/kernel/src/block.rs
 +++ b/etherlink/kernel_latest/kernel/src/block.rs
-@@ -578,6 +578,7 @@ where
+@@ -578,5 +578,6 @@ where
      let coinbase = sequencer_pool_address.unwrap_or_default();
 
-     let (next_bip_number, timestamp, chain_header) = get_next_bip_info(bk.base());
-+    drop_blueprint(bk.base_mut(), next_bip_number)?;
+     let next = read_next_blueprint_info(bk.common_world_state())?;
++    drop_blueprint(bk.base_mut(), next.number)?;
 
      let outbox_queue = OutboxQueue::new(&WITHDRAWAL_OUTBOX_QUEUE, u32::MAX)?;
 ```

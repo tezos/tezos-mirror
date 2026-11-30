@@ -78,6 +78,12 @@ mod legacy {
     pub const COMMON_BACKLOG_TIMESTAMP_PATH: RefPath =
         RefPath::assert_from(b"/common_world_state/fees/last_timestamp");
 
+    pub const BASE_CURRENT_BLOCK_HEADER_PATH: RefPath =
+        RefPath::assert_from(b"/base/current_block_header");
+
+    pub const COMMON_CURRENT_BLOCK_HEADER_PATH: RefPath =
+        RefPath::assert_from(b"/common_world_state/current_block_header");
+
     pub fn migration_read_storage_version(
         host: &impl StorageV1,
     ) -> Result<StorageVersion, Error> {
@@ -624,6 +630,14 @@ where
             allow_path_not_found(host.store_move(
                 &legacy::EVM_BACKLOG_TIMESTAMP_PATH,
                 &legacy::COMMON_BACKLOG_TIMESTAMP_PATH,
+            ))?;
+            Ok(MigrationStatus::Done)
+        }
+        StorageVersion::V74 => {
+            // The current block header is block state of both runtimes.
+            allow_path_not_found(host.store_move(
+                &legacy::BASE_CURRENT_BLOCK_HEADER_PATH,
+                &legacy::COMMON_CURRENT_BLOCK_HEADER_PATH,
             ))?;
             Ok(MigrationStatus::Done)
         }
@@ -1305,5 +1319,40 @@ mod tests {
                 RuntimeError::PathNotFound
             )))
         ));
+    }
+
+    const BASE_HEADER: RefPath = RefPath::assert_from(b"/base/current_block_header");
+    const COMMON_HEADER: RefPath =
+        RefPath::assert_from(b"/common_world_state/current_block_header");
+
+    /// V74 moves the header bytes, writes nothing under `/tmp`, and is idempotent.
+    #[test]
+    fn v74_migration_moves_the_current_block_header() {
+        let mut host = MockKernelHost::default();
+        let header = b"header".to_vec();
+        host.store_write_all(&BASE_HEADER, &header).unwrap();
+
+        for _ in 0..2 {
+            let status = migrate_to(&mut host, StorageVersion::V74).unwrap();
+            assert!(matches!(status, MigrationStatus::Done));
+            assert!(host.store_has(&BASE_HEADER).unwrap().is_none());
+            assert_eq!(host.store_read_all(&COMMON_HEADER).unwrap(), header);
+            assert!(host
+                .store_has(&RefPath::assert_from(b"/tmp"))
+                .unwrap()
+                .is_none());
+        }
+    }
+
+    /// V74 is a no-op when no block was ever produced.
+    #[test]
+    fn v74_migration_without_current_block_header_is_a_no_op() {
+        let mut host = MockKernelHost::default();
+
+        let status = migrate_to(&mut host, StorageVersion::V74).unwrap();
+        assert!(matches!(status, MigrationStatus::Done));
+        for path in [&BASE_HEADER, &COMMON_HEADER] {
+            assert!(host.store_has(path).unwrap().is_none());
+        }
     }
 }
