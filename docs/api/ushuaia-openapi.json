@@ -3,7 +3,7 @@
   "info": {
     "title": "Octez Protocol ushuaia RPC",
     "description": "The RPC API for protocol ushuaia served by the Octez node.",
-    "version": "Octez 25.3 (TBD)"
+    "version": "Octez 26.0 (39d08eee)"
   },
   "paths": {
     "/": {
