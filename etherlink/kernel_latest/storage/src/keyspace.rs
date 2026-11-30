@@ -154,12 +154,8 @@ mod tests {
     use tezos_data_encoding::enc::BinWriter;
     use tezos_data_encoding::types::Narith;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_smart_rollup_host::path::RefPath;
+    use tezos_smart_rollup_keyspace::extensions::KeySpaceExtBin;
     use tezos_smart_rollup_keyspace::KeySpaceLoader;
-
-    use crate::store_bin;
-
-    const PATH: RefPath = RefPath::assert_from(b"/some/value");
 
     fn key(bytes: &[u8]) -> Key {
         Key::from_bytes(bytes).unwrap()
@@ -172,11 +168,11 @@ mod tests {
     fn bounded_read_matches_written_value() {
         let mut host = MockKernelHost::default();
         let value: Narith = 123_456_u64.into();
-        store_bin(&value, &mut host, &PATH).unwrap();
         let mut encoded = Vec::new();
         value.bin_write(&mut encoded).unwrap();
 
-        let ks = host.load_or_create("/some".parse().unwrap()).unwrap();
+        let mut ks = host.load_or_create("/some".parse().unwrap()).unwrap();
+        ks.store_bin(&key(b"/value"), &value).unwrap();
         let read: Option<Narith> = ks.read_nom_bounded(&key(b"/value"), 32).unwrap();
         assert_eq!(Some(value.clone()), read);
 
@@ -205,10 +201,10 @@ mod tests {
     fn bounded_read_too_small_bound_fails() {
         let mut host = MockKernelHost::default();
         let value: Narith = 128_u64.into();
-        store_bin(&value, &mut host, &PATH).unwrap();
 
-        let ks = host.load_or_create("/some".parse().unwrap()).unwrap();
+        let mut ks = host.load_or_create("/some".parse().unwrap()).unwrap();
         let k = key(b"/value");
+        ks.store_bin(&k, &value).unwrap();
         let read: Result<Option<Narith>, _> = ks.read_nom_bounded(&k, 1);
         assert_eq!(
             read,
