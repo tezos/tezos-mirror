@@ -17,6 +17,8 @@
 //! `trace` and `__http_trace` are reserved children of `/common_world_state`:
 //! they hold the node-local output of `debug_trace*` and `http_trace*`, and
 //! only exist on the throwaway states of a replay or a simulation.
+//! `__safe_copy` is reserved too: it marks the `/common_world_state` of an
+//! open safe copy.
 //!
 //! [`RuntimeKeyspaces::start_safe`] gives a safe copy of a handle: a handle
 //! of its own, over copies of the keyspaces under `/tmp` and the prefix of
@@ -55,7 +57,9 @@ use std::fmt;
 use tezos_smart_rollup_host::path::{concat, OwnedPath, PathError, RefPath};
 use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_host::storage::StorageV1;
-use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader, KeySpaceLoaderError, Name};
+use tezos_smart_rollup_keyspace::{
+    Key, KeySpace, KeySpaceError, KeySpaceLoader, KeySpaceLoaderError, Name,
+};
 
 use crate::raw_host::{prefixed_name, RawHost};
 use crate::runtime::MockKernelHost;
@@ -66,6 +70,28 @@ pub(crate) const TMP: &str = "/tmp";
 
 /// [`TMP`] as a path.
 pub const TMP_PATH: RefPath = RefPath::assert_from(TMP.as_bytes());
+
+/// Key of the `/common_world_state` keyspace that marks an open safe copy:
+/// [`RuntimeKeyspaces::start_safe`] writes it in the copy, and
+/// [`RuntimeKeyspaces::promote_from`] drops it when it promotes the copy into
+/// a handle that is not a copy.
+const SAFE_COPY_KEY: Key = Key::from_static(b"/__safe_copy");
+
+/// Marks the safe copy whose `/common_world_state` keyspace is
+/// `common_world_state` as open. Errors when the write fails.
+fn mark_open_copy(common_world_state: &mut impl KeySpace) -> Result<(), KeySpaceError> {
+    common_world_state.set(&SAFE_COPY_KEY, b"")
+}
+
+/// Drops the mark of an open safe copy from `common_world_state`, if any.
+fn unmark_open_copy(common_world_state: &mut impl KeySpace) {
+    common_world_state.delete(&SAFE_COPY_KEY);
+}
+
+/// Whether `common_world_state` holds the mark of an open safe copy.
+fn is_open_copy(common_world_state: &impl KeySpace) -> bool {
+    common_world_state.contains(&SAFE_COPY_KEY)
+}
 
 /// Name of the `/base` keyspace, holding kernel configuration and
 /// node-interaction values that do not belong to any world state.
@@ -780,9 +806,10 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
 impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     /// A safe copy of `self`, with no side effect on what it holds: loads the
     /// keyspaces under `/tmp` and `self`'s prefix, deletes what an earlier
-    /// copy left there, then copies `self`'s big maps and keyspaces into
-    /// them. The copy has no Michelson savepoint open, and `self`'s cannot be
-    /// reached until the copy is gone.
+    /// copy left there, copies `self`'s big maps and keyspaces into them, then
+    /// marks the copy as open in its `/common_world_state`. The copy has no
+    /// Michelson savepoint open, and `self`'s cannot be reached until the copy
+    /// is gone.
     ///
     /// The big maps are copied all at once, loaded or not, see
     /// [`BigMaps::copy_to`]. `self` keeps the maps it loaded, and the copy
@@ -800,7 +827,8 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     /// Errors with [`SafeCopyError::Path`] if a path of the copy exceeds the
     /// path size limit, or with [`SafeCopyError::Loader`], writing nothing,
     /// or with [`SafeCopyError::Storage`] if the deletion or the copy of the
-    /// big maps fails: no keyspace is copied then.
+    /// big maps fails: no keyspace is copied then. Errors with
+    /// [`SafeCopyError::KeySpace`] if the mark cannot be written.
     pub fn start_safe(&mut self) -> Result<RuntimeKeyspaces<'_, Host>, SafeCopyError> {
         let (mut keyspaces, prefix) = self.load_copy()?;
         delete_if_present(self.host.host, &prefix)?;
@@ -808,6 +836,7 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
         keyspaces.zip_mut(&mut self.keyspaces, |copy, keyspace| {
             copy.copy_from(keyspace)
         });
+        mark_open_copy(&mut keyspaces.common_world_state)?;
         Ok(self.copy_over(keyspaces, prefix))
     }
 
@@ -816,27 +845,24 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     /// big maps are kept as stored under its prefix. Closed as the copy of
     /// [`Self::start_safe`] is.
     ///
-    /// Errors with [`SafeCopyError::NoCopy`] if nothing is under the prefix
-    /// of a safe copy of `self`, e.g. no copy was started or it was closed:
-    /// promoting empty keyspaces would clear `self`'s. A copy that holds no
-    /// key cannot be told apart from no copy: the caller must have written
-    /// to the copy it resumes, e.g. the block in progress. Errors with
+    /// Errors with [`SafeCopyError::NoCopy`] if the `/common_world_state` of
+    /// the copy holds no mark of an open copy: no copy was started, or it was
+    /// closed. Promoting its empty keyspaces would clear `self`'s. Errors with
     /// [`SafeCopyError::ResumedUnderSavepoints`] if a Michelson savepoint is
     /// open on `self`: the copy has not loaded the big maps it wrote before
     /// it was resumed, so that promoting it could not back them up for the
     /// savepoints of `self`. Errors with [`SafeCopyError::Path`] if the
     /// prefix of the copy exceeds the path size limit, or with
-    /// [`SafeCopyError::Loader`] or [`SafeCopyError::Storage`].
+    /// [`SafeCopyError::Loader`].
     pub fn resume_safe(&mut self) -> Result<RuntimeKeyspaces<'_, Host>, SafeCopyError> {
         match self.michelson_savepoints() {
             0 => (),
             open => return Err(SafeCopyError::ResumedUnderSavepoints(open)),
         }
-        let prefix = self.copy_prefix()?;
-        if self.host.host.store_has(&prefix)?.is_none() {
+        let (keyspaces, prefix) = self.load_copy()?;
+        if !is_open_copy(&keyspaces.common_world_state) {
             return Err(SafeCopyError::NoCopy);
         }
-        let (keyspaces, prefix) = self.load_copy()?;
         Ok(self.copy_over(keyspaces, prefix))
     }
 
@@ -844,7 +870,8 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     /// keyspaces over `self`'s, then deletes what the copy wrote under its
     /// prefix outside its keyspaces. A Michelson savepoint open on `self`
     /// still rolls back to what `self` held when it opened, the promoted big
-    /// maps included.
+    /// maps included. The mark of an open copy moves with the keyspaces when
+    /// `self` is a copy, which stays open, and is dropped when it is not.
     ///
     /// The big maps are moved all at once, loaded or not, see
     /// [`BigMaps::move_from`]: `self` then holds the big maps as the copy left
@@ -875,6 +902,9 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
             .load_missing(&big_maps, &mut self.host, height)?;
         drop(big_maps);
         self.big_maps.move_from(&mut self.host, &prefix)?;
+        if self.host.prefix.is_none() {
+            unmark_open_copy(&mut keyspaces.common_world_state);
+        }
         self.keyspaces
             .zip_mut(&mut keyspaces, |keyspace, copy| keyspace.move_from(copy));
         drop(keyspaces);
@@ -939,6 +969,8 @@ pub enum SafeCopyError {
     /// A path of the safe copy exceeds the path size limit.
     #[error("safe copy path error: {0}")]
     Path(#[from] PathError),
+    #[error("safe copy keyspace error: {0}")]
+    KeySpace(#[from] KeySpaceError),
     #[error("safe copy promoted with {0} savepoints open")]
     SavepointsOpen(usize),
     #[error("safe copy resumed by a handle with {0} savepoints open")]
@@ -1512,6 +1544,33 @@ mod tests {
         rk.promote_from(keyspaces).unwrap();
         assert_eq!(get_probes(&rk), all(b"after"));
         assert_eq!(rk.host().store_has(&TMP_PATH).unwrap(), None);
+    }
+
+    #[test]
+    fn resume_safe_reopens_a_copy_that_holds_no_key() {
+        let mut host = MockKernelHost::default();
+        {
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let copy = rk.start_safe().unwrap();
+            assert_eq!(get_probes(&copy), NONE);
+        }
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let copy = rk.resume_safe().unwrap();
+        assert_eq!(names(&copy), TMP_NAMES);
+    }
+
+    #[test]
+    fn the_mark_of_an_open_copy_stays_out_of_the_live_keyspaces() {
+        let mut host = seeded_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut outer = rk.start_safe().unwrap();
+        let inner = outer.start_safe().unwrap();
+        let keyspaces = inner.into_keyspaces().unwrap();
+        outer.promote_from(keyspaces).unwrap();
+        assert!(is_open_copy(outer.common_world_state()));
+        let keyspaces = outer.into_keyspaces().unwrap();
+        rk.promote_from(keyspaces).unwrap();
+        assert!(!is_open_copy(rk.common_world_state()));
     }
 
     /// A raw path outside the keyspaces.

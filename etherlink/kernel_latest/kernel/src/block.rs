@@ -826,10 +826,7 @@ mod tests {
     use tezos_evm_runtime::extensions::WithGas;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::SafeCopyError;
-    use tezos_evm_runtime::runtime_keyspaces::{
-        load_in_safe_copy, COMMON_WORLD_STATE_KEYSPACE_NAME,
-        EVM_WORLD_STATE_KEYSPACE_NAME,
-    };
+    use tezos_evm_runtime::runtime_keyspaces::{EVM_WORLD_STATE_KEYSPACE_NAME, TMP_PATH};
     use tezos_execution::context;
     use tezos_smart_rollup_keyspace::Key;
     use tezos_smart_rollup_keyspace::KeySpaceLoader;
@@ -1113,9 +1110,8 @@ mod tests {
         rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
         bip: &BlockInProgress,
     ) {
-        let mut common_world_state =
-            load_in_safe_copy(rk.host_mut(), COMMON_WORLD_STATE_KEYSPACE_NAME).unwrap();
-        store_block_in_progress(&mut common_world_state, bip).unwrap();
+        let mut copy = rk.start_safe().unwrap();
+        store_block_in_progress(copy.common_world_state_mut(), bip).unwrap();
     }
 
     /// A second sub-block call for the same block resumes the block in
@@ -5887,6 +5883,11 @@ mod tests {
         let legacy = RefPath::assert_from(b"/tmp/evm/world_state/blocks/in_progress");
         let current = RefPath::assert_from(b"/tmp/common_world_state/block_in_progress");
         host.store_move(&current, &legacy).unwrap();
+        // A V70 kernel did not mark its safe copy as open.
+        host.store_delete(&RefPath::assert_from(
+            b"/tmp/common_world_state/__safe_copy",
+        ))
+        .unwrap();
         // As under a V70 kernel, the safe copy holds no `/common_world_state`.
         assert!(host
             .store_has(&RefPath::assert_from(b"/tmp/common_world_state"))
