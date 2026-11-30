@@ -710,7 +710,6 @@ fn path_not_found() -> tezos_storage::error::Error {
     tezos_storage::error::Error::Runtime(RuntimeError::PathNotFound)
 }
 
-#[allow(dead_code)]
 pub fn read_l1_level(base: &impl KeySpace) -> Result<u32, Error> {
     base.get_le(&L1_LEVEL_KEY)
         .ok_or_else(|| path_not_found().into())
