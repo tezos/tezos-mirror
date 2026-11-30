@@ -8,6 +8,18 @@ first release that contains it.
 
 See :doc:`smart_rollup_node` for the release procedure.
 
+Version 20261130 (2026-11-30)
+=============================
+
+This release supports the protocols from Oxford (018) to Ushuaia2 (026).
+
+- Added support for the Ushuaia2 protocol (protocol 026, ``PtUSHuai``): its
+  protocol plugin is now included in release builds of the rollup node.
+
+- The RPC server now normalizes absolute-form request targets
+  (``http://host/path``) to their origin-form equivalent (``/path``) before
+  handling them. (MR :gl:`!23085`)
+
 Version 20261113 (2026-11-13)
 =============================
 
