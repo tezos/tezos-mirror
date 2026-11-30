@@ -3,7 +3,7 @@
   "info": {
     "title": "Octez DAL Node RPC",
     "description": "The RPC API for the Octez DAL node.",
-    "version": "Octez 25.3 (TBD)"
+    "version": "Octez 26.0 (39d08eee)"
   },
   "paths": {
     "/health": {
