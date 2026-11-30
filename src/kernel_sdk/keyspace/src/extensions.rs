@@ -80,6 +80,30 @@ pub trait KeySpaceExtNum: KeySpace {
     ) -> Result<(), KeySpaceError> {
         self.set(key, value.to_be_bytes())
     }
+
+    /// Writes `value` little-endian over the first bytes of the value at
+    /// `key`, creating the key if absent.
+    ///
+    /// Unlike [`Self::store_le`], it does not delete the old value first, so
+    /// it replaces that value only when the old one is no longer than
+    /// `value`. A longer one keeps its bytes past `value`: see
+    /// [`KeySpace::write`].
+    fn write_le<T: ToBytes>(
+        &mut self,
+        key: &Key,
+        value: &T,
+    ) -> Result<(), KeySpaceError> {
+        self.write(key, 0, value.to_le_bytes()).map(|_| ())
+    }
+
+    /// The big-endian counterpart of [`Self::write_le`].
+    fn write_be<T: ToBytes>(
+        &mut self,
+        key: &Key,
+        value: &T,
+    ) -> Result<(), KeySpaceError> {
+        self.write(key, 0, value.to_be_bytes()).map(|_| ())
+    }
 }
 
 impl<KS: KeySpace> KeySpaceExtNum for KS {}
@@ -303,6 +327,28 @@ mod tests {
         assert_eq!(ks.get_le_or(&missing, 7u64), 7);
         assert_eq!(ks.get_be_or(&missing, 7u16), 7);
         assert_eq!(ks.get_le::<8, u64>(&missing), None);
+    }
+
+    #[test]
+    fn integer_writes_replace_a_value_no_longer_than_the_integer() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut ks = load(&mut registry, &mut host, "/ints");
+        let k = key(b"/n");
+
+        ks.write_le(&k, &0x0102_0304u32).unwrap();
+        assert_eq!(ks.get(&k), Some(vec![4, 3, 2, 1]));
+
+        ks.write_be(&k, &0x0506_0708u32).unwrap();
+        assert_eq!(ks.get(&k), Some(vec![5, 6, 7, 8]));
+
+        // A longer value keeps its bytes past the integer, where `store_le`
+        // drops them.
+        ks.set(&k, [0xff; 6]).unwrap();
+        ks.write_le(&k, &0x0102_0304u32).unwrap();
+        assert_eq!(ks.get(&k), Some(vec![4, 3, 2, 1, 0xff, 0xff]));
+        ks.store_le(&k, &0x0102_0304u32).unwrap();
+        assert_eq!(ks.get(&k), Some(vec![4, 3, 2, 1]));
     }
 
     #[cfg(feature = "rlp")]

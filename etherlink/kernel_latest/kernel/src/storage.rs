@@ -716,7 +716,7 @@ fn write_wei(
     key: &Key,
     value: &Wei,
 ) -> Result<(), KeySpaceError> {
-    evm_world_state.store_u256_le(key, value.as_u256_ref())
+    evm_world_state.write_u256_le(key, value.as_u256_ref())
 }
 
 /// Adds `burned_fee` to the burned-fees total of the `/evm/world_state`

@@ -8,6 +8,9 @@
   `get_le`, `get_be`, their `_or` counterparts, `store_le` and
   `store_be`. The width comes from the integer type, so a caller never names
   a byte count.
+- Add `write_le` and `write_be` to `KeySpaceExtNum`. They write an integer at
+  offset 0 without deleting the old value first, so they replace it only when
+  it is no longer than the integer.
 - Add `KeySpaceExtRlp` behind the `rlp` feature, `store_rlp`, `read_rlp` and
   `read_rlp_or` for every `KeySpace`.
 - Add `KeySpaceExtBin` behind the `tezos-encoding` feature, `store_bin`,

@@ -90,6 +90,29 @@ pub trait KeySpaceExtU256: KeySpace {
     ) -> Result<(), KeySpaceError> {
         store_be_array(self, key, value.as_limbs())
     }
+
+    /// Writes `value` least significant first over the first 32 bytes at
+    /// `key`, creating the key if absent.
+    ///
+    /// Unlike [`Self::store_u256_le`], it does not delete the old value
+    /// first, so it replaces that value only when the old one holds at most
+    /// 32 bytes. A longer one keeps its bytes past the first 32: see
+    /// [`KeySpace::write`].
+    fn write_u256_le(&mut self, key: &Key, value: &U256) -> Result<(), KeySpaceError> {
+        self.write(key, 0, le_chunks(&value.0).as_flattened())
+            .map(|_| ())
+    }
+
+    /// [`Self::write_u256_le`] for the EVM's own integer, most significant
+    /// first, the layout its storage slots are stored in.
+    fn write_evm_u256_be(
+        &mut self,
+        key: &Key,
+        value: &EvmU256,
+    ) -> Result<(), KeySpaceError> {
+        self.write(key, 0, be_chunks(value.as_limbs()).as_flattened())
+            .map(|_| ())
+    }
 }
 
 impl<KS: KeySpace> KeySpaceExtU256 for KS {}
@@ -144,14 +167,25 @@ fn get_be_array<KS: KeySpace + ?Sized, const N: usize>(
     })
 }
 
+/// The bytes of `values` least significant first, the layout
+/// [`get_le_array`] reads.
+fn le_chunks<const N: usize>(values: &[u64; N]) -> [[u8; 8]; N] {
+    from_fn(|i| values[i].to_le_bytes())
+}
+
+/// The bytes of `values` most significant first, the layout [`get_be_array`]
+/// reads.
+fn be_chunks<const N: usize>(values: &[u64; N]) -> [[u8; 8]; N] {
+    from_fn(|i| values[N - 1 - i].to_be_bytes())
+}
+
 /// Writes `values` least significant first, the layout [`get_le_array`] reads.
 fn store_le_array<KS: KeySpace + ?Sized, const N: usize>(
     ks: &mut KS,
     key: &Key,
     values: &[u64; N],
 ) -> Result<(), KeySpaceError> {
-    let chunks: [[u8; 8]; N] = from_fn(|i| values[i].to_le_bytes());
-    ks.set(key, chunks.as_flattened())
+    ks.set(key, le_chunks(values).as_flattened())
 }
 
 /// Writes `values` most significant first, the layout [`get_be_array`] reads.
@@ -160,8 +194,7 @@ fn store_be_array<KS: KeySpace + ?Sized, const N: usize>(
     key: &Key,
     values: &[u64; N],
 ) -> Result<(), KeySpaceError> {
-    let chunks: [[u8; 8]; N] = from_fn(|i| values[N - 1 - i].to_be_bytes());
-    ks.set(key, chunks.as_flattened())
+    ks.set(key, be_chunks(values).as_flattened())
 }
 
 /// Returns the `N` eight-byte chunks the value at `key` is made of, or `None`
@@ -253,6 +286,32 @@ mod tests {
         ks.store_evm_u256_be(&k, &EvmU256::from_limbs(LIMBS))
             .unwrap();
         assert_eq!(ks.get_u256_be(&k), Some(U256(LIMBS)));
+    }
+
+    #[test]
+    fn writes_lay_out_bytes_as_stores_and_keep_a_longer_tail() {
+        let mut host = MockKernelHost::default();
+        let mut ks = host.load_or_create("/ks".parse().unwrap()).unwrap();
+        let stored = key(b"/stored");
+        let written = key(b"/written");
+        let value = U256(LIMBS);
+        let evm_value = EvmU256::from_limbs(HUGE);
+
+        ks.store_u256_le(&stored, &value).unwrap();
+        ks.write_u256_le(&written, &value).unwrap();
+        assert_eq!(ks.get(&written), ks.get(&stored));
+
+        // Over a 32-byte value, the write replaces it whole.
+        ks.store_evm_u256_be(&stored, &evm_value).unwrap();
+        ks.write_evm_u256_be(&written, &evm_value).unwrap();
+        assert_eq!(ks.get(&written), ks.get(&stored));
+        assert_eq!(ks.get_evm_u256_be(&written), Some(evm_value));
+
+        // A longer value keeps its bytes past the first 32.
+        ks.set(&written, [0xff; 40]).unwrap();
+        ks.write_u256_le(&written, &value).unwrap();
+        assert_eq!(ks.get_u256_le(&written), Some(value));
+        assert_eq!(ks.value_length(&written), Some(40));
     }
 
     #[test]
