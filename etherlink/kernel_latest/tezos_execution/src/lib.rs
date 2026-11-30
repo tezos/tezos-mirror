@@ -2662,7 +2662,8 @@ where
     // aggregated `/info` accounting record, charged at the exact number of
     // bytes written. `init` builds the record from the blob lengths without
     // reading it back — origination always targets a fresh KT1 — so no read is
-    // charged. The charge precedes the write inside `init`.
+    // charged. The charge precedes the write inside `init`. The zero balance
+    // `init` also writes is billed with the balance accesses below.
     //
     // `init` writes the code and storage blobs as two separate durable
     // writes (`store_write_all` each), so a code-bearing origination is
@@ -2716,6 +2717,7 @@ where
 
     // `apply_balance_changes` writes and reads the giver and receiver balances,
     // two reads and writes each for an amount, so 4 reads and 4 writes in total.
+    // They are charged even for a zero amount, which touches neither balance.
     consume_storage_write_milligas(ctx.operation_gas, 4, COUNTER_SIZE)
         .map_err(OriginationError::OutOfGas)?;
     consume_storage_read_milligas(ctx.operation_gas, 4, COUNTER_SIZE)
@@ -2773,6 +2775,9 @@ fn apply_balance_changes(
     receiver_account: &impl TezosAccount,
     amount: Mutez,
 ) -> Result<(), TransferError> {
+    if amount == Mutez::ZERO {
+        return Ok(());
+    }
     let giver_balance = giver_account.balance(tez_accounts)?;
     let new_giver_balance = giver_balance.checked_sub(amount).map_err(|_| {
         TransferError::BalanceTooLow(BalanceTooLow {
@@ -7370,6 +7375,126 @@ mod tests {
             "The callee's storage write must be rolled back, not committed under \
              a failed receipt"
         );
+    }
+
+    #[test]
+    fn zero_tez_origination_and_transfer_keep_a_zero_contract_balance() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1000000_u64);
+        reveal_account(rk.tez_accounts_mut(), &src);
+
+        let code = encode_script(
+            "parameter string; storage string; code { CAR; NIL operation; PAIR }",
+        );
+        let storage = Micheline::from("hello")
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let origination = make_origination_operation(
+            15,
+            1,
+            5000,
+            500,
+            src.clone(),
+            0,
+            Script { code, storage },
+        );
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                origination,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let OperationResultSum::Origination(OperationResult {
+            result:
+                ContentResult::Applied(OriginationSuccess {
+                    balance_updates,
+                    originated_contracts,
+                    ..
+                }),
+            ..
+        }) = &receipts[0].receipt
+        else {
+            panic!(
+                "Expected an applied origination, got {:?}",
+                receipts[0].receipt
+            )
+        };
+        let [Originated { contract: kt1 }] = originated_contracts.as_slice() else {
+            panic!("Expected one originated contract, got {originated_contracts:?}")
+        };
+        assert!(
+            !balance_updates.iter().any(|update| {
+                update.balance == Balance::Account(Contract::Originated(kt1.clone()))
+            }),
+            "Expected no balance update on the originated contract, got {balance_updates:?}"
+        );
+
+        let contract = account_storage::TezosOriginatedAccount::from_kt1(kt1).unwrap();
+        assert!(rk.tez_accounts().contains(contract.balance_key()));
+        assert_eq!(contract.balance(rk.tez_accounts()).unwrap(), Mutez::ZERO);
+
+        let transfer = make_transfer_operation(
+            15,
+            2,
+            22080,
+            500,
+            src.clone(),
+            0.into(),
+            Contract::Originated(kt1.clone()),
+            Parameters {
+                entrypoint: Entrypoint::default(),
+                value: Micheline::from("hello, world")
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
+            },
+        );
+        let receipts = ProcessedOperation::into_receipts(
+            validate_and_apply_operation(
+                &mut rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                transfer,
+                &block_ctx!(),
+                false,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let OperationResultSum::Transfer(OperationResult {
+            result:
+                ContentResult::Applied(TransferTarget::ToContract(TransferSuccess {
+                    balance_updates,
+                    ..
+                })),
+            ..
+        }) = &receipts[0].receipt
+        else {
+            panic!(
+                "Expected an applied transfer to a contract, got {:?}",
+                receipts[0].receipt
+            )
+        };
+        assert!(
+            !balance_updates.iter().any(|update| {
+                update.balance == Balance::Account(Contract::Originated(kt1.clone()))
+            }),
+            "Expected no balance update on the contract, got {balance_updates:?}"
+        );
+
+        assert!(rk.tez_accounts().contains(contract.balance_key()));
+        assert_eq!(contract.balance(rk.tez_accounts()).unwrap(), Mutez::ZERO);
     }
 
     // Claiming index 0 first (as a CRAC-reached `CREATE_CONTRACT` would),

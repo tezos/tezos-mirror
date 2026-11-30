@@ -414,6 +414,11 @@ impl TezosOriginatedAccount {
         &self.kt1
     }
 
+    #[cfg(test)]
+    pub(crate) fn balance_key(&self) -> &Key {
+        &self.balance_key
+    }
+
     /// Returns the code of the contract: its own script, the shared alias
     /// implementation for an alias, or the enshrined contract for its address.
     ///
@@ -768,7 +773,7 @@ impl TezosOriginatedAccount {
         Ok((BigInt::from(new_storage_size) - prev_storage_size).into())
     }
 
-    /// Initialise an originated contract's durable state.
+    /// Initialise an originated contract's durable state, with a zero balance.
     ///
     /// `code` is `Some` for an ordinary origination. It is `None` for a
     /// Tezos X alias, which carries no script of its own: no `/data/code` is
@@ -778,7 +783,8 @@ impl TezosOriginatedAccount {
     /// definite code size of `0` — the shared code is not charged per alias.
     ///
     /// Fails with a write error when `code` or `storage` is larger than the largest value
-    /// that the keyspace accepts, or as [`Self::write_info`] does.
+    /// that the keyspace accepts, or as [`Self::write_info`] and
+    /// [`TezosAccount::set_balance`] do.
     pub fn init(
         &self,
         tez_accounts: &mut impl KeySpace,
@@ -816,6 +822,7 @@ impl TezosOriginatedAccount {
             lazy_storage_size_diff,
         );
         self.write_info(tez_accounts, &info)?;
+        self.set_balance(tez_accounts, &Mutez::ZERO)?;
         Ok(StorageSpace {
             used_bytes: info.used_bytes.clone(),
             allocated_bytes: info.used_bytes,
@@ -1692,6 +1699,26 @@ mod test {
             account.paid_bytes(rk.tez_accounts()).unwrap(),
             Zarith::from(larger_size)
         );
+    }
+
+    #[test]
+    fn test_init_writes_a_zero_balance() {
+        let contract = Contract::from_b58check(KT1).unwrap();
+        let account = originated(&contract);
+        for code in [Some(vec![0xab_u8; 30]), None] {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            account
+                .init(
+                    rk.tez_accounts_mut(),
+                    code.as_deref(),
+                    &[0xcd_u8; 20],
+                    0.into(),
+                )
+                .unwrap();
+            assert!(rk.tez_accounts().contains(&account.balance_key));
+            assert_eq!(account.balance(rk.tez_accounts()).unwrap(), Mutez::ZERO);
+        }
     }
 
     /// Writing a smaller value leaves the watermark unchanged and
