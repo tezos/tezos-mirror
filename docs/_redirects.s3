@@ -3,7 +3,7 @@
 # TODO #2170: search for old/preceding protocol name AND number, and adapt:
 # redirect pages for the old protocol to the active protocol.
 # Update this one at each MAJOR release of Octez:
-/releases/latest.html /releases/version-25.html 302
+/releases/latest.html /releases/version-26.html 302
 # Other new redirections:
 /llms-full.txt /octezdoc.txt 301
 # These are inherited from the past, don't change:

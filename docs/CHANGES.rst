@@ -3,6 +3,13 @@
 Changelog
 '''''''''
 
+Version 26.0
+============
+
+- Added the configuration of a user-activated upgrade (UAU)
+  to switch to new protocol Ushuaia2 (``PtUSHuai``),
+  which contains a number of security fixes.
+
 Version 25.3
 ============
 
