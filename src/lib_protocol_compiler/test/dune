@@ -1,6 +1,10 @@
 (rule
   (alias runtest_rejections)
-  (deps (package tezos-protocol-demo-noops))
+  ; [rejections.sh] copies the files that are next to TEZOS_PROTOCOL.
+  ; Declare them, so that Dune installs them before running the test.
+  (deps
+    %{lib:tezos-protocol-demo-noops.protocol.raw:main.ml}
+    %{lib:tezos-protocol-demo-noops.protocol.raw:main.mli})
   (action
     (run
        bash
