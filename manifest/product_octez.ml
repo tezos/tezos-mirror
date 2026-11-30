@@ -4067,6 +4067,9 @@ let tezos_protocol_environment_sigs_internals =
     ~internal_name:"tezos_protocol_environment_sigs_internals"
     ~path:"src/lib_protocol_environment/sigs-internals"
 
+(* Bump this number to add a new version of the protocol environment. *)
+let latest_environment_number = 18
+
 let tezos_protocol_environment_sigs =
   octez_proto_lib
     "protocol-environment.sigs"
@@ -4096,7 +4099,6 @@ let tezos_protocol_environment_sigs =
                  ];
                ])
        in
-       let latest_environment_number = 18 in
        List.init (latest_environment_number + 1) gen |> Dune.of_list)
 
 let octez_protocol_environment_structs =
@@ -4429,13 +4431,12 @@ let octez_protocol_compiler_compat =
             ~enabled_if:[S ">="; S "%{ocaml_version}"; S "5.2"];
         ]
 
-let _octez_protocol_compiler_cmis_of_cma =
-  private_exe
-    "cmis_of_cma"
-    ~path:"src/lib_protocol_compiler/bin"
-    ~opam:"octez-protocol-compiler"
-    ~deps:[bls12_381_archive; octez_protocol_compiler_compat]
-    ~modules:["cmis_of_cma"]
+(* The .cmi files of [tezos_protocol_environment_sigs]: the one of the alias
+   module of the library, and the ones of each version of the environment. *)
+let protocol_environment_cmis =
+  "tezos_protocol_environment_sigs.cmi"
+  :: List.init (latest_environment_number + 1) (fun n ->
+         sf "tezos_protocol_environment_sigs__V%d.cmi" n)
 
 let octez_protocol_compiler_lib =
   public_lib
@@ -4466,26 +4467,11 @@ let octez_protocol_compiler_lib =
     ~dune:
       Dune.
         [
-          targets_rule
-            ["embedded-interfaces-env"]
-            ~deps:[Dune.(H [[S "package"; S "octez-proto-libs"]])]
-            ~action:
-              [
-                S "with-stdout-to";
-                S "%{targets}";
-                [
-                  S "run";
-                  S "bin/cmis_of_cma.exe";
-                  V
-                    [
-                      S
-                        "%{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs.cmxa}";
-                    ];
-                ];
-              ];
+          (* Embed the .cmi files of the protocol environment. Each file is
+             given with [%{lib:...}], so that Dune knows that the rule
+             depends on it and installs it before running the rule. *)
           targets_rule
             ["embedded_cmis_env.ml"]
-            ~deps:[Dune.(H [[S "package"; S "octez-proto-libs"]])]
             ~action:
               [
                 S "run";
@@ -4497,7 +4483,15 @@ let octez_protocol_compiler_lib =
                     S "-o";
                     S "%{targets}";
                   ];
-                S "%{read-strings:embedded-interfaces-env}";
+                G
+                  (of_list
+                     (List.map
+                        (fun cmi ->
+                          S
+                            (sf
+                               "%%{lib:octez-proto-libs.protocol-environment.sigs:%s}"
+                               cmi))
+                        protocol_environment_cmis));
               ];
           targets_rule
             ["embedded_cmis_register.ml"]

@@ -2,14 +2,6 @@
 ; Edit file manifest/main.ml instead.
 
 (executable
- (name cmis_of_cma)
- (instrumentation (backend bisect_ppx))
- (libraries
-  bls12-381.archive
-  octez-protocol-compiler-compat)
- (modules cmis_of_cma))
-
-(executable
  (name main_native)
  (public_name octez-protocol-compiler)
  (package octez-protocol-compiler)
