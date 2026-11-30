@@ -31,7 +31,7 @@ valid Tezos implicit account public key (only  public keys for `tz1`, `tz2` and
 `tz3` are supported, `tz4` are not), then the instance will operate in
 sequencer mode.
 
-Additionally, if the file `/evm/sequencer_pool_address` exists and contains a
+Additionally, if the file `/common_world_state/sequencer_pool_address` exists and contains a
 valid binary Ethereum address, the so-called DA fees are transferred to this
 address.
 

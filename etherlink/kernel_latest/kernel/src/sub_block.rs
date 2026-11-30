@@ -155,7 +155,8 @@ fn block_constants(
     timestamp: Timestamp,
     number: U256,
 ) -> Result<TezosXBlockConstants, Error> {
-    let coinbase = read_sequencer_pool_address(bk.evm_world_state()).unwrap_or_default();
+    let coinbase =
+        read_sequencer_pool_address(bk.common_world_state()).unwrap_or_default();
     let da_fee_per_byte = retrieve_da_fee(bk.evm_world_state_mut())?;
     let minimum_base_fee_per_gas = config.get_limits().minimum_base_fee_per_gas;
     let base_fee_per_gas =

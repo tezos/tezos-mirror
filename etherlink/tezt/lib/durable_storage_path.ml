@@ -90,7 +90,10 @@ let sequencer kernel =
   if Kernel.storage_version kernel >= 75 then "/common_world_state/sequencer"
   else world_state "/sequencer"
 
-let sequencer_pool_address = evm "/sequencer_pool_address"
+let sequencer_pool_address kernel =
+  if Kernel.storage_version kernel >= 76 then
+    "/common_world_state/sequencer_pool_address"
+  else world_state "/sequencer_pool_address"
 
 let dal_publishers_whitelist = function
   | Kernel.Latest | Kernel.Previewnet | Kernel.Mainnet ->

@@ -149,7 +149,7 @@ for old in eth_accounts eth_codes indexes single_tx assemble_block \
 done
 # NEW members that SHOULD be present in world_state
 for new in chain_id evm_version \
-  sequencer_pool_address maximum_gas_per_transaction blocks fees; do
+  maximum_gas_per_transaction blocks fees; do
   if in_list "$new" "$WS_LS"; then ok "present /evm/world_state/$new"; else info "/evm/world_state/$new absent (may be unset on this network)"; fi
 done
 
@@ -168,6 +168,10 @@ for k in sequencer sequencer_upgrade sequencer_key_change sequencer_change_count
   gone /evm/world_state/$k
   if exists /common_world_state/$k; then ok "present /common_world_state/$k"; else info "/common_world_state/$k absent (may be unset on this network)"; fi
 done
+
+hdr "V76 sequencer pool address: /common_world_state/sequencer_pool_address"
+gone /evm/world_state/sequencer_pool_address
+if exists /common_world_state/sequencer_pool_address; then ok "present /common_world_state/sequencer_pool_address"; else info "/common_world_state/sequencer_pool_address absent (may be unset on this network)"; fi
 
 hdr "V58 block-index inversion: blocks/indexes (not indexes/blocks)"
 echo "    /evm/world_state/blocks -> $(echo "$BLOCKS_LS" | head -5 | tr '\n' ' ')$([ "$(wc -l <<< "$BLOCKS_LS")" -gt 5 ] && echo '...')"
@@ -328,7 +332,7 @@ else
 fi
 func "eth_gasPrice        (common_world_state/fees/backlog V73)" eth_gasPrice '[]'
 func "eth_maxPriorityFeePerGas (fees)" eth_maxPriorityFeePerGas '[]'
-func "eth_coinbase        (sequencer_pool_address)" eth_coinbase '[]'
+func "eth_coinbase        (common_world_state/sequencer_pool_address V76)" eth_coinbase '[]'
 func "eth_feeHistory      (fees backlog)" eth_feeHistory "[\"0x4\",\"$BN\",[]]"
 
 # ---- blocks (blocks/ + blocks/indexes V58, transactions_receipts) ----
