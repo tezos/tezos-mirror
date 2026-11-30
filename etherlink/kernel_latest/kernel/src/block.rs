@@ -727,7 +727,7 @@ mod tests {
     use crate::configuration::{CommonConfig, EVM_CHAIN_ID};
     use crate::fees::MINIMUM_BASE_FEE_PER_GAS;
     use crate::fees::{DA_FEE_PER_BYTE, DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER};
-    use crate::migration::storage_migration;
+    use crate::migration::{storage_migration, MigrationStatus};
     use crate::outbox_queue::queue_outbox_message;
     use crate::outbox_queue::tests::{message, output};
     use crate::registry_impl::RegistryImpl;
@@ -1695,9 +1695,8 @@ mod tests {
         }
     }
 
-    /// A block in progress from a V73 kernel resumes after the V74 migration.
-    #[test]
-    fn v74_migration_resumes_the_block_in_progress() {
+    /// A host with block 0 promoted and block 1 pending in its safe copy.
+    fn host_with_pending_block() -> (MockKernelHost, TezosXChainConfig, Configuration) {
         let mut host = MockKernelHost::default();
         let mut base = load_base(&mut host).unwrap();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -1735,8 +1734,28 @@ mod tests {
         assert_eq!(current_number(&mut host).unwrap(), U256::zero());
         let bip = block_in_progress_in_safe_copy(&mut host).expect("a block in progress");
         assert_eq!(bip.number, U256::one());
+        (host, chain_config, configuration)
+    }
 
-        // A V73 kernel keeps the header in `/base` and not in the safe copy.
+    /// Runs the storage migration from `version` to its end; returns the steps.
+    fn migrate_from(host: &mut MockKernelHost, version: StorageVersion) -> usize {
+        let mut base = load_base(host).unwrap();
+        store_storage_version(&mut base, version).unwrap();
+        drop(base);
+        for steps in 0..100 {
+            if storage_migration(host).unwrap() != MigrationStatus::InProgress {
+                return steps;
+            }
+        }
+        panic!("The storage migration should have ended within 100 runs");
+    }
+
+    /// A migration drops the pending block of a V72 kernel, then it is rebuilt.
+    #[test]
+    fn migration_drops_the_pending_block_and_the_block_is_rebuilt() {
+        let (mut host, chain_config, mut configuration) = host_with_pending_block();
+
+        // Lay out the header and gas backlog the way a V72 kernel left them.
         let header_bytes = host.store_read_all(&CURRENT_BLOCK_HEADER_PATH).unwrap();
         host.store_move(&CURRENT_BLOCK_HEADER_PATH, &BASE_CURRENT_BLOCK_HEADER_PATH)
             .unwrap();
@@ -1744,23 +1763,47 @@ mod tests {
             b"/tmp/common_world_state/current_block_header",
         ))
         .unwrap();
-        let mut base = load_base(&mut host).unwrap();
-        store_storage_version(&mut base, StorageVersion::V73).unwrap();
-        drop(base);
-        storage_migration(&mut host).unwrap();
+        let backlog_bytes = host.store_read_all(&COMMON_BACKLOG_PATH).unwrap();
+        let timestamp_bytes =
+            host.store_read_all(&COMMON_BACKLOG_TIMESTAMP_PATH).unwrap();
+        host.store_move(&COMMON_BACKLOG_PATH, &EVM_BACKLOG_PATH)
+            .unwrap();
+        host.store_move(&COMMON_BACKLOG_TIMESTAMP_PATH, &EVM_BACKLOG_TIMESTAMP_PATH)
+            .unwrap();
+        host.store_move(
+            &RefPath::assert_from(b"/tmp/common_world_state/fees/backlog"),
+            &RefPath::assert_from(b"/tmp/evm/world_state/fees/backlog"),
+        )
+        .unwrap();
+        host.store_move(
+            &RefPath::assert_from(b"/tmp/common_world_state/fees/last_timestamp"),
+            &RefPath::assert_from(b"/tmp/evm/world_state/fees/last_timestamp"),
+        )
+        .unwrap();
+
+        let bip = block_in_progress_in_safe_copy(&mut host).expect("a block in progress");
+        assert!(!bip.valid_txs.is_empty());
+        assert!(blueprint_exists(&load_base(&mut host).unwrap(), U256::one()).unwrap());
+
+        assert!(migrate_from(&mut host, StorageVersion::V72) >= 2);
+        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
         assert_eq!(
             host.store_read_all(&CURRENT_BLOCK_HEADER_PATH).unwrap(),
             header_bytes
         );
+        assert_eq!(
+            host.store_read_all(&COMMON_BACKLOG_PATH).unwrap(),
+            backlog_bytes
+        );
+        assert_eq!(
+            host.store_read_all(&COMMON_BACKLOG_TIMESTAMP_PATH).unwrap(),
+            timestamp_bytes
+        );
+        assert!(blueprint_exists(&load_base(&mut host).unwrap(), U256::one()).unwrap());
+        assert_eq!(current_number(&mut host).unwrap(), U256::zero());
 
         produce_until_finished(&mut host, &chain_config, &mut configuration);
 
-        assert_eq!(current_number(&mut host).unwrap(), U256::one());
-        assert!(host
-            .store_has(&BASE_CURRENT_BLOCK_HEADER_PATH)
-            .unwrap()
-            .is_none());
-        assert!(block_in_progress_in_safe_copy(&mut host).is_none());
         let block = block_storage::read_current_etherlink_block(
             RuntimeKeyspaces::init(&mut host).unwrap().evm_world_state(),
         )
@@ -1768,6 +1811,55 @@ mod tests {
         .expect("a current block");
         assert_eq!(block.number, U256::one());
         assert_eq!(block.transactions.len(), 3);
+        assert!(block_in_progress_in_safe_copy(&mut host).is_none());
+        assert!(host
+            .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
+            .unwrap()
+            .is_none());
+        for old in [
+            &BASE_CURRENT_BLOCK_HEADER_PATH,
+            &EVM_BACKLOG_PATH,
+            &EVM_BACKLOG_TIMESTAMP_PATH,
+        ] {
+            assert!(host.store_has(old).unwrap().is_none());
+        }
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let header =
+            read_current_block_header::<EVMBlockHeader>(rk.common_world_state()).unwrap();
+        assert_eq!(header.blueprint_header.number, U256::one());
+        assert_eq!(header.chain_header.hash, block.hash);
+    }
+
+    /// A migration that applies no step keeps the pending block, which then resumes.
+    #[test]
+    fn migration_without_step_keeps_the_pending_block() {
+        let (mut host, chain_config, mut configuration) = host_with_pending_block();
+        let in_progress =
+            RefPath::assert_from(b"/tmp/common_world_state/block_in_progress");
+        let bip_bytes = host.store_read_all(&in_progress).unwrap();
+        let probe = RefPath::assert_from(b"/tmp/evm/world_state/probe");
+        host.store_write_all(&probe, b"probe").unwrap();
+
+        assert_eq!(migrate_from(&mut host, crate::storage::STORAGE_VERSION), 0);
+        assert_eq!(host.store_read_all(&in_progress).unwrap(), bip_bytes);
+        assert!(block_in_progress_in_safe_copy(&mut host).is_some());
+
+        produce_until_finished(&mut host, &chain_config, &mut configuration);
+
+        let block = block_storage::read_current_etherlink_block(
+            RuntimeKeyspaces::init(&mut host).unwrap().evm_world_state(),
+        )
+        .unwrap()
+        .expect("a current block");
+        assert_eq!(block.number, U256::one());
+        assert_eq!(block.transactions.len(), 3);
+        assert!(block_in_progress_in_safe_copy(&mut host).is_none());
+        assert!(host
+            .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
+            .unwrap()
+            .is_none());
+        let promoted_probe = RefPath::assert_from(b"/evm/world_state/probe");
+        assert_eq!(host.store_read_all(&promoted_probe).unwrap(), b"probe");
     }
 
     fn dummy_configuration() -> Configuration {
@@ -5048,9 +5140,7 @@ mod tests {
             .is_none());
     }
 
-    /// The V71 migration drops a block in progress a V70 kernel left under
-    /// `/tmp/evm/world_state`, and the next run rebuilds the block from its
-    /// blueprint.
+    /// A migration drops the safe copy of a V70 kernel, then the block is rebuilt.
     #[test]
     fn migrated_block_in_progress_is_rebuilt() {
         let mut host = MockKernelHost::default();
@@ -5098,11 +5188,9 @@ mod tests {
             .store_has(&RefPath::assert_from(b"/tmp/common_world_state"))
             .unwrap()
             .is_none());
-        let mut base = load_base(&mut host).unwrap();
-        store_storage_version(&mut base, StorageVersion::V70).unwrap();
-        drop(base);
-        storage_migration(&mut host).unwrap();
+        migrate_from(&mut host, StorageVersion::V70);
         assert!(host.store_has(&legacy).unwrap().is_none());
+        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
 
         // A rebuilt block starts a new safe copy, so the probe is not promoted.
         let probe = RefPath::assert_from(b"/tmp/evm/world_state/probe");
