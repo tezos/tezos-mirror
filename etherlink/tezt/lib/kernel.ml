@@ -33,7 +33,7 @@ let commit_of = function
 
 let name_of = function
   | Latest -> None
-  | Previewnet -> Some "previewnet-0.6"
+  | Previewnet -> Some "horus"
   | Mainnet -> Some "horus"
 
 let upgrade_to = function
@@ -56,7 +56,7 @@ let supports_dal = function
    value for a network when that network's kernel is rebaked; treat this as
    the single source of truth when picking storage-version-gated paths in
    tezt. *)
-let storage_version = function Latest -> 79 | Previewnet -> 60 | Mainnet -> 70
+let storage_version = function Latest -> 79 | Previewnet -> 70 | Mainnet -> 70
 
 let of_tag tag =
   let contain_exp ~exp =

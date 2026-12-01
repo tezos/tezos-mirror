@@ -259,14 +259,10 @@ module WASM = struct
 
   let mainnet_commit = "30d6f6e14ebb5d4ce8ca0fa8089775dcba3a87c2"
 
-  let previewnet_kernel =
-    Uses.make
-      ~tag:"previewnet_kernel"
-      ~path:
-        "etherlink/kernel_latest/kernel/tests/resources/previewnet_kernel.wasm"
-      ()
+  (* Previewnet runs the same kernel as Mainnet. *)
+  let previewnet_kernel = mainnet_kernel
 
-  let previewnet_commit = "ae3d731879b9443f52dc14de64e3208ab256d7a0"
+  let previewnet_commit = mainnet_commit
 
   let tx_kernel = Uses.make ~tag:"tx_kernel" ~path:"tx_kernel.wasm" ()
 
