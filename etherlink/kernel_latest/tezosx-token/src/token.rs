@@ -24,13 +24,11 @@ pub enum EvmHolder {
 
 /// Where minted value comes from: a point at which value enters the
 /// two-ledger system. Never a stand-in for an internal leg.
-///
-/// No variants yet: no move on this ledger mints today. Each arrives
-/// with its first mint, and adding one is a compile error in every
-/// implementor of [`EvmLedger::record_mint`] — which is where the
-/// supply accounting for it belongs.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Source {}
+pub enum Source {
+    /// XTZ deposited from L1.
+    L1Deposit,
+}
 
 /// Where burned value goes: a point at which value leaves the
 /// two-ledger system. Never a stand-in for an internal leg.
@@ -39,6 +37,9 @@ pub enum Sink {
     /// DA fee of a transaction included while no sequencer pool is
     /// configured; recorded on the burned-fees counter.
     UnclaimedDaFee,
+    /// The value of an L1 deposit whose bridge call fails: it leaves the
+    /// two-ledger system, the deposited tez staying locked on L1.
+    FailedDeposit,
 }
 
 /// The `from` of a move: a holder that is debited, or a source that
@@ -161,6 +162,7 @@ mod tests {
     #[derive(Default, Debug)]
     struct MockLedger {
         balances: HashMap<EvmHolder, Wei>,
+        minted: Vec<(Source, Wei)>,
         burned: Vec<(Sink, Wei)>,
     }
 
@@ -214,10 +216,10 @@ mod tests {
         fn record_mint(
             &mut self,
             source: &Source,
-            _amount: Wei,
+            amount: Wei,
         ) -> Result<(), TokenError<Wei>> {
-            // No variants yet.
-            match *source {}
+            self.minted.push((*source, amount));
+            Ok(())
         }
 
         fn record_burn(
@@ -286,6 +288,33 @@ mod tests {
                     AccountRef::Sink(Sink::UnclaimedDaFee),
                     Change::Credited(wei(4))
                 ),
+            })
+        );
+    }
+
+    #[test]
+    fn a_mint_records_the_source_and_credits_the_receiver() {
+        let alice = holder(1);
+        let mut ledger = MockLedger::default();
+
+        let updates = Token::transfer_wei(
+            &mut ledger,
+            Giver::Mint(Source::L1Deposit),
+            Receiver::Holder(alice),
+            wei(4),
+        )
+        .unwrap();
+
+        assert_eq!(ledger.balance(&alice), wei(4));
+        assert_eq!(ledger.minted, vec![(Source::L1Deposit, wei(4))]);
+        assert_eq!(
+            updates,
+            Some(TransferUpdates {
+                from: update(
+                    AccountRef::Source(Source::L1Deposit),
+                    Change::Debited(wei(4))
+                ),
+                to: update(AccountRef::Evm(alice), Change::Credited(wei(4))),
             })
         );
     }

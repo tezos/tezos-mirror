@@ -23,6 +23,15 @@ disallowed-methods = [
     { path = "tezos_execution_latest::account_storage::TezosOriginatedAccount::code", reason = "unmetered durable read; use `code_metered` under an operation" },
     { path = "tezos_execution_latest::account_storage::TezosOriginatedAccount::storage", reason = "unmetered durable read; use `storage_metered` under an operation" },
 
+    # Journal balance writers: only sanctioned sites, each saying why, may
+    # call them.
+    { path = "revm_context_interface::journaled_state::JournalTr::balance_incr", reason = "primitive ledger mutator — go through Token::*" },
+    { path = "revm_context_interface::journaled_state::JournalTr::transfer", reason = "primitive ledger mutator — go through Token::*" },
+    { path = "revm_context_interface::journaled_state::JournalTr::transfer_loaded", reason = "primitive ledger mutator — go through Token::*" },
+    { path = "revm_context_interface::journaled_state::account::JournaledAccountTr::set_balance", reason = "primitive ledger mutator — go through Token::*" },
+    { path = "revm_context_interface::journaled_state::account::JournaledAccountTr::incr_balance", reason = "primitive ledger mutator — go through Token::*" },
+    { path = "revm_context_interface::journaled_state::account::JournaledAccountTr::decr_balance", reason = "primitive ledger mutator — go through Token::*" },
+
     # Ledger primitives: `tezosx_token::Token` is their only sanctioned
     # caller.
     { path = "tezosx_token::ledger::EvmLedger::credit", reason = "primitive ledger mutator — go through Token::*" },

@@ -1117,6 +1117,9 @@ where
     let mut journal = Journal::new_with_inner(db, journal);
     // Credit the sequencer through the journal so the payment joins the state this commit writes.
     if let Some((address, amount)) = sequencer_credit {
+        // TODO: https://linear.app/tezos/issue/ENG-26
+        //   Bridge the inclusion-fee share through the token module.
+        #[allow(clippy::disallowed_methods)]
         journal.balance_incr(address, wei_to_alloy(amount))?;
     }
     let state = journal.finalize();

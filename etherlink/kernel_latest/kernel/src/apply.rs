@@ -845,18 +845,9 @@ where
     };
 
     let caller = alloy_to_h160(&FEED_DEPOSIT_ADDR);
-    let mut caller_account = StorageAccount::from_address(&FEED_DEPOSIT_ADDR)?;
     let to = Some(alloy_to_h160(&XTZ_BRIDGE_SOL_ADDR));
     let gas_limit = XTZ_DEPOSIT_EXECUTION_COST;
     let value = deposit.amount;
-    // Prefund the feeder address, refunded on every !is_success() exit
-    // below. `TransactionOrigin::CrossRuntime { credit }` would revert
-    // the credit automatically, but it also skips the journal commit
-    // this top-level transaction needs.
-    // TODO: https://linear.app/tezos/issue/ENG-6
-    //   Mint the deposit through the token module.
-    #[allow(clippy::disallowed_methods)]
-    caller_account.add_balance(rk.eth_accounts_mut(), value)?;
     let call_data = handle_xtz_depositCall {
         deposit: SolXTZDeposit::from(deposit),
     }
@@ -867,7 +858,7 @@ where
     // it — same rule as any other EVM-entered operation, even though the
     // kernel-managed XTZ bridge does not NAC into Michelson today.
     let operation_hashes = journal::TezosXHashes::from_deposit(transaction_hash);
-    let outcome = journal::with_tezosx_journal(
+    journal::with_tezosx_journal(
         rk,
         CracId::mock(RuntimeId::Ethereum),
         &operation_hashes,
@@ -876,8 +867,8 @@ where
         &DebugFeatures::default(),
         0,
         tracer_input,
-        |rk, journal| -> Result<_, Error> {
-            let outcome = revm_run_transaction(
+        |rk, journal| {
+            revm_run_transaction(
                 rk,
                 registry,
                 journal,
@@ -892,34 +883,10 @@ where
                 maximum_gas_limit,
                 None,
                 false,
-                TransactionOrigin::UserInput {
-                    access_list: revm::context::transaction::AccessList::default(),
-                },
-            );
-            if let Ok(execution_outcome) = &outcome {
-                // Refund an EVM revert before closing, as on the previous success path.
-                if !execution_outcome.result.is_success() {
-                    // TODO: https://linear.app/tezos/issue/ENG-6
-                    //   Take the deposit back through the token module.
-                    #[allow(clippy::disallowed_methods)]
-                    caller_account.sub_balance(rk.eth_accounts_mut(), value)?;
-                }
-            }
-            // Keep a runtime error as the value so its prefund refund runs after closing.
-            Ok(outcome)
+                TransactionOrigin::L1Deposit,
+            )
         },
-    )?;
-    match outcome {
-        Ok(outcome) => Ok(outcome),
-        Err(err) => {
-            // Something went wrong, remove the XTZ deposit's prefund.
-            // TODO: https://linear.app/tezos/issue/ENG-6
-            //   Take the deposit back through the token module.
-            #[allow(clippy::disallowed_methods)]
-            caller_account.sub_balance(rk.eth_accounts_mut(), value)?;
-            Err(err)
-        }
-    }
+    )
 }
 
 sol! {

@@ -20,6 +20,7 @@ use tezos_indexable_storage::IndexableStorageError;
 use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_keyspace::{KeyError, KeySpaceError};
 use tezosx_interfaces::{KernelStorageError, TezosXRuntimeError};
+use tezosx_token::TokenError;
 use tezosx_types::{GasConversionError, StorageReadErrorKind, Wei};
 use thiserror::Error;
 
@@ -110,6 +111,8 @@ pub enum EvmKernelError {
     TemporaryBigMapCleanup(String),
     #[error("Michelson journal closed with {open_frames} frame(s) still open")]
     UnbalancedMichelsonJournal { open_frames: usize },
+    #[error("Native-token move failed: {0}")]
+    Token(#[from] TokenError<Wei>),
 }
 
 /// Failures collected while closing a transaction journal.

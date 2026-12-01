@@ -599,6 +599,9 @@ where
                     snapshot,
                 )
             })?;
+        // TODO: https://linear.app/tezos/issue/ENG-24
+        //   Take the call's value off the gateway through the token module.
+        #[allow(clippy::disallowed_methods)]
         account_load.data.set_balance(U256::ZERO);
     }
     Ok(())

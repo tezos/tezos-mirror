@@ -14,6 +14,7 @@ pub use error::{
 };
 use evm_inspectors::TracerInspector;
 use handler::EtherlinkHandler;
+use helpers::legacy::{alloy_to_h160, alloy_to_u256};
 use helpers::storage::u256_to_le_bytes;
 pub use michelson_types::Withdrawal;
 use precompiles::constants::{
@@ -54,7 +55,9 @@ use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezosx_interfaces::Registry;
 use tezosx_journal::TezosXJournal;
+use tezosx_token::{EvmHolder, Giver, Receiver, Sink, Source, Token};
 use tezosx_types::Wei;
+use tx_scope::TxScope;
 
 pub mod database;
 mod error;
@@ -63,6 +66,7 @@ pub mod helpers;
 pub mod journal;
 pub mod precompiles;
 pub mod storage;
+pub mod tx_scope;
 
 type EVMInnerContext<'a, 'host, Host, R> = Context<
     &'a BlockEnv,
@@ -92,13 +96,17 @@ pub type EvmInspection<'a, 'host, Host, INSP, R> = Evm<
 pub enum TransactionOrigin {
     /// Original caller: commit EVM journal to durable storage, return withdrawals.
     UserInput { access_list: AccessList },
+    /// Like [`Self::UserInput`]; the transaction's value is minted to the
+    /// caller before execution and taken back if the execution fails.
+    L1Deposit,
     /// Cross-runtime call: do NOT commit the journal.
     /// If `credit` is `Some`, inject a balance credit into the REVM journal
     /// before executing the transaction.
     ///
     /// Note: the credit lives behind an extra `journaled_state.checkpoint()`;
-    /// the `CallTracer` keeps its own frame stack, so recorded traces are
-    /// unaffected (`test_credit_checkpoint_keeps_call_tracer_depths`).
+    /// the tracers count call frames themselves, so recorded traces are
+    /// unaffected (`test_credit_checkpoint_keeps_call_tracer_depths`,
+    /// `test_origin_checkpoints_keep_struct_logger_depths`).
     CrossRuntime { credit: Option<(Address, Wei)> },
     /// Read-only cross-runtime call: no balance credit, no journal
     /// commit, and the top-level frame runs with `is_static = true`
@@ -203,7 +211,8 @@ fn tx_env(
                 .map_err(|_| EvmKernelError::AccessListAlreadySet)?;
         }
         TransactionOrigin::CrossRuntime { .. }
-        | TransactionOrigin::CrossRuntimeStatic => (),
+        | TransactionOrigin::CrossRuntimeStatic
+        | TransactionOrigin::L1Deposit => (),
     };
 
     Ok(build_tx_env(
@@ -706,6 +715,9 @@ where
     // The checkpoint spans the REVM journal, the Michelson external
     // frame and the precompile layered state. All three are open here,
     // so leaving without closing them leaks a level on each.
+    // TODO: https://linear.app/tezos/issue/ENG-25
+    //   Mint the cross-runtime credit through the token module.
+    #[allow(clippy::disallowed_methods)]
     if let Err(err) = journaled_state.balance_incr(address, wei_to_alloy(amount)) {
         abandon_credit_checkpoint(journaled_state, Some(checkpoint));
         return Err(EVMError::Database(err).into());
@@ -761,6 +773,154 @@ fn abandon_credit_checkpoint<Host, R>(
     }
 }
 
+struct OpenDeposit {
+    checkpoint: JournalCheckpoint,
+    amount: Wei,
+}
+
+fn open_deposit<Host, R>(
+    journaled_state: &mut Journal<'_, '_, Host, R>,
+    origin: &TransactionOrigin,
+    caller: Address,
+    value: U256,
+) -> Result<Option<OpenDeposit>, EvmRunError>
+where
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+{
+    if !matches!(origin, TransactionOrigin::L1Deposit) {
+        return Ok(None);
+    }
+    let amount = Wei::from_u256(alloy_to_u256(&value));
+    if amount.is_zero() {
+        return Ok(None);
+    }
+    let checkpoint = journaled_state.checkpoint();
+    let deposit = OpenDeposit { checkpoint, amount };
+    if let Err(e) = Token::transfer_wei(
+        &mut TxScope::new(journaled_state),
+        Giver::Mint(Source::L1Deposit),
+        Receiver::Holder(EvmHolder::Account(alloy_to_h160(&caller))),
+        amount,
+    ) {
+        abandon_deposit(journaled_state, Some(deposit));
+        return Err(EvmKernelError::Token(e).into());
+    }
+    Ok(Some(deposit))
+}
+
+fn close_deposit<Host, R>(
+    journaled_state: &mut Journal<'_, '_, Host, R>,
+    deposit: Option<OpenDeposit>,
+    caller: Address,
+    success: bool,
+) -> Result<(), EvmRunError>
+where
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+{
+    let Some(deposit) = deposit else {
+        return Ok(());
+    };
+    if !success {
+        if let Err(e) = Token::transfer_wei(
+            &mut TxScope::new(journaled_state),
+            Giver::Holder(EvmHolder::Account(alloy_to_h160(&caller))),
+            Receiver::Burn(Sink::FailedDeposit),
+            deposit.amount,
+        ) {
+            abandon_deposit(journaled_state, Some(deposit));
+            return Err(EvmKernelError::Token(e).into());
+        }
+    }
+    journaled_state
+        .checkpoint_commit_checked()
+        .map_err(|err| EvmKernelError::Snapshot(err).into())
+}
+
+fn abandon_deposit<Host, R>(
+    journaled_state: &mut Journal<'_, '_, Host, R>,
+    deposit: Option<OpenDeposit>,
+) where
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+{
+    let Some(deposit) = deposit else {
+        return;
+    };
+    if let Err(err) = journaled_state.checkpoint_revert_checked(deposit.checkpoint) {
+        log!(
+            Level::Error,
+            "reverting the deposit checkpoint failed on an exit that was already \
+             failing: {err:?}"
+        );
+    }
+}
+
+/// The checkpoints a transaction opens before its run: the cross-runtime
+/// credit and the L1-deposit mint, at most one of each.
+struct TxCheckpoints {
+    credit: Option<JournalCheckpoint>,
+    deposit: Option<OpenDeposit>,
+}
+
+impl TxCheckpoints {
+    /// Open the credit, then the deposit. If the deposit fails to open, the
+    /// credit is abandoned before returning.
+    fn open<Host, R>(
+        journaled_state: &mut Journal<'_, '_, Host, R>,
+        credit: Option<(Address, Wei)>,
+        origin: &TransactionOrigin,
+        caller: Address,
+        value: U256,
+    ) -> Result<Self, EvmRunError>
+    where
+        Host: StorageV1 + KeySpaceLoader,
+        R: Registry<Journal = tezosx_journal::TezosXJournal>,
+    {
+        let credit = open_credit_checkpoint(journaled_state, credit)?;
+        match open_deposit(journaled_state, origin, caller, value) {
+            Ok(deposit) => Ok(Self { credit, deposit }),
+            Err(e) => {
+                abandon_credit_checkpoint(journaled_state, credit);
+                Err(e)
+            }
+        }
+    }
+
+    /// Close the deposit, then the credit. If closing the deposit fails, the
+    /// credit is abandoned and that error is returned.
+    fn close<Host, R>(
+        self,
+        journaled_state: &mut Journal<'_, '_, Host, R>,
+        caller: Address,
+        success: bool,
+    ) -> Result<(), EvmRunError>
+    where
+        Host: StorageV1 + KeySpaceLoader,
+        R: Registry<Journal = tezosx_journal::TezosXJournal>,
+    {
+        let Self { credit, deposit } = self;
+        if let Err(e) = close_deposit(journaled_state, deposit, caller, success) {
+            abandon_credit_checkpoint(journaled_state, credit);
+            return Err(e);
+        }
+        close_credit_checkpoint(journaled_state, credit, success)
+    }
+
+    /// Revert the deposit, then the credit, on an exit that is already
+    /// failing.
+    fn abandon<Host, R>(self, journaled_state: &mut Journal<'_, '_, Host, R>)
+    where
+        Host: StorageV1 + KeySpaceLoader,
+        R: Registry<Journal = tezosx_journal::TezosXJournal>,
+    {
+        let Self { credit, deposit } = self;
+        abandon_deposit(journaled_state, deposit);
+        abandon_credit_checkpoint(journaled_state, credit);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip_all)]
 pub fn run_transaction<
@@ -801,9 +961,9 @@ where
         .unwrap_or(if is_cross_runtime { 1 } else { 0 }) as usize;
     let injected_credit = match origin {
         TransactionOrigin::CrossRuntime { credit } => credit,
-        TransactionOrigin::UserInput { .. } | TransactionOrigin::CrossRuntimeStatic => {
-            None
-        }
+        TransactionOrigin::UserInput { .. }
+        | TransactionOrigin::CrossRuntimeStatic
+        | TransactionOrigin::L1Deposit => None,
     };
     let tx = tx_env(
         rk.eth_accounts_mut(),
@@ -842,9 +1002,12 @@ where
             alias_delegation,
         )?;
 
-        let credit_checkpoint = open_credit_checkpoint(
+        let checkpoints = TxCheckpoints::open(
             &mut evm_context.ctx.journaled_state,
             injected_credit,
+            &origin,
+            caller,
+            value,
         )?;
 
         // Use `EtherlinkHandler` so our `first_frame_input` override
@@ -862,29 +1025,26 @@ where
         let result = match handler.inspect_run(&mut evm_context) {
             Ok(r) => r,
             Err(e) => {
-                abandon_credit_checkpoint(
-                    &mut evm_context.ctx.journaled_state,
-                    credit_checkpoint,
-                );
+                checkpoints.abandon(&mut evm_context.ctx.journaled_state);
                 return Err(e.into());
             }
         };
 
         if let Some(err) = evm_context.ctx.journaled_state.take_deferred_error() {
-            abandon_credit_checkpoint(
-                &mut evm_context.ctx.journaled_state,
-                credit_checkpoint,
-            );
+            checkpoints.abandon(&mut evm_context.ctx.journaled_state);
             return Err(EvmKernelError::Snapshot(err).into());
         }
 
-        close_credit_checkpoint(
+        checkpoints.close(
             &mut evm_context.ctx.journaled_state,
-            credit_checkpoint,
+            caller,
             result.is_success(),
         )?;
 
-        let withdrawals = if matches!(origin, TransactionOrigin::UserInput { .. }) {
+        let withdrawals = if matches!(
+            origin,
+            TransactionOrigin::UserInput { .. } | TransactionOrigin::L1Deposit
+        ) {
             evm_context.commit_inner();
             evm_context.db_mut().take_withdrawals()
         } else {
@@ -910,9 +1070,12 @@ where
             alias_delegation,
         )?;
 
-        let credit_checkpoint = open_credit_checkpoint(
+        let checkpoints = TxCheckpoints::open(
             &mut evm_context.ctx.journaled_state,
             injected_credit,
+            &origin,
+            caller,
+            value,
         )?;
 
         let is_static_top_frame = matches!(origin, TransactionOrigin::CrossRuntimeStatic);
@@ -926,29 +1089,26 @@ where
         ) {
             Ok(r) => r,
             Err(e) => {
-                abandon_credit_checkpoint(
-                    &mut evm_context.ctx.journaled_state,
-                    credit_checkpoint,
-                );
+                checkpoints.abandon(&mut evm_context.ctx.journaled_state);
                 return Err(e.into());
             }
         };
 
         if let Some(err) = evm_context.ctx.journaled_state.take_deferred_error() {
-            abandon_credit_checkpoint(
-                &mut evm_context.ctx.journaled_state,
-                credit_checkpoint,
-            );
+            checkpoints.abandon(&mut evm_context.ctx.journaled_state);
             return Err(EvmKernelError::Snapshot(err).into());
         }
 
-        close_credit_checkpoint(
+        checkpoints.close(
             &mut evm_context.ctx.journaled_state,
-            credit_checkpoint,
+            caller,
             result.is_success(),
         )?;
 
-        let withdrawals = if matches!(origin, TransactionOrigin::UserInput { .. }) {
+        let withdrawals = if matches!(
+            origin,
+            TransactionOrigin::UserInput { .. } | TransactionOrigin::L1Deposit
+        ) {
             evm_context.commit_inner();
 
             if !evm_context.db_mut().commit_status() {
@@ -2393,6 +2553,134 @@ mod test {
         assert_eq!(
             without_credit, with_credit,
             "a value-carrying credit must not shift the recorded call traces"
+        );
+    }
+
+    /// The L1-deposit mint and the cross-runtime credit each wrap the run
+    /// in a journal checkpoint that is not a call frame. The depths the
+    /// `StructLogger` records must not see it: the same CALL chain is
+    /// logged at depths 1 then 2 whatever the transaction's origin.
+    #[test]
+    fn test_origin_checkpoints_keep_struct_logger_depths() {
+        use evm_inspectors::{
+            storage::struct_logs_storage,
+            struct_logger::{StructLogger, StructLoggerConfig},
+            Tracer,
+        };
+
+        let code_hex = concat!(
+            "60006000600060006000",
+            "73",
+            "3333333333333333333333333333333333333333",
+            "5af1",
+            "60005260206000f3",
+        );
+        let bytecode = Bytecode::new_raw(Bytes::from_hex(code_hex).unwrap());
+        let callee_bytecode = Bytecode::new_raw(Bytes::from_hex("00").unwrap());
+
+        let depths_under = |origin: TransactionOrigin| -> Vec<u16> {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let caller =
+                Address::from_hex("1111111111111111111111111111111111111111").unwrap();
+            let contract =
+                Address::from_hex("2222222222222222222222222222222222222222").unwrap();
+            let callee =
+                Address::from_hex("3333333333333333333333333333333333333333").unwrap();
+            StorageAccount::from_address(&caller)
+                .unwrap()
+                .set_info_without_code(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        balance: U256::from(1_000_000_000u64),
+                        nonce: 0,
+                        code_hash: Default::default(),
+                        origin: AccountOrigin::Unclassified,
+                        code: None,
+                    },
+                )
+                .unwrap();
+            for (address, code) in [(contract, &bytecode), (callee, &callee_bytecode)] {
+                StorageAccount::from_address(&address)
+                    .unwrap()
+                    .set_info(
+                        rk.eth_accounts_mut(),
+                        AccountInfo {
+                            balance: U256::ZERO,
+                            nonce: 0,
+                            code_hash: bytes_hash(code.original_byte_slice()),
+                            origin: AccountOrigin::Unclassified,
+                            code: Some(code.clone()),
+                        },
+                    )
+                    .unwrap();
+            }
+
+            let registry = Registry::new();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            journal
+                .evm
+                .set_tracer(Tracer::StructLogger(StructLogger::new(
+                    StructLoggerConfig {
+                        enable_memory: false,
+                        enable_return_data: false,
+                        disable_stack: true,
+                        disable_storage: true,
+                    },
+                    None,
+                )));
+
+            run_transaction(
+                &mut rk,
+                &registry,
+                &mut journal,
+                &block_constants,
+                None,
+                caller,
+                Some(contract),
+                Bytes::new(),
+                GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+                U256::from(42u64),
+                None,
+                false,
+                origin,
+            )
+            .unwrap();
+
+            let store = struct_logs_storage(&None).unwrap();
+            let len = store.length(rk.common_world_state()).unwrap();
+            (0..len)
+                .map(|i| {
+                    let log = store.get_value(rk.common_world_state(), i).unwrap();
+                    let depth: Vec<u8> = rlp::Rlp::new(&log).val_at(4).unwrap();
+                    u16::from_le_bytes(depth.try_into().unwrap())
+                })
+                .collect()
+        };
+
+        let user_input = depths_under(TransactionOrigin::UserInput {
+            access_list: AccessList::default(),
+        });
+        let mut expected = vec![1u16; 8];
+        expected.push(2);
+        expected.extend([1u16; 5]);
+        assert_eq!(user_input, expected, "unexpected depths under UserInput");
+        assert_eq!(
+            depths_under(TransactionOrigin::L1Deposit),
+            user_input,
+            "the deposit's checkpoint shifted the struct-log depths"
+        );
+        assert_eq!(
+            depths_under(TransactionOrigin::CrossRuntime {
+                credit: Some((
+                    Address::from_hex("1111111111111111111111111111111111111111")
+                        .unwrap(),
+                    Wei::from_u256(42u64.into()),
+                )),
+            }),
+            user_input,
+            "the credit's checkpoint shifted the struct-log depths"
         );
     }
 
@@ -7638,5 +7926,300 @@ mod test {
             outcome.result.logs().is_empty(),
             "a below-mutez no-op must not emit any event"
         );
+    }
+
+    mod tx_scope {
+        use super::utilities::Registry;
+        use crate::database::EtherlinkVMDB;
+        use crate::helpers::legacy::{alloy_to_h160, alloy_to_u256};
+        use crate::journal::Journal;
+        use crate::storage::world_state_handler::StorageAccount;
+        use crate::tx_scope::TxScope;
+        use primitive_types::U256 as LegacyU256;
+        use revm::context_interface::journaled_state::JournalTr;
+        use revm::primitives::{hex::FromHex, Address};
+        use revm::DatabaseCommit;
+        use tezos_ethereum::block::BlockConstants;
+        use tezos_evm_runtime::runtime::MockKernelHost;
+        use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+        use tezosx_interfaces::RuntimeId;
+        use tezosx_journal::TezosXJournal;
+        use tezosx_token::{
+            AccountRef, EvmHolder, Giver, Receiver, Sink, Source, Token, TokenError,
+        };
+        use tezosx_types::Wei;
+
+        fn wei(amount: u64) -> Wei {
+            Wei::from_u256(LegacyU256::from(amount))
+        }
+
+        fn address() -> Address {
+            Address::from_hex("5555555555555555555555555555555555555555").unwrap()
+        }
+
+        fn balance(rk: &mut RuntimeKeyspaces<'_, MockKernelHost>) -> LegacyU256 {
+            alloy_to_u256(
+                &StorageAccount::from_address(&address())
+                    .unwrap()
+                    .info(rk.eth_accounts_mut())
+                    .unwrap()
+                    .balance,
+            )
+        }
+
+        #[test]
+        fn a_mint_through_the_tx_scope_reaches_storage_with_the_commit() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let registry = Registry::new();
+            let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let holder = EvmHolder::Account(alloy_to_h160(&address()));
+            {
+                let db = EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None)
+                    .unwrap();
+                let mut journal = Journal::new_with_inner(db, &mut tezosx_journal);
+                Token::transfer_wei(
+                    &mut TxScope::new(&mut journal),
+                    Giver::Mint(Source::L1Deposit),
+                    Receiver::Holder(holder),
+                    wei(40),
+                )
+                .unwrap();
+                let state = journal.finalize();
+                DatabaseCommit::commit(journal.db_mut(), state);
+            }
+            assert_eq!(balance(&mut rk), LegacyU256::from(40));
+        }
+
+        #[test]
+        fn a_move_inside_a_reverted_checkpoint_is_undone() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let registry = Registry::new();
+            let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let holder = EvmHolder::Account(alloy_to_h160(&address()));
+            {
+                let db = EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None)
+                    .unwrap();
+                let mut journal = Journal::new_with_inner(db, &mut tezosx_journal);
+                Token::transfer_wei(
+                    &mut TxScope::new(&mut journal),
+                    Giver::Mint(Source::L1Deposit),
+                    Receiver::Holder(holder),
+                    wei(40),
+                )
+                .unwrap();
+                let checkpoint = journal.checkpoint();
+                Token::transfer_wei(
+                    &mut TxScope::new(&mut journal),
+                    Giver::Holder(holder),
+                    Receiver::Burn(Sink::FailedDeposit),
+                    wei(15),
+                )
+                .unwrap();
+                journal.checkpoint_revert(checkpoint);
+                let state = journal.finalize();
+                DatabaseCommit::commit(journal.db_mut(), state);
+            }
+            assert_eq!(balance(&mut rk), LegacyU256::from(40));
+        }
+
+        #[test]
+        fn a_debit_beyond_the_balance_is_too_low_and_moves_nothing() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let registry = Registry::new();
+            let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let holder = EvmHolder::Account(alloy_to_h160(&address()));
+            let db =
+                EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None).unwrap();
+            let mut journal = Journal::new_with_inner(db, &mut tezosx_journal);
+            let error = Token::transfer_wei(
+                &mut TxScope::new(&mut journal),
+                Giver::Holder(holder),
+                Receiver::Burn(Sink::FailedDeposit),
+                wei(1),
+            )
+            .unwrap_err();
+            assert_eq!(
+                error,
+                TokenError::BalanceTooLow {
+                    holder: AccountRef::Evm(holder),
+                    balance: wei(0),
+                    amount: wei(1),
+                }
+            );
+        }
+
+        fn run_deposit(
+            destination_code: Option<&str>,
+            value: u64,
+        ) -> (
+            bool,
+            crate::storage::world_state_handler::AccountInfo,
+            LegacyU256,
+        ) {
+            use crate::helpers::storage::bytes_hash;
+            use crate::storage::world_state_handler::AccountInfo;
+            use crate::storage::world_state_handler::AccountOrigin;
+            use crate::{run_transaction, GasData, TransactionOrigin};
+            use revm::bytecode::Bytecode;
+            use revm::primitives::{Bytes, U256};
+
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let registry = Registry::new();
+            let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let feeder = address();
+            let destination =
+                Address::from_hex("6666666666666666666666666666666666666666").unwrap();
+            if let Some(code) = destination_code {
+                let bytecode = Bytecode::new_raw(Bytes::from_hex(code).unwrap());
+                StorageAccount::from_address(&destination)
+                    .unwrap()
+                    .set_info(
+                        rk.eth_accounts_mut(),
+                        AccountInfo {
+                            balance: U256::ZERO,
+                            nonce: 0,
+                            code_hash: bytes_hash(bytecode.original_byte_slice()),
+                            origin: AccountOrigin::Unclassified,
+                            code: Some(bytecode),
+                        },
+                    )
+                    .unwrap();
+            }
+            let outcome = run_transaction(
+                &mut rk,
+                &registry,
+                &mut tezosx_journal,
+                &block_constants,
+                None,
+                feeder,
+                Some(destination),
+                Bytes::new(),
+                GasData::new(1_000_000, 0, 1_000_000),
+                U256::from(value),
+                None,
+                false,
+                TransactionOrigin::L1Deposit,
+            )
+            .unwrap();
+            let feeder_info = StorageAccount::from_address(&feeder)
+                .unwrap()
+                .info(rk.eth_accounts_mut())
+                .unwrap();
+            let destination_balance = alloy_to_u256(
+                &StorageAccount::from_address(&destination)
+                    .unwrap()
+                    .info(rk.eth_accounts_mut())
+                    .unwrap()
+                    .balance,
+            );
+            (
+                outcome.result.is_success(),
+                feeder_info,
+                destination_balance,
+            )
+        }
+
+        #[test]
+        fn a_deposit_reaches_its_destination_and_leaves_the_feeder_empty() {
+            let (success, feeder, destination) = run_deposit(None, 100);
+            assert!(success);
+            assert_eq!(destination, LegacyU256::from(100));
+            assert_eq!(alloy_to_u256(&feeder.balance), LegacyU256::zero());
+            assert_eq!(feeder.nonce, 1);
+            assert_eq!(
+                feeder.origin,
+                crate::storage::world_state_handler::AccountOrigin::Native
+            );
+        }
+
+        #[test]
+        fn a_reverted_deposit_is_taken_back_and_keeps_the_feeder_nonce_bump() {
+            const PUSH0_PUSH0_REVERT: &str = "5f5ffd";
+            let (success, feeder, destination) =
+                run_deposit(Some(PUSH0_PUSH0_REVERT), 100);
+            assert!(!success);
+            assert_eq!(destination, LegacyU256::zero());
+            assert_eq!(alloy_to_u256(&feeder.balance), LegacyU256::zero());
+            assert_eq!(feeder.nonce, 1);
+            assert_eq!(
+                feeder.origin,
+                crate::storage::world_state_handler::AccountOrigin::Native
+            );
+        }
+
+        #[test]
+        fn a_deposit_whose_run_fails_leaves_no_minted_value_even_if_committed() {
+            use crate::journal::commit_evm_journal_from_external;
+            use crate::{run_transaction, GasData, TransactionOrigin};
+            use revm::primitives::{Bytes, U256};
+
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let registry = Registry::new();
+            let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let destination =
+                Address::from_hex("6666666666666666666666666666666666666666").unwrap();
+
+            let result = run_transaction(
+                &mut rk,
+                &registry,
+                &mut tezosx_journal,
+                &block_constants,
+                None,
+                address(),
+                Some(destination),
+                Bytes::new(),
+                GasData::new(1_000, 0, 1_000),
+                U256::from(100),
+                None,
+                false,
+                TransactionOrigin::L1Deposit,
+            );
+            assert!(
+                result.is_err(),
+                "expected the validation to fail, got {result:?}"
+            );
+            assert_eq!(tezosx_journal.evm.inner.depth, 0);
+            assert_eq!(tezosx_journal.michelson.open_frame_count(), 0);
+            assert_eq!(tezosx_journal.evm.layered_state.open_checkpoints(), 0);
+
+            commit_evm_journal_from_external(
+                &mut rk,
+                &registry,
+                &block_constants,
+                &mut tezosx_journal,
+                None,
+            )
+            .unwrap();
+            assert_eq!(balance(&mut rk), LegacyU256::zero());
+        }
+
+        #[test]
+        fn the_da_fee_container_is_out_of_the_tx_scope() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let block_constants = BlockConstants::test_block_with_no_fees();
+            let registry = Registry::new();
+            let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let db =
+                EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None).unwrap();
+            let mut journal = Journal::new_with_inner(db, &mut tezosx_journal);
+            assert!(Token::transfer_wei(
+                &mut TxScope::new(&mut journal),
+                Giver::Mint(Source::L1Deposit),
+                Receiver::Holder(EvmHolder::DaFees),
+                wei(1),
+            )
+            .is_err());
+        }
     }
 }
