@@ -3568,10 +3568,11 @@ let fee_da_fee_per_byte = Wei.of_tez (Tez.of_mutez_int 1)
 
 (** Registers a CRAC runner test that bills an inclusion fee to a known
  *  sequencer pool, and hands the body a way to read that pool. *)
-let register_crac_fee_test ~title body =
+let register_crac_fee_test ?evm_version ?(tags = []) ~title body =
   register_crac_runner_test
+    ?evm_version
     ~title
-    ~tags:["da_fee"; "sequencer_pool_address"]
+    ~tags:(["da_fee"; "sequencer_pool_address"] @ tags)
     ~da_fee_per_byte:fee_da_fee_per_byte
     ~sequencer_pool_address:fee_sequencer_pool_address
   @@ fun (module Wrapper) ->
@@ -19639,6 +19640,397 @@ let test_crac_nested_frames_temporary_big_map_ids () =
   let* () = check_binding "sink_inner" inner_big_map_id "1" ~expected:true in
   unit
 
+(** {2 Native-token transfer logs}
+
+    On Amsterdam every transfer of the native token, including the ones that
+    cross the runtimes, emits a log from a dedicated emitter address. The
+    receipts below are compared against the exact list of these logs. *)
+
+let zero_address = "0x0000000000000000000000000000000000000000"
+
+let transfer_value = Wei.of_tez (Tez.of_int 100)
+
+let register_transfer_log_test ?(evm_version = Evm_version.Amsterdam) ~title
+    ~tags body =
+  register_crac_runner_test
+    ~evm_version
+    ~title
+    ~tags:("transfer_logs" :: tags)
+    body
+
+let check_transfer_logs ~context ~expected
+    (receipt : Transaction.transaction_receipt) =
+  Check.(
+    (transfer_logs receipt.logs = expected)
+      (list (tuple3 string (list string) string))
+      ~error_msg:(context ^ ": expected the transfer logs %R, got %L"))
+
+let latest_block_receipts sequencer =
+  let*@ block = Rpc.get_block_by_number ~block:"latest" sequencer in
+  let tx_hashes =
+    match block.transactions with
+    | Block.Hash hashes -> hashes
+    | Block.Empty -> []
+    | Block.Full _ -> Test.fail "Expected transaction hashes in the EVM block"
+  in
+  Lwt_list.map_s
+    (fun tx_hash ->
+      let*@ receipt = Rpc.get_transaction_receipt ~tx_hash sequencer in
+      match receipt with
+      | Some receipt -> return receipt
+      | None -> Test.fail "No receipt for transaction %s" tx_hash)
+    tx_hashes
+
+let transaction_receipt ~sequencer tx_hash =
+  let*@ receipt = Rpc.get_transaction_receipt ~tx_hash sequencer in
+  match receipt with
+  | Some receipt -> return receipt
+  | None -> Test.fail "No receipt for transaction %s" tx_hash
+
+(** The only transaction of the latest EVM block: the synthetic transaction of
+    a Michelson operation that crossed into the EVM. *)
+let latest_block_single_receipt sequencer =
+  let* receipts = latest_block_receipts sequencer in
+  match receipts with
+  | [receipt] -> return receipt
+  | receipts ->
+      Test.fail
+        "Expected one transaction in the latest EVM block, got %d"
+        (List.length receipts)
+
+(** Sends [value] from [sender] to the Michelson [url] through the gateway
+    precompile and returns the receipt. *)
+let send_gateway_call ~sequencer ~sender ~nonce ~value ~url
+    ?(expected_status = true) () =
+  let* raw_tx =
+    Cast.craft_tx
+      ~source_private_key:sender.Eth_account.private_key
+      ~chain_id:1337
+      ~nonce
+      ~gas:3_000_000
+      ~gas_price:1_000_000_000
+      ~value
+      ~address:gateway_precompile_address
+      ~signature:"call(string,(string,string)[],bytes,uint8)"
+      ~arguments:[url; "[]"; "0x"; "1"]
+      ()
+  in
+  let*@ tx_hash = Rpc.send_raw_transaction ~raw_tx sequencer in
+  let*@ _ = Rpc.produce_block sequencer in
+  let*@ receipt = Rpc.get_transaction_receipt ~tx_hash sequencer in
+  match receipt with
+  | Some receipt ->
+      Check.(
+        (receipt.status = expected_status)
+          bool
+          ~error_msg:"Expected the receipt status %R, got %L") ;
+      return receipt
+  | None -> Test.fail "No receipt for the gateway call %s" tx_hash
+
+(** A transfer from an EVM account to a Michelson account is a transfer to the
+    gateway, then the burn of what the gateway received. *)
+let test_transfer_logs_evm_to_michelson () =
+  register_transfer_log_test
+    ~title:"Transfer logs: EVM to Michelson"
+    ~tags:["evm_to_michelson"]
+  @@ fun (module Wrapper) ->
+  let open Wrapper in
+  let* receipt =
+    send_gateway_call
+      ~sequencer
+      ~sender
+      ~nonce:(evm_nonce ())
+      ~value:transfer_value
+      ~url:(sf "http://tezos/%s" Constant.bootstrap1.public_key_hash)
+      ()
+  in
+  check_transfer_logs
+    ~context:"EVM to Michelson"
+    ~expected:
+      [
+        transfer_log
+          ~from:sender.address
+          ~to_:gateway_precompile_address
+          transfer_value;
+        transfer_log
+          ~from:gateway_precompile_address
+          ~to_:zero_address
+          transfer_value;
+      ]
+    receipt ;
+  let*@ gateway_balance =
+    Rpc.get_balance ~address:gateway_precompile_address sequencer
+  in
+  Check.(
+    (gateway_balance = Wei.zero)
+      Wei.typ
+      ~error_msg:"Expected the gateway to keep no balance, got %L") ;
+  unit
+
+(** A transfer from a Michelson account to an EVM account credits the EVM
+    account from nothing, as the EVM alias of the Michelson sender, then moves
+    the funds from that alias to the target. The gateway is not part of it. *)
+let test_transfer_logs_michelson_to_evm () =
+  register_transfer_log_test
+    ~title:"Transfer logs: Michelson to EVM"
+    ~tags:["michelson_to_evm"]
+  @@ fun (module Wrapper) ->
+  let open Wrapper in
+  let target = "0x1111111111111111111111111111111111111111" in
+  let* () =
+    Gateway.call_evm
+      ~evm_target:(`Evm_runner target)
+      ~method_sig:""
+      ~abi_params:""
+      ~amount:(Tez.to_mutez (Tez.of_int 100))
+      ()
+  in
+  let* receipt = latest_block_single_receipt sequencer in
+  let alias_of_source = evm_alias_of_tezos_address source.public_key_hash in
+  check_transfer_logs
+    ~context:"Michelson to EVM"
+    ~expected:
+      [
+        transfer_log ~from:zero_address ~to_:alias_of_source transfer_value;
+        transfer_log ~from:alias_of_source ~to_:target transfer_value;
+      ]
+    receipt ;
+  let*@ target_balance = Rpc.get_balance ~address:target sequencer in
+  Check.(
+    (target_balance = transfer_value)
+      Wei.typ
+      ~error_msg:"Expected the target to hold %R, got %L") ;
+  let*@ gateway_balance =
+    Rpc.get_balance ~address:gateway_precompile_address sequencer
+  in
+  Check.(
+    (gateway_balance = Wei.zero)
+      Wei.typ
+      ~error_msg:"Expected the gateway to keep no balance, got %L") ;
+  unit
+
+(** The fees are not transfers: only the value moved by the transaction is
+    logged, though the sender pays the fees on top of it. *)
+let test_transfer_logs_exclude_fees () =
+  register_crac_fee_test
+    ~evm_version:Evm_version.Amsterdam
+    ~title:"Transfer logs: no log for the fees"
+    ~tags:["transfer_logs"; "fees"]
+  @@ fun (module Wrapper) _pool_balance ->
+  let open Wrapper in
+  let target = "0x2222222222222222222222222222222222222222" in
+  let*@ balance_before = Rpc.get_balance ~address:sender.address sequencer in
+  let* tx_hash =
+    send_evm_transfer_no_block
+      ~gas:300_000
+      ~value:transfer_value
+      ~address:target
+      ()
+  in
+  let*@ _ = Rpc.produce_block sequencer in
+  let* receipt = transaction_receipt ~sequencer tx_hash in
+  check_transfer_logs
+    ~context:"EVM transfer"
+    ~expected:[transfer_log ~from:sender.address ~to_:target transfer_value]
+    receipt ;
+  let fees =
+    Wei.(
+      Wei.to_wei_z (Z.of_int64 receipt.effectiveGasPrice)
+      * Z.of_int64 receipt.gasUsed)
+  in
+  Check.(
+    (fees <> Wei.zero) Wei.typ ~error_msg:"Expected the fees to be charged") ;
+  let*@ balance_after = Rpc.get_balance ~address:sender.address sequencer in
+  Check.(
+    (balance_after = Wei.(balance_before - transfer_value - fees))
+      Wei.typ
+      ~error_msg:"Expected the sender to pay the value and the fees, got %L") ;
+  let* receipt =
+    send_gateway_call
+      ~sequencer
+      ~sender
+      ~nonce:(evm_nonce ())
+      ~value:transfer_value
+      ~url:(sf "http://tezos/%s" Constant.bootstrap1.public_key_hash)
+      ()
+  in
+  check_transfer_logs
+    ~context:"EVM to Michelson"
+    ~expected:
+      [
+        transfer_log
+          ~from:sender.address
+          ~to_:gateway_precompile_address
+          transfer_value;
+        transfer_log
+          ~from:gateway_precompile_address
+          ~to_:zero_address
+          transfer_value;
+      ]
+    receipt ;
+  let* () =
+    Gateway.call_evm
+      ~evm_target:(`Evm_runner target)
+      ~method_sig:""
+      ~abi_params:""
+      ~amount:(Tez.to_mutez (Tez.of_int 100))
+      ()
+  in
+  let* crossing_receipt = latest_block_single_receipt sequencer in
+  let alias_of_source = evm_alias_of_tezos_address source.public_key_hash in
+  check_transfer_logs
+    ~context:"Michelson to EVM"
+    ~expected:
+      [
+        transfer_log ~from:zero_address ~to_:alias_of_source transfer_value;
+        transfer_log ~from:alias_of_source ~to_:target transfer_value;
+      ]
+    crossing_receipt ;
+  unit
+
+(** A value sent from an EVM account to the Michelson alias of another EVM
+    account is sent to that account by the alias, which makes a round trip
+    through Michelson. The credit of the return trip is logged before the burn
+    of what the gateway received, since the gateway burns once the call is
+    over. *)
+let test_transfer_logs_round_trip_order () =
+  register_transfer_log_test
+    ~title:"Transfer logs: EVM to Michelson to EVM round trip"
+    ~tags:["round_trip"]
+  @@ fun (module Wrapper) ->
+  let open Wrapper in
+  let receiver = Eth_account.bootstrap_accounts.(1) in
+  (* The first crossing of the receiver materializes its Michelson alias. *)
+  let* _ =
+    send_gateway_call
+      ~sequencer
+      ~sender:receiver
+      ~nonce:0
+      ~value:(Wei.of_tez Tez.one)
+      ~url:(sf "http://tezos/%s" Constant.bootstrap1.public_key_hash)
+      ()
+  in
+  let* alias_kt1 =
+    Rpc.Tezosx.tez_getEthereumTezosAddress receiver.address sequencer
+  in
+  let alias_kt1 = Result.get_ok alias_kt1 in
+  let* receipt =
+    send_gateway_call
+      ~sequencer
+      ~sender
+      ~nonce:(evm_nonce ())
+      ~value:transfer_value
+      ~url:(sf "http://tezos/%s" alias_kt1)
+      ()
+  in
+  check_transfer_logs
+    ~context:"Round trip"
+    ~expected:
+      [
+        transfer_log
+          ~from:sender.address
+          ~to_:gateway_precompile_address
+          transfer_value;
+        transfer_log ~from:zero_address ~to_:receiver.address transfer_value;
+        transfer_log
+          ~from:gateway_precompile_address
+          ~to_:zero_address
+          transfer_value;
+      ]
+    receipt ;
+  unit
+
+(** A crossing that fails leaves no transfer log, whichever side fails. *)
+let test_transfer_logs_failed_crossings () =
+  register_transfer_log_test
+    ~title:"Transfer logs: failed crossings"
+    ~tags:["revert"]
+  @@ fun (module Wrapper) ->
+  let open Wrapper in
+  (* EVM to Michelson: the Michelson destination does not exist. *)
+  let* receipt =
+    send_gateway_call
+      ~sequencer
+      ~sender
+      ~nonce:(evm_nonce ())
+      ~value:transfer_value
+      ~url:"http://tezos/KT1BEqzn5Wx8uJrZNvuS9DVHmLvG9td3fDLi"
+      ~expected_status:false
+      ()
+  in
+  check_transfer_logs ~context:"Failed EVM to Michelson" ~expected:[] receipt ;
+  (* Michelson to EVM: the EVM function is not payable. *)
+  let* evm_target = EvmEvents.deploy () in
+  let (`Evm_runner target) = evm_target in
+  let* () =
+    Gateway.call_evm
+      ~evm_target
+      ~method_sig:"emitBoth(uint256)"
+      ~abi_params:
+        "000000000000000000000000000000000000000000000000000000000000002a"
+      ~amount:(Tez.to_mutez (Tez.of_int 100))
+      ()
+  in
+  let* receipts = latest_block_receipts sequencer in
+  List.iter
+    (fun receipt ->
+      check_transfer_logs
+        ~context:"Failed Michelson to EVM"
+        ~expected:[]
+        receipt)
+    receipts ;
+  let*@ target_balance = Rpc.get_balance ~address:target sequencer in
+  Check.(
+    (target_balance = Wei.zero)
+      Wei.typ
+      ~error_msg:"Expected the failed crossing to credit nothing, got %L") ;
+  unit
+
+(** Before Amsterdam no transfer log is emitted: a plain transfer leaves no
+    log and no bloom bit, and the crossings leave none of the transfer logs. *)
+let test_transfer_logs_before_amsterdam () =
+  register_transfer_log_test
+    ~evm_version:Evm_version.Osaka
+    ~title:"Transfer logs: none before Amsterdam"
+    ~tags:["osaka"]
+  @@ fun (module Wrapper) ->
+  let open Wrapper in
+  let target = "0x3333333333333333333333333333333333333333" in
+  let* tx_hash =
+    send_evm_transfer_no_block ~value:transfer_value ~address:target ()
+  in
+  let*@ _ = Rpc.produce_block sequencer in
+  let* receipt = transaction_receipt ~sequencer tx_hash in
+  Check.(
+    (List.length receipt.logs = 0)
+      int
+      ~error_msg:"Expected no log in the receipt of the transfer, got %L") ;
+  Check.(
+    (receipt.logsBloom = "0x" ^ String.make 512 '0')
+      string
+      ~error_msg:"Expected an empty logs bloom, got %L") ;
+  let* receipt =
+    send_gateway_call
+      ~sequencer
+      ~sender
+      ~nonce:(evm_nonce ())
+      ~value:transfer_value
+      ~url:(sf "http://tezos/%s" Constant.bootstrap1.public_key_hash)
+      ()
+  in
+  check_transfer_logs ~context:"EVM to Michelson" ~expected:[] receipt ;
+  let* () =
+    Gateway.call_evm
+      ~evm_target:(`Evm_runner target)
+      ~method_sig:""
+      ~abi_params:""
+      ~amount:(Tez.to_mutez (Tez.of_int 100))
+      ()
+  in
+  let* receipt = latest_block_single_receipt sequencer in
+  check_transfer_logs ~context:"Michelson to EVM" ~expected:[] receipt ;
+  unit
+
 let () =
   test_crac_evm_to_tez () ;
   test_crac_evm_multiple_independent_crossings () ;
@@ -19824,4 +20216,10 @@ let () =
   test_crac_origin_repair_none_to_alias () ;
   test_crac_journal_revert_drops_origin () ;
   test_michelson_runtime_rejects_invalid_key () ;
-  test_crac_nested_frames_temporary_big_map_ids ()
+  test_crac_nested_frames_temporary_big_map_ids () ;
+  test_transfer_logs_evm_to_michelson () ;
+  test_transfer_logs_michelson_to_evm () ;
+  test_transfer_logs_exclude_fees () ;
+  test_transfer_logs_round_trip_order () ;
+  test_transfer_logs_failed_crossings () ;
+  test_transfer_logs_before_amsterdam ()
