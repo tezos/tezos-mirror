@@ -33,11 +33,12 @@ use anyhow::Context;
 use block_in_progress::BlockInProgress;
 use evm_inspectors::TracerInput;
 use primitive_types::{H160, H256, U256};
+use revm_etherlink::storage::block_scope::{BlockScope, Close, Opening};
 use tezos_ethereum::transaction::TransactionHash;
 use tezos_evm_logging::{__trace_kernel, log, Level::*};
 use tezos_evm_runtime::extensions::WithGas;
 use tezos_evm_runtime::runtime_keyspaces::{
-    BlueprintKeyspaces, RuntimeKeyspaces, SafeCopyError, TMP_PATH,
+    BlueprintKeyspaces, RuntimeKeyspaces, TMP_PATH,
 };
 use tezos_smart_rollup_host::reveal::HostReveal;
 use tezos_smart_rollup_host::storage::StorageV1;
@@ -107,7 +108,7 @@ pub fn can_fit_in_reboot(
 
 #[allow(clippy::too_many_arguments)]
 pub fn compute<Host>(
-    rk: &mut RuntimeKeyspaces<'_, Host>,
+    scope: &mut BlockScope<'_, '_, Host>,
     registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     chain_config: &TezosXChainConfig,
     block_in_progress: &mut BlockInProgress,
@@ -133,7 +134,7 @@ where
         log!(Benchmarking, "Transaction data size: {}", data_size);
 
         if !chain_config.can_fit_in_reboot(
-            rk.host().executed_gas().into(),
+            scope.rk().host().executed_gas().into(),
             &transaction,
             block_constants,
         )? {
@@ -155,7 +156,7 @@ where
             "apply_transaction",
             chain_config.apply_transaction(
                 block_in_progress,
-                rk,
+                scope,
                 registry,
                 block_constants,
                 transaction,
@@ -178,7 +179,7 @@ where
                     chain_config.michelson_to_evm_gas_multiplier(block_constants);
                 block_in_progress.register_valid_transaction(
                     execution_info,
-                    rk,
+                    scope.rk_mut(),
                     multiplier,
                 )?;
             }
@@ -268,7 +269,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 pub fn compute_bip<Host>(
-    rk: &mut RuntimeKeyspaces<'_, Host>,
+    scope: &mut BlockScope<'_, '_, Host>,
     registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     chain_config: &TezosXChainConfig,
     mut block_in_progress: BlockInProgress,
@@ -283,13 +284,13 @@ where
     Host: StorageV1 + WithGas + KeySpaceLoader,
 {
     let constants = chain_config.constants(
-        rk.evm_world_state_mut(),
+        scope.rk_mut().evm_world_state_mut(),
         &block_in_progress,
         da_fee_per_byte,
         coinbase,
     )?;
     let result = compute(
-        rk,
+        scope,
         registry,
         chain_config,
         &mut block_in_progress,
@@ -302,7 +303,7 @@ where
         BlockInProgressComputationResult::RebootNeeded => {
             log!(Info, "Ask for reboot.");
             storage::store_block_in_progress(
-                rk.common_world_state_mut(),
+                scope.rk_mut().common_world_state_mut(),
                 &block_in_progress,
             )?;
             Ok(BlockComputationResult::RebootNeeded)
@@ -311,13 +312,18 @@ where
             included_delayed_transactions,
         } => {
             crate::gas_price::register_block(
-                rk.common_world_state_mut(),
+                scope.rk_mut().common_world_state_mut(),
                 block_in_progress.cumulative_execution_gas,
                 block_in_progress.timestamp,
                 block_in_progress.queue_length(),
             )?;
             let new_block = chain_config
-                .finalize_and_store(rk, block_in_progress, &constants, chain_header)
+                .finalize_and_store(
+                    scope.rk_mut(),
+                    block_in_progress,
+                    &constants,
+                    chain_header,
+                )
                 .context("Failed to finalize the block in progress")?;
             Ok(BlockComputationResult::Finished {
                 included_delayed_transactions,
@@ -327,36 +333,28 @@ where
     }
 }
 
-/// The safe copy of `rk` a block runs in.
-pub fn block_safe_copy<'a, Host>(
-    rk: &'a mut RuntimeKeyspaces<'_, Host>,
+/// How the safe copy a block runs in is opened.
+pub fn block_opening(
     block_in_progress_provenance: &BlockInProgressProvenance,
-) -> Result<RuntimeKeyspaces<'a, Host>, SafeCopyError>
-where
-    Host: StorageV1 + KeySpaceLoader,
-{
+) -> Opening {
     match block_in_progress_provenance {
         // The copy the previous run left, which holds the BIP.
-        BlockInProgressProvenance::Storage => rk.resume_safe(),
+        BlockInProgressProvenance::Storage => Opening::Resume,
         // We are going to execute a new block, we copy the storage to allow
         // to revert if the block fails.
-        BlockInProgressProvenance::Blueprint => rk.start_safe(),
+        BlockInProgressProvenance::Blueprint => Opening::Start,
     }
 }
 
-/// Reverts the safe copy `rk` the block ran in, then drops its blueprint.
-fn revert_block<Host>(
-    rk: RuntimeKeyspaces<'_, Host>,
+/// Drops the blueprint of a failed block, whose safe copy is reverted.
+fn drop_failed_block(
     base: &mut impl KeySpace,
     config: &mut Configuration,
     block_in_progress_provenance: &BlockInProgressProvenance,
     number: U256,
     next: &NextBlueprintInfo,
     error: anyhow::Error,
-) -> anyhow::Result<()>
-where
-    Host: StorageV1 + KeySpaceLoader,
-{
+) -> anyhow::Result<()> {
     log!(
         Error,
         "Block{} {} failed with '{:?}'. Reverting.",
@@ -371,7 +369,6 @@ where
         number,
         error
     );
-    rk.revert_safe()?;
     drop_invalid_blueprint(base, config, next)?;
     Ok(())
 }
@@ -591,78 +588,40 @@ where
     // which is not copied, stays in hand.
     let mut base = bk.into_base();
     let mut rk = RuntimeKeyspaces::init(host)?;
-    let mut safe_rk = block_safe_copy(&mut rk, &block_in_progress_provenance)?;
-    let computation_result = compute_bip(
-        &mut safe_rk,
-        &registry,
-        chain_config,
-        block_in_progress,
-        sequencer_pool_address,
-        tracer_input,
-        da_fee_per_byte,
-        coinbase,
-        next.previous_chain_header.clone(),
-        http_trace_enabled,
-    );
+    let opening = block_opening(&block_in_progress_provenance);
+    let closed_block = BlockScope::run(&mut rk, opening, |scope| {
+        let computation_result = compute_bip(
+            scope,
+            &registry,
+            chain_config,
+            block_in_progress,
+            sequencer_pool_address,
+            tracer_input,
+            da_fee_per_byte,
+            coinbase,
+            next.previous_chain_header.clone(),
+            http_trace_enabled,
+        );
+        close_block(
+            scope,
+            computation_result,
+            chain_config,
+            processed_blueprint,
+            &mut base,
+            &block_in_progress_provenance,
+        )
+    })?;
 
-    match computation_result {
-        Ok(BlockComputationResult::Finished {
+    match closed_block {
+        ClosedBlock::Applied {
             included_delayed_transactions,
-            block,
-        }) => {
-            let timestamp = block.timestamp();
-            // The promotion commits these writes with the Tezos genesis block. The
-            // block hashed its state first, so the next Michelson state_root shows them.
-            if chain_config.is_tezos_runtime_enabled(processed_blueprint)
-                && crate::storage::read_michelson_runtime_sunrise_level(
-                    safe_rk.tez_world_state(),
-                )
-                .is_none()
-            {
-                crate::storage::store_michelson_runtime_sunrise_level(
-                    safe_rk.tez_world_state_mut(),
-                    &processed_blueprint,
-                )?;
-                // L2-1526: seed the shared Michelson alias implementation
-                // when the runtime activates on a fresh network. Migrations
-                // only run on upgrades, so this is the genesis seeding point.
-                // The write is the same on every replica, and a second run
-                // changes nothing.
-                tezosx_tezos_runtime::alias_forwarder::init_alias_implementation(
-                    safe_rk.tez_accounts_mut(),
-                )
-                .map_err(|e| {
-                    anyhow::anyhow!("seeding alias implementation failed: {e}")
-                })?;
-                // Seed the address registry (null address at index 0) when
-                // the runtime activates on a fresh network. Activation is the
-                // only seeding point.
-                tezos_execution::mir_ctx::init_address_registry(
-                    safe_rk.tez_accounts_mut(),
-                )
-                .map_err(|e| anyhow::anyhow!("seeding address registry failed: {e}"))?;
-            }
-            // The key change writes into the safe copy, which is promoted
-            // below. Its error is returned after the promotion: a rejected
-            // block fails again on each retry.
-            let key_change = upgrade::possible_sequencer_key_change(
-                safe_rk.common_world_state_mut(),
-                &mut base,
-                timestamp,
-            );
-            // Drop the block in progress from the copy so that the promotion
-            // does not carry it.
-            if let BlockInProgressProvenance::Storage = block_in_progress_provenance {
-                storage::delete_block_in_progress(safe_rk.common_world_state_mut());
-            }
-            let block_header = block.header();
-            store_current_block_header(safe_rk.common_world_state_mut(), &block_header)?;
-            let safe_keyspaces = safe_rk.into_keyspaces()?;
-            rk.promote_from(safe_keyspaces)?;
+            block_header,
+            key_change,
+        } => {
             record_applied_block(
                 &mut rk,
                 &mut base,
-                block_header,
+                *block_header,
                 config,
                 included_delayed_transactions,
             )?;
@@ -674,14 +633,9 @@ where
                 Ok(ComputationResult::RebootNeeded)
             }
         }
-        Ok(BlockComputationResult::RebootNeeded) => {
-            // The computation will resume at next reboot from the safe copy,
-            // which is left open.
-            Ok(ComputationResult::RebootNeeded)
-        }
-        Err(err) => {
-            revert_block(
-                safe_rk,
+        ClosedBlock::Suspended => Ok(ComputationResult::RebootNeeded),
+        ClosedBlock::Failed(err) => {
+            drop_failed_block(
                 &mut base,
                 config,
                 &block_in_progress_provenance,
@@ -698,10 +652,112 @@ where
     }
 }
 
+/// What is left to do once the safe copy a block ran in is closed.
+enum ClosedBlock {
+    /// The copy is promoted: the block is recorded, then the key change
+    /// reported.
+    Applied {
+        included_delayed_transactions: Vec<TransactionHash>,
+        block_header: Box<BlockHeader<ChainHeader>>,
+        key_change: Result<(), crate::error::Error>,
+    },
+    /// The copy is left open for the next run.
+    Suspended,
+    /// The copy is reverted: the blueprint is dropped.
+    Failed(anyhow::Error),
+}
+
+/// Closes the safe copy of `scope` on the outcome of its block: commits a
+/// finished block with the writes that follow it, suspends one that needs a
+/// reboot, reverts a failed one.
+fn close_block<Host>(
+    scope: &mut BlockScope<'_, '_, Host>,
+    computation_result: anyhow::Result<BlockComputationResult>,
+    chain_config: &TezosXChainConfig,
+    processed_blueprint: U256,
+    base: &mut impl KeySpace,
+    block_in_progress_provenance: &BlockInProgressProvenance,
+) -> anyhow::Result<Close<ClosedBlock>>
+where
+    Host: StorageV1 + KeySpaceLoader,
+{
+    match computation_result {
+        Ok(BlockComputationResult::Finished {
+            included_delayed_transactions,
+            block,
+        }) => {
+            let timestamp = block.timestamp();
+            // The promotion commits these writes with the Tezos genesis block. The
+            // block hashed its state first, so the next Michelson state_root shows them.
+            if chain_config.is_tezos_runtime_enabled(processed_blueprint)
+                && crate::storage::read_michelson_runtime_sunrise_level(
+                    scope.rk().tez_world_state(),
+                )
+                .is_none()
+            {
+                crate::storage::store_michelson_runtime_sunrise_level(
+                    scope.rk_mut().tez_world_state_mut(),
+                    &processed_blueprint,
+                )?;
+                // L2-1526: seed the shared Michelson alias implementation
+                // when the runtime activates on a fresh network. Migrations
+                // only run on upgrades, so this is the genesis seeding point.
+                // The write is the same on every replica, and a second run
+                // changes nothing.
+                tezosx_tezos_runtime::alias_forwarder::init_alias_implementation(
+                    scope.rk_mut().tez_accounts_mut(),
+                )
+                .map_err(|e| {
+                    anyhow::anyhow!("seeding alias implementation failed: {e}")
+                })?;
+                // Seed the address registry (null address at index 0) when
+                // the runtime activates on a fresh network. Activation is the
+                // only seeding point.
+                tezos_execution::mir_ctx::init_address_registry(
+                    scope.rk_mut().tez_accounts_mut(),
+                )
+                .map_err(|e| anyhow::anyhow!("seeding address registry failed: {e}"))?;
+            }
+            // The key change writes into the safe copy, which is promoted on
+            // commit. Its error is returned after the promotion: a rejected
+            // block fails again on each retry.
+            let key_change = upgrade::possible_sequencer_key_change(
+                scope.rk_mut().common_world_state_mut(),
+                base,
+                timestamp,
+            );
+            // Drop the block in progress from the copy so that the promotion
+            // does not carry it.
+            if let BlockInProgressProvenance::Storage = block_in_progress_provenance {
+                storage::delete_block_in_progress(
+                    scope.rk_mut().common_world_state_mut(),
+                );
+            }
+            let block_header = block.header();
+            store_current_block_header(
+                scope.rk_mut().common_world_state_mut(),
+                &block_header,
+            )?;
+            Ok(Close::Commit(ClosedBlock::Applied {
+                included_delayed_transactions,
+                block_header: Box::new(block_header),
+                key_change,
+            }))
+        }
+        Ok(BlockComputationResult::RebootNeeded) => {
+            // The computation will resume at next reboot from the safe copy,
+            // which is left open.
+            Ok(Close::Suspend(ClosedBlock::Suspended))
+        }
+        Err(err) => Ok(Close::Revert(ClosedBlock::Failed(err))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::disallowed_methods)]
     use super::*;
+    use crate::apply::tests::in_block;
     use crate::apply::tests::make_transfer_with_contract;
     use crate::apply::TezosExecutionInfo;
     use crate::block_in_progress::BlockInProgress;
@@ -771,6 +827,7 @@ mod tests {
     use tezos_ethereum::tx_common::EthereumTransactionCommon;
     use tezos_evm_runtime::extensions::WithGas;
     use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_evm_runtime::runtime_keyspaces::SafeCopyError;
     use tezos_evm_runtime::runtime_keyspaces::{
         load_in_safe_copy, COMMON_WORLD_STATE_KEYSPACE_NAME,
         EVM_WORLD_STATE_KEYSPACE_NAME,
@@ -1258,20 +1315,23 @@ mod tests {
         let mut config = dummy_configuration();
         let mut live = RuntimeKeyspaces::init(&mut host).unwrap();
         let next = read_next_blueprint_info(live.common_world_state()).unwrap();
-        let mut copy = live.start_safe().unwrap();
-        copy.tez_accounts_mut().set(&probe, b"block").unwrap();
-        copy.tez_accounts_savepoint().unwrap();
+        let error = BlockScope::run(&mut live, Opening::Start, |scope| {
+            let copy = scope.rk_mut();
+            copy.tez_accounts_mut().set(&probe, b"block").unwrap();
+            copy.tez_accounts_savepoint().unwrap();
+            Err::<Close<()>, _>(anyhow::anyhow!("the block failed"))
+        })
+        .expect_err("the block fails");
 
-        revert_block(
-            copy,
+        drop_failed_block(
             &mut base,
             &mut config,
             &BlockInProgressProvenance::Blueprint,
             U256::zero(),
             &next,
-            anyhow::anyhow!("the block failed"),
+            error,
         )
-        .expect("the block is reverted");
+        .expect("the blueprint is dropped");
 
         assert!(live.tez_accounts().get(&probe).is_none());
         assert!(live.host().store_has(&TMP_PATH).unwrap().is_none());
@@ -3424,6 +3484,8 @@ mod tests {
             content: TransactionContent::TezosDelayed(call),
         }));
 
+        drop(rk);
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = first_block(&mut rk, &base_ks);
         let block_in_progress = BlockInProgress::new(
             block_constants.evm_runtime_block_constants.number,
@@ -3431,10 +3493,10 @@ mod tests {
             U256::from(MINIMUM_BASE_FEE_PER_GAS),
         );
         let registry = RegistryImpl::default();
-        let result = chain_config
-            .apply_transaction(
+        let result = in_block(&mut rk, |scope| {
+            chain_config.apply_transaction(
                 &block_in_progress,
-                &mut rk,
+                scope,
                 &registry,
                 &block_constants,
                 transaction,
@@ -3445,7 +3507,8 @@ mod tests {
                 true,
                 false,
             )
-            .expect("apply_transaction must not raise a kernel error");
+        })
+        .expect("apply_transaction must not raise a kernel error");
         let ExecutionResult::Valid(RuntimeExecutionInfo::Tezos(info)) = result else {
             panic!("the operation must be valid");
         };
@@ -3679,10 +3742,10 @@ mod tests {
 
             // skip_fees_check keeps the assertion focused on the internal-op
             // cap; fee payment on the delayed path is covered elsewhere.
-            let result = chain_config
-                .apply_transaction(
+            let result = in_block(&mut rk, |scope| {
+                chain_config.apply_transaction(
                     &block_in_progress,
-                    &mut rk,
+                    scope,
                     &registry,
                     &block_constants,
                     transaction,
@@ -3693,7 +3756,8 @@ mod tests {
                     true,  // skip_fees_check
                     false, // http_trace_enabled
                 )
-                .expect("apply_transaction must not raise a kernel error");
+            })
+            .expect("apply_transaction must not raise a kernel error");
 
             let info = match result {
                 ExecutionResult::Valid(info) => info,
@@ -3787,6 +3851,8 @@ mod tests {
             None,
         ));
 
+        drop(rk);
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block_constants = first_block(&mut rk, &base_ks);
         let mut bip = BlockInProgress::new(
             block_constants.evm_runtime_block_constants.number,
@@ -3798,10 +3864,10 @@ mod tests {
             (0..base).map(|_| make_transfer(0, 0)).collect(),
         )];
 
-        let result = chain_config
-            .apply_transaction(
+        let result = in_block(&mut rk, |scope| {
+            chain_config.apply_transaction(
                 &bip,
-                &mut rk,
+                scope,
                 &RegistryImpl::default(),
                 &block_constants,
                 TezosXTransaction::Ethereum(Box::new(Transaction {
@@ -3815,7 +3881,8 @@ mod tests {
                 false,
                 false,
             )
-            .unwrap();
+        })
+        .unwrap();
         let ExecutionResult::Valid(RuntimeExecutionInfo::Ethereum(info)) = result else {
             panic!("the EVM transaction must be applied");
         };
@@ -3877,10 +3944,10 @@ mod tests {
             VecDeque::new(),
             U256::from(MINIMUM_BASE_FEE_PER_GAS),
         );
-        chain_config
-            .apply_transaction(
+        in_block(&mut rk, |scope| {
+            chain_config.apply_transaction(
                 &block_in_progress,
-                &mut rk,
+                scope,
                 &RegistryImpl::default(),
                 &block_constants,
                 TezosXTransaction::Ethereum(Box::new(Transaction {
@@ -3894,7 +3961,8 @@ mod tests {
                 false,
                 true, // http_trace_enabled
             )
-            .unwrap();
+        })
+        .unwrap();
         drop(rk);
         drop(base_ks);
         assert!(has_value(
@@ -3967,10 +4035,10 @@ mod tests {
             VecDeque::new(),
             U256::from(MINIMUM_BASE_FEE_PER_GAS),
         );
-        chain_config
-            .apply_transaction(
+        in_block(&mut rk, |scope| {
+            chain_config.apply_transaction(
                 &block_in_progress,
-                &mut rk,
+                scope,
                 &RegistryImpl::default(),
                 &block_constants,
                 TezosXTransaction::Ethereum(Box::new(Transaction {
@@ -3984,7 +4052,8 @@ mod tests {
                 true,
                 true, // http_trace_enabled
             )
-            .unwrap();
+        })
+        .unwrap();
         drop(rk);
         drop(base_ks);
         assert!(has_value(
@@ -4880,16 +4949,18 @@ mod tests {
         let chain_config = dummy_tezosx_config(SpecId::default());
 
         // act
-        let result = compute(
-            &mut rk,
-            &registry,
-            &chain_config,
-            &mut block_in_progress,
-            &block_constants,
-            None,
-            None,
-            false,
-        )
+        let result = in_block(&mut rk, |scope| {
+            compute(
+                scope,
+                &registry,
+                &chain_config,
+                &mut block_in_progress,
+                &block_constants,
+                None,
+                None,
+                false,
+            )
+        })
         .expect("Should safely ask for a reboot");
 
         // assert
@@ -4940,12 +5011,9 @@ mod tests {
 
         let mut host = MockKernelHost::default();
         let mut base = load_base(&mut host).unwrap();
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut host, &mut base);
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
-        let chain_config = {
-            let (host, base) = (rk.host_mut(), &mut base);
-            dummy_tezosx_config_with_tezos_runtime(host, base)
-        };
         let registry = RegistryImpl::default();
         let block_constants = first_block(&mut rk, &base);
 
@@ -5010,16 +5078,18 @@ mod tests {
         let cumulative_gas_in_run = max_gas_per_reboot(&limits) - evm_gas_limit_per_op;
         rk.host_mut().add_execution_gas(cumulative_gas_in_run);
 
-        let result = compute(
-            &mut rk,
-            &registry,
-            &chain_config,
-            &mut block_in_progress,
-            &block_constants,
-            None,
-            None,
-            false,
-        )
+        let result = in_block(&mut rk, |scope| {
+            compute(
+                scope,
+                &registry,
+                &chain_config,
+                &mut block_in_progress,
+                &block_constants,
+                None,
+                None,
+                false,
+            )
+        })
         .expect("compute should not error");
 
         assert_eq!(
@@ -6071,16 +6141,18 @@ mod tests {
             dummy_tezosx_config_with_tezos_runtime(host, base)
         };
 
-        let result = compute(
-            &mut rk,
-            &registry,
-            &chain_config,
-            &mut block_in_progress,
-            &block_constants,
-            None,
-            None,
-            false,
-        )
+        let result = in_block(&mut rk, |scope| {
+            compute(
+                scope,
+                &registry,
+                &chain_config,
+                &mut block_in_progress,
+                &block_constants,
+                None,
+                None,
+                false,
+            )
+        })
         .expect("compute should succeed");
 
         assert_eq!(

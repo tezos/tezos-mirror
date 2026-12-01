@@ -1332,6 +1332,7 @@ dependencies = [
  "tezosx-interfaces",
  "tezosx-journal",
  "tezosx-tezos-runtime",
+ "tezosx-token",
  "tezosx-types",
  "thiserror 1.0.69",
  "tracing",
@@ -2705,6 +2706,7 @@ dependencies = [
  "tezosx-ethereum-runtime",
  "tezosx-interfaces",
  "tezosx-journal",
+ "tezosx-token",
  "tezosx-types",
  "thiserror 1.0.69",
  "tracing",
@@ -3804,6 +3806,15 @@ dependencies = [
  "tezosx-interfaces",
  "tezosx-journal",
  "tezosx-types",
+]
+
+[[package]]
+name = "tezosx-token"
+version = "0.1.0"
+dependencies = [
+ "primitive-types",
+ "tezosx-types",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

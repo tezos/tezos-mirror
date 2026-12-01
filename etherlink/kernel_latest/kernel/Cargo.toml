@@ -39,6 +39,7 @@ ethbloom.workspace = true
 
 revm.workspace = true
 revm-etherlink.workspace = true
+tezosx-token.workspace = true
 tezosx-types.workspace = true
 tezosx-constants.workspace = true
 evm-inspectors.workspace = true

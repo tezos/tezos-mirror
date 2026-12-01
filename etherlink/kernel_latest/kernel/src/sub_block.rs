@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use crate::{
     block::{
-        block_safe_copy, compute, record_applied_block, BlockInProgressComputationResult,
+        block_opening, compute, record_applied_block, BlockInProgressComputationResult,
         BlockInProgressProvenance, GAS_LIMIT,
     },
     block_in_progress::BlockInProgress,
@@ -27,6 +27,7 @@ use crate::{
 use anyhow::anyhow;
 use ethbloom::Bloom;
 use primitive_types::{H160, H256, U256};
+use revm_etherlink::storage::block_scope::{BlockScope, Close};
 use rlp::{Decodable, Encodable};
 use tezos_ethereum::{
     block::{BlockConstants, BlockFees},
@@ -294,46 +295,41 @@ where
 
     drop(bk);
     let mut rk = RuntimeKeyspaces::init(host)?;
-    let mut safe_rk = block_safe_copy(&mut rk, &block_in_progress_provenance)?;
-    let computed = compute(
-        &mut safe_rk,
-        &registry,
-        &config,
-        &mut block_in_progress,
-        &block_constants,
-        sequencer_pool_address,
-        None,
-        http_trace_enabled,
-    )
-    .and_then(|computed| {
-        if let BlockInProgressComputationResult::Finished { .. } = computed {
-            block_storage::store_current_transactions_receipts(
-                safe_rk.evm_world_state_mut(),
-                &block_in_progress.cumulative_receipts,
+    // A run that succeeds leaves the copy open for the next transaction or for
+    // the assembly of the block; one that fails reverts it, and the block in
+    // progress it holds with it.
+    BlockScope::run(
+        &mut rk,
+        block_opening(&block_in_progress_provenance),
+        |scope| -> anyhow::Result<Close<()>> {
+            let computed = compute(
+                scope,
+                &registry,
+                &config,
+                &mut block_in_progress,
+                &block_constants,
+                sequencer_pool_address,
+                None,
+                http_trace_enabled,
             )?;
-        }
-
-        Ok(computed)
-    });
-
-    let err = match computed {
-        Ok(BlockInProgressComputationResult::Finished { .. }) => {
-            let stored = storage::store_block_in_progress(
-                safe_rk.common_world_state_mut(),
-                &block_in_progress,
-            );
-            match stored {
-                Ok(()) => return Ok(()),
-                Err(err) => err.into(),
+            match computed {
+                BlockInProgressComputationResult::Finished { .. } => {
+                    block_storage::store_current_transactions_receipts(
+                        scope.rk_mut().evm_world_state_mut(),
+                        &block_in_progress.cumulative_receipts,
+                    )?;
+                    storage::store_block_in_progress(
+                        scope.rk_mut().common_world_state_mut(),
+                        &block_in_progress,
+                    )?;
+                    Ok(Close::Suspend(()))
+                }
+                BlockInProgressComputationResult::RebootNeeded => {
+                    Err(SubBlockError::RebootNeeded.into())
+                }
             }
-        }
-        Ok(BlockInProgressComputationResult::RebootNeeded) => {
-            SubBlockError::RebootNeeded.into()
-        }
-        Err(err) => err,
-    };
-
-    Err(revert_failed_block(safe_rk, err))
+        },
+    )
 }
 
 /// Reverts the safe copy `safe_rk` of a block that failed with `err`. A run
