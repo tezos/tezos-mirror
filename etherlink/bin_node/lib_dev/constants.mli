@@ -35,10 +35,6 @@ type kernel =
   | FarfadetR4
   | FarfadetR5
   | FarfadetR6
-  | Previewnet02
-  | Previewnet04
-  | Previewnet05
-  | Previewnet06
   | Ganesha
   | GaneshaR1
   | GaneshaR2
