@@ -24,10 +24,10 @@ use tezos_smart_rollup_keyspace::{
 use tezosx_types::StorageReadErrorKind;
 use thiserror::Error;
 
-/// Root key of the queue in the EVM world-state keyspace.
+/// Root key of the queue in the common world-state keyspace.
 const ROOT_SEGMENT: Key = Key::from_static(b"/__outbox_queue");
 
-/// Key of the metadata of the queue in the EVM world-state keyspace.
+/// Key of the metadata of the queue in the common world-state keyspace.
 const META_KEY: Key = Key::from_static(b"/__outbox_queue/meta");
 
 /// Size in bytes of the metadata value of the queue.
@@ -55,8 +55,8 @@ impl From<KeySpaceError> for OutboxQueueError {
 }
 
 /// Appends `message` to the withdrawal outbox queue, in the
-/// [EVM world-state keyspace](RuntimeKeyspaces::evm_world_state) of `rk`, and
-/// returns the number of messages the queue then holds.
+/// [common world-state keyspace](RuntimeKeyspaces::common_world_state) of
+/// `rk`, and returns the number of messages the queue then holds.
 ///
 /// # Errors
 ///
@@ -73,7 +73,7 @@ where
     Host: KeySpaceLoader,
     Batch: AtomicBatch,
 {
-    let ks = rk.evm_world_state_mut();
+    let ks = rk.common_world_state_mut();
     let (start, len) = meta(ks);
     let new_len = len.checked_add(1).ok_or(OutboxQueueError::Full)?;
     let key = message_key(start.wrapping_add(len));
@@ -93,9 +93,9 @@ where
 }
 
 /// Writes the messages of the withdrawal outbox queue, in the
-/// [EVM world-state keyspace](RuntimeKeyspaces::evm_world_state) of `rk`, to
-/// the outbox of the host of `rk`, oldest first. Removes them from the queue,
-/// and returns how many it wrote.
+/// [common world-state keyspace](RuntimeKeyspaces::common_world_state) of
+/// `rk`, to the outbox of the host of `rk`, oldest first. Removes them from
+/// the queue, and returns how many it wrote.
 ///
 /// Stops at the first message that the outbox refuses, which stays at the
 /// head of the queue. Two flushes from the same durable state write the same
@@ -112,11 +112,11 @@ pub fn flush_outbox_queue<Host>(
 where
     Host: KeySpaceLoader + WasmHost,
 {
-    let (mut start, mut len) = meta(rk.evm_world_state());
+    let (mut start, mut len) = meta(rk.common_world_state());
     let mut flushed = 0;
     while len > 0 {
         let key = message_key(start);
-        let message = message(rk.evm_world_state(), &key)?;
+        let message = message(rk.common_world_state(), &key)?;
         if rk.host_mut().write_output(&message).is_err() {
             // The outbox is full for this level, or the message is larger than
             // an output. A full outbox takes the message at the next level. A
@@ -124,7 +124,7 @@ where
             // `queue_outbox_message` never queues one.
             break;
         }
-        let ks = rk.evm_world_state_mut();
+        let ks = rk.common_world_state_mut();
         ks.delete(&key);
         start = start.wrapping_add(1);
         len -= 1;
@@ -202,7 +202,7 @@ pub(crate) mod tests {
 
     /// Durable path of the queue.
     const DURABLE_ROOT: RefPath =
-        RefPath::assert_from(b"/evm/world_state/__outbox_queue");
+        RefPath::assert_from(b"/common_world_state/__outbox_queue");
 
     pub(crate) fn message(payload: Vec<u8>) -> OutboxMessageTransaction<MichelsonBytes> {
         OutboxMessageTransaction {
@@ -229,11 +229,12 @@ pub(crate) mod tests {
 
     /// Returns the durable path of the queue followed by `suffix`.
     fn durable_path(suffix: &str) -> OwnedPath {
-        OwnedPath::try_from(format!("/evm/world_state/__outbox_queue/{suffix}")).unwrap()
+        OwnedPath::try_from(format!("/common_world_state/__outbox_queue/{suffix}"))
+            .unwrap()
     }
 
     /// Makes sure that the queue writes its messages and its metadata at
-    /// `/evm/world_state/__outbox_queue`.
+    /// `/common_world_state/__outbox_queue`.
     #[test]
     fn queue_keeps_its_durable_path() {
         let mut host = MockKernelHost::default();
@@ -291,7 +292,7 @@ pub(crate) mod tests {
                 .outbox_at(level),
             (100..150).map(output).collect::<Vec<_>>()
         );
-        assert!(!rk.evm_world_state().contains(&META_KEY));
+        assert!(!rk.common_world_state().contains(&META_KEY));
     }
 
     /// Returns the durable values of the queue: the metadata, then the
@@ -482,14 +483,14 @@ pub(crate) mod tests {
     fn queue_outbox_message_wraps_around_the_last_index() {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let ks = rk.evm_world_state_mut();
+        let ks = rk.common_world_state_mut();
         ks.set(&message_key(u32::MAX), output(0)).unwrap();
         set_meta(ks, u32::MAX, 1).unwrap();
 
         for payload in 1..3 {
             queue_outbox_message(&mut rk, message(vec![payload])).unwrap();
         }
-        assert!(rk.evm_world_state().contains(&message_key(1)));
+        assert!(rk.common_world_state().contains(&message_key(1)));
 
         let level = rk.host_mut().unprefixed_mut().unwrap().host.level();
         assert_eq!(flush_outbox_queue(&mut rk).unwrap(), 3);
@@ -517,7 +518,7 @@ pub(crate) mod tests {
             1
         );
         assert_eq!(
-            rk.evm_world_state().get(&message_key(0)),
+            rk.common_world_state().get(&message_key(0)),
             Some(encoded(vec![0; largest]))
         );
 
@@ -527,8 +528,8 @@ pub(crate) mod tests {
             pushed,
             Err(OutboxQueueError::TooLarge(size)) if size == MAX_OUTPUT_SIZE + 1
         ));
-        assert_eq!(meta(rk.evm_world_state()), (0, 1));
-        assert!(!rk.evm_world_state().contains(&message_key(1)));
+        assert_eq!(meta(rk.common_world_state()), (0, 1));
+        assert!(!rk.common_world_state().contains(&message_key(1)));
     }
 
     /// Makes sure that a queue of `u32::MAX` messages takes no more.
@@ -536,12 +537,12 @@ pub(crate) mod tests {
     fn queue_outbox_message_rejects_a_full_queue() {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        set_meta(rk.evm_world_state_mut(), 0, u32::MAX).unwrap();
+        set_meta(rk.common_world_state_mut(), 0, u32::MAX).unwrap();
 
         let pushed = queue_outbox_message(&mut rk, message(vec![0]));
 
         assert!(matches!(pushed, Err(OutboxQueueError::Full)));
-        assert_eq!(meta(rk.evm_world_state()), (0, u32::MAX));
+        assert_eq!(meta(rk.common_world_state()), (0, u32::MAX));
     }
 
     /// Makes sure that a flush fails at a message that the metadata counts
@@ -551,7 +552,7 @@ pub(crate) mod tests {
     fn flush_outbox_queue_rejects_a_missing_message() {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let ks = rk.evm_world_state_mut();
+        let ks = rk.common_world_state_mut();
         ks.set(&message_key(0), output(0)).unwrap();
         set_meta(ks, 0, 2).unwrap();
 
@@ -559,7 +560,7 @@ pub(crate) mod tests {
         let flushed = flush_outbox_queue(&mut rk);
 
         let missing = KeySpaceError::read(
-            rk.evm_world_state().name(),
+            rk.common_world_state().name(),
             &message_key(1),
             ReadKind::Ext(StorageReadErrorKind::NotFound),
         );
@@ -574,7 +575,7 @@ pub(crate) mod tests {
                 .outbox_at(level),
             vec![output(0)]
         );
-        assert!(!rk.evm_world_state().contains(&message_key(0)));
-        assert_eq!(meta(rk.evm_world_state()), (1, 1));
+        assert!(!rk.common_world_state().contains(&message_key(0)));
+        assert_eq!(meta(rk.common_world_state()), (1, 1));
     }
 }

@@ -6163,7 +6163,7 @@ mod tests {
         // The metadata counts one message that the queue does not hold: the
         // flush fails on it.
         let meta_key = Key::from_static(b"/__outbox_queue/meta");
-        rk.evm_world_state_mut()
+        rk.common_world_state_mut()
             .set(&meta_key, [0, 0, 0, 0, 1, 0, 0, 0])
             .unwrap();
         let mut config = Configuration {
@@ -6193,7 +6193,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            rk.evm_world_state().get(&meta_key),
+            rk.common_world_state().get(&meta_key),
             Some(vec![0, 0, 0, 0, 1, 0, 0, 0])
         );
         let ConfigurationMode::Sequencer(SequencerConfig { delayed_inbox, .. }) =
