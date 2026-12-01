@@ -244,6 +244,13 @@ module WASM = struct
       ~path:"etherlink/kernel_latest/kernel/tests/resources/sink_kernel.wasm"
       ()
 
+  let diverging =
+    Uses.make
+      ~tag:"diverging"
+      ~path:
+        "etherlink/kernel_latest/kernel/tests/resources/diverging_kernel.wasm"
+      ()
+
   let mainnet_kernel =
     Uses.make
       ~tag:"mainnet_kernel"

@@ -113,15 +113,15 @@ let test_shadow_kernel_without_block () =
   let* () = produce_blocks setup ~nb_blocks in
   check_diverged_blocks setup.observer ~expected:(compared_blocks ~nb_blocks)
 
-(* The previewnet kernel is older than the latest one: executing the same
-   blueprints, the latest one also produces a block of the Michelson runtime,
-   and another EVM block, hence diverges on every block. *)
+(* The diverging kernel is the latest one with an extra data field in each EVM
+   block: executing the same blueprints, it produces valid blocks whose hashes
+   differ, hence diverges on every block. *)
 let test_different_kernels_diverge () =
   register_shadow_test
     ~title:"Shadow kernel: different kernel versions are reported"
     ~tags:["different_kernels"]
-    ~sequencer_kernel:Kernel.Previewnet
-    ~shadow_kernel:(Kernel.to_uses Kernel.Latest)
+    ~sequencer_kernel:Kernel.Latest
+    ~shadow_kernel:Constant.WASM.diverging
   @@ fun setup ->
   let* () = produce_blocks setup ~nb_blocks in
   check_diverged_blocks setup.observer ~expected:(compared_blocks ~nb_blocks)
