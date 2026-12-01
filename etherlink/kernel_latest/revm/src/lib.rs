@@ -415,10 +415,6 @@ fn cfg_env(
 /// switched back on by the issue named next to it.
 ///
 /// The opcode-level counterpart is [`install_osaka_instruction_set`].
-///
-/// Known residual: a contract that selfdestructs to itself keeps its
-/// balance, as the journal gates this on the spec and offers no switch.
-/// It goes away with EIP-8246 (L2-2401).
 fn disable_amsterdam_cfg_features(cfg: &mut CfgEnv) {
     // TODO: L2-2404
     // Enable the EIP-7708 transfer logs.
@@ -8537,6 +8533,22 @@ mod test {
         let outcome = call_contract_on_osaka_and_amsterdam(code);
         assert!(outcome.result.is_success());
         assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_selfdestruct_to_self_burns_like_osaka() {
+        // The runtime creates a child that selfdestructs to itself, then
+        // returns the child's balance: Osaka burns it, Amsterdam keeps it.
+        let code = vec![
+            // MSTORE(0, 0x30ff): the child initcode, ADDRESS SELFDESTRUCT
+            0x61, 0x30, 0xff, 0x60, 0x00, 0x52, //
+            // CREATE(value = 5, offset = 30, size = 2)
+            0x60, 0x02, 0x60, 0x1e, 0x60, 0x05, 0xf0, //
+            // BALANCE, then RETURN it as a word
+            0x31, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3,
+        ];
+        let outcome = call_contract_on_osaka_and_amsterdam(code);
+        assert_eq!(outcome.result.output().unwrap().as_ref(), &[0u8; 32][..]);
     }
 
     #[test]
