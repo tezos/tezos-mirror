@@ -282,6 +282,7 @@ type ('a, 'cap) path =
   | Minimum_base_fee_per_gas : (Z.t, ro) path
   | Da_fee_per_byte : (Ethereum_types.quantity, ro) path
   | Maximum_gas_per_transaction : (Ethereum_types.quantity, ro) path
+  | Evm_version : (Kernel_config.evm_version, ro) path
   | Michelson_to_evm_gas_multiplier : (int64, ro) path
   | Sequencer_pool_address : (Ethereum_types.address, ro) path
   | Evm_legacy_account_balance :
@@ -447,6 +448,16 @@ let qty_le_ro_codec ~path : Ethereum_types.quantity ro_resolved =
       infallible_decode (fun bytes ->
           Ethereum_types.Qty (Bytes.to_string bytes |> Z.of_bits));
   }
+
+let decode_evm_version bytes =
+  if Bytes.length bytes <> 4 then Kernel_config.Osaka
+  else
+    match Bytes.get_int32_le bytes 0 with
+    | 0l -> Kernel_config.Shanghai
+    | 1l -> Cancun
+    | 2l -> Prague
+    | 4l -> Amsterdam
+    | _ -> Osaka
 
 (** RLP-encoded values stored as bytes. *)
 let rlp_codec ~path : Rlp.item rw_resolved =
@@ -741,6 +752,12 @@ let resolve : type a cap. (a, cap) path -> (a, cap) resolution = function
             ~path:
               (Durable_storage_path.maximum_gas_per_transaction
                  ~storage_version))
+  | Evm_version ->
+      versioned_ro (fun ~storage_version ->
+          {
+            path = Durable_storage_path.evm_version ~storage_version;
+            decode = infallible_decode decode_evm_version;
+          })
   | Michelson_to_evm_gas_multiplier ->
       static_ro
         (int64_le_ro_codec

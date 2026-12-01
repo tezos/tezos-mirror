@@ -181,6 +181,8 @@ val sequencer_change_counter : storage_version:int -> path
 
 val maximum_gas_per_transaction : storage_version:int -> path
 
+val evm_version : storage_version:int -> path
+
 val michelson_runtime_sunrise_level : storage_version:int -> path
 
 val michelson_runtime_target_sunrise_level : storage_version:int -> path

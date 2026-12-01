@@ -323,6 +323,11 @@ let maximum_gas_per_transaction ~storage_version =
     EVM.World_state.make "/maximum_gas_per_transaction"
   else EVM.make "/maximum_gas_per_transaction"
 
+let evm_version ~storage_version =
+  if Storage_version.evm_config_moved_to_world_state ~storage_version then
+    EVM.World_state.make "/evm_version"
+  else EVM.make "/evm_version"
+
 let michelson_runtime_sunrise_level ~storage_version =
   if
     Storage_version.michelson_runtime_paths_moved_to_world_state

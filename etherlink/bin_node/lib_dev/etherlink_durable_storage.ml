@@ -405,4 +405,9 @@ let maximum_gas_per_transaction state =
   let+ v_opt = read_opt Maximum_gas_per_transaction state in
   Option.value v_opt ~default:(Qty (Z.of_string "30_000_000"))
 
+let evm_version state =
+  let open Lwt_result_syntax in
+  let+ v_opt = read_opt Evm_version state in
+  Option.value v_opt ~default:Kernel_config.Osaka
+
 let da_fee_per_byte state = read Da_fee_per_byte state
