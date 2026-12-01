@@ -14,7 +14,7 @@ branch of Octez.
 Environment Version
 -------------------
 
-
+Protocol Alpha uses environment version V18, a copy of environment V17.
 
 Smart Rollups
 -------------
