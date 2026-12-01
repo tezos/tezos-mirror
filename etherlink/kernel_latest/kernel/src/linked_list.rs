@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2023 Marigold <contact@marigold.dev>
 
 use anyhow::{Context, Result};
-use rlp::{Decodable, DecoderError, Encodable, Rlp, RlpIterator, RlpStream};
+use rlp::{Decodable, DecoderError, Encodable, Rlp, RlpStream};
 use std::marker::PhantomData;
 use tezos_ethereum::rlp_helpers::{append_option, decode_field, decode_option, next};
 use tezos_smart_rollup_keyspace::extensions::KeySpaceExtRlp;
-use tezos_smart_rollup_keyspace::{Key, KeySpace};
+use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceError};
 
 /// Doubly linked list backed by a [`KeySpace`].
 ///
@@ -18,11 +18,12 @@ use tezos_smart_rollup_keyspace::{Key, KeySpace};
 ///
 /// All entries are addressed by keys derived from the element id relative to
 /// the `prefix` key inside the keyspace, mirroring the historical durable
-/// layout: for a list rooted at `prefix` the metadata lives at
-/// `{prefix}/meta`, a pointer at `{prefix}/{hex(id)}/pointer` and its data at
-/// `{prefix}/{hex(id)}/data`. A keyspace loaded under name `/base` with
-/// `prefix = /delayed-inbox` therefore resolves to exactly the durable paths
-/// the previous [`StorageV1`]-based list used.
+/// layout: for a list rooted at `prefix` the front and back pointers live at
+/// `{prefix}/meta`, absent when the list is empty, a pointer at
+/// `{prefix}/{hex(id)}/pointer` and its data at `{prefix}/{hex(id)}/data`. A
+/// keyspace loaded under name `/base` with `prefix = /delayed-inbox`
+/// therefore resolves to exactly the durable paths the previous
+/// [`StorageV1`]-based list used.
 ///
 /// [`StorageV1`]: tezos_smart_rollup_host::storage::StorageV1
 pub struct LinkedList<Id, Elt>
@@ -32,9 +33,23 @@ where
 {
     /// Relative key, inside the keyspace, under which the list is stored.
     prefix: Key,
+    /// Key of the front and back pointers: `prefix` followed by `/meta`.
+    meta_key: Key,
     /// None indicates an empty list
     pointers: Option<LinkedListPointer<Id, Elt>>,
     _type: PhantomData<(Id, Elt)>,
+}
+
+/// Error of [`LinkedList::new`].
+#[derive(Debug, thiserror::Error)]
+pub enum LinkedListLoadError {
+    /// The prefix followed by `/meta` is not a valid key.
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    /// The value at the meta key does not decode as the front and back
+    /// pointers.
+    #[error(transparent)]
+    KeySpace(#[from] KeySpaceError),
 }
 
 /// Pointers that indicates the front and the back of the list
@@ -53,15 +68,6 @@ struct Pointer<Id, Elt> {
     /// Next index of the pointer
     next: Option<Id>,
     _type: PhantomData<Elt>,
-}
-
-/// Helper function to decode the relative key prefix from rlp.
-fn decode_prefix(
-    it: &mut RlpIterator,
-    field_name: &'static str,
-) -> Result<Key, rlp::DecoderError> {
-    let prefix: Vec<u8> = decode_field(&next(it)?, field_name)?;
-    Key::from_bytes(&prefix).map_err(|_| DecoderError::Custom("not a key"))
 }
 
 impl<Id: Decodable, Elt> Decodable for LinkedListPointer<Id, Elt> {
@@ -115,43 +121,6 @@ impl<Id: Encodable, Elt> Encodable for Pointer<Id, Elt> {
         stream.append(&self.id);
         append_option(stream, &self.previous);
         append_option(stream, &self.next);
-    }
-}
-
-impl<Id, Elt> Encodable for LinkedList<Id, Elt>
-where
-    Id: AsRef<[u8]> + Encodable + Decodable + Clone,
-    Elt: Encodable + Decodable + Clone,
-{
-    fn rlp_append(&self, stream: &mut rlp::RlpStream) {
-        stream.begin_list(2);
-        stream.append(&self.prefix.as_bytes());
-        append_option(stream, &self.pointers);
-    }
-}
-
-impl<Id, Elt> Decodable for LinkedList<Id, Elt>
-where
-    Id: AsRef<[u8]> + Encodable + Decodable + Clone,
-    Elt: Encodable + Decodable + Clone,
-{
-    fn decode(decoder: &Rlp) -> Result<Self, DecoderError> {
-        if !decoder.is_list() {
-            return Err(DecoderError::RlpExpectedToBeList);
-        }
-        if decoder.item_count()? != 2 {
-            return Err(DecoderError::RlpIncorrectListLen);
-        }
-
-        let mut it = decoder.iter();
-        let prefix = decode_prefix(&mut it, "prefix")?;
-        let pointers = decode_option(&next(&mut it)?, "pointers")?;
-
-        Ok(Self {
-            prefix,
-            pointers,
-            _type: PhantomData,
-        })
     }
 }
 
@@ -218,41 +187,32 @@ where
     Id: AsRef<[u8]> + Encodable + Decodable + Clone + PartialEq,
     Elt: Encodable + Decodable + Clone,
 {
-    /// Load a list from the keyspace.
-    /// If the list does not exist, a new empty list is created.
-    /// Otherwise the existing list is read from the keyspace.
-    pub fn new(prefix: &Key, ks: &impl KeySpace) -> Result<Self> {
-        let mut list = Self::read(ks, prefix)?.unwrap_or(Self {
-            prefix: prefix.clone(),
-            pointers: None,
-            _type: PhantomData,
-        });
-        // Always use the caller-supplied prefix. The serialised metadata
-        // may contain a stale prefix when the subtree has been relocated
-        // (e.g. /evm/delayed-inbox → /base/delayed-inbox by V53).
-        list.prefix = prefix.clone();
-        Ok(list)
-    }
-
-    /// Key to the metadata that defines the list.
-    fn metadata_key(prefix: &Key) -> Result<Key> {
-        Key::try_from(format!("{prefix}/meta")).context("invalid metadata key")
-    }
-
-    /// Saves the LinkedList in the keyspace.
+    /// Loads the list stored under `prefix` in `ks`, or an empty list when
+    /// `ks` has no front and back pointers at `{prefix}/meta`.
     ///
-    /// Only save the back and front pointers.
-    fn save(&self, ks: &mut impl KeySpace) -> Result<()> {
-        let key = Self::metadata_key(&self.prefix)?;
-        ks.store_rlp(&key, self)
-            .context("cannot save linked list to the storage")
+    /// Errors when `{prefix}/meta` is not a valid key, or when its value does
+    /// not decode.
+    pub fn new(prefix: &Key, ks: &impl KeySpace) -> Result<Self, LinkedListLoadError> {
+        let meta_key = prefix.concat("/meta")?;
+        let pointers = ks.read_rlp(&meta_key)?;
+        Ok(Self {
+            prefix: prefix.clone(),
+            meta_key,
+            pointers,
+            _type: PhantomData,
+        })
     }
 
-    /// Load the LinkedList from the keyspace.
-    fn read(ks: &impl KeySpace, prefix: &Key) -> Result<Option<Self>> {
-        let key = Self::metadata_key(prefix)?;
-        ks.read_rlp(&key)
-            .context("cannot read linked list from the storage")
+    /// Saves the front and back pointers of the list at its meta key, or
+    /// deletes that key when the list is empty.
+    fn save(&self, ks: &mut impl KeySpace) -> Result<(), KeySpaceError> {
+        match &self.pointers {
+            Some(pointers) => ks.store_rlp(&self.meta_key, pointers),
+            None => {
+                ks.delete(&self.meta_key);
+                Ok(())
+            }
+        }
     }
 
     /// Returns true if the list contains no elements.
@@ -494,8 +454,8 @@ where
     }
 
     /// Deletes the entire list
+    #[cfg(test)]
     pub fn delete(&mut self, ks: &mut impl KeySpace) -> Result<()> {
-        ks.delete(&Self::metadata_key(&self.prefix)?);
         while self.pop_first(ks)?.is_some() {}
         self.pointers = None;
         Ok(())
@@ -754,6 +714,27 @@ mod tests {
         let reloaded_list: LinkedList<Hash, u8> =
             LinkedList::new(&PREFIX, &ks).expect("list should be created");
         assert!(reloaded_list.is_empty());
+    }
+
+    #[test]
+    fn test_meta_holds_only_the_pointers() {
+        let mut host = MockKernelHost::default();
+        let mut ks = keyspace(&mut host);
+        let mut list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+        let meta_key = Key::from_static(b"/list/meta");
+        let id = Hash([0x0; 8]);
+
+        list.push(&mut ks, &id, &0x32_u8)
+            .expect("storage should work");
+        let pointers: LinkedListPointer<Hash, u8> = ks
+            .read_rlp(&meta_key)
+            .expect("storage should work")
+            .expect("the meta should exist");
+        assert_eq!(pointers.front.id, id);
+        assert_eq!(pointers.back.id, id);
+
+        let _: Option<u8> = list.remove(&mut ks, &id).expect("storage should work");
+        assert!(!ks.contains(&meta_key));
     }
 
     /// The keyspace-backed list must lay its entries out at exactly the

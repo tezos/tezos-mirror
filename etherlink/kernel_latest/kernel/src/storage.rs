@@ -91,6 +91,7 @@ pub enum StorageVersion {
     V75,
     V76,
     V77,
+    V78,
 }
 
 impl From<StorageVersion> for u64 {
@@ -105,7 +106,7 @@ impl StorageVersion {
     }
 }
 
-pub const STORAGE_VERSION: StorageVersion = StorageVersion::V77;
+pub const STORAGE_VERSION: StorageVersion = StorageVersion::V78;
 
 // Key to the storage version, inside the `/base` keyspace. Resolves to the
 // durable path `/base/storage_version`.

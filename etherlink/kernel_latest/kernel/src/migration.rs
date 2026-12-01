@@ -6,7 +6,10 @@
 
 use crate::error::Error;
 use crate::storage::{read_evm_chain_id, StorageVersion};
+use anyhow::Context;
 use revm_etherlink::storage::block::BLOCKS_STORED;
+use rlp::{DecoderError, Rlp};
+use tezos_ethereum::rlp_helpers::{check_list, decode_field};
 use tezos_evm_logging::{log, Level::*};
 use tezos_evm_runtime::runtime_keyspaces::EVM_WORLD_STATE_ROOT_PATH;
 use tezos_smart_rollup::storage::path::RefPath;
@@ -126,6 +129,9 @@ mod legacy {
     pub const COMMON_TICKETER_PATH: RefPath =
         RefPath::assert_from(b"/common_world_state/ticketer");
 
+    pub const DELAYED_INBOX_META_PATH: RefPath =
+        RefPath::assert_from(b"/base/delayed-inbox/meta");
+
     pub fn migration_read_storage_version(
         host: &impl StorageV1,
     ) -> Result<StorageVersion, Error> {
@@ -143,6 +149,28 @@ mod legacy {
         let storage_version = u64::from(storage_version);
         host.store_write_all(&STORAGE_VERSION_PATH, &storage_version.to_le_bytes())?;
         Ok(())
+    }
+
+    /// Returns the front and back pointers that `meta`, a delayed inbox meta
+    /// of the kernels before V78, holds after the prefix of the list, or
+    /// `None` when the list is empty.
+    ///
+    /// Errors when `meta` is not the rlp list of a prefix and of empty data
+    /// or a list.
+    pub fn migration_delayed_inbox_pointers(
+        meta: &[u8],
+    ) -> Result<Option<&[u8]>, DecoderError> {
+        let meta = Rlp::new(meta);
+        check_list(&meta, 2)?;
+        let _prefix: Vec<u8> = decode_field(&meta.at(0)?, "prefix")?;
+        let pointers = meta.at(1)?;
+        if pointers.is_empty() {
+            Ok(None)
+        } else if pointers.is_list() {
+            Ok(Some(pointers.as_raw()))
+        } else {
+            Err(DecoderError::RlpExpectedToBeList)
+        }
     }
 
     pub fn migration_enable_tezos_runtime(host: &impl StorageV1) -> bool {
@@ -725,6 +753,25 @@ where
             )?;
             Ok(MigrationStatus::Done)
         }
+        StorageVersion::V78 => {
+            // The meta of the delayed inbox keeps the front and back pointers
+            // of the list and drops the prefix before them.
+            let meta = match host.store_read_all(&legacy::DELAYED_INBOX_META_PATH) {
+                Ok(meta) => meta,
+                Err(RuntimeError::PathNotFound) => return Ok(MigrationStatus::Done),
+                Err(err) => return Err(err.into()),
+            };
+            match legacy::migration_delayed_inbox_pointers(&meta)
+                .context("invalid delayed inbox meta")?
+            {
+                Some(pointers) => {
+                    host.store_write_all(&legacy::DELAYED_INBOX_META_PATH, pointers)?
+                }
+                // An empty list has no meta.
+                None => host.store_delete_value(&legacy::DELAYED_INBOX_META_PATH)?,
+            }
+            Ok(MigrationStatus::Done)
+        }
     }
 }
 
@@ -786,11 +833,15 @@ where
 mod tests {
     #![allow(clippy::disallowed_methods)]
     use super::*;
+    use crate::delayed_inbox::{Hash, DELAYED_INBOX_KEY};
+    use crate::linked_list::LinkedList;
     use revm::primitives::U256 as AlloyU256;
     use revm_etherlink::precompiles::constants::TEZOSX_CALLER_ADDRESS;
     use revm_etherlink::storage::world_state_handler::{AccountInfo, StorageAccount};
+    use rlp::{encode, RlpStream, NULL_RLP};
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::MockRuntimeKeyspaces;
+    use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
     /// L2-1296: the V56 migration must drop the persisted balance of
     /// [`TEZOSX_CALLER_ADDRESS`] on networks where the Michelson runtime
@@ -1599,6 +1650,114 @@ mod tests {
         assert!(migration(&mut host).unwrap() == MigrationStatus::None);
         for path in &in_copy {
             assert_eq!(host.store_read_all(path).unwrap(), b"copy");
+        }
+    }
+
+    /// Returns the delayed inbox meta in its format before V78: the prefix of
+    /// the list, then `pointers`.
+    fn delayed_inbox_meta_with_prefix(pointers: &[u8]) -> Vec<u8> {
+        let mut meta = RlpStream::new_list(2);
+        meta.append(&b"/delayed-inbox".as_slice());
+        meta.append_raw(pointers, 1);
+        meta.out().to_vec()
+    }
+
+    /// V78 leaves the pointers alone in the delayed inbox meta, as the
+    /// kernel writes them, and the items stay readable.
+    #[test]
+    fn v78_migration_drops_the_prefix_of_the_delayed_inbox_meta() {
+        let mut host = MockKernelHost::default();
+        let ids = [Hash([1; 32]), Hash([2; 32])];
+        {
+            let mut base = host.load_or_create("/base".parse().unwrap()).unwrap();
+            let mut list = LinkedList::new(&DELAYED_INBOX_KEY, &base).unwrap();
+            list.push(&mut base, &ids[0], &10u8).unwrap();
+            list.push(&mut base, &ids[1], &20u8).unwrap();
+        }
+        let pointers = host
+            .store_read_all(&legacy::DELAYED_INBOX_META_PATH)
+            .unwrap();
+        host.store_write_all(
+            &legacy::DELAYED_INBOX_META_PATH,
+            &delayed_inbox_meta_with_prefix(&pointers),
+        )
+        .unwrap();
+        {
+            let base = host.load_or_create("/base".parse().unwrap()).unwrap();
+            assert!(LinkedList::<Hash, u8>::new(&DELAYED_INBOX_KEY, &base).is_err());
+        }
+
+        let status = migrate_to(&mut host, StorageVersion::V78).unwrap();
+        assert!(matches!(status, MigrationStatus::Done));
+        assert_eq!(
+            host.store_read_all(&legacy::DELAYED_INBOX_META_PATH)
+                .unwrap(),
+            pointers
+        );
+        let base = host.load_or_create("/base".parse().unwrap()).unwrap();
+        let list = LinkedList::<Hash, u8>::new(&DELAYED_INBOX_KEY, &base).unwrap();
+        assert_eq!(list.first_with_id(&base).unwrap(), Some((ids[0], 10)));
+        assert_eq!(list.find(&base, &ids[1]).unwrap(), Some(20));
+    }
+
+    /// V78 deletes the meta of an empty delayed inbox.
+    #[test]
+    fn v78_migration_deletes_the_meta_of_an_empty_delayed_inbox() {
+        let mut host = MockKernelHost::default();
+        host.store_write_all(
+            &legacy::DELAYED_INBOX_META_PATH,
+            &delayed_inbox_meta_with_prefix(&NULL_RLP),
+        )
+        .unwrap();
+
+        let status = migrate_to(&mut host, StorageVersion::V78).unwrap();
+        assert!(matches!(status, MigrationStatus::Done));
+        assert!(host
+            .store_has(&legacy::DELAYED_INBOX_META_PATH)
+            .unwrap()
+            .is_none());
+        let base = host.load_or_create("/base".parse().unwrap()).unwrap();
+        let list = LinkedList::<Hash, u8>::new(&DELAYED_INBOX_KEY, &base).unwrap();
+        assert!(list.is_empty());
+    }
+
+    /// V78 is a no-op when the delayed inbox has no meta.
+    #[test]
+    fn v78_migration_without_delayed_inbox_meta_is_a_no_op() {
+        let mut host = MockKernelHost::default();
+
+        let status = migrate_to(&mut host, StorageVersion::V78).unwrap();
+        assert!(matches!(status, MigrationStatus::Done));
+        assert!(host
+            .store_has(&legacy::DELAYED_INBOX_META_PATH)
+            .unwrap()
+            .is_none());
+    }
+
+    /// V78 fails, and leaves the meta unchanged, when the delayed inbox meta
+    /// has no prefix, or no pointers after the prefix.
+    #[test]
+    fn v78_migration_rejects_a_meta_in_another_format() {
+        let mut host = MockKernelHost::default();
+        {
+            let mut base = host.load_or_create("/base".parse().unwrap()).unwrap();
+            let mut list = LinkedList::new(&DELAYED_INBOX_KEY, &base).unwrap();
+            list.push(&mut base, &Hash([1; 32]), &10u8).unwrap();
+        }
+        let pointers = host
+            .store_read_all(&legacy::DELAYED_INBOX_META_PATH)
+            .unwrap();
+        let not_pointers = delayed_inbox_meta_with_prefix(&encode(&1u8));
+
+        for meta in [pointers, not_pointers] {
+            host.store_write_all(&legacy::DELAYED_INBOX_META_PATH, &meta)
+                .unwrap();
+            assert!(migrate_to(&mut host, StorageVersion::V78).is_err());
+            assert_eq!(
+                host.store_read_all(&legacy::DELAYED_INBOX_META_PATH)
+                    .unwrap(),
+                meta
+            );
         }
     }
 }
