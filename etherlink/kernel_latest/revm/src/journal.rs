@@ -212,6 +212,11 @@ impl<
             .eip7708_transfer_log(from, to, amount);
     }
 
+    /// Drop the logs recorded after the first `len` ones.
+    pub fn truncate_logs(&mut self, len: usize) {
+        self.journal.evm.inner.logs.truncate(len);
+    }
+
     /// Commit the innermost checkpoint across every runtime's state.
     pub fn checkpoint_commit_checked(&mut self) -> Result<(), SnapshotError> {
         self.journal.evm.inner.checkpoint_commit();

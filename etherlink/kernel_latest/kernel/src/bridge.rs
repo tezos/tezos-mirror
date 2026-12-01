@@ -729,6 +729,7 @@ mod tests {
     use num_bigint::BigInt;
     use primitive_types::{H160, U256};
     use revm::primitives::hardfork::SpecId;
+    use revm::primitives::{Log, LogData, B256};
     use revm_etherlink::precompiles::initializer::init_precompile_bytecodes;
     use rlp::{Decodable, RlpStream};
     use tezos_crypto_rs::hash::ContractKt1Hash;
@@ -750,7 +751,9 @@ mod tests {
         bridge::{DepositInfo, DepositReceiver, DEPOSIT_EVENT_TOPIC},
         chains::EvmLimits,
     };
-    use revm_etherlink::precompiles::constants::FEED_DEPOSIT_ADDR;
+    use revm_etherlink::precompiles::constants::{
+        FEED_DEPOSIT_ADDR, XTZ_BRIDGE_SOL_ADDR,
+    };
     use revm_etherlink::storage::world_state_handler::StorageAccount;
 
     use super::{
@@ -1234,6 +1237,141 @@ mod tests {
         let feed_account = StorageAccount::from_address(&FEED_DEPOSIT_ADDR).unwrap();
         let feed_info = feed_account.info(rk.eth_accounts_mut()).unwrap();
         assert_eq!(feed_info.balance, alloy_primitives::U256::ZERO);
+    }
+
+    fn deposit_block_constants(spec_id: SpecId) -> BlockConstants {
+        let limits = EvmLimits::default();
+        BlockConstants::first_block(
+            U256::zero(),
+            U256::zero(),
+            BlockFees::new(limits.minimum_base_fee_per_gas, U256::zero(), U256::zero()),
+            limits.maximum_gas_limit,
+            H160::zero(),
+            &spec_id,
+        )
+    }
+
+    /// Applies `deposit` under `spec_id` and returns the outcome of the
+    /// EVM execution of the deposit.
+    fn apply_deposit(
+        rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+        deposit: &Deposit,
+        spec_id: SpecId,
+    ) -> revm_etherlink::ExecutionOutcome {
+        let registry = &RegistryImpl::default();
+        let execution_result = apply_tezosx_xtz_deposit(
+            rk,
+            registry,
+            deposit,
+            &deposit_block_constants(spec_id),
+            [0; TRANSACTION_HASH_SIZE],
+            None,
+            &EvmLimits::default(),
+        )
+        .unwrap();
+        if let ExecutionResult::Valid(RuntimeTransactionResult::Ethereum(
+            EthereumTransactionResult {
+                execution_outcome, ..
+            },
+        )) = execution_result
+        {
+            execution_outcome
+        } else {
+            panic!("Deposit is invalid")
+        }
+    }
+
+    /// The log EIP-7708 specifies for a transfer of `amount` wei.
+    fn transfer_log(
+        from: alloy_primitives::Address,
+        to: alloy_primitives::Address,
+        amount: u64,
+    ) -> Log {
+        use revm::primitives::eip7708::{
+            ETH_TRANSFER_LOG_ADDRESS, ETH_TRANSFER_LOG_TOPIC,
+        };
+        Log {
+            address: ETH_TRANSFER_LOG_ADDRESS,
+            data: LogData::new(
+                vec![
+                    ETH_TRANSFER_LOG_TOPIC,
+                    B256::left_padding_from(from.as_slice()),
+                    B256::left_padding_from(to.as_slice()),
+                ],
+                alloy_primitives::Bytes::copy_from_slice(
+                    &alloy_primitives::U256::from(amount).to_be_bytes::<32>(),
+                ),
+            )
+            .unwrap(),
+        }
+    }
+
+    /// The `Deposit` event the XTZ bridge emits for `dummy_deposit`.
+    fn dummy_deposit_event() -> Log {
+        Log {
+            address: XTZ_BRIDGE_SOL_ADDR,
+            data: xtz_events::Deposit {
+                amount: alloy_primitives::U256::from(1),
+                receiver: alloy_primitives::Address::from_slice(&[2u8; 20]),
+                inboxLevel: alloy_primitives::U256::from(3),
+                inboxMsgId: alloy_primitives::U256::from(4),
+            }
+            .encode_log_data(),
+        }
+    }
+
+    #[test]
+    fn amsterdam_deposit_logs_the_mint_then_the_transfers_to_the_receiver() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let outcome = apply_deposit(&mut rk, &dummy_deposit(), SpecId::AMSTERDAM);
+
+        assert!(outcome.result.is_success());
+        let receiver = alloy_primitives::Address::from_slice(&[2u8; 20]);
+        assert_eq!(
+            outcome.result.logs(),
+            &[
+                transfer_log(alloy_primitives::Address::ZERO, FEED_DEPOSIT_ADDR, 1),
+                transfer_log(FEED_DEPOSIT_ADDR, XTZ_BRIDGE_SOL_ADDR, 1),
+                transfer_log(XTZ_BRIDGE_SOL_ADDR, receiver, 1),
+                dummy_deposit_event(),
+            ]
+        );
+    }
+
+    #[test]
+    fn amsterdam_failed_deposit_logs_nothing_and_restores_the_feeder() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let mut deposit = dummy_deposit();
+        deposit.amount = Wei::from_u256(U256::MAX);
+        assert!(apply_deposit(&mut rk, &deposit, SpecId::AMSTERDAM)
+            .result
+            .is_success());
+
+        let outcome = apply_deposit(&mut rk, &deposit, SpecId::AMSTERDAM);
+
+        assert!(!outcome.result.is_success());
+        assert_eq!(outcome.result.logs(), &[]);
+        let feed_account = StorageAccount::from_address(&FEED_DEPOSIT_ADDR).unwrap();
+        let feed_info = feed_account.info(rk.eth_accounts_mut()).unwrap();
+        assert_eq!(feed_info.balance, alloy_primitives::U256::ZERO);
+    }
+
+    #[test]
+    fn osaka_deposit_logs_only_the_deposit_event() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let outcome = apply_deposit(&mut rk, &dummy_deposit(), SpecId::OSAKA);
+
+        assert!(outcome.result.is_success());
+        assert_eq!(outcome.result.logs(), &[dummy_deposit_event()]);
     }
 
     fn full_tezos_receiver(tez_accounts: &mut impl KeySpace) -> PublicKeyHash {

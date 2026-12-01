@@ -886,6 +886,8 @@ where
         abandon_deposit(journaled_state, Some(deposit));
         return Err(EvmKernelError::Token(e).into());
     }
+    // The funds are minted, not moved from an EVM account.
+    journaled_state.eip7708_transfer_log(Address::ZERO, caller, value);
     Ok(Some(deposit))
 }
 
@@ -912,6 +914,9 @@ where
             abandon_deposit(journaled_state, Some(deposit));
             return Err(EvmKernelError::Token(e).into());
         }
+        // The mint is burnt back and committed rather than reverted, so
+        // its log would stay: drop it, with whatever followed.
+        journaled_state.truncate_logs(deposit.checkpoint.log_i);
     }
     journaled_state
         .checkpoint_commit_checked()
@@ -985,10 +990,10 @@ impl TxCheckpoints {
     /// Close the deposit, then the credit. If closing the deposit fails, the
     /// credit is abandoned and that error is returned.
     ///
-    /// When the run failed, the credit is taken back and so are the logs
-    /// recorded since it was opened. The logs of `result` are read from the
-    /// journal once the checkpoints are closed, so that they are the ones
-    /// that remain.
+    /// When the run failed, the credit and the deposit are taken back and
+    /// so are the logs recorded since they were opened. The logs of
+    /// `result` are read from the journal once the checkpoints are closed,
+    /// so that they are the ones that remain.
     fn close<Host, R>(
         self,
         journaled_state: &mut Journal<'_, '_, Host, R>,
