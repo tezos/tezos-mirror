@@ -19,7 +19,7 @@ depends: [
   "uri" { >= "3.1.0" }
   "tezt" { >= "4.1.0" & < "5.0.0" }
   "tezt-tezos" { = version }
-  "qcheck-alcotest" { >= "0.20" }
+  "qcheck-alcotest" { >= "0.20" & < "0.90" }
   "octez-proto-libs" { = version }
   "octez-protocol-compiler" { = version }
   "tezos-dal-node-lib" { = version }

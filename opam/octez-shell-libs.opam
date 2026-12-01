@@ -35,8 +35,8 @@ depends: [
   "fmt" { >= "0.8.7" }
   "tezos-benchmark" { = version }
   "octez-rustzcash-deps" { with-test & = version }
-  "qcheck-alcotest" { with-test & >= "0.20" }
-  "qcheck-core" {with-test}
+  "qcheck-alcotest" { with-test & >= "0.20" & < "0.90" }
+  "qcheck-core" { with-test & < "0.90" }
   "lwt" { with-test & >= "5.7.0" & < "5.9.0" }
 ]
 depopts: [

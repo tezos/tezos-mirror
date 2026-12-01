@@ -15,7 +15,7 @@ depends: [
   "octez-libs" { = version }
   "caqti"
   "caqti-dynload"
-  "caqti-lwt" { >= "2.0.1" }
+  "caqti-lwt" { >= "2.1.1" }
   "lwt" { >= "5.7.0" & < "5.9.0" }
   "octez-protocol-alpha-libs" { = version }
   "octez-shell-libs" { = version }

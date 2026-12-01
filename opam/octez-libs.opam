@@ -13,7 +13,7 @@ depends: [
   "uri" { >= "3.1.0" }
   "hex" { >= "1.3.0" }
   "crowbar" { with-test & >= "0.2" }
-  "alcotest" { >= "1.5.0" }
+  "alcotest" { >= "1.5.0" & < "1.10" }
   "ocplib-endian"
   "ppx_hash"
   "ezjsonm" { >= "1.3.0" }
@@ -29,11 +29,11 @@ depends: [
   "cmdliner" { >= "1.1.0" }
   "cohttp-lwt-unix" { = "5.3.1~octez" }
   "logs"
-  "alcotest-lwt" { >= "1.5.0" }
+  "alcotest-lwt" { >= "1.5.0" & < "1.10" }
   "conduit-lwt-unix" { >= "7.1.0" }
-  "qcheck-core"
+  "qcheck-core" { < "0.90" }
   "tezt" { >= "4.1.0" & < "5.0.0" }
-  "qcheck-alcotest" { >= "0.20" }
+  "qcheck-alcotest" { >= "0.20" & < "0.90" }
   "pure-splitmix" { = "0.3" }
   "aches" { >= "1.1.0" }
   "seqes" { >= "0.2" }

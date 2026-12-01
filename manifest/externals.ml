@@ -32,9 +32,10 @@ let sf = Printf.sprintf
 
 let rope = external_lib "rope" V.(at_least "0.6.2")
 
-let alcotest = external_lib "alcotest" V.(at_least "1.5.0")
+let alcotest = external_lib "alcotest" V.(at_least "1.5.0" && less_than "1.10")
 
-let alcotest_lwt = external_lib "alcotest-lwt" V.(at_least "1.5.0")
+let alcotest_lwt =
+  external_lib "alcotest-lwt" V.(at_least "1.5.0" && less_than "1.10")
 
 let ambient_context_lwt = external_lib "ambient-context-lwt" V.(exactly "0.1.1")
 
@@ -60,7 +61,7 @@ let camlzip = external_lib "camlzip" V.(at_least "1.13")
 
 let caqti = external_lib "caqti" V.True
 
-let caqti_lwt = external_lib "caqti-lwt" V.(at_least "2.0.1")
+let caqti_lwt = external_lib "caqti-lwt" V.(at_least "2.1.1")
 
 let caqti_lwt_unix = external_sublib caqti_lwt "caqti-lwt.unix"
 
@@ -68,10 +69,10 @@ let caqti_sqlite =
   (* We have evidence that latest version of Caqti Sqlite introduces
      flakiness/hanged connections, at least for the EVM Node. We’ll revert the
      upperbound once we have identified the issue. *)
-  external_lib "caqti-driver-sqlite3" V.(at_least "2.0.1" && less_than "2.2.0")
+  external_lib "caqti-driver-sqlite3" V.(at_least "2.1.1" && less_than "2.2.0")
 
 let caqti_postgresql =
-  external_lib "caqti-driver-postgresql" V.(at_least "2.0.1")
+  external_lib "caqti-driver-postgresql" V.(at_least "2.1.1")
 
 let caqti_dynload = external_lib "caqti-dynload" V.True
 
@@ -268,9 +269,10 @@ let progress = external_lib "progress" V.(at_least "0.1.0")
 
 let pyml = external_lib "pyml" V.(at_least "20220905")
 
-let qcheck_alcotest = external_lib "qcheck-alcotest" V.(at_least "0.20")
+let qcheck_alcotest =
+  external_lib "qcheck-alcotest" V.(at_least "0.20" && less_than "0.90")
 
-let qcheck_core = external_lib "qcheck-core" V.True
+let qcheck_core = external_lib "qcheck-core" V.(less_than "0.90")
 
 let re = external_lib "re" V.(at_least "1.10.0")
 

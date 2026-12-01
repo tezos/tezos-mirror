@@ -11,8 +11,8 @@ depends: [
   "dune" { >= "3.11.1" }
   "aches" { >= "1.1.0" }
   "aches-lwt" { >= "1.1.0" }
-  "alcotest" { >= "1.5.0" }
-  "alcotest-lwt" { >= "1.5.0" }
+  "alcotest" { >= "1.5.0" & < "1.10" }
+  "alcotest-lwt" { >= "1.5.0" & < "1.10" }
   "ambient-context-lwt" { = "0.1.1" }
   "asetmap" { >= "0.8.1" }
   "astring"
@@ -26,10 +26,10 @@ depends: [
   "camlp-streams" { >= "5.0.1" }
   "camlzip" { >= "1.13" }
   "caqti"
-  "caqti-driver-postgresql" { >= "2.0.1" }
-  "caqti-driver-sqlite3" { >= "2.0.1" & < "2.2.0" }
+  "caqti-driver-postgresql" { >= "2.1.1" }
+  "caqti-driver-sqlite3" { >= "2.1.1" & < "2.2.0" }
   "caqti-dynload"
-  "caqti-lwt" { >= "2.0.1" }
+  "caqti-lwt" { >= "2.1.1" }
   "checkseum" { != "0.5.0" }
   "clap" { >= "0.3.0" }
   "class_group_vdf" { >= "0.0.4" }
@@ -103,8 +103,8 @@ depends: [
   "ptime" { >= "1.1.0" }
   "pure-splitmix" { = "0.3" }
   "pyml" { >= "20220905" }
-  "qcheck-alcotest" { >= "0.20" }
-  "qcheck-core"
+  "qcheck-alcotest" { >= "0.20" & < "0.90" }
+  "qcheck-core" { < "0.90" }
   "re" { >= "1.10.0" }
   "repr"
   "ringo" { >= "1.1.0" }
