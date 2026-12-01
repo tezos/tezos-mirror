@@ -56,8 +56,8 @@ use primitive_types::{H160, U256};
 pub enum StorageVersion {
     // V70 is the lowest storage version any live network holds. Keep the
     // variant (its migration body is cleared) so `read_storage_version` can map
-    // the on-chain `70` and step to V71; otherwise `FromPrimitive::from_u64`
-    // fails with `InvalidConversion` and migration aborts. Pre-V70 variants are
+    // the on-chain `70` and step to V71; otherwise it fails with
+    // `UnknownStorageVersion` and migration aborts. Pre-V70 variants are
     // dropped as no live network is below V70. Don't remove until all are >= V71.
     V70 = 70,
     V71,
@@ -806,23 +806,36 @@ pub fn read_or_set_maximum_gas_per_transaction(
     }
 }
 
+/// Writes `storage_version` in the `/base` keyspace, as a little-endian `u64`.
+///
+/// Errors with the errors of [`KeySpace::set`] on `base`.
 pub fn store_storage_version(
     base: &mut impl KeySpace,
     storage_version: StorageVersion,
-) -> Result<(), Error> {
-    let storage_version = u64::from(storage_version);
-    base.store_le(&STORAGE_VERSION_KEY, &storage_version)?;
-    Ok(())
+) -> Result<(), KeySpaceError> {
+    base.store_le(&STORAGE_VERSION_KEY, &u64::from(storage_version))
 }
 
-#[cfg(test)]
-pub fn read_storage_version(base: &impl KeySpace) -> Result<StorageVersion, Error> {
-    let version_u64: u64 = base
-        .get_le(&STORAGE_VERSION_KEY)
-        .ok_or_else(path_not_found)?;
-    let version = FromPrimitive::from_u64(version_u64).ok_or(Error::InvalidConversion)?;
-    log!(Debug, "Current storage version: {:?}", version);
-    Ok(version)
+/// Reads the storage version from the `/base` keyspace, as a little-endian
+/// `u64`. A value longer than 8 bytes counts its first 8 bytes only.
+///
+/// Returns `None` when it is absent or shorter than 8 bytes. Errors with
+/// [`StorageReadErrorKind::UnknownStorageVersion`] when it is not a
+/// [`StorageVersion`].
+pub fn read_storage_version(
+    base: &impl KeySpace,
+) -> Result<Option<StorageVersion>, KeySpaceError<StorageReadErrorKind>> {
+    let Some(version): Option<u64> = base.get_le(&STORAGE_VERSION_KEY) else {
+        return Ok(None);
+    };
+    match StorageVersion::from_u64(version) {
+        Some(storage_version) => Ok(Some(storage_version)),
+        None => Err(KeySpaceError::read(
+            base.name(),
+            &STORAGE_VERSION_KEY,
+            ReadKind::Ext(StorageReadErrorKind::UnknownStorageVersion(version)),
+        )),
+    }
 }
 
 pub fn read_kernel_version(base: &impl KeySpace) -> Result<String, Error> {
@@ -1451,7 +1464,7 @@ pub(crate) mod tests {
         super::store_storage_version(&mut base, super::STORAGE_VERSION).unwrap();
         assert_eq!(
             super::read_storage_version(&base).unwrap(),
-            super::STORAGE_VERSION
+            Some(super::STORAGE_VERSION)
         );
         // The keyspace writer must land at the historical absolute path.
         assert_eq!(
@@ -1500,6 +1513,31 @@ pub(crate) mod tests {
         );
     }
 
+    /// An absent or too short storage version reads as `None`, and a number
+    /// that names no storage version is a read error of the `/base` keyspace.
+    #[test]
+    fn read_storage_version_of_an_absent_short_or_unknown_value() {
+        use tezos_smart_rollup_keyspace::{ErrorKind, ReadKind};
+        use tezosx_types::StorageReadErrorKind;
+
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        assert_eq!(super::read_storage_version(&base).unwrap(), None);
+
+        base.set(&super::STORAGE_VERSION_KEY, [79u8, 0, 0]).unwrap();
+        assert_eq!(super::read_storage_version(&base).unwrap(), None);
+
+        base.set(&super::STORAGE_VERSION_KEY, 999u64.to_le_bytes())
+            .unwrap();
+        let error = super::read_storage_version(&base).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::Read(ReadKind::Ext(StorageReadErrorKind::UnknownStorageVersion(
+                999
+            )))
+        ));
+    }
+
     #[test]
     fn init_storage_versioning_bootstraps_or_keeps_version() {
         // Fresh storage bootstraps to the current version.
@@ -1509,7 +1547,7 @@ pub(crate) mod tests {
             crate::init_storage_versioning(&mut base).unwrap();
             assert_eq!(
                 super::read_storage_version(&base).unwrap(),
-                super::STORAGE_VERSION
+                Some(super::STORAGE_VERSION)
             );
         }
 

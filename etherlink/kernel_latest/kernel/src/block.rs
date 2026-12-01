@@ -1745,9 +1745,9 @@ mod tests {
         drop(rk);
         drop(base);
 
-        storage_migration(&mut host).unwrap();
-
         let mut bk = load_keyspaces(&mut host).unwrap();
+        storage_migration(&mut host, &mut bk).unwrap();
+
         let parsed = build_next_bip_from_blueprints(
             &mut host,
             &mut bk,
@@ -1954,11 +1954,10 @@ mod tests {
 
     /// Runs the storage migration from `version` to its end; returns the steps.
     fn migrate_from(host: &mut MockKernelHost, version: StorageVersion) -> usize {
-        let mut base = load_base(host).unwrap();
-        store_storage_version(&mut base, version).unwrap();
-        drop(base);
+        let mut bk = load_keyspaces(host).unwrap();
+        store_storage_version(bk.base_mut(), version).unwrap();
         for steps in 0..100 {
-            if storage_migration(host).unwrap() != MigrationStatus::InProgress {
+            if storage_migration(host, &mut bk).unwrap() != MigrationStatus::InProgress {
                 return steps;
             }
         }

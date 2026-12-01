@@ -5,15 +5,20 @@
 // SPDX-License-Identifier: MIT
 
 use crate::error::Error;
-use crate::storage::{read_evm_chain_id, StorageVersion};
+use crate::storage::{
+    read_evm_chain_id, read_storage_version, store_storage_version, StorageVersion,
+    STORAGE_VERSION_KEY,
+};
 use anyhow::Context;
 use rlp::{DecoderError, Rlp};
 use tezos_ethereum::rlp_helpers::{check_list, decode_field};
 use tezos_evm_logging::{log, Level::*};
+use tezos_evm_runtime::runtime_keyspaces::BlueprintKeyspaces;
 use tezos_smart_rollup::storage::path::RefPath;
 use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_host::storage::StorageV1;
-use tezos_smart_rollup_keyspace::KeySpace;
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError, ReadKind};
+use tezosx_types::StorageReadErrorKind;
 
 #[derive(Eq, PartialEq)]
 pub enum MigrationStatus {
@@ -46,12 +51,9 @@ pub fn allow_path_not_found(res: Result<(), RuntimeError>) -> Result<(), Runtime
 
 mod legacy {
     use super::*;
-    use num_traits::FromPrimitive;
 
     // Every kernel so far keeps the copy of its block under this path.
     pub const SAFE_COPY_PATH: RefPath = RefPath::assert_from(b"/tmp");
-
-    const STORAGE_VERSION_PATH: RefPath = RefPath::assert_from(b"/base/storage_version");
 
     pub const EVM_BACKLOG_PATH: RefPath =
         RefPath::assert_from(b"/evm/world_state/fees/backlog");
@@ -121,25 +123,6 @@ mod legacy {
 
     pub const COMMON_OUTBOX_QUEUE_PATH: RefPath =
         RefPath::assert_from(b"/common_world_state/__outbox_queue");
-
-    pub fn migration_read_storage_version(
-        host: &impl StorageV1,
-    ) -> Result<StorageVersion, Error> {
-        let bytes =
-            host.store_read(&STORAGE_VERSION_PATH, 0, std::mem::size_of::<u64>())?;
-        let slice: [u8; 8] =
-            bytes[..].try_into().map_err(|_| Error::InvalidConversion)?;
-        FromPrimitive::from_u64(u64::from_le_bytes(slice)).ok_or(Error::InvalidConversion)
-    }
-
-    pub fn migration_store_storage_version(
-        host: &mut impl StorageV1,
-        storage_version: StorageVersion,
-    ) -> Result<(), Error> {
-        let storage_version = u64::from(storage_version);
-        host.store_write_all(&STORAGE_VERSION_PATH, &storage_version.to_le_bytes())?;
-        Ok(())
-    }
 
     /// Returns the front and back pointers that `meta`, a delayed inbox meta
     /// of the kernels before V78, holds after the prefix of the list, or
@@ -295,11 +278,22 @@ where
 //     in an inconsistent storage.
 // /!\
 //
-fn migration<Host>(host: &mut Host) -> anyhow::Result<MigrationStatus>
+fn migration<Host>(
+    host: &mut Host,
+    bk: &mut BlueprintKeyspaces<impl KeySpace>,
+) -> anyhow::Result<MigrationStatus>
 where
     Host: StorageV1,
 {
-    match legacy::migration_read_storage_version(host)?.next() {
+    let base = bk.base();
+    let storage_version = read_storage_version(base)?.ok_or_else(|| {
+        KeySpaceError::<StorageReadErrorKind>::read(
+            base.name(),
+            &STORAGE_VERSION_KEY,
+            ReadKind::Ext(StorageReadErrorKind::NotSeeded),
+        )
+    })?;
+    match storage_version.next() {
         Some(next_version) => {
             // No safe copy of the previous kernel outlives a storage version step.
             allow_path_not_found(host.store_delete(&legacy::SAFE_COPY_PATH))?;
@@ -309,7 +303,7 @@ where
             // `None`, we consider it done. A good use case for `None` is for instance for a
             // migration that does not apply to the current network.
             if status != MigrationStatus::InProgress {
-                legacy::migration_store_storage_version(host, next_version)?;
+                store_storage_version(bk.base_mut(), next_version)?;
                 // `InProgress` so that we reboot and try apply the next migration, if any.
                 return Ok(MigrationStatus::InProgress);
             }
@@ -320,11 +314,14 @@ where
     }
 }
 
-pub fn storage_migration<Host>(host: &mut Host) -> Result<MigrationStatus, Error>
+pub fn storage_migration<Host>(
+    host: &mut Host,
+    bk: &mut BlueprintKeyspaces<impl KeySpace>,
+) -> Result<MigrationStatus, Error>
 where
     Host: StorageV1,
 {
-    let migration_result = migration(host);
+    let migration_result = migration(host, bk);
     migration_result.map_err(Error::MigrationFailed)
 }
 
@@ -341,7 +338,7 @@ mod tests {
     use tezos_evm_runtime::runtime_keyspaces::MockRuntimeKeyspaces;
     use tezos_smart_rollup::outbox::OutboxQueue as SdkOutboxQueue;
     use tezos_smart_rollup_host::path::{concat, OwnedPath};
-    use tezos_smart_rollup_keyspace::KeySpaceLoader;
+    use tezos_smart_rollup_keyspace::{ErrorKind, KeySpaceLoader};
 
     /// V71 moves no data: the legacy block in progress stays, in the safe copy and live.
     #[test]
@@ -419,16 +416,43 @@ mod tests {
     fn failed_migration_keeps_its_error() {
         // No storage version: the migration cannot read it.
         let mut host = MockKernelHost::default();
+        let mut bk = crate::load_keyspaces(&mut host).unwrap();
 
-        let Err(Error::MigrationFailed(error)) = storage_migration(&mut host) else {
+        let Err(Error::MigrationFailed(error)) = storage_migration(&mut host, &mut bk)
+        else {
             panic!("expected a failed migration");
         };
         assert!(matches!(
-            error.downcast_ref::<Error>(),
-            Some(Error::Storage(crate::error::StorageError::Runtime(
-                RuntimeError::PathNotFound
+            error
+                .downcast_ref::<KeySpaceError<StorageReadErrorKind>>()
+                .map(KeySpaceError::kind),
+            Some(ErrorKind::Read(ReadKind::Ext(
+                StorageReadErrorKind::NotSeeded
             )))
         ));
+    }
+
+    /// The migration reads the storage version at `/base/storage_version`
+    /// and writes the next one there.
+    #[test]
+    fn migration_steps_the_storage_version_at_its_durable_path() {
+        const STORAGE_VERSION_PATH: RefPath =
+            RefPath::assert_from(b"/base/storage_version");
+        let mut host = MockKernelHost::default();
+        let mut bk = crate::load_keyspaces(&mut host).unwrap();
+        let latest = u64::from(crate::storage::STORAGE_VERSION);
+        host.store_write_all(&STORAGE_VERSION_PATH, &(latest - 1).to_le_bytes())
+            .unwrap();
+
+        let status = storage_migration(&mut host, &mut bk).unwrap();
+        assert!(matches!(status, MigrationStatus::InProgress));
+        assert_eq!(
+            host.store_read_all(&STORAGE_VERSION_PATH).unwrap(),
+            latest.to_le_bytes()
+        );
+
+        let status = storage_migration(&mut host, &mut bk).unwrap();
+        assert!(matches!(status, MigrationStatus::None));
     }
 
     const BASE_HEADER: RefPath = RefPath::assert_from(b"/base/current_block_header");
@@ -621,28 +645,24 @@ mod tests {
                 host.store_write_all(path, b"copy").unwrap();
             }
         };
-        legacy::migration_store_storage_version(&mut host, StorageVersion::V72).unwrap();
+        let mut bk = crate::load_keyspaces(&mut host).unwrap();
+        store_storage_version(bk.base_mut(), StorageVersion::V72).unwrap();
         write_copy(&mut host);
 
         for expected in [StorageVersion::V73, StorageVersion::V74] {
-            assert!(migration(&mut host).unwrap() == MigrationStatus::InProgress);
+            assert!(
+                migration(&mut host, &mut bk).unwrap() == MigrationStatus::InProgress
+            );
             assert!(host
                 .store_has(&RefPath::assert_from(b"/tmp"))
                 .unwrap()
                 .is_none());
-            assert_eq!(
-                u64::from(legacy::migration_read_storage_version(&host).unwrap()),
-                u64::from(expected)
-            );
+            assert_eq!(read_storage_version(bk.base()).unwrap(), Some(expected));
             write_copy(&mut host);
         }
 
-        legacy::migration_store_storage_version(
-            &mut host,
-            crate::storage::STORAGE_VERSION,
-        )
-        .unwrap();
-        assert!(migration(&mut host).unwrap() == MigrationStatus::None);
+        store_storage_version(bk.base_mut(), crate::storage::STORAGE_VERSION).unwrap();
+        assert!(migration(&mut host, &mut bk).unwrap() == MigrationStatus::None);
         for path in &in_copy {
             assert_eq!(host.store_read_all(path).unwrap(), b"copy");
         }
