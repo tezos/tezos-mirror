@@ -17,7 +17,7 @@ use tezos_evm_runtime::runtime_keyspaces::BlueprintKeyspaces;
 use tezos_smart_rollup::storage::path::RefPath;
 use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_host::storage::StorageV1;
-use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError, ReadKind};
+use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError, ReadKind};
 use tezosx_types::StorageReadErrorKind;
 
 #[derive(Eq, PartialEq)]
@@ -55,68 +55,26 @@ mod legacy {
     // Every kernel so far keeps the copy of its block under this path.
     pub const SAFE_COPY_PATH: RefPath = RefPath::assert_from(b"/tmp");
 
-    pub const EVM_BACKLOG_PATH: RefPath =
-        RefPath::assert_from(b"/evm/world_state/fees/backlog");
+    pub const BACKLOG_KEY: Key = Key::from_static(b"/fees/backlog");
 
-    pub const EVM_BACKLOG_TIMESTAMP_PATH: RefPath =
-        RefPath::assert_from(b"/evm/world_state/fees/last_timestamp");
+    pub const BACKLOG_TIMESTAMP_KEY: Key = Key::from_static(b"/fees/last_timestamp");
 
-    pub const COMMON_BACKLOG_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/fees/backlog");
+    pub const CURRENT_BLOCK_HEADER_KEY: Key = Key::from_static(b"/current_block_header");
 
-    pub const COMMON_BACKLOG_TIMESTAMP_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/fees/last_timestamp");
+    pub const SEQUENCER_STATE_KEYS: [Key; 5] = [
+        Key::from_static(b"/sequencer"),
+        Key::from_static(b"/sequencer_upgrade"),
+        Key::from_static(b"/sequencer_key_change"),
+        Key::from_static(b"/sequencer_change_counter"),
+        Key::from_static(b"/sequencer_governance"),
+    ];
 
-    pub const BASE_CURRENT_BLOCK_HEADER_PATH: RefPath =
-        RefPath::assert_from(b"/base/current_block_header");
+    pub const SEQUENCER_POOL_ADDRESS_KEY: Key =
+        Key::from_static(b"/sequencer_pool_address");
 
-    pub const COMMON_CURRENT_BLOCK_HEADER_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/current_block_header");
+    pub const TICKETER_KEY: Key = Key::from_static(b"/ticketer");
 
-    pub const EVM_SEQUENCER_PATH: RefPath =
-        RefPath::assert_from(b"/evm/world_state/sequencer");
-
-    pub const COMMON_SEQUENCER_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/sequencer");
-
-    pub const EVM_SEQUENCER_UPGRADE_PATH: RefPath =
-        RefPath::assert_from(b"/evm/world_state/sequencer_upgrade");
-
-    pub const COMMON_SEQUENCER_UPGRADE_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/sequencer_upgrade");
-
-    pub const EVM_SEQUENCER_KEY_CHANGE_PATH: RefPath =
-        RefPath::assert_from(b"/evm/world_state/sequencer_key_change");
-
-    pub const COMMON_SEQUENCER_KEY_CHANGE_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/sequencer_key_change");
-
-    pub const EVM_SEQUENCER_CHANGE_COUNTER_PATH: RefPath =
-        RefPath::assert_from(b"/evm/world_state/sequencer_change_counter");
-
-    pub const COMMON_SEQUENCER_CHANGE_COUNTER_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/sequencer_change_counter");
-
-    pub const EVM_SEQUENCER_GOVERNANCE_PATH: RefPath =
-        RefPath::assert_from(b"/evm/world_state/sequencer_governance");
-
-    pub const COMMON_SEQUENCER_GOVERNANCE_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/sequencer_governance");
-
-    pub const EVM_SEQUENCER_POOL_ADDRESS_PATH: RefPath =
-        RefPath::assert_from(b"/evm/world_state/sequencer_pool_address");
-
-    pub const COMMON_SEQUENCER_POOL_ADDRESS_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/sequencer_pool_address");
-
-    pub const EVM_TICKETER_PATH: RefPath =
-        RefPath::assert_from(b"/evm/world_state/ticketer");
-
-    pub const COMMON_TICKETER_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/ticketer");
-
-    pub const DELAYED_INBOX_META_PATH: RefPath =
-        RefPath::assert_from(b"/base/delayed-inbox/meta");
+    pub const DELAYED_INBOX_META_KEY: Key = Key::from_static(b"/delayed-inbox/meta");
 
     pub const EVM_OUTBOX_QUEUE_PATH: RefPath =
         RefPath::assert_from(b"/evm/world_state/__outbox_queue");
@@ -147,12 +105,14 @@ mod legacy {
     }
 }
 
-fn migrate_to<Host>(
+fn migrate_to<Host, KS>(
     host: &mut Host,
+    bk: &mut BlueprintKeyspaces<KS>,
     version: StorageVersion,
 ) -> anyhow::Result<MigrationStatus>
 where
     Host: StorageV1,
+    KS: KeySpace,
 {
     log!(Info, "Migrating to {:?}", version);
     match version {
@@ -167,87 +127,59 @@ where
         }
         StorageVersion::V73 => {
             // The gas backlog and its timestamp are block state of both runtimes, mirrored in `/common_world_state`.
-            allow_path_not_found(
-                host.store_move(&legacy::EVM_BACKLOG_PATH, &legacy::COMMON_BACKLOG_PATH),
-            )?;
-            allow_path_not_found(host.store_move(
-                &legacy::EVM_BACKLOG_TIMESTAMP_PATH,
-                &legacy::COMMON_BACKLOG_TIMESTAMP_PATH,
-            ))?;
+            let (evm, common) = bk.evm_and_common_world_state_mut();
+            for key in [&legacy::BACKLOG_KEY, &legacy::BACKLOG_TIMESTAMP_KEY] {
+                common.move_from_key(evm, key)?;
+            }
             Ok(MigrationStatus::Done)
         }
         StorageVersion::V74 => {
             // The current block header is block state of both runtimes.
-            allow_path_not_found(host.store_move(
-                &legacy::BASE_CURRENT_BLOCK_HEADER_PATH,
-                &legacy::COMMON_CURRENT_BLOCK_HEADER_PATH,
-            ))?;
+            let (base, common) = bk.base_and_common_world_state_mut();
+            common.move_from_key(base, &legacy::CURRENT_BLOCK_HEADER_KEY)?;
             Ok(MigrationStatus::Done)
         }
         StorageVersion::V75 => {
             // The sequencer state is chain state of both runtimes; each key may be absent.
-            for (from, to) in [
-                (&legacy::EVM_SEQUENCER_PATH, &legacy::COMMON_SEQUENCER_PATH),
-                (
-                    &legacy::EVM_SEQUENCER_UPGRADE_PATH,
-                    &legacy::COMMON_SEQUENCER_UPGRADE_PATH,
-                ),
-                (
-                    &legacy::EVM_SEQUENCER_KEY_CHANGE_PATH,
-                    &legacy::COMMON_SEQUENCER_KEY_CHANGE_PATH,
-                ),
-                (
-                    &legacy::EVM_SEQUENCER_CHANGE_COUNTER_PATH,
-                    &legacy::COMMON_SEQUENCER_CHANGE_COUNTER_PATH,
-                ),
-                (
-                    &legacy::EVM_SEQUENCER_GOVERNANCE_PATH,
-                    &legacy::COMMON_SEQUENCER_GOVERNANCE_PATH,
-                ),
-            ] {
-                allow_path_not_found(host.store_move(from, to))?;
+            let (evm, common) = bk.evm_and_common_world_state_mut();
+            for key in &legacy::SEQUENCER_STATE_KEYS {
+                common.move_from_key(evm, key)?;
             }
             Ok(MigrationStatus::Done)
         }
         StorageVersion::V76 => {
             // The pool address is configuration of both runtimes.
-            allow_path_not_found(host.store_move(
-                &legacy::EVM_SEQUENCER_POOL_ADDRESS_PATH,
-                &legacy::COMMON_SEQUENCER_POOL_ADDRESS_PATH,
-            ))?;
+            let (evm, common) = bk.evm_and_common_world_state_mut();
+            common.move_from_key(evm, &legacy::SEQUENCER_POOL_ADDRESS_KEY)?;
             Ok(MigrationStatus::Done)
         }
         StorageVersion::V77 => {
             // Moves the ticketer; a network without bridge has none.
-            allow_path_not_found(
-                host.store_move(
-                    &legacy::EVM_TICKETER_PATH,
-                    &legacy::COMMON_TICKETER_PATH,
-                ),
-            )?;
+            let (evm, common) = bk.evm_and_common_world_state_mut();
+            common.move_from_key(evm, &legacy::TICKETER_KEY)?;
             Ok(MigrationStatus::Done)
         }
         StorageVersion::V78 => {
             // The meta of the delayed inbox keeps the front and back pointers
             // of the list and drops the prefix before them.
-            let meta = match host.store_read_all(&legacy::DELAYED_INBOX_META_PATH) {
-                Ok(meta) => meta,
-                Err(RuntimeError::PathNotFound) => return Ok(MigrationStatus::Done),
-                Err(err) => return Err(err.into()),
+            let base = bk.base_mut();
+            let Some(meta) = base.get(&legacy::DELAYED_INBOX_META_KEY) else {
+                return Ok(MigrationStatus::Done);
             };
             match legacy::migration_delayed_inbox_pointers(&meta)
                 .context("invalid delayed inbox meta")?
             {
-                Some(pointers) => {
-                    host.store_write_all(&legacy::DELAYED_INBOX_META_PATH, pointers)?
-                }
+                Some(pointers) => base.set(&legacy::DELAYED_INBOX_META_KEY, pointers)?,
                 // An empty list has no meta.
-                None => host.store_delete_value(&legacy::DELAYED_INBOX_META_PATH)?,
+                None => {
+                    base.delete(&legacy::DELAYED_INBOX_META_KEY);
+                }
             }
             Ok(MigrationStatus::Done)
         }
         StorageVersion::V79 => {
             // Both runtimes write the withdrawal outbox queue, which moves to `/common_world_state`.
+            // A keyspace cannot move a subtree, so the raw host moves the queue.
             allow_path_not_found(host.store_move(
                 &legacy::EVM_OUTBOX_QUEUE_PATH,
                 &legacy::COMMON_OUTBOX_QUEUE_PATH,
@@ -297,7 +229,7 @@ where
         Some(next_version) => {
             // No safe copy of the previous kernel outlives a storage version step.
             allow_path_not_found(host.store_delete(&legacy::SAFE_COPY_PATH))?;
-            let status = migrate_to(host, next_version)?;
+            let status = migrate_to(host, bk, next_version)?;
 
             // Record the migration was applied. Even if the migration for `next_version` returns
             // `None`, we consider it done. A good use case for `None` is for instance for a
@@ -340,6 +272,16 @@ mod tests {
     use tezos_smart_rollup_host::path::{concat, OwnedPath};
     use tezos_smart_rollup_keyspace::{ErrorKind, KeySpaceLoader};
 
+    /// Runs the step to `version` on `host`, with blueprint keyspaces loaded
+    /// for this step only.
+    fn run_step(
+        host: &mut MockKernelHost,
+        version: StorageVersion,
+    ) -> anyhow::Result<MigrationStatus> {
+        let mut bk = crate::load_keyspaces(host).unwrap();
+        migrate_to(host, &mut bk, version)
+    }
+
     /// V71 moves no data: the legacy block in progress stays, in the safe copy and live.
     #[test]
     fn v71_migration_is_a_version_bump() {
@@ -349,11 +291,19 @@ mod tests {
         host.store_write_all(&safe_copy, b"safe copy").unwrap();
         host.store_write_all(&live, b"live").unwrap();
 
-        let status = migrate_to(&mut host, StorageVersion::V71).unwrap();
+        let status = run_step(&mut host, StorageVersion::V71).unwrap();
         assert!(matches!(status, MigrationStatus::Done));
         assert_eq!(host.store_read_all(&safe_copy).unwrap(), b"safe copy");
         assert_eq!(host.store_read_all(&live).unwrap(), b"live");
     }
+
+    const EVM_BACKLOG: RefPath = RefPath::assert_from(b"/evm/world_state/fees/backlog");
+    const EVM_BACKLOG_TIMESTAMP: RefPath =
+        RefPath::assert_from(b"/evm/world_state/fees/last_timestamp");
+    const COMMON_BACKLOG: RefPath =
+        RefPath::assert_from(b"/common_world_state/fees/backlog");
+    const COMMON_BACKLOG_TIMESTAMP: RefPath =
+        RefPath::assert_from(b"/common_world_state/fees/last_timestamp");
 
     /// V73 moves the gas backlog and its timestamp to `/common_world_state`,
     /// bytes unchanged, and a second run changes nothing.
@@ -362,29 +312,21 @@ mod tests {
         let mut host = MockKernelHost::default();
         let backlog = 123_456_789u64.to_le_bytes();
         let timestamp = 1_700_000_000u64.to_le_bytes();
-        host.store_write_all(&legacy::EVM_BACKLOG_PATH, &backlog)
-            .unwrap();
-        host.store_write_all(&legacy::EVM_BACKLOG_TIMESTAMP_PATH, &timestamp)
+        host.store_write_all(&EVM_BACKLOG, &backlog).unwrap();
+        host.store_write_all(&EVM_BACKLOG_TIMESTAMP, &timestamp)
             .unwrap();
         let config = RefPath::assert_from(b"/evm/world_state/fees/da_fee_per_byte");
         host.store_write_all(&config, b"config").unwrap();
 
         for _ in 0..2 {
-            let status = migrate_to(&mut host, StorageVersion::V73).unwrap();
+            let status = run_step(&mut host, StorageVersion::V73).unwrap();
             assert!(matches!(status, MigrationStatus::Done));
-            for old in [
-                &legacy::EVM_BACKLOG_PATH,
-                &legacy::EVM_BACKLOG_TIMESTAMP_PATH,
-            ] {
+            for old in [&EVM_BACKLOG, &EVM_BACKLOG_TIMESTAMP] {
                 assert!(host.store_has(old).unwrap().is_none());
             }
+            assert_eq!(host.store_read_all(&COMMON_BACKLOG).unwrap(), backlog);
             assert_eq!(
-                host.store_read_all(&legacy::COMMON_BACKLOG_PATH).unwrap(),
-                backlog
-            );
-            assert_eq!(
-                host.store_read_all(&legacy::COMMON_BACKLOG_TIMESTAMP_PATH)
-                    .unwrap(),
+                host.store_read_all(&COMMON_BACKLOG_TIMESTAMP).unwrap(),
                 timestamp
             );
             assert_eq!(host.store_read_all(&config).unwrap(), b"config");
@@ -400,13 +342,13 @@ mod tests {
     fn v73_migration_without_gas_backlog_is_a_no_op() {
         let mut host = MockKernelHost::default();
 
-        let status = migrate_to(&mut host, StorageVersion::V73).unwrap();
+        let status = run_step(&mut host, StorageVersion::V73).unwrap();
         assert!(matches!(status, MigrationStatus::Done));
         for path in [
-            &legacy::EVM_BACKLOG_PATH,
-            &legacy::EVM_BACKLOG_TIMESTAMP_PATH,
-            &legacy::COMMON_BACKLOG_PATH,
-            &legacy::COMMON_BACKLOG_TIMESTAMP_PATH,
+            &EVM_BACKLOG,
+            &EVM_BACKLOG_TIMESTAMP,
+            &COMMON_BACKLOG,
+            &COMMON_BACKLOG_TIMESTAMP,
         ] {
             assert!(host.store_has(path).unwrap().is_none());
         }
@@ -467,7 +409,7 @@ mod tests {
         host.store_write_all(&BASE_HEADER, &header).unwrap();
 
         for _ in 0..2 {
-            let status = migrate_to(&mut host, StorageVersion::V74).unwrap();
+            let status = run_step(&mut host, StorageVersion::V74).unwrap();
             assert!(matches!(status, MigrationStatus::Done));
             assert!(host.store_has(&BASE_HEADER).unwrap().is_none());
             assert_eq!(host.store_read_all(&COMMON_HEADER).unwrap(), header);
@@ -483,7 +425,7 @@ mod tests {
     fn v74_migration_without_current_block_header_is_a_no_op() {
         let mut host = MockKernelHost::default();
 
-        let status = migrate_to(&mut host, StorageVersion::V74).unwrap();
+        let status = run_step(&mut host, StorageVersion::V74).unwrap();
         assert!(matches!(status, MigrationStatus::Done));
         for path in [&BASE_HEADER, &COMMON_HEADER] {
             assert!(host.store_has(path).unwrap().is_none());
@@ -525,7 +467,7 @@ mod tests {
         }
 
         for _ in 0..2 {
-            let status = migrate_to(&mut host, StorageVersion::V75).unwrap();
+            let status = run_step(&mut host, StorageVersion::V75).unwrap();
             assert!(matches!(status, MigrationStatus::Done));
             for (i, (old, new)) in SEQUENCER_STATE_PATHS.iter().enumerate() {
                 assert!(host
@@ -545,7 +487,7 @@ mod tests {
     fn v75_migration_without_sequencer_state_is_a_no_op() {
         let mut host = MockKernelHost::default();
 
-        let status = migrate_to(&mut host, StorageVersion::V75).unwrap();
+        let status = run_step(&mut host, StorageVersion::V75).unwrap();
         assert!(matches!(status, MigrationStatus::Done));
         for (old, new) in SEQUENCER_STATE_PATHS {
             assert!(host
@@ -576,7 +518,7 @@ mod tests {
         host.store_write_all(&sibling, b"sibling").unwrap();
 
         for _ in 0..2 {
-            let status = migrate_to(&mut host, StorageVersion::V76).unwrap();
+            let status = run_step(&mut host, StorageVersion::V76).unwrap();
             assert!(matches!(status, MigrationStatus::Done));
             assert!(host.store_has(&EVM_POOL_ADDRESS).unwrap().is_none());
             assert_eq!(host.store_read_all(&COMMON_POOL_ADDRESS).unwrap(), address);
@@ -589,7 +531,7 @@ mod tests {
     fn v76_migration_without_pool_address_is_a_no_op() {
         let mut host = MockKernelHost::default();
 
-        let status = migrate_to(&mut host, StorageVersion::V76).unwrap();
+        let status = run_step(&mut host, StorageVersion::V76).unwrap();
         assert!(matches!(status, MigrationStatus::Done));
         for path in [&EVM_POOL_ADDRESS, &COMMON_POOL_ADDRESS] {
             assert!(host.store_has(path).unwrap().is_none());
@@ -612,7 +554,7 @@ mod tests {
         host.store_write_all(&sibling, b"sibling").unwrap();
 
         for _ in 0..2 {
-            let status = migrate_to(&mut host, StorageVersion::V77).unwrap();
+            let status = run_step(&mut host, StorageVersion::V77).unwrap();
             assert!(matches!(status, MigrationStatus::Done));
             assert!(host.store_has(&EVM_TICKETER).unwrap().is_none());
             assert_eq!(host.store_read_all(&COMMON_TICKETER).unwrap(), ticketer);
@@ -625,7 +567,7 @@ mod tests {
     fn v77_migration_without_ticketer_is_a_no_op() {
         let mut host = MockKernelHost::default();
 
-        let status = migrate_to(&mut host, StorageVersion::V77).unwrap();
+        let status = run_step(&mut host, StorageVersion::V77).unwrap();
         assert!(matches!(status, MigrationStatus::Done));
         for path in [&EVM_TICKETER, &COMMON_TICKETER] {
             assert!(host.store_has(path).unwrap().is_none());
@@ -668,6 +610,8 @@ mod tests {
         }
     }
 
+    const DELAYED_INBOX_META: RefPath = RefPath::assert_from(b"/base/delayed-inbox/meta");
+
     /// Returns the delayed inbox meta in its format before V78: the prefix of
     /// the list, then `pointers`.
     fn delayed_inbox_meta_with_prefix(pointers: &[u8]) -> Vec<u8> {
@@ -689,11 +633,9 @@ mod tests {
             list.push(&mut base, &ids[0], &10u8).unwrap();
             list.push(&mut base, &ids[1], &20u8).unwrap();
         }
-        let pointers = host
-            .store_read_all(&legacy::DELAYED_INBOX_META_PATH)
-            .unwrap();
+        let pointers = host.store_read_all(&DELAYED_INBOX_META).unwrap();
         host.store_write_all(
-            &legacy::DELAYED_INBOX_META_PATH,
+            &DELAYED_INBOX_META,
             &delayed_inbox_meta_with_prefix(&pointers),
         )
         .unwrap();
@@ -702,13 +644,9 @@ mod tests {
             assert!(LinkedList::<Hash, u8>::new(&DELAYED_INBOX_KEY, &base).is_err());
         }
 
-        let status = migrate_to(&mut host, StorageVersion::V78).unwrap();
+        let status = run_step(&mut host, StorageVersion::V78).unwrap();
         assert!(matches!(status, MigrationStatus::Done));
-        assert_eq!(
-            host.store_read_all(&legacy::DELAYED_INBOX_META_PATH)
-                .unwrap(),
-            pointers
-        );
+        assert_eq!(host.store_read_all(&DELAYED_INBOX_META).unwrap(), pointers);
         let base = host.load_or_create("/base".parse().unwrap()).unwrap();
         let list = LinkedList::<Hash, u8>::new(&DELAYED_INBOX_KEY, &base).unwrap();
         assert_eq!(list.first_with_id(&base).unwrap(), Some((ids[0], 10)));
@@ -720,17 +658,14 @@ mod tests {
     fn v78_migration_deletes_the_meta_of_an_empty_delayed_inbox() {
         let mut host = MockKernelHost::default();
         host.store_write_all(
-            &legacy::DELAYED_INBOX_META_PATH,
+            &DELAYED_INBOX_META,
             &delayed_inbox_meta_with_prefix(&NULL_RLP),
         )
         .unwrap();
 
-        let status = migrate_to(&mut host, StorageVersion::V78).unwrap();
+        let status = run_step(&mut host, StorageVersion::V78).unwrap();
         assert!(matches!(status, MigrationStatus::Done));
-        assert!(host
-            .store_has(&legacy::DELAYED_INBOX_META_PATH)
-            .unwrap()
-            .is_none());
+        assert!(host.store_has(&DELAYED_INBOX_META).unwrap().is_none());
         let base = host.load_or_create("/base".parse().unwrap()).unwrap();
         let list = LinkedList::<Hash, u8>::new(&DELAYED_INBOX_KEY, &base).unwrap();
         assert!(list.is_empty());
@@ -741,12 +676,9 @@ mod tests {
     fn v78_migration_without_delayed_inbox_meta_is_a_no_op() {
         let mut host = MockKernelHost::default();
 
-        let status = migrate_to(&mut host, StorageVersion::V78).unwrap();
+        let status = run_step(&mut host, StorageVersion::V78).unwrap();
         assert!(matches!(status, MigrationStatus::Done));
-        assert!(host
-            .store_has(&legacy::DELAYED_INBOX_META_PATH)
-            .unwrap()
-            .is_none());
+        assert!(host.store_has(&DELAYED_INBOX_META).unwrap().is_none());
     }
 
     /// V78 fails, and leaves the meta unchanged, when the delayed inbox meta
@@ -759,20 +691,13 @@ mod tests {
             let mut list = LinkedList::new(&DELAYED_INBOX_KEY, &base).unwrap();
             list.push(&mut base, &Hash([1; 32]), &10u8).unwrap();
         }
-        let pointers = host
-            .store_read_all(&legacy::DELAYED_INBOX_META_PATH)
-            .unwrap();
+        let pointers = host.store_read_all(&DELAYED_INBOX_META).unwrap();
         let not_pointers = delayed_inbox_meta_with_prefix(&encode(&1u8));
 
         for meta in [pointers, not_pointers] {
-            host.store_write_all(&legacy::DELAYED_INBOX_META_PATH, &meta)
-                .unwrap();
-            assert!(migrate_to(&mut host, StorageVersion::V78).is_err());
-            assert_eq!(
-                host.store_read_all(&legacy::DELAYED_INBOX_META_PATH)
-                    .unwrap(),
-                meta
-            );
+            host.store_write_all(&DELAYED_INBOX_META, &meta).unwrap();
+            assert!(run_step(&mut host, StorageVersion::V78).is_err());
+            assert_eq!(host.store_read_all(&DELAYED_INBOX_META).unwrap(), meta);
         }
     }
 
@@ -803,7 +728,7 @@ mod tests {
         host.store_write_all(&config, b"config").unwrap();
 
         for _ in 0..2 {
-            let status = migrate_to(&mut host, StorageVersion::V79).unwrap();
+            let status = run_step(&mut host, StorageVersion::V79).unwrap();
             assert!(matches!(status, MigrationStatus::Done));
             assert!(host
                 .store_has(&legacy::EVM_OUTBOX_QUEUE_PATH)
@@ -832,7 +757,7 @@ mod tests {
     fn v79_migration_without_outbox_queue_is_a_no_op() {
         let mut host = MockKernelHost::default();
 
-        let status = migrate_to(&mut host, StorageVersion::V79).unwrap();
+        let status = run_step(&mut host, StorageVersion::V79).unwrap();
         assert!(matches!(status, MigrationStatus::Done));
         for path in [
             &legacy::EVM_OUTBOX_QUEUE_PATH,
