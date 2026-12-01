@@ -102,7 +102,7 @@ if [ -n "${gitlab_packaging_revision_version}" ]; then
   add_link "Static binaries" "${binaries_url}" package
 else
   release_tag="${CI_COMMIT_TAG}"
-  add_link "NEW RELEASE PAGE (Use This Instead)" "https://octez.tezos.com/releases/" other
+  add_link "Octez Release Page" "https://octez.tezos.com/releases/" other
   add_link "Changelog" "https://octez.tezos.com/docs/CHANGES.html#version-${gitlab_release_no_dot}" other
   add_link "Announcement" "https://octez.tezos.com/docs/releases/version-${gitlab_release_major_version}.html" other
   docker_url=$(url_of docker_image_url)
@@ -157,7 +157,7 @@ EOF
     --tag-name="${release_tag}" \
     --description="Download Octez, a reference implementation for the Tezos blockchain.
 
-🔗 New Release Page: https://octez.tezos.com/releases/" \
+🔗 Octez Release Page: https://octez.tezos.com/releases/" \
     "$@"
 else
   echo "Release '${release_tag}' exists, updating its links..."
