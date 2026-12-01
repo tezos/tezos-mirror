@@ -58,7 +58,45 @@ fn skip_dir(dir_name: &OsStr) -> bool {
         "eip7516_blobgasfee" | "eip4844_blobs" |
         // Etherlink transaction's gas limit cap isn't the same
         // as on Ethereum.
-        "eip7825_transaction_gas_limit_cap"
+        "eip7825_transaction_gas_limit_cap" |
+        // The Amsterdam EVM version currently runs with the Osaka gas
+        // table and limits, and only masks SLOTNUM, so the suites below
+        // fail until their EIPs land. Unskip each directory when its
+        // issue lands. Most suites also depend on the gas repricing of
+        // L2-2411 and L2-2399, so unskipping may need exact-name skips
+        // for the remainder.
+        // TODO: L2-2411
+        // Amsterdam gas table (EIP-2780, EIP-8038).
+        "eip2780_reduce_intrinsic_tx_gas" |
+        "eip8038_state_access_gas_cost_increase" |
+        // TODO: L2-2399
+        // State creation gas cost increase (EIP-8037).
+        "eip8037_state_creation_gas_cost_increase" |
+        // TODO: L2-2406
+        // Increased calldata floor and access list costs.
+        "eip7976_increase_calldata_floor_cost" |
+        "eip7981_increase_access_list_cost" |
+        // TODO: L2-2405
+        // Increased max contract size.
+        "eip7954_increase_max_contract_size" |
+        // TODO: L2-2403
+        // Slot number opcode; the harness also ignores env.slotNumber,
+        // so BlockConstants needs it before unskipping.
+        "eip7843_slotnum" |
+        // TODO: L2-2404
+        // ETH transfer logs.
+        "eip7708_eth_transfer_logs" |
+        // TODO: L2-2401
+        // SELFDESTRUCT no longer burns.
+        "eip8246_selfdestruct_no_burn" |
+        // TODO: L2-2411
+        // DUPN/SWAPN/EXCHANGE opcodes, deterministic factory contract
+        // and block-level access lists already run; they only fail on
+        // the gas table. The factory initcode boundary test also needs
+        // the initcode size limit of L2-2405.
+        "eip8024_dupn_swapn_exchange" |
+        "eip7997_deterministic_factory_contract" |
+        "eip7928_block_level_access_lists"
     )
 }
 
