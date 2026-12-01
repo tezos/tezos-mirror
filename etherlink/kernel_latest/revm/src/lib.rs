@@ -794,11 +794,14 @@ where
     // so leaving without closing them leaks a level on each.
     // TODO: https://linear.app/tezos/issue/ENG-25
     //   Mint the cross-runtime credit through the token module.
+    let amount = wei_to_alloy(amount);
     #[allow(clippy::disallowed_methods)]
-    if let Err(err) = journaled_state.balance_incr(address, wei_to_alloy(amount)) {
+    if let Err(err) = journaled_state.balance_incr(address, amount) {
         abandon_credit_checkpoint(journaled_state, Some(checkpoint));
         return Err(EVMError::Database(err).into());
     }
+    // The funds come from the other runtime, not from an EVM account.
+    journaled_state.eip7708_transfer_log(Address::ZERO, address, amount);
     Ok(Some(checkpoint))
 }
 
@@ -934,6 +937,20 @@ fn abandon_deposit<Host, R>(
     }
 }
 
+/// Refresh the logs of `result` with the ones that remain in `journal`.
+///
+/// Necessary because REVM builds the `ExecutionResult` before
+/// `close_credit_checkpoint` and `close_deposit` run, and closing the
+/// checkpoints is what decides which logs remain.
+fn refresh_result_logs(result: &mut ExecutionResult, journal: &impl JournalTr) {
+    let new_logs = journal.logs().to_vec();
+    match result {
+        ExecutionResult::Success { logs, .. }
+        | ExecutionResult::Revert { logs, .. }
+        | ExecutionResult::Halt { logs, .. } => *logs = new_logs,
+    }
+}
+
 /// The checkpoints a transaction opens before its run: the cross-runtime
 /// credit and the L1-deposit mint, at most one of each.
 struct TxCheckpoints {
@@ -967,22 +984,30 @@ impl TxCheckpoints {
 
     /// Close the deposit, then the credit. If closing the deposit fails, the
     /// credit is abandoned and that error is returned.
+    ///
+    /// When the run failed, the credit is taken back and so are the logs
+    /// recorded since it was opened. The logs of `result` are read from the
+    /// journal once the checkpoints are closed, so that they are the ones
+    /// that remain.
     fn close<Host, R>(
         self,
         journaled_state: &mut Journal<'_, '_, Host, R>,
         caller: Address,
-        success: bool,
+        result: &mut ExecutionResult,
     ) -> Result<(), EvmRunError>
     where
         Host: StorageV1 + KeySpaceLoader,
         R: Registry<Journal = tezosx_journal::TezosXJournal>,
     {
         let Self { credit, deposit } = self;
+        let success = result.is_success();
         if let Err(e) = close_deposit(journaled_state, deposit, caller, success) {
             abandon_credit_checkpoint(journaled_state, credit);
             return Err(e);
         }
-        close_credit_checkpoint(journaled_state, credit, success)
+        close_credit_checkpoint(journaled_state, credit, success)?;
+        refresh_result_logs(result, journaled_state);
+        Ok(())
     }
 }
 
@@ -1087,7 +1112,7 @@ where
                 EtherlinkHandler::default()
             }
             .with_call_depth(call_depth);
-        let result = match handler.inspect_run(&mut evm_context) {
+        let mut result = match handler.inspect_run(&mut evm_context) {
             Ok(r) => r,
             Err(e) => {
                 let journaled_state = &mut evm_context.ctx.journaled_state;
@@ -1102,11 +1127,7 @@ where
             );
         }
 
-        checkpoints.close(
-            &mut evm_context.ctx.journaled_state,
-            caller,
-            result.is_success(),
-        )?;
+        checkpoints.close(&mut evm_context.ctx.journaled_state, caller, &mut result)?;
 
         let withdrawals = if matches!(
             origin,
@@ -1147,7 +1168,7 @@ where
         )?;
 
         let is_static_top_frame = matches!(origin, TransactionOrigin::CrossRuntimeStatic);
-        let result = match execute_transaction(
+        let mut result = match execute_transaction(
             &mut evm_context,
             &tx,
             transaction_hash,
@@ -1168,11 +1189,7 @@ where
             );
         }
 
-        checkpoints.close(
-            &mut evm_context.ctx.journaled_state,
-            caller,
-            result.is_success(),
-        )?;
+        checkpoints.close(&mut evm_context.ctx.journaled_state, caller, &mut result)?;
 
         let withdrawals = if matches!(
             origin,
@@ -8378,6 +8395,55 @@ mod test {
         value: U256,
         inspect: impl FnOnce(&RuntimeKeyspaces<'_, MockKernelHost>) -> T,
     ) -> (ExecutionOutcome, T) {
+        run_under_spec_with_origin_and_inspect(
+            spec_id,
+            number,
+            contracts,
+            destination,
+            call_data,
+            value,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+            inspect,
+        )
+    }
+
+    /// Same as [`run_under_spec`], from the given transaction origin.
+    fn run_under_spec_with_origin(
+        spec_id: SpecId,
+        contracts: &[(Address, Vec<u8>, U256)],
+        destination: Option<Address>,
+        call_data: Vec<u8>,
+        value: U256,
+        origin: TransactionOrigin,
+    ) -> ExecutionOutcome {
+        run_under_spec_with_origin_and_inspect(
+            spec_id,
+            primitive_types::U256::zero(),
+            contracts,
+            destination,
+            call_data,
+            value,
+            origin,
+            |_| (),
+        )
+        .0
+    }
+
+    /// Same as [`run_under_spec_at_block`], from the given transaction
+    /// origin.
+    #[allow(clippy::too_many_arguments)]
+    fn run_under_spec_with_origin_and_inspect<T>(
+        spec_id: SpecId,
+        number: primitive_types::U256,
+        contracts: &[(Address, Vec<u8>, U256)],
+        destination: Option<Address>,
+        call_data: Vec<u8>,
+        value: U256,
+        origin: TransactionOrigin,
+        inspect: impl FnOnce(&RuntimeKeyspaces<'_, MockKernelHost>) -> T,
+    ) -> (ExecutionOutcome, T) {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut block_constants = BlockConstants::test_block_with_no_fees();
@@ -8426,9 +8492,7 @@ mod test {
             value,
             None,
             false,
-            TransactionOrigin::UserInput {
-                access_list: AccessList::default(),
-            },
+            origin,
         )
         .unwrap();
         let inspected = inspect(&rk);
@@ -9874,5 +9938,180 @@ mod test {
                 }
             }
         }
+    }
+
+    fn credit_origin(address: Address, amount: u64) -> TransactionOrigin {
+        TransactionOrigin::CrossRuntime {
+            credit: Some((address, Wei::from_u256(amount.into()))),
+        }
+    }
+
+    #[test]
+    fn amsterdam_credit_logs_transfer_from_zero_address() {
+        let credited = Address::from_slice(&[0x66; 20]);
+        let outcome = run_under_spec_with_origin(
+            SpecId::AMSTERDAM,
+            &[],
+            Some(caller_address()),
+            vec![],
+            U256::ZERO,
+            credit_origin(credited, 42),
+        );
+        assert!(outcome.result.is_success());
+        assert_eq!(
+            outcome.result.logs(),
+            &[transfer_log(Address::ZERO, credited, 42)]
+        );
+    }
+
+    #[test]
+    fn credit_logs_nothing_below_amsterdam() {
+        let outcome = run_under_spec_with_origin(
+            SpecId::OSAKA,
+            &[],
+            Some(caller_address()),
+            vec![],
+            U256::ZERO,
+            credit_origin(Address::from_slice(&[0x66; 20]), 42),
+        );
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_zero_credit_logs_nothing() {
+        let outcome = run_under_spec_with_origin(
+            SpecId::AMSTERDAM,
+            &[],
+            Some(caller_address()),
+            vec![],
+            U256::ZERO,
+            credit_origin(Address::from_slice(&[0x66; 20]), 0),
+        );
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_credit_log_precedes_the_logs_of_the_call() {
+        let target = Address::from_slice(&[0x44; 20]);
+        let outcome = run_under_spec_with_origin(
+            SpecId::AMSTERDAM,
+            &[(contract_address(), call_with_value(target, 7), U256::ZERO)],
+            Some(contract_address()),
+            vec![],
+            U256::from(10),
+            credit_origin(caller_address(), 42),
+        );
+        assert!(outcome.result.is_success());
+        assert_eq!(
+            outcome.result.logs(),
+            &[
+                transfer_log(Address::ZERO, caller_address(), 42),
+                transfer_log(caller_address(), contract_address(), 10),
+                transfer_log(contract_address(), target, 7),
+            ]
+        );
+    }
+
+    #[test]
+    fn amsterdam_failed_credited_run_drops_the_credit_log() {
+        // PUSH0 PUSH0 REVERT
+        let reverting = vec![0x5f, 0x5f, 0xfd];
+        let outcome = run_under_spec_with_origin(
+            SpecId::AMSTERDAM,
+            &[(contract_address(), reverting, U256::ZERO)],
+            Some(contract_address()),
+            vec![],
+            U256::ZERO,
+            credit_origin(caller_address(), 42),
+        );
+        assert!(matches!(outcome.result, ExecutionResult::Revert { .. }));
+        assert_eq!(outcome.result.logs(), &[]);
+    }
+
+    /// Opens a credit checkpoint of 42 wei to `credited` under Amsterdam,
+    /// closes it as `success` says and returns the logs left behind and
+    /// the balance of the runtime gateway.
+    fn credit_checkpoint_logs_and_gateway_balance(
+        success: bool,
+    ) -> (Vec<revm::primitives::Log>, U256) {
+        use super::{close_credit_checkpoint, open_credit_checkpoint};
+        use crate::database::EtherlinkVMDB;
+        use crate::journal::Journal;
+        use revm::context_interface::journaled_state::JournalTr;
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let block_constants = BlockConstants::test_block_with_no_fees();
+        let registry = Registry::new();
+        let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let db = EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None).unwrap();
+        let mut journal = Journal::new_with_inner(db, &mut tezosx_journal);
+        journal.set_spec_id(SpecId::AMSTERDAM);
+
+        let credited = Address::from_slice(&[0x66; 20]);
+        let checkpoint = open_credit_checkpoint(
+            &mut journal,
+            Some((credited, Wei::from_u256(42u64.into()))),
+        )
+        .unwrap();
+        assert!(checkpoint.is_some());
+        close_credit_checkpoint(&mut journal, checkpoint, success).unwrap();
+
+        let logs = journal.logs().to_vec();
+        drop(journal);
+        let gateway =
+            get_balance(rk.eth_accounts_mut(), RUNTIME_GATEWAY_PRECOMPILE_ADDRESS);
+        (logs, gateway)
+    }
+
+    /// The sequencer is credited through the journal as
+    /// `commit_evm_journal_from_external` does it: the payment is not a
+    /// transfer from the other runtime and logs nothing, whatever the spec.
+    #[test]
+    fn amsterdam_sequencer_credit_logs_nothing() {
+        use crate::database::EtherlinkVMDB;
+        use crate::journal::Journal;
+        use revm::context_interface::journaled_state::JournalTr;
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let block_constants = BlockConstants::test_block_with_no_fees();
+        let registry = Registry::new();
+        let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let db = EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None).unwrap();
+        let mut journal = Journal::new_with_inner(db, &mut tezosx_journal);
+        journal.set_spec_id(SpecId::AMSTERDAM);
+
+        let sequencer = Address::from_slice(&[0x66; 20]);
+        journal.balance_incr(sequencer, U256::from(42)).unwrap();
+
+        assert_eq!(journal.logs(), &[]);
+        assert_eq!(
+            journal.load_account(sequencer).unwrap().data.info.balance,
+            U256::from(42)
+        );
+    }
+
+    #[test]
+    fn credit_log_survives_a_committed_checkpoint() {
+        let (logs, gateway) = credit_checkpoint_logs_and_gateway_balance(true);
+        assert_eq!(
+            logs,
+            vec![transfer_log(
+                Address::ZERO,
+                Address::from_slice(&[0x66; 20]),
+                42
+            )]
+        );
+        assert_eq!(gateway, U256::ZERO);
+    }
+
+    #[test]
+    fn credit_log_is_dropped_with_a_reverted_checkpoint() {
+        let (logs, gateway) = credit_checkpoint_logs_and_gateway_balance(false);
+        assert!(logs.is_empty());
+        assert_eq!(gateway, U256::ZERO);
     }
 }
