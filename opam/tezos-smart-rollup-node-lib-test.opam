@@ -22,6 +22,7 @@ depends: [
   "octez-alcotezt" {with-test}
   "octez-shell-libs" {with-test}
   "octez-smart-rollup-node-PsUshuai" {with-test}
+  "octez-smart-rollup-node-PtUSHuai" {with-test}
 ]
 depopts: [
   "octez-smart-rollup-node-Proxford" {with-test}

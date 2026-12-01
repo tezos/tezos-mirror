@@ -276,6 +276,20 @@ worth noting that this default policy disallows use cases such as:
   because endpoints such as ``/injection/block`` are not open remotely.
   Rather than opening them remotely, the recommended practice for baking is to run a node locally listening to ``localhost``, with the default ACL policy.
 
+.. warning::
+
+   The simulation endpoints under ``helpers/scripts/``, for example
+   ``run_code``, ``trace_code``, ``run_view``, ``run_script_view`` and
+   ``run_instruction``, execute Michelson code that the caller supplies. One
+   request can use a large amount of memory and CPU, and it needs no
+   operation, fee or block. These endpoints are not in the default ACL, so
+   only ``localhost`` can call them. Do not expose them to untrusted callers
+   through ``--allow-all-rpc``, a custom ``whitelist`` entry, or a reverse
+   proxy that forwards simulation calls from a public front-end. A reverse
+   proxy exposes them even when the ACL of the node is secure. If you must
+   offer them publicly, use a dedicated RPC node with strict resource limits
+   (for example, a memory cgroup) and rate limiting.
+
 The following is the default ACL policy for the node,
 hard-coded in :src:`src/lib_rpc_http/RPC_server.ml` (remember to replace
 ``any.public.address`` with an IP address or a domain name that you'll be

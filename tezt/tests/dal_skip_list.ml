@@ -356,23 +356,48 @@ let main_scenario ~__FILE__ ?(migration_level = 1) ~slot_index
       in
       let expected_num_cells =
         if Protocol.number migrate_from < 025 then expected_num_cells
-        else if level < 2 then 0
-        else if level < 2 + lag then
-          (* in 025 the first [lag] levels (after protocol activation) are not
-             attested ... *)
-          number_of_slots - 1
-        else if level = 2 + lag then
-          (* ... so at the first level at which DAL attestations are not
-             ignored, the protocol attests all published slots in the
-             attestation window *)
-          lag - 1 + number_of_slots - 1
-        else if level = migration_level + 1 then
-          (* no attestation operation for the migration level ... *)
-          number_of_slots - 1
-        else if level = migration_level + 2 then
-          (* ... so at the next level, the protocol attests one more slot than
-             it usually does *)
-          number_of_slots + 1
+        else if Protocol.number migrate_from = 025 then
+          (* [migrate_from = U025] still carries the issue-8065 workaround
+             ("CODE TO BE REVERTED IN PROTOCOL V") that empties DAL attestation
+             payloads for the first [lag] levels after a protocol activation.
+             During that window the (single) published slot per level is never
+             attested in-window, so it only gets a skip-list cell at its
+             maximal-lag finalization: we observe [number_of_slots - 1] cells
+             per level, and the backlog catches up at level [2 + lag]. *)
+          if level < 2 then 0
+          else if level < 2 + lag then
+            (* the first [lag] levels after activation are not attested ... *)
+            number_of_slots - 1
+          else if level = 2 + lag then
+            (* ... so at the first level at which DAL attestations are not
+               ignored, the protocol attests all published slots in the
+               attestation window *)
+            lag - 1 + number_of_slots - 1
+          else if level = migration_level + 1 then
+            (* no attestation operation for the migration level ... *)
+            number_of_slots - 1
+          else if level = migration_level + 2 then
+            (* ... so at the next level, the protocol attests one more slot than
+               it usually does *)
+            number_of_slots + 1
+          else number_of_slots
+        else if
+          (* [migrate_from >= U026] reverted the issue-8065 zeroing (as
+             [proto_alpha] already had), so DAL attestations flow from the first
+             blocks after activation. The published slot per level is attested
+             as soon as its shards are available -- here at [published_level + 2],
+             bounded by the DAL node's finality synchronisation -- so its cell
+             appears in-window instead of being deferred to maximal-lag
+             finalization. The [number_of_slots - 1] genesis window therefore
+             lasts only until the first slot is attested (level 4), and there is
+             no [2 + lag] backlog catch-up. The migration-boundary terms are
+             unchanged: they model [migrate_to]'s transient, which is
+             independent of the [migrate_from] zeroing. *)
+          level < 2
+        then 0
+        else if level < 4 then number_of_slots - 1
+        else if level = migration_level + 1 then number_of_slots - 1
+        else if level = migration_level + 2 then number_of_slots + 1
         else number_of_slots
       in
       Check.(

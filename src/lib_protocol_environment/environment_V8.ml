@@ -317,7 +317,7 @@ struct
 
   module Signature = Signature.V1
   module Timelock = Tezos_crypto.Timelock_legacy
-  module Vdf = Class_group_vdf.Vdf_self_contained
+  module Vdf = Environment_vdf
 
   module S = struct
     module type T = Tezos_base.S.T

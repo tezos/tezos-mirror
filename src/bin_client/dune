@@ -160,6 +160,9 @@
   octez-protocol-025-PsUshuai-libs.client.commands-registration
   octez-protocol-025-PsUshuai-libs.baking-commands.registration
   octez-protocol-025-PsUshuai-libs.plugin
+  octez-protocol-026-PtUSHuai-libs.client.commands-registration
+  octez-protocol-026-PtUSHuai-libs.baking-commands.registration
+  octez-protocol-026-PtUSHuai-libs.plugin
   (select void_for_linking-octez-protocol-alpha-libs-client-commands-registration from
    (octez-protocol-alpha-libs.client.commands-registration -> void_for_linking-octez-protocol-alpha-libs-client-commands-registration.empty)
    (-> void_for_linking-octez-protocol-alpha-libs-client-commands-registration.empty))

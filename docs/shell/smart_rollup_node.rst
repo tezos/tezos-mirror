@@ -1200,7 +1200,17 @@ upgrades. The WASM PVM will upgrade itself when it reads the
 +--------------+----------------+
 | Quebec       | 2.0.0-r5       |
 +--------------+----------------+
-| Alpha        | 2.0.0-r5       |
+| Rio          | 2.0.0-r5       |
++--------------+----------------+
+| Seoul        | 2.0.0-r5       |
++--------------+----------------+
+| Tallinn      | 2.0.0-r5       |
++--------------+----------------+
+| Ushuaia      | 2.0.0-r6       |
++--------------+----------------+
+| Ushuaia2     | 2.0.0-r7       |
++--------------+----------------+
+| Alpha        | 2.0.0-r7       |
 +--------------+----------------+
 
 The changes in each WASM PVM version can be found by searching for string "PVM" in the corresponding protocol's changelog, section ``Smart Rollups`` (e.g. `this section <../protocols/alpha.html#smart-rollups>`__ for protocol Alpha).

@@ -104,6 +104,22 @@ Node
   now, it now controls the value returned by the ``SENDER``
   instruction in the called view. (MR :gl:`!22791`)
 
+- Fixed a node crash on a VDF revelation whose result or proof has a zero
+  ``a`` coefficient. The VDF library divided by zero while decoding such a
+  form, which killed the node process. The protocol environment now rejects
+  these forms before decoding them, as it does for any form it cannot
+  decode, for all protocols. Valid VDF revelations are not affected.
+
+- **Breaking change** The ``POST
+  chains/<chain>/blocks/<block>/helpers/scripts/run_script_view`` and ``POST
+  chains/<chain>/blocks/<block>/helpers/scripts/run_view`` RPCs of protocol
+  U026 now cap the gas of a view simulation at the per-operation hard gas
+  limit. The ``unlimited_gas`` flag and an explicit ``gas`` value can no longer
+  raise the gas above that limit. This bounds the resources that a single
+  simulation can use. A view that needs more gas than one operation can use
+  now fails with a gas-exhaustion error, also with ``--unlimited-gas`` or a
+  large ``--gas``.
+
 Client
 ------
 
@@ -146,6 +162,14 @@ Baker
 - Made the baker's (pre)quorum accounting more robust: the voting power of
   each delegate is now counted exactly once when tracking the progress of a
   (pre)quorum.
+
+- Made the baker stricter about late attestations for reproposals: an
+  attestation for a reproposed payload whose signature completes after its
+  round ended is now injected only if the baker is locked on that payload at
+  that round.
+
+- The baker now injects a preattestation only if it matches its latest
+  proposal, as it already did for attestations.
 
 Accuser
 -------

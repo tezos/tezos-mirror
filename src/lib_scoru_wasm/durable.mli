@@ -184,6 +184,10 @@ val set_value_exn : t -> ?edit_readonly:bool -> key -> string -> t Lwt.t
 val create_value_exn :
   t -> ?edit_readonly:bool -> key -> int64 -> t option Lwt.t
 
+(** [max_store_io_size] is the largest number of bytes a single [store_read]
+    or [store_write] host call can transfer. *)
+val max_store_io_size : int64
+
 (** [write_value_exn ?edit_readonly durable key offset bytes] writes
     [bytes] to [key], starting at the given [offset].
 

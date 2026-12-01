@@ -146,6 +146,34 @@ let test_low_level_negative () =
       (fun proof -> open_chest chest ~time proof = Bogus_opening)
       incorrect_proofs)
 
+(* A key with [unlocked_value = 0] and [vdf_proof = 0] satisfies the Wesolowski
+   equation for any chest, without the sequential work. It must be rejected by
+   [verify], so that opening the chest is a [Bogus_opening]. *)
+let test_zero_chest_key_rejected () =
+  let open Timelock in
+  let open Internal_for_tests in
+  let payload = Bytes.of_string "fdgfnhfd" and time = 10 in
+  let chest, chest_key = create_chest_and_chest_key ~payload ~time () in
+  let locked = locked_value_to_z chest.locked_value in
+  let forged_key =
+    {vdf_tuple = to_vdf_tuple_unsafe locked Z.zero Z.zero; nonce = Z.one}
+  in
+  (* The forged key is well-formed: it goes through decoding. *)
+  let decoded =
+    Binary.of_bytes_exn
+      chest_key_encoding
+      (Binary.to_bytes_exn chest_key_encoding forged_key)
+  in
+  assert (open_chest chest ~time chest_key = Correct payload) ;
+  assert (not (verify_wesolowski ~time forged_key.vdf_tuple)) ;
+  assert (not (verify ~time chest.locked_value forged_key)) ;
+  assert (open_chest chest ~time forged_key = Bogus_opening) ;
+  assert (open_chest chest ~time decoded = Bogus_opening) ;
+  (* Environments V10 to V16 keep accepting it, so that the protocols using them
+     keep their semantics. *)
+  assert (open_chest_before_env_V17 chest ~time chest_key = Correct payload) ;
+  assert (open_chest_before_env_V17 chest ~time decoded = Correct Bytes.empty)
+
 let test_sampler_and_get_plaintext_size () =
   let open Timelock in
   let rng_state = Random.get_state () in
@@ -155,6 +183,21 @@ let test_sampler_and_get_plaintext_size () =
   match open_chest chest chest_key ~time with
   | Correct _ -> ()
   | _ -> assert false
+
+(* A non-positive time bound yields [Bogus_opening] with [open_chest] and
+   raises with [open_chest_before_env_V17]. *)
+let test_non_positive_time () =
+  let open Timelock in
+  let rng_state = Random.State.make [|0|] in
+  let chest, chest_key = chest_sampler ~rng_state ~plaintext_size:10 ~time:10 in
+  List.iter
+    (fun time ->
+      assert (open_chest chest chest_key ~time = Bogus_opening) ;
+      match open_chest_before_env_V17 chest chest_key ~time with
+      | exception Invalid_argument msg ->
+          assert (msg = "Timelock.open_chest: the time bound must be positive")
+      | _ -> assert false)
+    [0; -1]
 
 (* Unit test checking that the memory efficient Wesolowski proof generation is
    correct *)
@@ -196,7 +239,9 @@ let tests =
         ("bench", `Slow, bench);
         ("negative test - high level", `Quick, test_high_level_negative);
         ("negative test - low level", `Quick, test_low_level_negative);
+        ("zero chest key rejected", `Quick, test_zero_chest_key_rejected);
         ("sampler test", `Quick, test_sampler_and_get_plaintext_size);
+        ("non-positive time", `Quick, test_non_positive_time);
         ("test wesolowski", `Quick, test_wesolowski);
       ] );
   ]

@@ -176,6 +176,7 @@ let test_multiple_transfer =
         match protocol with
         | Protocol.Alpha -> Tez.of_mutez_int 0_000_835
         | Protocol.U025 -> Tez.of_mutez_int 0_000_835
+        | Protocol.U026 -> Tez.of_mutez_int 0_000_835
         | Protocol.T024 -> Tez.of_mutez_int 0_000_835
         | Protocol.S023 -> Tez.of_mutez_int 0_000_835
       else Tez.zero

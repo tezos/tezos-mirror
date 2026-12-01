@@ -34,6 +34,9 @@ type chest_key
 
 val chest_key_encoding : chest_key Data_encoding.t
 
+(** [chest_key_nonce chest_key] is the nonce of [chest_key]. *)
+val chest_key_nonce : chest_key -> Z.t
+
 (** Result of the opening of a chest.
     The opening can fail if one provides a false unlocked_value or
     unlocked_proof, in which case we return [Bogus_opening] and the provider of
@@ -43,7 +46,8 @@ val chest_key_encoding : chest_key Data_encoding.t
 type opening_result = Correct of Bytes.t | Bogus_opening
 
 (** Takes a chest, chest key and time and tries to recover the underlying
-    plaintext. See the documentation of opening_result. *)
+    plaintext. See the documentation of opening_result. A non-positive [time]
+    yields [Bogus_opening]. *)
 val open_chest : chest -> chest_key -> time:int -> opening_result
 
 (** Gives the size of the underlying plaintext in a chest in bytes.

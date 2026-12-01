@@ -185,6 +185,8 @@
    (-> void_for_linking-octez-protocol-024-PtTALLiN-libs-plugin-registerer.empty))
   tezos-protocol-025-PsUshuai.embedded-protocol
   octez-protocol-025-PsUshuai-libs.plugin-registerer
+  tezos-protocol-026-PtUSHuai.embedded-protocol
+  octez-protocol-026-PtUSHuai-libs.plugin-registerer
   (select void_for_linking-tezos-protocol-alpha-embedded-protocol from
    (tezos-protocol-alpha.embedded-protocol -> void_for_linking-tezos-protocol-alpha-embedded-protocol.empty)
    (-> void_for_linking-tezos-protocol-alpha-embedded-protocol.empty))

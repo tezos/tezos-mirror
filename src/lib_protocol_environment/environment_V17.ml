@@ -373,7 +373,7 @@ struct
   end
 
   module Timelock = Tezos_crypto.Timelock
-  module Vdf = Class_group_vdf.Vdf_self_contained
+  module Vdf = Environment_vdf
 
   module S = struct
     module type T = Tezos_base.S.T
@@ -1293,7 +1293,7 @@ struct
 
     type version = Tezos_scoru_wasm.Wasm_pvm_state.version
 
-    let v6 = Tezos_scoru_wasm.Wasm_pvm_state.V6
+    let v7 = Tezos_scoru_wasm.Wasm_pvm_state.V7
 
     module type WASM_PVM_MACHINE = sig
       type state
@@ -1789,7 +1789,7 @@ struct
       Backend.state_of_output_proof output_proof
 
     let verify_output_proof output_proof =
-      Backend.verify_output_proof_res output_proof
+      Backend.verify_output_proof output_proof
 
     let output_proof_to_bytes output_proof =
       Backend.serialise_output_proof output_proof

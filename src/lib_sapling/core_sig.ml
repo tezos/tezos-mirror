@@ -281,6 +281,9 @@ module type UTXO = sig
 
   val valid_amount : int64 -> bool
 
+  (** [valid_balance b] is [true] iff [-max_amount <= b <= max_amount]. *)
+  val valid_balance : int64 -> bool
+
   module Legacy : sig
     type transaction_new = transaction
 

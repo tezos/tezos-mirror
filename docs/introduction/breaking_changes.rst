@@ -16,6 +16,7 @@ calendar of RPCs planned to be removed.
 This page contains the breaking changes and deprecated features of
 current or recent protocols, protocol proposals, and Octez versions:
 
+- :ref:`ushuaia2_breaking_changes`
 - :ref:`ushuaia_breaking_changes`
 - :ref:`tallinn_breaking_changes`
 - :ref:`seoul_breaking_changes`
@@ -37,6 +38,16 @@ versions, see :doc:`past_breaking_changes`.
    :hidden:
 
    past_breaking_changes
+
+.. _ushuaia2_breaking_changes:
+
+Protocol Ushuaia2
+-----------------
+
+:doc:`Full Protocol Ushuaia2 Changelog<../protocols/026_ushuaia2>`
+
+(No breaking changes yet.)
+
 
 .. _ushuaia_breaking_changes:
 

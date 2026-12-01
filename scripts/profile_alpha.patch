@@ -567,7 +567,7 @@ index 65e764427f9..e62296a0a7b 100644
          return (ctxt, [])
          (* End of Alpha stitching. Comment used for automatic snapshot *)
          (* Start of alpha predecessor stitching. Comment used for automatic snapshot *)
-     | U025 ->
+     | U026 ->
 -        let* ctxt = Storage.Protocol_activation_level.update ctxt level in
 +        let* ctxt =
 +          (Storage.Protocol_activation_level.update
