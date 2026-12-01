@@ -50,9 +50,7 @@ fn prepare_tezosx_journal(
     let tracer_input = get_tracer_configuration(operation_hashes.evm, tracer_input);
 
     if let Some(input) = tracer_input {
-        journal
-            .evm
-            .set_tracer(input.tracer(block_constants.spec_id));
+        journal.evm.set_tracer(input.tracer());
     }
 
     journal

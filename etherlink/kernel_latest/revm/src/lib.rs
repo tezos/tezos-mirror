@@ -2618,7 +2618,6 @@ mod test {
                     only_top_call: false,
                     with_logs: false,
                 },
-                DEFAULT_SPEC_ID,
                 None,
             )));
 
@@ -6065,7 +6064,7 @@ mod test {
         use crate::{
             run_transaction,
             test::{
-                utilities::{fund, Registry, DEFAULT_SPEC_ID, STATIC_CALLER_BYTECODE},
+                utilities::{fund, Registry, STATIC_CALLER_BYTECODE},
                 GAS_LIMIT,
             },
             ExecutionOutcome, GasData, TransactionOrigin,
@@ -6153,7 +6152,6 @@ mod test {
                     only_top_call: false,
                     with_logs: false,
                 },
-                DEFAULT_SPEC_ID,
                 Some(tx_hash),
             ))
         }
@@ -6419,7 +6417,6 @@ mod test {
                     only_top_call: false,
                     with_logs: false,
                 },
-                DEFAULT_SPEC_ID,
                 Some(tx_hash),
             );
 
@@ -6555,7 +6552,6 @@ mod test {
                     only_top_call: false,
                     with_logs: false,
                 },
-                DEFAULT_SPEC_ID,
                 Some(tx_hash),
             );
 
