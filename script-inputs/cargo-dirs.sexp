@@ -497,6 +497,8 @@
  etherlink/kernel_latest/tezosx-tezos-runtime
  (dirs :standard .cargo \ target))
 
+(subdir etherlink/kernel_latest/tezosx-token (dirs :standard .cargo \ target))
+
 (subdir etherlink/kernel_latest/tezosx-types (dirs :standard .cargo \ target))
 
 (subdir etherlink/kernel_latest/tracing (dirs :standard .cargo \ target))
