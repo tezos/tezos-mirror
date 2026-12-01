@@ -55,7 +55,7 @@ let indexes = world_state "/indexes"
 
 (* Isolated out of the world state by the V59 migration
    ([Storage_version.evm_accounts_isolated], >= 59). Every kernel in the
-   table is past it: Latest and Mainnet are V65, Previewnet is V60. *)
+   table is past it. *)
 let eth_accounts = function
   | Kernel.Latest | Kernel.Previewnet | Kernel.Mainnet -> evm "/eth_accounts"
 
