@@ -4,9 +4,9 @@ Protocol Alpha
 ==============
 
 This page documents the changes brought by protocol Alpha with respect
-to Ushuaia (see :ref:`naming_convention`).
+to Ushuaia2 (see :ref:`naming_convention`).
 
-For changes brought by Ushuaia with respect to Tallinn, see :doc:`../protocols/025_ushuaia`.
+For changes brought by Ushuaia2 with respect to Ushuaia, see :doc:`../protocols/026_ushuaia2`.
 
 The code can be found in directory :src:`src/proto_alpha` of the ``master``
 branch of Octez.

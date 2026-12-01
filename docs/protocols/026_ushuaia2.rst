@@ -18,7 +18,7 @@ Ushuaia2 fixes them in the protocol itself; these entries are marked
 
 The code is available in directory :src:`src/proto_026_PtUSHuai` of
 the ``master`` branch of Octez and the full documentation in
-:doc:`this page <../ushuaia2/index>`.
+:doc:`this page <../active/index>`.
 
 Environment Version
 -------------------

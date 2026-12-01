@@ -197,8 +197,7 @@ You may also access this whole documentation (for the stable release) as a singl
    :caption: Protocol Reference Manuals
    :hidden:
 
-   Ushuaia Protocol Reference <active/index>
-   Ushuaia2 Protocol Reference <ushuaia2/index>
+   Ushuaia2 Protocol Reference <active/index>
    Alpha Dev Protocol Reference <alpha/index>
 
 .. toctree::
@@ -228,7 +227,6 @@ You may also access this whole documentation (for the stable release) as a singl
    :hidden:
 
    protocols/naming
-   protocols/025_ushuaia
    protocols/026_ushuaia2
    protocols/alpha
    protocols/history

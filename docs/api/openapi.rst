@@ -49,19 +49,6 @@ Their OpenAPI specification can be found at:
 
 .. TODO #2170: remove sections for the deactivated protocol, and the linked files
 
-Ushuaia RPCs
-------------
-
-The OpenAPI specifications for RPCs which are specific to the Ushuaia (``PsUshuai``)
-protocol proposal can be found at:
-
-- `ushuaia-openapi <../_static/ushuaia-openapi.html>`__ (version 26.0)
-
-The OpenAPI specifications for RPCs which are related to the mempool
-and specific to the Ushuaia protocol proposal can be found at:
-
-- `ushuaia-mempool-openapi <../_static/ushuaia-mempool-openapi.html>`__ (version 26.0)
-
 Ushuaia2 RPCs
 -------------
 
@@ -100,14 +87,6 @@ form ``YYYYMMDD`` (see :doc:`../releases/smart_rollup_node_changelog`), so the
 versions below are rollup node versions.
 
 .. TODO #2170: add/remove section(s)
-
-Ushuaia RPCs
-------------
-
-The OpenAPI specifications for the RPCs of the smart rollup node for the Ushuaia
-(``PsUshuai``) protocol proposal can be found at:
-
-- `ushuaia-smart-rollup-node-openapi <../_static/ushuaia-smart-rollup-node-openapi.html>`__ (version 20261130)
 
 Ushuaia2 RPCs
 -------------
