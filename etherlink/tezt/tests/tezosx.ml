@@ -1869,10 +1869,12 @@ let abi_encoded_uint256_42 =
 (** [michelson_to_evm_transfer ~source ~destination ~transfer_amount setup]
     transfers [transfer_amount] from the Michelson [source] to the EVM
     [destination] address via the gateway contract. The operation is built
-    with optional [~counter] (default 1) and [~fee] (default 1000), then
-    sent through the delayed inbox and baked until the rollup is synced. *)
+    with optional [~counter] (default 1) and [~fee] (default 10_000), then
+    sent through the delayed inbox and baked until the rollup is synced.
+    The fee pays for the execution gas: with the default gas multiplier (45)
+    and base fee (1 gwei), [~gas_limit] (default 100_000) costs 4500 mutez. *)
 let michelson_to_evm_transfer ~source ~evm_destination ~transfer_amount
-    ?(counter = 1) ?(fee = 1000) ?(gas_limit = 100_000) ?call
+    ?(counter = 1) ?(fee = 10_000) ?(gas_limit = 100_000) ?call
     Tezt_etherlink.Setup.
       {client; l1_contracts; sc_rollup_address; sc_rollup_node; sequencer; _} =
   let transfer_amount_mutez = Tez.to_mutez transfer_amount in
