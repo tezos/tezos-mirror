@@ -54,35 +54,12 @@ use primitive_types::{H160, U256};
 )]
 #[repr(u64)]
 pub enum StorageVersion {
-    // V47 is the lowest storage version any live network holds. Keep the
+    // V70 is the lowest storage version any live network holds. Keep the
     // variant (its migration body is cleared) so `read_storage_version` can map
-    // the on-chain `47` and step to V48; otherwise `FromPrimitive::from_u64`
-    // fails with `InvalidConversion` and migration aborts. Pre-V47 variants are
-    // dropped as no live network is below V47. Don't remove until all are >= V48.
-    V47 = 47,
-    V48,
-    V49,
-    V50,
-    V51,
-    V52,
-    V53,
-    V54,
-    V55,
-    V56,
-    V57,
-    V58,
-    V59,
-    V60,
-    V61,
-    V62,
-    V63,
-    V64,
-    V65,
-    V66,
-    V67,
-    V68,
-    V69,
-    V70,
+    // the on-chain `70` and step to V71; otherwise `FromPrimitive::from_u64`
+    // fails with `InvalidConversion` and migration aborts. Pre-V70 variants are
+    // dropped as no live network is below V70. Don't remove until all are >= V71.
+    V70 = 70,
     V71,
     V72,
     V73,
@@ -2155,8 +2132,7 @@ pub(crate) mod tests {
             .is_none());
     }
 
-    // The keys resolve to `/base/chunked_transactions/<hash>/..`, where the
-    // V69 migration moves the old `/chunked_transactions` root.
+    // The keys resolve to `/base/chunked_transactions/<hash>/..`.
     #[test]
     fn chunked_transaction_resolves_to_the_base_paths() {
         use tezos_smart_rollup_host::path::OwnedPath;

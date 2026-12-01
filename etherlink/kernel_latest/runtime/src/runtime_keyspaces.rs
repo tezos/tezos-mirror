@@ -98,11 +98,6 @@ const EVM_WORLD_STATE_ROOT: &str = "/evm/world_state";
 /// of the EVM runtime.
 pub const EVM_WORLD_STATE_KEYSPACE_NAME: Name = Name::from_static(EVM_WORLD_STATE_ROOT);
 
-/// The durable path of [`EVM_WORLD_STATE_KEYSPACE_NAME`], for the raw
-/// accesses of the storage migrations.
-pub const EVM_WORLD_STATE_ROOT_PATH: RefPath =
-    RefPath::assert_from(EVM_WORLD_STATE_ROOT.as_bytes());
-
 /// Durable root of the `/tez/world_state` keyspace.
 const TEZ_WORLD_STATE_ROOT: &str = "/tez/world_state";
 
