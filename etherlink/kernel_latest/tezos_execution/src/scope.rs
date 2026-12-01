@@ -153,33 +153,7 @@ impl<'s, 'h, C: ScopeRuntimeKeyspace<'h>> CracOperationScope<'s, C> {
     }
 }
 
-/// The phase of a Michelson operation a scope covers.
-///
-/// An operation runs in two phases, each under its own scope, and the
-/// scopes close independently: the validation scope is committed before
-/// the application scope opens, so reverting the application leaves the
-/// validation writes in place.
-#[derive(Clone, Copy, Debug)]
-pub enum Phase {
-    /// The operation is checked, the fee is debited. A revert only drops the
-    /// safe copy.
-    Validation,
-    /// The operation is applied. A revert also clears the EVM journal and the
-    /// cross-runtime originator, and restores the origination index.
-    Application,
-}
-
-/// What a phase keeps from its open for its close.
-#[derive(Clone, Copy, Debug)]
-enum PhaseState {
-    Validation,
-    Application {
-        /// The origination index at open.
-        origination_index_before: u32,
-    },
-}
-
-/// The scope of one phase of a Michelson operation.
+/// The scope of the application of a Michelson operation.
 ///
 /// It holds a safe copy of the caller's keyspace handle: only
 /// [`Self::run`] opens and closes it, around a body, which promotes the copy
@@ -204,39 +178,20 @@ fn safe_copy_error(err: SafeCopyError) -> OperationError {
     }
 }
 
-impl PhaseState {
-    /// The state of `phase` at open. No EVM frame covers this path, so
-    /// nothing rolls the origination index back: it is captured here for the
-    /// revert to restore.
-    fn open(phase: Phase, journal: &TezosXJournal) -> Self {
-        match phase {
-            Phase::Validation => PhaseState::Validation,
-            Phase::Application => PhaseState::Application {
-                origination_index_before: journal.michelson.origination_index(),
-            },
-        }
-    }
-
-    /// Under [`Phase::Application`] only: `evm.clear()`,
-    /// `reset_original_source()`, `restore_origination_index(index at open)`.
-    ///
-    /// The safe copy rolls back durable storage only, so the in-memory journal
-    /// state is restored by hand: the EVM journal, which would otherwise
-    /// persist the writes of a backtracked operation; the cross-runtime
-    /// originator, which must not reach the next operation; the origination
-    /// index, which a backtracked batch must not consume.
-    fn reset(self, journal: &mut TezosXJournal) {
-        if let PhaseState::Application {
-            origination_index_before,
-        } = self
-        {
-            journal.evm.clear();
-            journal.reset_original_source();
-            journal
-                .michelson
-                .restore_origination_index(origination_index_before);
-        }
-    }
+/// Clears the EVM journal and the cross-runtime originator of `journal`, and
+/// restores its origination index to `origination_index`.
+///
+/// The safe copy rolls back durable storage only, so the in-memory journal
+/// state is restored by hand: the EVM journal, which would otherwise
+/// persist the writes of a backtracked operation; the cross-runtime
+/// originator, which must not reach the next operation; the origination
+/// index, which a backtracked batch must not consume.
+fn reset_journal(journal: &mut TezosXJournal, origination_index: u32) {
+    journal.evm.clear();
+    journal.reset_original_source();
+    journal
+        .michelson
+        .restore_origination_index(origination_index);
 }
 
 impl<Host: StorageV1 + KeySpaceLoader> OperationScope<'_, '_, Host> {
@@ -246,12 +201,12 @@ impl<Host: StorageV1 + KeySpaceLoader> OperationScope<'_, '_, Host> {
     /// the copy into the handle on [`Close::Commit`], or reverts it on
     /// [`Close::Revert`] or a body error.
     ///
-    /// See [`Phase`] for what a revert also resets, which a failed commit
-    /// resets too. A close error takes precedence over the body's result.
+    /// A revert, and a failed commit, also clear the EVM journal and the
+    /// cross-runtime originator, and restore the origination index. A close
+    /// error takes precedence over the body's result.
     pub fn run<'h, C, T, E>(
         ctx: &mut C,
         journal: &mut TezosXJournal,
-        phase: Phase,
         body: impl FnOnce(&mut OperationScope<'_, '_, Host>) -> Result<Close<T>, E>,
     ) -> Result<T, E>
     where
@@ -259,7 +214,9 @@ impl<Host: StorageV1 + KeySpaceLoader> OperationScope<'_, '_, Host> {
         C: ScopeRuntimeKeyspace<'h, Host = Host>,
         E: From<OperationError>,
     {
-        let phase = PhaseState::open(phase, journal);
+        // No EVM frame covers this path, so nothing rolls the origination
+        // index back: it is captured here for the revert to restore.
+        let origination_index = journal.michelson.origination_index();
         let parent = ctx.rk_mut();
         let copy = parent.start_safe().map_err(safe_copy_error)?;
         let mut scope = OperationScope {
@@ -282,14 +239,14 @@ impl<Host: StorageV1 + KeySpaceLoader> OperationScope<'_, '_, Host> {
                 {
                     Ok(()) => Ok(t),
                     Err(err) => {
-                        phase.reset(journal);
+                        reset_journal(journal, origination_index);
                         Err(safe_copy_error(err).into())
                     }
                 }
             }
             (result, released) => {
                 let reverted = copy.revert_safe().map_err(safe_copy_error);
-                phase.reset(journal);
+                reset_journal(journal, origination_index);
                 released?;
                 reverted?;
                 match result? {
@@ -486,7 +443,6 @@ mod tests {
         OperationScope::run(
             &mut rk,
             &mut journal,
-            Phase::Application,
             |scope| -> Result<Close<()>, OperationError> {
                 let (scoped_rk, _) = scope.parts_mut();
                 scoped_rk
@@ -526,7 +482,6 @@ mod tests {
         OperationScope::run(
             &mut rk,
             &mut journal,
-            Phase::Application,
             |scope| -> Result<Close<()>, OperationError> {
                 let (scoped_rk, scoped_journal) = scope.parts_mut();
                 scoped_rk
@@ -562,7 +517,6 @@ mod tests {
         OperationScope::run(
             &mut rk,
             &mut journal,
-            Phase::Application,
             |scope| -> Result<Close<()>, OperationError> {
                 let (_scoped_rk, scoped_journal) = scope.parts_mut();
                 scoped_journal.evm.set_crac_chain_depth(1);
@@ -579,33 +533,6 @@ mod tests {
         assert_eq!(journal.original_source(), None);
     }
 
-    /// Guards the shared-journal case: an operation dispatched from the EVM
-    /// runs on that execution's journal.
-    #[test]
-    fn a_reverted_validation_scope_leaves_the_origination_index_alone() {
-        let mut host = MockKernelHost::default();
-        let mut rk = MockRuntimeKeyspaces::init(&mut host).expect("the handle is built");
-        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        rk.host_mut()
-            .store_write_all(&probe(), b"before")
-            .expect("the probe is written");
-        let index_before = journal.michelson.origination_index();
-
-        OperationScope::run(
-            &mut rk,
-            &mut journal,
-            Phase::Validation,
-            |scope| -> Result<Close<()>, OperationError> {
-                let (_scoped_rk, scoped_journal) = scope.parts_mut();
-                scoped_journal.michelson.next_origination_index();
-                Ok(Close::Revert(()))
-            },
-        )
-        .expect("the scope is reverted");
-
-        assert_eq!(journal.michelson.origination_index(), index_before + 1);
-    }
-
     /// Runs one application scope that writes to the `/probe` key of the
     /// `eth_accounts` keyspace it lends, commits or reverts it, and returns
     /// what the live keyspace holds afterwards.
@@ -620,7 +547,6 @@ mod tests {
         OperationScope::run(
             &mut rk,
             &mut journal,
-            Phase::Application,
             |scope| -> Result<Close<()>, OperationError> {
                 let (scoped_rk, _journal) = scope.parts_mut();
                 scoped_rk
@@ -662,7 +588,6 @@ mod tests {
         let result = OperationScope::run(
             &mut rk,
             &mut journal,
-            Phase::Application,
             |scope| -> Result<Close<()>, OperationError> {
                 let (scoped_rk, scoped_journal) = scope.parts_mut();
                 scoped_rk
@@ -717,7 +642,6 @@ mod tests {
         let result = OperationScope::run(
             &mut rk,
             &mut journal,
-            Phase::Application,
             |scope| -> Result<Close<()>, OperationError> {
                 let (scoped_rk, scoped_journal) = scope.parts_mut();
                 scoped_journal
@@ -781,7 +705,6 @@ mod tests {
         OperationScope::run(
             &mut rk,
             &mut journal,
-            Phase::Application,
             |scope| -> Result<Close<()>, OperationError> {
                 let (scoped_rk, _) = scope.parts_mut();
                 scoped_rk
@@ -826,7 +749,6 @@ mod tests {
         let result = OperationScope::run(
             &mut rk,
             &mut journal,
-            Phase::Application,
             |scope| -> Result<Close<()>, OperationError> {
                 let (scoped_rk, scoped_journal) = scope.parts_mut();
                 scoped_rk

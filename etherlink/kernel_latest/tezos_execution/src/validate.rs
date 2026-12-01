@@ -106,7 +106,7 @@ fn get_revealed_key(
             // could authenticate a batch with their own key while charging the
             // victim's fee/counter: application would later reject the reveal
             // with InconsistentPublicKey, but the fee/counter debit is already
-            // promoted. Reject here, before any state change (mirrors the
+            // written. Reject here, before any state change (mirrors the
             // application-phase check in `reveal`).
             if pk.pk_hash() != *account.pkh() {
                 return Err(ValidityError::InconsistentPublicKey(account.pkh().clone()));
@@ -280,12 +280,17 @@ pub fn verify_signature(
     Ok(check)
 }
 
-pub fn execute_validation(
-    tez_accounts: &mut impl KeySpace,
+/// Runs the checks of [`execute_validation`] and returns the validated batch,
+/// with the balance and the counter of the source after the batch.
+///
+/// Fails with a [`ValidityError`] when a check fails or when the source cannot
+/// be read.
+fn check_batch(
+    tez_accounts: &impl KeySpace,
     operation: tezos_tezlink::operation::Operation,
     skip_signature_check: bool,
     required_fees: Option<Mutez>,
-) -> Result<ValidatedBatch, ValidityError> {
+) -> Result<(ValidatedBatch, Mutez, Narith), ValidityError> {
     if operation.content.is_empty() {
         return Err(ValidityError::EmptyBatch);
     }
@@ -368,18 +373,67 @@ pub fn execute_validation(
         }
     }
 
-    source_account.set_balance(tez_accounts, &source_balance)?;
-
-    source_account.increment_counter(tez_accounts, validated_operations.len())?;
-
     let mut source_public_key = Vec::new();
     pk.bin_write(&mut source_public_key)
         .map_err(ValidityError::PublicKeyEncoding)?;
 
-    Ok(ValidatedBatch {
-        source_account,
-        source_public_key,
-        validated_operations,
-        total_fees,
-    })
+    Ok((
+        ValidatedBatch {
+            source_account,
+            source_public_key,
+            validated_operations,
+            total_fees,
+        },
+        source_balance,
+        source_counter,
+    ))
+}
+
+/// Checks `operation` against `tez_accounts`, then debits the fees of the batch
+/// from the source and sets the counter of the source to the counter of the
+/// last operation.
+///
+/// Accepts a failed signature check when `skip_signature_check` is set, and
+/// skips the check that the fees of the batch cover `required_fees` when it is
+/// `None`.
+///
+/// Fails with a [`ValidityError`] when a check fails, when the source cannot
+/// be read, or when the write of the source fails. That write is the only
+/// change to `tez_accounts`, and it comes after every check.
+pub fn execute_validation(
+    tez_accounts: &mut impl KeySpace,
+    operation: tezos_tezlink::operation::Operation,
+    skip_signature_check: bool,
+    required_fees: Option<Mutez>,
+) -> Result<ValidatedBatch, ValidityError> {
+    let (batch, source_balance, source_counter) =
+        check_batch(tez_accounts, operation, skip_signature_check, required_fees)?;
+    batch.source_account.set_balance_and_counter(
+        tez_accounts,
+        &source_balance,
+        &source_counter,
+    )?;
+    Ok(batch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+    use tezos_tezlink::operation::Operation;
+
+    // `execute_validation` writes the accounts once, after every check: the
+    // checks run in `check_batch`, which only reads them. This test stops
+    // compiling when `check_batch` gets the accounts by `&mut`.
+    #[test]
+    fn check_batch_only_reads_the_accounts() {
+        type Checked = Result<(ValidatedBatch, Mutez, Narith), ValidityError>;
+        fn read_only<K: KeySpace>(_: &K) {
+            let _: fn(&K, Operation, bool, Option<Mutez>) -> Checked = check_batch;
+        }
+        let mut host = MockKernelHost::default();
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        read_only(rk.tez_accounts());
+    }
 }
