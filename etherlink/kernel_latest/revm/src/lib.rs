@@ -412,18 +412,14 @@ fn cfg_env(
     cfg
 }
 
-/// Make an Amsterdam configuration behave like Osaka: every Amsterdam
-/// feature that can be switched off from the configuration is. Each one is
-/// switched back on by the issue named next to it.
+/// Make an Amsterdam configuration behave like Osaka, except for the
+/// transfer logs of EIP-7708, which are emitted, and the treatment of
+/// selfdestructed accounts of EIP-8246 (those still holding a balance at the
+/// end of the transaction keep it): every other Amsterdam feature that can
+/// be switched off from the configuration is.
 ///
 /// The opcode-level counterpart is [`install_osaka_instruction_set`].
-///
-/// The exception is the treatment of selfdestructed accounts: those still
-/// holding a balance at the end of the transaction keep it.
 fn disable_amsterdam_cfg_features(cfg: &mut CfgEnv) {
-    // TODO: L2-2404
-    // Enable the EIP-7708 transfer logs.
-    cfg.amsterdam_eip7708_disabled = true;
     // TODO: L2-2405
     // Decide the Amsterdam contract size limits (EIP-7954).
     cfg.limit_contract_code_size = Some(OSAKA_MAX_CODE_SIZE);
@@ -8439,14 +8435,33 @@ mod test {
         (outcome, inspected)
     }
 
+    /// Same result, ignoring the logs.
+    fn without_logs(result: &ExecutionResult) -> ExecutionResult {
+        match result.clone() {
+            ExecutionResult::Success {
+                reason,
+                gas,
+                output,
+                ..
+            } => ExecutionResult::Success {
+                reason,
+                gas,
+                logs: vec![],
+                output,
+            },
+            other => other,
+        }
+    }
+
     /// Runs the same transaction under Osaka and Amsterdam, asserts the
-    /// results are identical and returns the Amsterdam outcome.
-    fn run_on_osaka_and_amsterdam(
+    /// results are identical but for the logs, and returns the Osaka and
+    /// Amsterdam outcomes, in that order.
+    fn run_on_osaka_and_amsterdam_with_logs(
         contracts: &[(Address, Vec<u8>, U256)],
         destination: Option<Address>,
         call_data: Vec<u8>,
         value: U256,
-    ) -> ExecutionOutcome {
+    ) -> (ExecutionOutcome, ExecutionOutcome) {
         let osaka = run_under_spec(
             SpecId::OSAKA,
             contracts,
@@ -8456,8 +8471,61 @@ mod test {
         );
         let amsterdam =
             run_under_spec(SpecId::AMSTERDAM, contracts, destination, call_data, value);
-        assert_eq!(osaka.result, amsterdam.result);
+        assert_eq!(without_logs(&osaka.result), without_logs(&amsterdam.result));
+        (osaka, amsterdam)
+    }
+
+    /// Runs the same transaction under Osaka and Amsterdam, asserts the
+    /// results are identical but for the logs, that Osaka emits no log
+    /// and returns the Amsterdam outcome.
+    fn run_on_osaka_and_amsterdam(
+        contracts: &[(Address, Vec<u8>, U256)],
+        destination: Option<Address>,
+        call_data: Vec<u8>,
+        value: U256,
+    ) -> ExecutionOutcome {
+        let (osaka, amsterdam) = run_on_osaka_and_amsterdam_with_logs(
+            contracts,
+            destination,
+            call_data,
+            value,
+        );
+        assert!(osaka.result.logs().is_empty());
         amsterdam
+    }
+
+    /// The log EIP-7708 specifies for a transfer of `amount` wei.
+    fn transfer_log(from: Address, to: Address, amount: u64) -> revm::primitives::Log {
+        use revm::primitives::eip7708::{
+            ETH_TRANSFER_LOG_ADDRESS, ETH_TRANSFER_LOG_TOPIC,
+        };
+        revm::primitives::Log {
+            address: ETH_TRANSFER_LOG_ADDRESS,
+            data: revm::primitives::LogData::new(
+                vec![
+                    ETH_TRANSFER_LOG_TOPIC,
+                    revm::primitives::B256::left_padding_from(from.as_slice()),
+                    revm::primitives::B256::left_padding_from(to.as_slice()),
+                ],
+                Bytes::copy_from_slice(&U256::from(amount).to_be_bytes::<32>()),
+            )
+            .unwrap(),
+        }
+    }
+
+    fn caller_address() -> Address {
+        Address::from_slice(&[0x11; 20])
+    }
+
+    /// Code calling `target` with `value` wei and no data, then stopping.
+    fn call_with_value(target: Address, value: u8) -> Vec<u8> {
+        // retSize, retOffset, argsSize, argsOffset, value, address, gas
+        let mut code = vec![0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00];
+        code.extend_from_slice(&[0x60, value, 0x73]);
+        code.extend_from_slice(target.as_slice());
+        // PUSH2 0xffff; CALL; STOP
+        code.extend_from_slice(&[0x61, 0xff, 0xff, 0xf1, 0x00]);
+        code
     }
 
     /// Initcode that deploys `runtime` as contract code.
@@ -8486,10 +8554,49 @@ mod test {
     }
 
     #[test]
-    fn amsterdam_transfer_matches_osaka_without_transfer_log() {
+    fn amsterdam_transfer_emits_transfer_log() {
+        let recipient = Address::from_slice(&[0x33; 20]);
+        let outcome =
+            run_on_osaka_and_amsterdam(&[], Some(recipient), vec![], U256::from(5));
+        assert!(outcome.result.is_success());
+        assert_eq!(
+            outcome.result.logs(),
+            &[transfer_log(caller_address(), recipient, 5)]
+        );
+    }
+
+    #[test]
+    fn amsterdam_transfer_to_contract_emits_transfer_log() {
+        let outcome = run_on_osaka_and_amsterdam(
+            &[(contract_address(), vec![0x00], U256::ZERO)],
+            Some(contract_address()),
+            vec![],
+            U256::from(5),
+        );
+        assert!(outcome.result.is_success());
+        assert_eq!(
+            outcome.result.logs(),
+            &[transfer_log(caller_address(), contract_address(), 5)]
+        );
+    }
+
+    #[test]
+    fn amsterdam_zero_value_transfer_emits_no_log() {
         let outcome = run_on_osaka_and_amsterdam(
             &[],
             Some(Address::from_slice(&[0x33; 20])),
+            vec![],
+            U256::ZERO,
+        );
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_self_transfer_emits_no_log() {
+        let outcome = run_on_osaka_and_amsterdam(
+            &[],
+            Some(caller_address()),
             vec![],
             U256::from(5),
         );
@@ -8498,15 +8605,94 @@ mod test {
     }
 
     #[test]
-    fn amsterdam_transfer_to_contract_matches_osaka_without_transfer_log() {
+    fn amsterdam_nested_call_with_value_emits_transfer_log() {
+        let target = Address::from_slice(&[0x44; 20]);
         let outcome = run_on_osaka_and_amsterdam(
-            &[(contract_address(), vec![0x00], U256::ZERO)],
+            &[(contract_address(), call_with_value(target, 7), U256::ZERO)],
+            Some(contract_address()),
+            vec![],
+            U256::from(10),
+        );
+        assert!(outcome.result.is_success());
+        assert_eq!(
+            outcome.result.logs(),
+            &[
+                transfer_log(caller_address(), contract_address(), 10),
+                transfer_log(contract_address(), target, 7),
+            ]
+        );
+    }
+
+    #[test]
+    fn amsterdam_contract_self_call_with_value_emits_no_log() {
+        let outcome = run_on_osaka_and_amsterdam(
+            &[(
+                contract_address(),
+                call_with_value(contract_address(), 7),
+                U256::from(1000),
+            )],
+            Some(contract_address()),
+            vec![],
+            U256::ZERO,
+        );
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_reverted_nested_call_emits_no_log() {
+        let reverting = Address::from_slice(&[0x44; 20]);
+        // PUSH1 0; PUSH1 0; REVERT
+        let reverting_code = vec![0x60, 0x00, 0x60, 0x00, 0xfd];
+        let outcome = run_on_osaka_and_amsterdam(
+            &[
+                (
+                    contract_address(),
+                    call_with_value(reverting, 7),
+                    U256::from(1000),
+                ),
+                (reverting, reverting_code, U256::ZERO),
+            ],
+            Some(contract_address()),
+            vec![],
+            U256::ZERO,
+        );
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_reverted_transfer_emits_no_log() {
+        // PUSH1 0; PUSH1 0; REVERT
+        let (osaka, amsterdam) = run_on_osaka_and_amsterdam_with_logs(
+            &[(
+                contract_address(),
+                vec![0x60, 0x00, 0x60, 0x00, 0xfd],
+                U256::ZERO,
+            )],
             Some(contract_address()),
             vec![],
             U256::from(5),
         );
+        assert!(matches!(amsterdam.result, ExecutionResult::Revert { .. }));
+        assert!(osaka.result.logs().is_empty());
+        assert!(amsterdam.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_contract_creation_with_value_emits_transfer_log() {
+        let created = caller_address().create(0);
+        let outcome = run_on_osaka_and_amsterdam(
+            &[],
+            None,
+            initcode_deploying(&[0x00]),
+            U256::from(9),
+        );
         assert!(outcome.result.is_success());
-        assert!(outcome.result.logs().is_empty());
+        assert_eq!(
+            outcome.result.logs(),
+            &[transfer_log(caller_address(), created, 9)]
+        );
     }
 
     #[test]
@@ -8572,12 +8758,24 @@ mod test {
     }
 
     #[test]
-    fn amsterdam_selfdestruct_to_other_account_matches_osaka() {
+    fn amsterdam_selfdestruct_to_other_account_emits_transfer_log() {
+        let beneficiary = Address::from_slice(&[0x55; 20]);
         // SELFDESTRUCT(beneficiary)
         let mut code = vec![0x73];
-        code.extend_from_slice(&[0x55; 20]);
+        code.extend_from_slice(beneficiary.as_slice());
         code.push(0xff);
         let outcome = call_contract_on_osaka_and_amsterdam(code);
+        assert!(outcome.result.is_success());
+        assert_eq!(
+            outcome.result.logs(),
+            &[transfer_log(contract_address(), beneficiary, 1000)]
+        );
+    }
+
+    #[test]
+    fn amsterdam_selfdestruct_to_self_emits_no_log() {
+        // SELFDESTRUCT(ADDRESS)
+        let outcome = call_contract_on_osaka_and_amsterdam(vec![0x30, 0xff]);
         assert!(outcome.result.is_success());
         assert!(outcome.result.logs().is_empty());
     }
@@ -8598,7 +8796,8 @@ mod test {
     }
 
     /// Creation transaction of `initcode` carrying `value`, returning the
-    /// summary of the created account under `spec_id`.
+    /// summary of the created account under `spec_id`. The only log is the
+    /// transfer of `value` to the created account on Amsterdam.
     fn selfdestruct_in_creation(
         spec_id: SpecId,
         initcode: Vec<u8>,
@@ -8611,7 +8810,14 @@ mod test {
                 account_summary(rk, &created, &U256::from(1))
             });
         assert!(outcome.result.is_success());
-        assert!(outcome.result.logs().is_empty());
+        if spec_id == SpecId::AMSTERDAM {
+            assert_eq!(
+                outcome.result.logs(),
+                &[transfer_log(caller, created, value.to::<u64>())]
+            );
+        } else {
+            assert!(outcome.result.logs().is_empty());
+        }
         summary
     }
 
@@ -8681,6 +8887,14 @@ mod test {
                 |rk| account_summary(rk, &child, &U256::ZERO),
             );
             assert!(outcome.result.is_success());
+            // The funding is a transfer between distinct accounts: logged
+            // once. Neither the selfdestruct (no balance) nor the final
+            // clearing logs anything.
+            if spec_id == SpecId::AMSTERDAM {
+                assert_eq!(outcome.result.logs(), &[transfer_log(factory, child, 7)]);
+            } else {
+                assert!(outcome.result.logs().is_empty());
+            }
             summary
         };
         let (balance, nonce, code_hash, _) = run(SpecId::AMSTERDAM);
@@ -8807,7 +9021,7 @@ mod test {
     }
 
     #[test]
-    fn creation_selfdestruct_to_other_moves_balance_without_log() {
+    fn creation_selfdestruct_to_other_moves_balance_logging_each_transfer_once() {
         // SSTORE(1, 1); SELFDESTRUCT(beneficiary)
         let beneficiary = Address::from_slice(&[0x55; 20]);
         let mut initcode = vec![0x60, 0x01, 0x60, 0x01, 0x55, 0x73];
@@ -8829,7 +9043,17 @@ mod test {
                 },
             );
             assert!(outcome.result.is_success());
-            assert!(outcome.result.logs().is_empty(), "{spec_id:?}");
+            if spec_id == SpecId::AMSTERDAM {
+                assert_eq!(
+                    outcome.result.logs(),
+                    &[
+                        transfer_log(caller_address(), created, 500),
+                        transfer_log(created, beneficiary, 500),
+                    ]
+                );
+            } else {
+                assert!(outcome.result.logs().is_empty());
+            }
             assert_eq!(moved, U256::from(500), "{spec_id:?}");
             assert_eq!(kept.0, U256::ZERO, "{spec_id:?}");
             assert_eq!(kept.1, 0, "{spec_id:?}");
@@ -8853,21 +9077,27 @@ mod test {
         }
     }
 
-    /// Runs, as `legs` cross-runtime legs of an operation started elsewhere,
-    /// a factory that creates a child with 500 wei which selfdestructs to
-    /// itself, then commits the EVM journal from outside once. Returns each
-    /// child's balance, nonce and code hash.
-    fn crac_legs_creating_selfdestructing_children(
+    /// Runs, as cross-runtime legs of an operation started elsewhere, one
+    /// call to each address of `legs`, with `factories` (address, code)
+    /// installed with 1000 wei, then commits the EVM journal from outside
+    /// once. `inspect` reads the results of the legs and the logs the
+    /// journal holds before the commit, and the committed state.
+    fn run_crac_legs<T>(
         spec_id: SpecId,
-        legs: u64,
-    ) -> Vec<(U256, u64, revm::primitives::B256)> {
+        factories: &[(Address, Vec<u8>)],
+        legs: &[Address],
+        inspect: impl FnOnce(
+            &[ExecutionResult],
+            &[revm::primitives::Log],
+            &RuntimeKeyspaces<'_, MockKernelHost>,
+        ) -> T,
+    ) -> T {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut block_constants = BlockConstants::test_block_with_no_fees();
         block_constants.spec_id = spec_id;
 
         let caller = Address::from_slice(&[0x11; 20]);
-        let factory = contract_address();
         StorageAccount::from_address(&caller)
             .unwrap()
             .set_info_without_code(
@@ -8878,47 +9108,48 @@ mod test {
                 },
             )
             .unwrap();
-        // MSTORE(0, 0x30ff) (ADDRESS; SELFDESTRUCT); CREATE(500, 30, 2); STOP
-        let code = vec![
-            0x61, 0x30, 0xff, 0x60, 0x00, 0x52, 0x60, 0x02, 0x60, 0x1e, 0x61, 0x01, 0xf4,
-            0xf0, 0x00,
-        ];
-        let bytecode = Bytecode::new_raw(Bytes::from(code));
-        StorageAccount::from_address(&factory)
-            .unwrap()
-            .set_info(
-                rk.eth_accounts_mut(),
-                AccountInfo {
-                    balance: U256::from(1000),
-                    nonce: 0,
-                    code_hash: bytes_hash(bytecode.original_byte_slice()),
-                    origin: AccountOrigin::Unclassified,
-                    code: Some(bytecode),
-                },
-            )
-            .unwrap();
+        for (address, code) in factories {
+            let bytecode = Bytecode::new_raw(Bytes::from(code.clone()));
+            StorageAccount::from_address(address)
+                .unwrap()
+                .set_info(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        balance: U256::from(1000),
+                        nonce: 0,
+                        code_hash: bytes_hash(bytecode.original_byte_slice()),
+                        origin: AccountOrigin::Unclassified,
+                        code: Some(bytecode),
+                    },
+                )
+                .unwrap();
+        }
 
         let registry = Registry::new();
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        for _ in 0..legs {
-            let outcome = run_transaction(
-                &mut rk,
-                &registry,
-                &mut journal,
-                &block_constants,
-                None,
-                caller,
-                Some(factory),
-                Bytes::new(),
-                GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
-                U256::ZERO,
-                None,
-                false,
-                TransactionOrigin::CrossRuntime { credit: None },
-            )
-            .unwrap();
-            assert!(outcome.result.is_success());
-        }
+        let results: Vec<ExecutionResult> = legs
+            .iter()
+            .map(|leg| {
+                run_transaction(
+                    &mut rk,
+                    &registry,
+                    &mut journal,
+                    &block_constants,
+                    None,
+                    caller,
+                    Some(*leg),
+                    Bytes::new(),
+                    GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+                    U256::ZERO,
+                    None,
+                    false,
+                    TransactionOrigin::CrossRuntime { credit: None },
+                )
+                .unwrap()
+                .result
+            })
+            .collect();
+        let logs = journal.evm.inner.logs.clone();
         crate::journal::commit_evm_journal_from_external(
             &mut rk,
             &registry,
@@ -8927,14 +9158,73 @@ mod test {
             None,
         )
         .unwrap();
-        (0..legs)
-            .map(|nonce| {
-                let child = factory.create(nonce);
-                let (balance, nonce, code_hash, _) =
-                    account_summary(&rk, &child, &U256::ZERO);
-                (balance, nonce, code_hash)
-            })
-            .collect()
+        inspect(&results, &logs, &rk)
+    }
+
+    // MSTORE(0, 0x30ff) (ADDRESS; SELFDESTRUCT); CREATE(500, 30, 2); STOP
+    const CREATE_SELFDESTRUCTING_CHILD: [u8; 15] = [
+        0x61, 0x30, 0xff, 0x60, 0x00, 0x52, 0x60, 0x02, 0x60, 0x1e, 0x61, 0x01, 0xf4,
+        0xf0, 0x00,
+    ];
+
+    /// Runs, as `legs` cross-runtime legs of an operation started elsewhere,
+    /// a factory that creates a child with 500 wei which selfdestructs to
+    /// itself, then commits the EVM journal from outside once. Returns each
+    /// child's balance, nonce and code hash.
+    fn crac_legs_creating_selfdestructing_children(
+        spec_id: SpecId,
+        legs: u64,
+    ) -> Vec<(U256, u64, revm::primitives::B256)> {
+        let factory = contract_address();
+        run_crac_legs(
+            spec_id,
+            &[(factory, CREATE_SELFDESTRUCTING_CHILD.to_vec())],
+            &vec![factory; legs as usize],
+            |results, _, rk| {
+                assert!(results.iter().all(ExecutionResult::is_success));
+                (0..legs)
+                    .map(|nonce| {
+                        let child = factory.create(nonce);
+                        let (balance, nonce, code_hash, _) =
+                            account_summary(rk, &child, &U256::ZERO);
+                        (balance, nonce, code_hash)
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    #[test]
+    fn amsterdam_reverted_crac_leg_leaves_no_selfdestruct_state_nor_log() {
+        let kept = contract_address();
+        let reverted = Address::from_slice(&[0x33; 20]);
+        let mut reverting = CREATE_SELFDESTRUCTING_CHILD[..14].to_vec();
+        reverting.extend_from_slice(&REVERT);
+        let (kept_child, reverted_child, results, logs) = run_crac_legs(
+            SpecId::AMSTERDAM,
+            &[
+                (kept, CREATE_SELFDESTRUCTING_CHILD.to_vec()),
+                (reverted, reverting),
+            ],
+            &[kept, reverted],
+            |results, logs, rk| {
+                (
+                    account_summary(rk, &kept.create(0), &U256::ZERO),
+                    account_summary(rk, &reverted.create(0), &U256::ZERO),
+                    results.to_vec(),
+                    logs.to_vec(),
+                )
+            },
+        );
+        assert!(results[0].is_success());
+        assert!(matches!(results[1], ExecutionResult::Revert { .. }));
+        // Only the funding of the kept leg's child is logged.
+        assert_eq!(logs, vec![transfer_log(kept, kept.create(0), 500)]);
+        assert_eq!(kept_child.0, U256::from(500));
+        assert_eq!(kept_child.2, revm::primitives::KECCAK_EMPTY);
+        assert_eq!(reverted_child.0, U256::ZERO);
+        assert_eq!(reverted_child.1, 0);
+        assert_eq!(reverted_child.2, revm::primitives::KECCAK_EMPTY);
     }
 
     #[test]
