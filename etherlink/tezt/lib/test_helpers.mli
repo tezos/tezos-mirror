@@ -503,6 +503,20 @@ val trace_log_body : JSON.t -> string * string list * string
     than emitting an empty list. *)
 val trace_frame_has_logs_field : JSON.t -> bool
 
+(** The address that emits the native-token transfer logs of Amsterdam. *)
+val transfer_log_emitter : string
+
+(** [transfer_log ~from ~to_ amount] is the (emitter, topics, data) triple, in
+    lowercase, of the log an Amsterdam transfer of [amount] from [from] to
+    [to_] emits. *)
+val transfer_log :
+  from:string -> to_:string -> Wei.t -> string * string list * string
+
+(** [transfer_logs logs] is the (emitter, topics, data) triple, in lowercase,
+    of each of the native-token transfer logs of [logs], in order. *)
+val transfer_logs :
+  Transaction.tx_log list -> (string * string list * string) list
+
 (** [Protocol] extended with a [register_test] that fails at run time, to
     catch tests registering directly instead of going through
     [register_test] or [register_both]. Sequencer test files alias it with
