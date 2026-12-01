@@ -5,9 +5,9 @@ dal_echo_kernel: dal_echo_kernel.wasm
 dal_echo_kernel_bandwidth: dal_echo_kernel_bandwidth.wasm
 etherlink_governance_observer: etherlink-governance-observer
 debug_kernel: etherlink/kernel_latest/kernel/tests/resources/debug_kernel.wasm
+diverging: etherlink/kernel_latest/kernel/tests/resources/diverging_kernel.wasm
 failed_migration: etherlink/kernel_latest/kernel/tests/resources/failed_migration.wasm
 mainnet_kernel: etherlink/kernel_latest/kernel/tests/resources/mainnet_kernel.wasm
-previewnet_kernel: etherlink/kernel_latest/kernel/tests/resources/previewnet_kernel.wasm
 sink: etherlink/kernel_latest/kernel/tests/resources/sink_kernel.wasm
 evm_kernel: evm_kernel.wasm
 watchtower: fa-bridge-watchtower
