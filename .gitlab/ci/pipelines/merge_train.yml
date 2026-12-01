@@ -4072,6 +4072,7 @@ sanity_ci:
   - gcp
   rules:
   - changes:
+    - '**/Cargo.toml'
     - '**/ci/**/*'
     - '**/dune'
     - '**/manifest/**/*'

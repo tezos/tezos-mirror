@@ -29,6 +29,7 @@ let job_sanity_ci =
          [
            "**/manifest/**/*";
            "**/dune";
+           "**/Cargo.toml";
            "opam/**/*";
            "**/ci/**/*";
            ".gitlab-ci.yml";
