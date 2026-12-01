@@ -6397,9 +6397,7 @@ let test_rpc_state_value_and_subkeys =
     match kernel with
     (* V75 moved [sequencer] to [/common_world_state/]. *)
     | Latest -> v59_subkeys
-    | Mainnet -> v59_subkeys @ ["sequencer"]
-    | Previewnet ->
-        ["indexes"; "blocks"; "fees"; "eth_accounts"; "eth_codes"; "sequencer"]
+    | Mainnet | Previewnet -> v59_subkeys @ ["sequencer"]
   in
   Check.(
     (List.sort String.compare world_state_subkeys

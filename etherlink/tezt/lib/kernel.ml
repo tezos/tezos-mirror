@@ -72,12 +72,10 @@ let of_tag tag =
 
 (* Select the appropriate EVM version for the specified kernel.
 
-   Mainnet honours an explicitly requested version: horus ships storage
-   version 70, and [kernel_config] emits the evm_version slot for it.
-   Previewnet keeps the default until someone checks that its kernel reads
-   that slot. *)
+   Mainnet and Previewnet honour an explicitly requested version: horus
+   ships storage version 70, and [kernel_config] emits the evm_version slot
+   for it. *)
 let select_evm_version ?evm_version kernel =
   match (evm_version, kernel) with
-  | Some v, (Latest | Mainnet) -> v
-  | None, (Latest | Mainnet) -> Evm_version.Osaka
-  | _, Previewnet -> Evm_version.Osaka
+  | Some v, (Latest | Mainnet | Previewnet) -> v
+  | None, (Latest | Mainnet | Previewnet) -> Evm_version.Osaka
