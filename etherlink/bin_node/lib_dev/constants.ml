@@ -55,6 +55,7 @@ type kernel =
   | GaneshaR1
   | GaneshaR2
   | GaneshaR3
+  | Horus
   | Latest
 
 let kernel_from_string = function
@@ -81,6 +82,7 @@ let kernel_from_string = function
   | "ganesha-r1" -> Some GaneshaR1
   | "ganesha-r2" -> Some GaneshaR2
   | "ganesha-r3" -> Some GaneshaR3
+  | "horus" -> Some Horus
   | "latest" -> Some Latest
   | _ -> None
 
@@ -161,6 +163,10 @@ let root_hash_from_released_kernel = function
       Some
         (`Hex
            "00e65e70dcbb99681c8a75eb1425b24ae8114a2f79f665ed8ecba905ab5285f595")
+  | Horus ->
+      Some
+        (`Hex
+           "0098890c787a228c5c170059915e99af5d991e9d37505148f3ddf1e66186ec84eb")
   | Previewnet02 | Previewnet04 | Previewnet05 | Previewnet06 | Latest -> None
 
 let michelson_runtime_node_version ~smart_rollup_address ~l2_chain_id =
