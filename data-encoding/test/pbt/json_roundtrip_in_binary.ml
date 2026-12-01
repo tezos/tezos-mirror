@@ -89,7 +89,8 @@ let test_json (j : Data_encoding.Json.t) =
     with Data_encoding.Json.Cannot_destruct (_, _) ->
       failwith "Cannot destruct"
   in
-  assert (j = jj)
+  (* [compare] rather than [=], so that [nan] is equal to itself. *)
+  assert (compare j jj = 0)
 
 let () = Crowbar.add_test ~name:"json_json_roundtrip" [g] test_json
 
@@ -113,7 +114,9 @@ let test_binary (j : Data_encoding.Json.t) =
     match (a, b) with
     | `Null, `Null -> ()
     | `Bool a, `Bool b -> assert (a = b)
-    | `Float a, `Float b -> assert (a = b)
+    | `Float a, `Float b ->
+        (* [Float.equal] rather than [=], so that [nan] is equal to itself. *)
+        assert (Float.equal a b)
     | `String a, `String b -> assert (a = b)
     | `A a, `A b -> List.iter2 (fun a b -> assert_equal a b) a b
     | `O a, `O b ->

@@ -44,6 +44,9 @@ let output_stanzas prefix =
           own output file."
          input
          output ;
+  (* The input file name is written literally rather than as [%{input}]: recent
+     versions of dune expand [%{input}] into [./<file>], and the preprocessor
+     prints that name in its error locations. *)
   Format.printf
     {|
 ; Prepreocesses %s
@@ -53,7 +56,7 @@ let output_stanzas prefix =
  (action
   (with-stderr-to
     %%{targets}
-   (bash "./%%{pp} -no-color --impl %%{input} || true"))))
+   (bash "./%%{pp} -no-color --impl %s || true"))))
 
 ; Compares preprocessed output with expected output
 (rule
@@ -63,6 +66,7 @@ let output_stanzas prefix =
 |}
     input
     actual
+    input
     input
     output
     actual

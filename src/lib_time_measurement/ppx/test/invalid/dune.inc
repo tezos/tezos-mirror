@@ -6,7 +6,7 @@
  (action
   (with-stderr-to
     %{targets}
-   (bash "./%{pp} -no-color --impl %{input} || true"))))
+   (bash "./%{pp} -no-color --impl test_invalid_payload_input.ml || true"))))
 
 ; Compares preprocessed output with expected output
 (rule
@@ -21,7 +21,7 @@
  (action
   (with-stderr-to
     %{targets}
-   (bash "./%{pp} -no-color --impl %{input} || true"))))
+   (bash "./%{pp} -no-color --impl test_more_than_once_input.ml || true"))))
 
 ; Compares preprocessed output with expected output
 (rule
@@ -36,7 +36,7 @@
  (action
   (with-stderr-to
     %{targets}
-   (bash "./%{pp} -no-color --impl %{input} || true"))))
+   (bash "./%{pp} -no-color --impl test_no_payload_input.ml || true"))))
 
 ; Compares preprocessed output with expected output
 (rule
