@@ -21,10 +21,6 @@ val etherlink_safe_root : path
     originations both write here. *)
 val michelson_contracts_index : path
 
-(** [/tez/tez_accounts/big_map] — root of the Michelson big_map subtree
-    that the kernel writes under the Tezlink context root. *)
-val tezos_big_map_root : path
-
 (** [michelson_contract_dir contract] is the durable storage path of [contract]'s directory
     under the Michelson contracts index. The directory contains all data
     related to the contract, including balance, storage and code. *)
@@ -56,31 +52,36 @@ val michelson_contract_balance : Tezos_types.Contract.t -> path
     ([/tez/tez_accounts/contracts/index/<hex>/info]). *)
 val michelson_contract_info : Tezos_types.Contract.t -> path
 
-(** [tezos_big_map_value id key_hash] is the durable storage path of
-    big_map [id]'s value at [key_hash]
-    ([/tez/tez_accounts/big_map/<id>/<key_hex>]). *)
+(** [tezos_big_map_value ~storage_version id key_hash] is the durable
+    storage path of big_map [id]'s value at [key_hash]
+    ([/tez/big_maps/<id>/<key_hex>] from storage version 80,
+    [/tez/tez_accounts/big_map/<id>/<key_hex>] before). *)
 val tezos_big_map_value :
+  storage_version:int ->
   Tezlink_imports.Imported_context.Big_map.Id.t ->
   Tezlink_imports.Imported_protocol.Script_expr_hash.t ->
   path
 
-(** [tezos_big_map_key_type id] is the durable storage path of big_map
-    [id]'s declared key type ([/tez/tez_accounts/big_map/<id>/key_type]). *)
+(** [tezos_big_map_key_type ~storage_version id] is the durable storage path
+    of big_map [id]'s declared key type ([/tez/big_maps/<id>/key_type] from
+    storage version 80, [/tez/tez_accounts/big_map/<id>/key_type] before). *)
 val tezos_big_map_key_type :
-  Tezlink_imports.Imported_context.Big_map.Id.t -> path
+  storage_version:int -> Tezlink_imports.Imported_context.Big_map.Id.t -> path
 
-(** [tezos_big_map_value_type id] is the durable storage path of big_map
-    [id]'s declared value type
-    ([/tez/tez_accounts/big_map/<id>/value_type]). *)
+(** [tezos_big_map_value_type ~storage_version id] is the durable storage
+    path of big_map [id]'s declared value type
+    ([/tez/big_maps/<id>/value_type] from storage version 80,
+    [/tez/tez_accounts/big_map/<id>/value_type] before). *)
 val tezos_big_map_value_type :
-  Tezlink_imports.Imported_context.Big_map.Id.t -> path
+  storage_version:int -> Tezlink_imports.Imported_context.Big_map.Id.t -> path
 
-(** [tezos_big_map_total_bytes id] is the durable storage path of big_map
-    [id]'s aggregate size counter
-    ([/tez/tez_accounts/big_map/<id>/total_bytes]), maintained by the
+(** [tezos_big_map_total_bytes ~storage_version id] is the durable storage
+    path of big_map [id]'s aggregate size counter
+    ([/tez/big_maps/<id>/total_bytes] from storage version 80,
+    [/tez/tez_accounts/big_map/<id>/total_bytes] before), maintained by the
     Michelson runtime kernel and encoded as a [Data_encoding.z]. *)
 val tezos_big_map_total_bytes :
-  Tezlink_imports.Imported_context.Big_map.Id.t -> path
+  storage_version:int -> Tezlink_imports.Imported_context.Big_map.Id.t -> path
 
 (** [/tez/tez_accounts/address_registry] — root of the address-registry
     subtree the kernel maintains for the [INDEX_ADDRESS] opcode. *)
