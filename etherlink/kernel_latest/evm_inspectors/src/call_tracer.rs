@@ -14,12 +14,12 @@ use super::{
 
 use revm::{
     context::{result::ExecutionResult, ContextTr, CreateScheme, Transaction},
+    context_interface::{cfg::gas_params::Eip2780TxInfo, Cfg},
     interpreter::{
-        gas::calculate_initial_tx_gas_for_tx, interpreter::ReturnDataImpl, CallInputs,
-        CallOutcome, CallScheme, CreateInputs, CreateOutcome, InitialAndFloorGas,
-        InstructionResult, InterpreterTypes,
+        interpreter::ReturnDataImpl, CallInputs, CallOutcome, CallScheme, CreateInputs,
+        CreateOutcome, InstructionResult, InterpreterTypes,
     },
-    primitives::{hardfork::SpecId, Address, Bytes, Log, B256, U256},
+    primitives::{Address, Bytes, Log, B256, U256},
     Inspector,
 };
 use rlp::{Decodable, DecoderError, Encodable, Rlp, RlpStream};
@@ -220,33 +220,35 @@ pub struct CallTracer {
     /// drop the frames recorded below it.
     fake_top_level_start: usize,
     pub(crate) transaction_hash: Option<B256>,
-    spec_id: SpecId,
 }
 
 impl CallTracer {
-    pub fn new(
-        config: CallTracerConfig,
-        spec_id: SpecId,
-        transaction_hash: Option<B256>,
-    ) -> Self {
+    pub fn new(config: CallTracerConfig, transaction_hash: Option<B256>) -> Self {
         Self {
             config,
             call_trace: Vec::with_capacity(1),
             pending_traces: Vec::new(),
             fake_top_level_start: 0,
             transaction_hash,
-            spec_id,
         }
     }
 
+    /// Intrinsic gas of the transaction, computed as the handler does: from
+    /// the gas parameters and flags of the configuration, so that it agrees
+    /// with the gas the receipt reports.
     #[inline]
-    fn initial_gas(&self, tx: impl Transaction) -> u64 {
-        let InitialAndFloorGas {
-            initial_regular_gas,
-            initial_state_gas,
-            ..
-        } = calculate_initial_tx_gas_for_tx(tx, self.spec_id, None);
-        initial_regular_gas + initial_state_gas
+    fn initial_gas<CTX: ContextTr>(context: &CTX) -> u64 {
+        let tx = context.tx();
+        let cfg = context.cfg();
+        let eip2780 = cfg.is_amsterdam_eip2780_enabled().then(|| Eip2780TxInfo {
+            value: tx.value(),
+            is_self_transfer: tx.kind().to() == Some(&tx.caller()),
+        });
+        let mut gas = cfg.gas_params().initial_tx_gas_for_tx(tx, eip2780);
+        if !cfg.is_amsterdam_eip8037_enabled() {
+            gas.set_initial_state_gas(0);
+        }
+        gas.initial_total_gas()
     }
 
     fn end_transaction_layer(
@@ -376,7 +378,7 @@ where
 
         // Only the top-level frame accounts the transaction's intrinsic gas.
         let initial_gas = if depth == 0 {
-            self.initial_gas(context.tx())
+            Self::initial_gas(context)
         } else {
             0
         };
@@ -427,7 +429,7 @@ where
 
         // Only the top-level frame accounts the transaction's intrinsic gas.
         let initial_gas = if depth == 0 {
-            self.initial_gas(context.tx())
+            Self::initial_gas(context)
         } else {
             0
         };
@@ -485,7 +487,38 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use revm::primitives::LogData;
+    use revm::{
+        context::{BlockEnv, CfgEnv, Context, TxEnv},
+        context_interface::cfg::GasParams,
+        database_interface::EmptyDB,
+        primitives::{hardfork::SpecId, LogData, TxKind},
+    };
+
+    /// The intrinsic gas follows the gas parameters of the configuration,
+    /// not the spec: an Amsterdam spec priced with the Osaka table (a
+    /// create costs 20000 more there than under the Amsterdam table).
+    #[test]
+    fn initial_gas_follows_the_configured_gas_table() {
+        let intrinsic = |gas_params: GasParams| {
+            let cfg =
+                CfgEnv::new().with_spec_and_gas_params(SpecId::AMSTERDAM, gas_params);
+            let tx = TxEnv {
+                kind: TxKind::Create,
+                ..Default::default()
+            };
+            let ctx = Context::<BlockEnv, TxEnv, CfgEnv, EmptyDB>::new(
+                EmptyDB::default(),
+                SpecId::AMSTERDAM,
+            )
+            .with_tx(tx)
+            .with_cfg(cfg);
+            CallTracer::initial_gas(&ctx)
+        };
+        let osaka = intrinsic(GasParams::new_spec(SpecId::OSAKA));
+        let amsterdam = intrinsic(GasParams::new_spec(SpecId::AMSTERDAM));
+        assert_eq!(osaka, 53_000);
+        assert_ne!(osaka, amsterdam);
+    }
 
     fn tracer(only_top_call: bool) -> CallTracer {
         CallTracer::new(
@@ -493,7 +526,6 @@ mod tests {
                 only_top_call,
                 with_logs: true,
             },
-            SpecId::default(),
             None,
         )
     }

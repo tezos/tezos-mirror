@@ -431,6 +431,7 @@ let _octez_evm_node_tests =
       "test_run_code_codec";
       "test_compute_alias_codec";
       "test_durable_storage_path";
+      "test_kernel_config";
       "test_tezlink_prevalidation";
       "test_transaction_object";
       "test_evm_store_range";
@@ -460,6 +461,7 @@ let _octez_evm_node_tests =
         qcheck_alcotest;
         alcotezt;
         evm_node_lib_dev;
+        octez_smart_rollup_lib;
         tezt_lib |> open_ |> open_ ~m:"Base";
         tezt_wrapper |> open_ |> open_ ~m:"Base";
         tezt_tezos |> open_ |> open_ ~m:"Runnable.Syntax";

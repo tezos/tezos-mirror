@@ -14,6 +14,7 @@
   test_run_code_codec
   test_compute_alias_codec
   test_durable_storage_path
+  test_kernel_config
   test_tezlink_prevalidation
   test_transaction_object
   test_evm_store_range
@@ -28,6 +29,7 @@
   qcheck-alcotest
   octez-alcotezt
   octez-evm-node-libs.evm_node_lib_dev
+  octez-l2-libs.smart-rollup
   tezt
   octez-libs.tezt-wrapper
   tezt-tezos
@@ -153,6 +155,15 @@
   invalidRLPTest.json
   ../../kernel_latest/kernel/tests/resources/mainnet_kernel.wasm)
  (action (run %{dep:./test_durable_storage_path.exe})))
+
+(rule
+ (alias runtest)
+ (package octez-evm-node-tests)
+ (deps
+  rlptest.json
+  invalidRLPTest.json
+  ../../kernel_latest/kernel/tests/resources/mainnet_kernel.wasm)
+ (action (run %{dep:./test_kernel_config.exe})))
 
 (rule
  (alias runtest)

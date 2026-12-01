@@ -10,7 +10,7 @@ use revm::{
         interpreter::ReturnDataImpl, CallInputs, CallOutcome, CreateInputs,
         CreateOutcome, Interpreter, InterpreterTypes, Stack,
     },
-    primitives::{hardfork::SpecId, Address, Log, B256, U256},
+    primitives::{Address, Log, B256, U256},
     Inspector,
 };
 use struct_logger::{StructLogger, StructLoggerInput};
@@ -38,14 +38,12 @@ pub enum TracerInput {
 }
 
 impl TracerInput {
-    pub fn tracer(&self, spec_id: SpecId) -> Tracer {
+    pub fn tracer(&self) -> Tracer {
         match self {
             TracerInput::CallTracer(CallTracerInput {
                 config,
                 transaction_hash,
-            }) => {
-                Tracer::CallTracer(CallTracer::new(*config, spec_id, *transaction_hash))
-            }
+            }) => Tracer::CallTracer(CallTracer::new(*config, *transaction_hash)),
             TracerInput::StructLogger(StructLoggerInput {
                 config,
                 transaction_hash,

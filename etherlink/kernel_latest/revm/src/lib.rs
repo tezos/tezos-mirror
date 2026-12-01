@@ -22,6 +22,7 @@ use precompiles::constants::{
 };
 use precompiles::provider::EtherlinkPrecompiles;
 use revm::{
+    bytecode::opcode::{EXTCODECOPY, EXTCODESIZE, SLOTNUM},
     context::{
         result::{EVMError, ExecutionResult},
         transaction::{AccessList, SignedAuthorization},
@@ -30,7 +31,7 @@ use revm::{
     },
     context_interface::{
         block::BlobExcessGasAndPrice,
-        cfg::gas_params::Eip2780TxInfo,
+        cfg::{gas_params::Eip2780TxInfo, GasParams},
         journaled_state::{JournalCheckpoint, JournalTr},
         Cfg, Transaction,
     },
@@ -40,7 +41,8 @@ use revm::{
     },
     inspector::InspectorHandler,
     interpreter::{
-        interpreter::EthInterpreter, InstructionExecResult, InstructionResult,
+        instructions::gas_table_spec, interpreter::EthInterpreter, InstructionExecResult,
+        InstructionResult,
     },
     primitives::{hardfork::SpecId, Address, Bytes, FixedBytes, TxKind, B256, U256},
     Context, ExecuteCommitEvm, MainBuilder,
@@ -374,11 +376,28 @@ fn cfg_env(
     is_simulation: bool,
     is_cross_runtime: bool,
 ) -> CfgEnv {
+    // Amsterdam is kept dormant: it runs with Osaka's gas parameters, as
+    // building them for Amsterdam (as the mainnet variant does) would also
+    // switch on the Amsterdam gas accounting (EIP-2780, EIP-8037).
+    // TODO: L2-2399
+    // Decide how EIP-8037 is taken, then switch to the Amsterdam gas table
+    // in L2-2411.
+    let gas_spec_id = if spec_id == SpecId::AMSTERDAM {
+        SpecId::OSAKA
+    } else {
+        spec_id
+    };
     let mut cfg = CfgEnv::new()
         .with_chain_id(chain_id)
-        .with_spec_and_mainnet_gas_params(spec_id);
+        .with_spec_and_gas_params(spec_id, GasParams::new_spec(gas_spec_id));
+    // Off whatever the default spec of `CfgEnv::new()` is.
+    cfg.enable_amsterdam_eip8037 = false;
+    cfg.enable_amsterdam_eip2780 = false;
     cfg.disable_eip3607 = is_simulation;
     cfg.tx_gas_limit_cap = Some(maximum_gas_per_transaction);
+    if spec_id == SpecId::AMSTERDAM {
+        disable_amsterdam_cfg_features(&mut cfg);
+    }
     // Cross-runtime calls carry `gas_price = 0` and now run against a
     // live block environment, so the EIP-1559 basefee preflight (which
     // validates a fee-paying user transaction) would reject every CRAC.
@@ -389,6 +408,85 @@ fn cfg_env(
     // cap), which the live block gas limit always exceeds.
     cfg.disable_base_fee = is_cross_runtime;
     cfg
+}
+
+/// Make an Amsterdam configuration behave like Osaka: every Amsterdam
+/// feature that can be switched off from the configuration is. Each one is
+/// switched back on by the issue named next to it.
+///
+/// The opcode-level counterpart is [`install_osaka_instruction_set`].
+fn disable_amsterdam_cfg_features(cfg: &mut CfgEnv) {
+    // TODO: L2-2404
+    // Enable the EIP-7708 transfer logs.
+    cfg.amsterdam_eip7708_disabled = true;
+    // TODO: L2-2401
+    // Enable the EIP-8246 delayed clearing of selfdestructed accounts.
+    cfg.amsterdam_eip8246_delayed_clear_disabled = true;
+    // TODO: L2-2405
+    // Decide the Amsterdam contract size limits (EIP-7954).
+    cfg.limit_contract_code_size = Some(OSAKA_MAX_CODE_SIZE);
+    cfg.limit_contract_initcode_size = Some(OSAKA_MAX_INITCODE_SIZE);
+}
+
+/// Maximum size of deployed contract code, as in Osaka.
+const OSAKA_MAX_CODE_SIZE: usize = 24576;
+
+/// Maximum size of contract initcode, as in Osaka.
+const OSAKA_MAX_INITCODE_SIZE: usize = 2 * OSAKA_MAX_CODE_SIZE;
+
+/// Opcodes introduced by Amsterdam that stay invalid: `SLOTNUM` reads the
+/// block environment, which does not provide it yet.
+///
+/// TODO: L2-2403
+/// Provide the slot number to the block environment and drop the mask.
+const AMSTERDAM_OPCODES: [u8; 1] = [SLOTNUM];
+
+/// Opcodes whose static gas differs between Osaka and Amsterdam.
+///
+/// TODO: L2-2411
+/// Drop the override when the Amsterdam gas table is adopted.
+const AMSTERDAM_REPRICED_OPCODES: [u8; 2] = [EXTCODESIZE, EXTCODECOPY];
+
+/// Halts like an opcode of a later hardfork executed before its activation.
+fn opcode_not_activated<'a, 'host, Host, R>(
+    _context: revm::interpreter::InstructionContext<
+        '_,
+        EVMInnerContext<'a, 'host, Host, R>,
+        EthInterpreter,
+    >,
+) -> InstructionExecResult
+where
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+{
+    Err(InstructionResult::NotActivated)
+}
+
+/// On Amsterdam, make the instruction set behave like Osaka for what is not
+/// ready: `SLOTNUM` is invalid and repriced opcodes cost what they
+/// do in Osaka. No-op for any other spec.
+fn install_osaka_instruction_set<'a, 'host, Host, R, INSP>(
+    evm: &mut EvmInspection<'a, 'host, Host, INSP, R>,
+    spec_id: SpecId,
+) where
+    Host: StorageV1 + KeySpaceLoader,
+    R: Registry<Journal = tezosx_journal::TezosXJournal>,
+{
+    if spec_id != SpecId::AMSTERDAM {
+        return;
+    }
+    for opcode in AMSTERDAM_OPCODES {
+        evm.instruction.insert_instruction(
+            opcode,
+            revm::interpreter::Instruction::new(opcode_not_activated::<Host, R>),
+            0,
+        );
+    }
+    let osaka_gas = gas_table_spec(SpecId::OSAKA);
+    for opcode in AMSTERDAM_REPRICED_OPCODES {
+        evm.instruction
+            .insert_gas(opcode, osaka_gas[opcode as usize]);
+    }
 }
 
 /// EVM opcode for `ORIGIN` (0x32). Stable across all hardforks since
@@ -546,6 +644,10 @@ where
     // `Journal::new` is `unimplemented!()` and will panic.
     let mut journal = Journal::new_with_inner(db, journal);
     journal.set_spec_id(spec_id);
+    journal.set_eip7708_config(
+        cfg.is_eip7708_disabled(),
+        cfg.is_eip8246_delayed_clear_disabled(),
+    );
     let ctx = Context {
         tx,
         block,
@@ -559,6 +661,7 @@ where
         .build_mainnet_with_inspector(TracerInspector)
         .with_precompiles(precompiles);
     install_etherlink_origin(&mut evm);
+    install_osaka_instruction_set(&mut evm, spec_id);
     if is_cross_runtime {
         install_etherlink_gasprice(&mut evm);
     }
@@ -604,6 +707,10 @@ where
     // `Journal::new` is `unimplemented!()` and will panic.
     let mut journal = Journal::new_with_inner(db, journal);
     journal.set_spec_id(spec_id);
+    journal.set_eip7708_config(
+        cfg.is_eip7708_disabled(),
+        cfg.is_eip8246_delayed_clear_disabled(),
+    );
     let ctx = Context {
         tx,
         block,
@@ -615,6 +722,7 @@ where
     };
     let mut evm = ctx.build_mainnet().with_precompiles(precompiles);
     install_etherlink_origin(&mut evm);
+    install_osaka_instruction_set(&mut evm, spec_id);
     if is_cross_runtime {
         install_etherlink_gasprice(&mut evm);
     }
@@ -1207,6 +1315,8 @@ mod test {
         test::utilities::CallAndRevert::{self, callAndRevertCall},
     };
     use crate::{run_transaction, ExecutionOutcome};
+    use revm::bytecode::opcode::{DUPN, EXCHANGE, SLOTNUM, SWAPN};
+    use revm::primitives::hardfork::SpecId;
 
     mod utilities {
         use alloy_sol_types::sol;
@@ -2504,7 +2614,6 @@ mod test {
                     only_top_call: false,
                     with_logs: false,
                 },
-                DEFAULT_SPEC_ID,
                 None,
             )));
 
@@ -5951,7 +6060,7 @@ mod test {
         use crate::{
             run_transaction,
             test::{
-                utilities::{fund, Registry, DEFAULT_SPEC_ID, STATIC_CALLER_BYTECODE},
+                utilities::{fund, Registry, STATIC_CALLER_BYTECODE},
                 GAS_LIMIT,
             },
             ExecutionOutcome, GasData, TransactionOrigin,
@@ -6039,7 +6148,6 @@ mod test {
                     only_top_call: false,
                     with_logs: false,
                 },
-                DEFAULT_SPEC_ID,
                 Some(tx_hash),
             ))
         }
@@ -6305,7 +6413,6 @@ mod test {
                     only_top_call: false,
                     with_logs: false,
                 },
-                DEFAULT_SPEC_ID,
                 Some(tx_hash),
             );
 
@@ -6441,7 +6548,6 @@ mod test {
                     only_top_call: false,
                     with_logs: false,
                 },
-                DEFAULT_SPEC_ID,
                 Some(tx_hash),
             );
 
@@ -8220,6 +8326,281 @@ mod test {
                 wei(1),
             )
             .is_err());
+        }
+    }
+
+    /// Runs one transaction from a funded caller under `spec_id`, with
+    /// `contracts` (address, code, balance) pre-installed.
+    fn run_under_spec(
+        spec_id: SpecId,
+        contracts: &[(Address, Vec<u8>, U256)],
+        destination: Option<Address>,
+        call_data: Vec<u8>,
+        value: U256,
+    ) -> ExecutionOutcome {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut block_constants = BlockConstants::test_block_with_no_fees();
+        block_constants.spec_id = spec_id;
+
+        let caller = Address::from_slice(&[0x11; 20]);
+        let funded = AccountInfo {
+            balance: U256::from(10).pow(U256::from(30)),
+            nonce: 0,
+            code_hash: Default::default(),
+            origin: AccountOrigin::Unclassified,
+            code: None,
+        };
+        StorageAccount::from_address(&caller)
+            .unwrap()
+            .set_info_without_code(rk.eth_accounts_mut(), funded)
+            .unwrap();
+        for (address, code, balance) in contracts {
+            let bytecode = Bytecode::new_raw(Bytes::from(code.clone()));
+            let info = AccountInfo {
+                balance: *balance,
+                nonce: 0,
+                code_hash: bytes_hash(bytecode.original_byte_slice()),
+                origin: AccountOrigin::Unclassified,
+                code: Some(bytecode),
+            };
+            StorageAccount::from_address(address)
+                .unwrap()
+                .set_info(rk.eth_accounts_mut(), info)
+                .unwrap();
+        }
+
+        let registry = Registry::new();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        run_transaction(
+            &mut rk,
+            &registry,
+            &mut journal,
+            &block_constants,
+            None,
+            caller,
+            destination,
+            Bytes::from(call_data),
+            GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+            value,
+            None,
+            false,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+        )
+        .unwrap()
+    }
+
+    /// Runs the same transaction under Osaka and Amsterdam, asserts the
+    /// results are identical and returns the Amsterdam outcome.
+    fn run_on_osaka_and_amsterdam(
+        contracts: &[(Address, Vec<u8>, U256)],
+        destination: Option<Address>,
+        call_data: Vec<u8>,
+        value: U256,
+    ) -> ExecutionOutcome {
+        let osaka = run_under_spec(
+            SpecId::OSAKA,
+            contracts,
+            destination,
+            call_data.clone(),
+            value,
+        );
+        let amsterdam =
+            run_under_spec(SpecId::AMSTERDAM, contracts, destination, call_data, value);
+        assert_eq!(osaka.result, amsterdam.result);
+        amsterdam
+    }
+
+    /// Initcode that deploys `runtime` as contract code.
+    fn initcode_deploying(runtime: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(runtime.len()).unwrap().to_be_bytes();
+        // PUSH2 len; DUP1; PUSH1 12; PUSH1 0; CODECOPY; PUSH1 0; RETURN
+        let mut code = vec![
+            0x61, length[0], length[1], 0x80, 0x60, 0x0c, 0x60, 0x00, 0x39, 0x60, 0x00,
+            0xf3,
+        ];
+        code.extend_from_slice(runtime);
+        code
+    }
+
+    fn contract_address() -> Address {
+        Address::from_slice(&[0x22; 20])
+    }
+
+    fn call_contract_on_osaka_and_amsterdam(code: Vec<u8>) -> ExecutionOutcome {
+        run_on_osaka_and_amsterdam(
+            &[(contract_address(), code, U256::from(1000))],
+            Some(contract_address()),
+            vec![],
+            U256::ZERO,
+        )
+    }
+
+    #[test]
+    fn amsterdam_transfer_matches_osaka_without_transfer_log() {
+        let outcome = run_on_osaka_and_amsterdam(
+            &[],
+            Some(Address::from_slice(&[0x33; 20])),
+            vec![],
+            U256::from(5),
+        );
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_transfer_to_contract_matches_osaka_without_transfer_log() {
+        let outcome = run_on_osaka_and_amsterdam(
+            &[(contract_address(), vec![0x00], U256::ZERO)],
+            Some(contract_address()),
+            vec![],
+            U256::from(5),
+        );
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_contract_creation_matches_osaka() {
+        let outcome = run_on_osaka_and_amsterdam(
+            &[],
+            None,
+            initcode_deploying(&[0x5b; 3000]),
+            U256::ZERO,
+        );
+        assert!(outcome.result.is_success());
+    }
+
+    #[test]
+    fn amsterdam_rejects_code_above_osaka_size_limit() {
+        let outcome = run_on_osaka_and_amsterdam(
+            &[],
+            None,
+            initcode_deploying(&[0x00; 25 * 1024]),
+            U256::ZERO,
+        );
+        assert!(
+            matches!(outcome.result, ExecutionResult::Halt { .. }),
+            "25 KiB of code must be rejected, got {:?}",
+            outcome.result
+        );
+    }
+
+    #[test]
+    fn amsterdam_sstore_new_slot_and_clear_matches_osaka() {
+        // SSTORE(0, 1); SSTORE(0, 0); STOP
+        let outcome = call_contract_on_osaka_and_amsterdam(vec![
+            0x60, 0x01, 0x60, 0x00, 0x55, 0x60, 0x00, 0x60, 0x00, 0x55, 0x00,
+        ]);
+        assert!(outcome.result.is_success());
+    }
+
+    #[test]
+    fn amsterdam_cold_account_access_matches_osaka() {
+        let target = [0x44; 20];
+        // EXTCODESIZE(target); POP; EXTCODECOPY(target, 0, 0, 0); STOP
+        let mut code = vec![0x73];
+        code.extend_from_slice(&target);
+        code.extend_from_slice(&[0x3b, 0x50, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73]);
+        code.extend_from_slice(&target);
+        code.extend_from_slice(&[0x3c, 0x00]);
+        let outcome = call_contract_on_osaka_and_amsterdam(code);
+        assert!(outcome.result.is_success());
+    }
+
+    #[test]
+    fn amsterdam_calldata_floor_matches_osaka() {
+        let call_data = (0..2000u32)
+            .map(|i| if i % 3 == 0 { 0 } else { 0xab })
+            .collect();
+        let outcome = run_on_osaka_and_amsterdam(
+            &[(contract_address(), vec![0x00], U256::ZERO)],
+            Some(contract_address()),
+            call_data,
+            U256::ZERO,
+        );
+        assert!(outcome.result.is_success());
+    }
+
+    #[test]
+    fn amsterdam_selfdestruct_to_other_account_matches_osaka() {
+        // SELFDESTRUCT(beneficiary)
+        let mut code = vec![0x73];
+        code.extend_from_slice(&[0x55; 20]);
+        code.push(0xff);
+        let outcome = call_contract_on_osaka_and_amsterdam(code);
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_selfdestruct_to_self_burns_like_osaka() {
+        // The runtime creates a child that selfdestructs to itself, then
+        // returns the child's balance: Osaka burns it, Amsterdam keeps it.
+        let code = vec![
+            // MSTORE(0, 0x30ff): the child initcode, ADDRESS SELFDESTRUCT
+            0x61, 0x30, 0xff, 0x60, 0x00, 0x52, //
+            // CREATE(value = 5, offset = 30, size = 2)
+            0x60, 0x02, 0x60, 0x1e, 0x60, 0x05, 0xf0, //
+            // BALANCE, then RETURN it as a word
+            0x31, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3,
+        ];
+        let outcome = call_contract_on_osaka_and_amsterdam(code);
+        assert_eq!(outcome.result.output().unwrap().as_ref(), &[0u8; 32][..]);
+    }
+
+    #[test]
+    fn amsterdam_static_gas_differs_from_osaka_only_for_repriced_opcodes() {
+        let osaka = revm::interpreter::instructions::gas_table_spec(SpecId::OSAKA);
+        let amsterdam =
+            revm::interpreter::instructions::gas_table_spec(SpecId::AMSTERDAM);
+        for opcode in 0..=u8::MAX {
+            if crate::AMSTERDAM_REPRICED_OPCODES.contains(&opcode)
+                || crate::AMSTERDAM_OPCODES.contains(&opcode)
+            {
+                continue;
+            }
+            assert_eq!(
+                osaka[opcode as usize], amsterdam[opcode as usize],
+                "opcode {opcode:#x} static gas differs between Osaka and Amsterdam"
+            );
+        }
+    }
+
+    #[test]
+    fn amsterdam_slotnum_is_invalid_like_osaka() {
+        let outcome = call_contract_on_osaka_and_amsterdam(vec![SLOTNUM, 0x00, 0x00]);
+        assert!(
+            matches!(outcome.result, ExecutionResult::Halt { .. }),
+            "SLOTNUM must halt, got {:?}",
+            outcome.result
+        );
+    }
+
+    #[test]
+    fn amsterdam_stack_opcodes_execute() {
+        // Enough stack items for the deepest access of each opcode.
+        let mut prefix = Vec::new();
+        for _ in 0..20 {
+            prefix.extend_from_slice(&[0x60, 0x01]);
+        }
+        for (opcode, immediate) in [(DUPN, 0x80), (SWAPN, 0x80), (EXCHANGE, 0x8e)] {
+            let mut code = prefix.clone();
+            code.extend_from_slice(&[opcode, immediate, 0x00]);
+            let outcome = run_under_spec(
+                SpecId::AMSTERDAM,
+                &[(contract_address(), code, U256::from(1000))],
+                Some(contract_address()),
+                vec![],
+                U256::ZERO,
+            );
+            assert!(
+                outcome.result.is_success(),
+                "opcode {opcode:#x} must execute, got {:?}",
+                outcome.result
+            );
         }
     }
 }

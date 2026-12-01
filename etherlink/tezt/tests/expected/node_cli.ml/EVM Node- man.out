@@ -804,7 +804,7 @@ Kernel commands:
       [--dal-publishers-whitelist <tz1...,tz2...,...>] [--enable-dal]
       [--disable-legacy-dal-signals] [--enable-multichain] [--l2-chain-id <1>]
       [--max-delayed-inbox-blueprint-length <1000>] [--enable-fast-withdrawal]
-      [--enable-fast-fa-withdrawal] [--evm-version <cancun|shanghai|prague|osaka>]
+      [--enable-fast-fa-withdrawal] [--evm-version <cancun|shanghai|prague|osaka|amsterdam>]
       [--set-code <0x...,0x....>] [-r --with-runtime <RUNTIME[:TARGET_SUNRISE_LEVEL]>]
       [--tez-bootstrap-balance <3800000>] [--tez-bootstrap-account <edp...>]
       [--tez-bootstrap-contract <KT1...,0x...,0x....>]
@@ -863,8 +863,8 @@ Kernel commands:
     --enable-fast-withdrawal: Enable flag enable_fast_withdrawal in the installer config.
     --enable-fast-fa-withdrawal: Enable flag enable_fast_fa_withdrawal in the installer
       config.
-    --evm-version <cancun|shanghai|prague|osaka>: Value for evm_version in the installer
-      config.
+    --evm-version <cancun|shanghai|prague|osaka|amsterdam>: Value for evm_version in the
+      installer config.
     --set-code <0x...,0x....>: Add code to an account in the installer config.
     -r --with-runtime <RUNTIME[:TARGET_SUNRISE_LEVEL]>: Enable a Tezos X experimental runtime
       alongside the default Ethereum runtime of Etherlink. An optional target sunrise level

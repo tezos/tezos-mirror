@@ -255,12 +255,20 @@ impl<
         StateLoad<SelfDestructResult>,
         JournalLoadError<<Self::Database as RevmDatabase>::Error>,
     > {
-        self.journal.evm.inner.selfdestruct(
-            &mut self.database,
-            address,
-            target,
-            skip_cold_load,
-        )
+        // Amsterdam is kept dormant: revm only reads the spec here to burn
+        // (Osaka) or keep (Amsterdam) the balance of a contract that
+        // self-destructs to itself, so run it as Osaka.
+        // TODO: L2-2401
+        // Run it under the real spec once EIP-8246 is activated.
+        let inner = &mut self.journal.evm.inner;
+        let spec = inner.cfg.spec;
+        if spec == SpecId::AMSTERDAM {
+            inner.cfg.spec = SpecId::OSAKA;
+        }
+        let result =
+            inner.selfdestruct(&mut self.database, address, target, skip_cold_load);
+        inner.cfg.spec = spec;
+        result
     }
 
     fn warm_coinbase_account(&mut self, address: Address) {

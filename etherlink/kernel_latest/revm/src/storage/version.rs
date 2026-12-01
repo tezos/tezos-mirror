@@ -8,7 +8,6 @@ use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError};
 
 const EVM_VERSION_KEY: Key = Key::from_static(b"/evm_version");
 
-// Note: Glamsterdam: there is no Amsterdam variant yet.
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
 #[repr(u32)]
 pub enum EVMVersion {
@@ -17,6 +16,7 @@ pub enum EVMVersion {
     Prague = 2,
     #[default]
     Osaka = 3,
+    Amsterdam = 4,
 }
 
 impl EVMVersion {
@@ -30,6 +30,7 @@ impl EVMVersion {
             1 => EVMVersion::Cancun,
             2 => EVMVersion::Prague,
             3 => EVMVersion::Osaka,
+            4 => EVMVersion::Amsterdam,
             _ => EVMVersion::default(),
         }
     }
@@ -42,6 +43,7 @@ impl From<EVMVersion> for SpecId {
             EVMVersion::Cancun => SpecId::CANCUN,
             EVMVersion::Prague => SpecId::PRAGUE,
             EVMVersion::Osaka => SpecId::OSAKA,
+            EVMVersion::Amsterdam => SpecId::AMSTERDAM,
         }
     }
 }
@@ -86,6 +88,51 @@ mod tests {
 
     const LEGACY_EVM_VERSION: RefPath =
         RefPath::assert_from(b"/evm/world_state/evm_version");
+
+    const ALL_VERSIONS: [EVMVersion; 5] = [
+        EVMVersion::Shanghai,
+        EVMVersion::Cancun,
+        EVMVersion::Prague,
+        EVMVersion::Osaka,
+        EVMVersion::Amsterdam,
+    ];
+
+    #[test]
+    fn every_evm_version_round_trips_through_le_bytes() {
+        for version in ALL_VERSIONS {
+            assert_eq!(EVMVersion::from_le_bytes(version.to_le_bytes()), version);
+        }
+    }
+
+    #[test]
+    fn amsterdam_is_encoded_as_4() {
+        assert_eq!(EVMVersion::Amsterdam.to_le_bytes(), [4, 0, 0, 0]);
+        assert_eq!(
+            EVMVersion::from_le_bytes([4, 0, 0, 0]),
+            EVMVersion::Amsterdam
+        );
+    }
+
+    #[test]
+    fn unknown_evm_version_reads_as_default() {
+        assert_eq!(
+            EVMVersion::from_le_bytes([5, 0, 0, 0]),
+            EVMVersion::default()
+        );
+        assert_eq!(
+            EVMVersion::from_le_bytes([4, 0, 0, 1]),
+            EVMVersion::default()
+        );
+    }
+
+    #[test]
+    fn evm_versions_map_to_their_spec_id() {
+        assert_eq!(SpecId::from(EVMVersion::Shanghai), SpecId::SHANGHAI);
+        assert_eq!(SpecId::from(EVMVersion::Cancun), SpecId::CANCUN);
+        assert_eq!(SpecId::from(EVMVersion::Prague), SpecId::PRAGUE);
+        assert_eq!(SpecId::from(EVMVersion::Osaka), SpecId::OSAKA);
+        assert_eq!(SpecId::from(EVMVersion::Amsterdam), SpecId::AMSTERDAM);
+    }
 
     #[test]
     fn evm_version_uses_the_world_state_keyspace() {

@@ -6,21 +6,28 @@
 (*                                                                           *)
 (*****************************************************************************)
 
-type t = Shanghai | Cancun | Prague | Osaka
+type t = Shanghai | Cancun | Prague | Osaka | Amsterdam
 
 let to_string = function
   | Shanghai -> "shanghai"
   | Cancun -> "cancun"
   | Prague -> "prague"
   | Osaka -> "osaka"
+  | Amsterdam -> "amsterdam"
 
 let to_solidity_evm_version = function
   | Shanghai -> "shanghai"
   | Cancun -> "cancun"
   | Prague -> "prague"
-  | Osaka -> "osaka"
+  (* solc 0.8.30 does not know Amsterdam yet. *)
+  | Osaka | Amsterdam -> "osaka"
 
-let number = function Shanghai -> 0 | Cancun -> 1 | Prague -> 2 | Osaka -> 3
+let number = function
+  | Shanghai -> 0
+  | Cancun -> 1
+  | Prague -> 2
+  | Osaka -> 3
+  | Amsterdam -> 4
 
 let compare a b = number a - number b
 

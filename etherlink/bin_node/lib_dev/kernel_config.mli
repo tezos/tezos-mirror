@@ -6,7 +6,7 @@
 (*                                                                           *)
 (*****************************************************************************)
 
-type evm_version = Shanghai | Cancun | Prague | Osaka
+type evm_version = Shanghai | Cancun | Prague | Osaka | Amsterdam
 
 (** [make ~boostrap_balance ?bootstrap_accounts ... ~output ()]
     generates a configuration file located at [output], where
