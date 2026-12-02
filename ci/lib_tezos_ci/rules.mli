@@ -172,6 +172,10 @@ val on_tezos_namespace : If.t
 (** A rule that is true if [CI_PROJECT_NAMESPACE] is not [tezos]. *)
 val not_on_tezos_namespace : If.t
 
+(** A rule that is true if [CI_PROJECT_NAMESPACE] is [nomadic-labs/private],
+    the namespace of the security repository. *)
+val on_security_namespace : If.t
+
 (** A rule that is true if [CI_MERGE_REQUEST_TARGET_BRANCH_NAME] is the
     project's default branch ([CI_DEFAULT_BRANCH]). *)
 val merge_request_targets_default_branch : If.t

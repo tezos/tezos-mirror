@@ -55,11 +55,7 @@ let before_merging =
 let merge_train =
   Cacio.new_global_pipeline
     "merge_train"
-    (lazy
-      Rules.(
-        If.(
-          merge_request && merge_train
-          && (on_tezos_namespace || not merge_request_targets_default_branch))))
+    (lazy Rules.(If.(on_security_namespace && merge_request && merge_train)))
     ~merge_request:true
     ~allow_manual_jobs:false
     ~auto_cancel:Types.{on_job_failure = true; on_new_commit = false}
