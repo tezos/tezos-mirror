@@ -385,14 +385,15 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
     /// its snapshot still holds, keeping the live writes. The next savepoint
     /// starts the stack again at index 0.
     ///
-    /// Reserved for the Michelson journal, as [`Self::tez_accounts_savepoint`].
-    pub fn tez_accounts_release_all(&mut self) {
+    /// Reserved for the Michelson journal, as [`Self::michelson_savepoint`].
+    pub fn michelson_release_all(&mut self) {
         self.tez_accounts_snapshot.commit()
     }
 
-    /// The snapshot of `/tez/tez_accounts`.
-    pub fn tez_accounts_snapshot(&self) -> &Snapshot<Host::KeySpace> {
-        &self.tez_accounts_snapshot
+    /// The number of Michelson savepoints open: the snapshot of
+    /// `/tez/tez_accounts` holds one backup per savepoint open.
+    pub fn michelson_savepoints(&self) -> usize {
+        self.tez_accounts_snapshot.len()
     }
 
     /// Opens a savepoint of `/tez/tez_accounts` on its snapshot, loading its
@@ -411,7 +412,7 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
     /// leaves the count wrong.
     // TODO: L2-2253
     // Keep the count with the snapshot, so that nothing has to be in sync.
-    pub fn tez_accounts_savepoint(&mut self) -> Result<(), SnapshotError> {
+    pub fn michelson_savepoint(&mut self) -> Result<(), SnapshotError> {
         self.tez_accounts_snapshot
             .savepoint(&mut self.host, &self.keyspaces.tez_accounts)
     }
@@ -422,11 +423,8 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
     /// Fails with [`SnapshotError::ReleaseAboveHeight`], and releases
     /// nothing, when fewer than `height` savepoints are open.
     ///
-    /// Reserved for the Michelson journal, as [`Self::tez_accounts_savepoint`].
-    pub fn tez_accounts_release_to(
-        &mut self,
-        height: usize,
-    ) -> Result<(), SnapshotError> {
+    /// Reserved for the Michelson journal, as [`Self::michelson_savepoint`].
+    pub fn michelson_release_to(&mut self, height: usize) -> Result<(), SnapshotError> {
         self.tez_accounts_snapshot.release_to(height)
     }
 
@@ -436,8 +434,8 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
     /// Fails with [`SnapshotError::NoSavepoint`], and leaves
     /// `/tez/tez_accounts` unchanged, when no savepoint is open.
     ///
-    /// Reserved for the Michelson journal, as [`Self::tez_accounts_savepoint`].
-    pub fn tez_accounts_rollback(&mut self) -> Result<(), SnapshotError> {
+    /// Reserved for the Michelson journal, as [`Self::michelson_savepoint`].
+    pub fn michelson_rollback(&mut self) -> Result<(), SnapshotError> {
         self.tez_accounts_snapshot
             .rollback(&mut self.keyspaces.tez_accounts)
     }
@@ -448,8 +446,8 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
     /// Fails with [`SnapshotError::NoSavepoint`], and leaves
     /// `/tez/tez_accounts` unchanged, when no savepoint is open.
     ///
-    /// Reserved for the Michelson journal, as [`Self::tez_accounts_savepoint`].
-    pub fn tez_accounts_restore_top(&mut self) -> Result<(), SnapshotError> {
+    /// Reserved for the Michelson journal, as [`Self::michelson_savepoint`].
+    pub fn michelson_restore_top(&mut self) -> Result<(), SnapshotError> {
         self.tez_accounts_snapshot
             .restore_top(&mut self.keyspaces.tez_accounts)
     }
@@ -982,17 +980,14 @@ mod tests {
     fn tez_accounts_snapshot_starts_empty() {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        assert_eq!(rk.tez_accounts_snapshot().len(), 0);
-        assert_eq!(rk.tez_accounts_release_to(0), Ok(()));
+        assert_eq!(rk.michelson_savepoints(), 0);
+        assert_eq!(rk.michelson_release_to(0), Ok(()));
         assert_eq!(
-            rk.tez_accounts_release_to(1),
+            rk.michelson_release_to(1),
             Err(SnapshotError::ReleaseAboveHeight { height: 1, len: 0 })
         );
-        assert_eq!(rk.tez_accounts_rollback(), Err(SnapshotError::NoSavepoint));
-        assert_eq!(
-            rk.tez_accounts_restore_top(),
-            Err(SnapshotError::NoSavepoint)
-        );
+        assert_eq!(rk.michelson_rollback(), Err(SnapshotError::NoSavepoint));
+        assert_eq!(rk.michelson_restore_top(), Err(SnapshotError::NoSavepoint));
     }
 
     #[test]
@@ -1000,27 +995,27 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         rk.tez_accounts_mut().set(&PROBE, b"v0").unwrap();
-        rk.tez_accounts_savepoint().unwrap();
+        rk.michelson_savepoint().unwrap();
         rk.tez_accounts_mut().set(&PROBE, b"v1").unwrap();
-        rk.tez_accounts_restore_top().unwrap();
+        rk.michelson_restore_top().unwrap();
         assert_eq!(rk.tez_accounts().get(&PROBE).as_deref(), Some(&b"v0"[..]));
 
         rk.tez_accounts_mut().set(&PROBE, b"v2").unwrap();
-        rk.tez_accounts_savepoint().unwrap();
+        rk.michelson_savepoint().unwrap();
         rk.tez_accounts_mut().set(&PROBE, b"v3").unwrap();
-        rk.tez_accounts_rollback().unwrap();
+        rk.michelson_rollback().unwrap();
         assert_eq!(rk.tez_accounts().get(&PROBE).as_deref(), Some(&b"v2"[..]));
-        assert_eq!(rk.tez_accounts_snapshot().len(), 1);
+        assert_eq!(rk.michelson_savepoints(), 1);
 
         rk.tez_accounts_mut().set(&PROBE, b"v4").unwrap();
-        rk.tez_accounts_release_all();
+        rk.michelson_release_all();
         assert_eq!(rk.tez_accounts().get(&PROBE).as_deref(), Some(&b"v4"[..]));
-        assert_eq!(rk.tez_accounts_snapshot().len(), 0);
+        assert_eq!(rk.michelson_savepoints(), 0);
         // Releasing every savepoint dropped the backup still held.
         let backup = RefPath::assert_from(b"/__savepoint/0/tez/tez_accounts/probe");
         assert!(rk.host().store_has(&backup).unwrap().is_none());
         // And the stack starts again at index 0.
-        rk.tez_accounts_savepoint().unwrap();
+        rk.michelson_savepoint().unwrap();
         assert_eq!(rk.host().store_read_all(&backup).unwrap(), b"v4");
     }
 
@@ -1396,24 +1391,21 @@ mod tests {
     fn a_savepoint_of_the_parent_is_usable_again_after_promote() {
         let mut host = seeded_host();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        rk.tez_accounts_savepoint().unwrap();
+        rk.michelson_savepoint().unwrap();
         rk.tez_accounts_mut().set(&PROBE, b"outer").unwrap();
         let mut copy = rk.start_safe().unwrap();
-        assert_eq!(copy.tez_accounts_snapshot().len(), 0);
+        assert_eq!(copy.michelson_savepoints(), 0);
+        assert_eq!(copy.michelson_rollback(), Err(SnapshotError::NoSavepoint));
         assert_eq!(
-            copy.tez_accounts_rollback(),
-            Err(SnapshotError::NoSavepoint)
-        );
-        assert_eq!(
-            copy.tez_accounts_release_to(1),
+            copy.michelson_release_to(1),
             Err(SnapshotError::ReleaseAboveHeight { height: 1, len: 0 })
         );
         copy.tez_accounts_mut().set(&PROBE, b"inner").unwrap();
         let keyspaces = copy.into_keyspaces().unwrap();
         rk.promote_from(keyspaces).unwrap();
 
-        assert_eq!(rk.tez_accounts_snapshot().len(), 1);
-        rk.tez_accounts_rollback().unwrap();
+        assert_eq!(rk.michelson_savepoints(), 1);
+        rk.michelson_rollback().unwrap();
         assert_eq!(
             rk.tez_accounts().get(&PROBE).as_deref(),
             Some(&b"before"[..])
@@ -1427,7 +1419,7 @@ mod tests {
         let mut host = seeded_host();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut copy = rk.start_safe().unwrap();
-        copy.tez_accounts_savepoint().unwrap();
+        copy.michelson_savepoint().unwrap();
         assert_eq!(copy.host().host.store_read_all(&backup).unwrap(), b"before");
         assert_eq!(
             copy.host()
@@ -1437,7 +1429,7 @@ mod tests {
             None
         );
         copy.tez_accounts_mut().set(&PROBE, b"after").unwrap();
-        copy.tez_accounts_release_to(0).unwrap();
+        copy.michelson_release_to(0).unwrap();
         let keyspaces = copy.into_keyspaces().unwrap();
         rk.promote_from(keyspaces).unwrap();
         assert_eq!(rk.host().store_has(&backup).unwrap(), None);
@@ -1456,12 +1448,12 @@ mod tests {
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut copy = rk.start_safe().unwrap();
         let mut nested = copy.start_safe().unwrap();
-        nested.tez_accounts_savepoint().unwrap();
+        nested.michelson_savepoint().unwrap();
         assert_eq!(
             nested.host().host.store_read_all(&backup).unwrap(),
             b"before"
         );
-        nested.tez_accounts_release_to(0).unwrap();
+        nested.michelson_release_to(0).unwrap();
         assert_eq!(nested.host().host.store_has(&backup).unwrap(), None);
     }
 
@@ -1484,7 +1476,7 @@ mod tests {
         let mut host = seeded_host();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut copy = rk.start_safe().unwrap();
-        copy.tez_accounts_savepoint().unwrap();
+        copy.michelson_savepoint().unwrap();
         assert_eq!(
             copy.into_keyspaces().err(),
             Some(SafeCopyError::SavepointsOpen(1))
@@ -1498,10 +1490,10 @@ mod tests {
         {
             let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
             let mut copy = rk.start_safe().unwrap();
-            copy.tez_accounts_savepoint().unwrap();
+            copy.michelson_savepoint().unwrap();
             copy.tez_accounts_mut().set(&PROBE, b"inside").unwrap();
-            copy.tez_accounts_savepoint().unwrap();
-            assert_eq!(copy.tez_accounts_snapshot().len(), 2);
+            copy.michelson_savepoint().unwrap();
+            assert_eq!(copy.michelson_savepoints(), 2);
             assert!(copy.host().host.store_has(&backups).unwrap().is_some());
             copy.revert_safe().unwrap();
             assert_eq!(
@@ -2029,10 +2021,10 @@ mod tests {
         let mut copy = rk.start_safe().unwrap();
         let mut nested = copy.start_safe().unwrap();
         for _ in 0..1000 {
-            nested.tez_accounts_savepoint().unwrap();
+            nested.michelson_savepoint().unwrap();
         }
-        assert_eq!(nested.tez_accounts_snapshot().len(), 1000);
-        nested.tez_accounts_release_all();
+        assert_eq!(nested.michelson_savepoints(), 1000);
+        nested.michelson_release_all();
         nested.revert_safe().unwrap();
     }
 }

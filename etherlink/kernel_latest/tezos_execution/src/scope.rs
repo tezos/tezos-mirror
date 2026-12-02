@@ -656,7 +656,7 @@ mod tests {
             },
         );
 
-        assert_eq!(rk.tez_accounts_snapshot().len(), 1);
+        assert_eq!(rk.michelson_savepoints(), 1);
         assert_eq!(
             rk.host().store_has(&COPY_BACKUP).expect("readable"),
             None,
@@ -751,7 +751,7 @@ mod tests {
             |scope| -> Result<Close<()>, OperationError> {
                 let (scoped_rk, scoped_journal) = scope.parts_mut();
                 scoped_rk
-                    .tez_accounts_savepoint()
+                    .michelson_savepoint()
                     .expect("the untracked savepoint is open");
                 scoped_rk
                     .host_mut()
@@ -777,7 +777,7 @@ mod tests {
             rk.host().store_read_all(&probe()).expect("readable"),
             b"before"
         );
-        assert_eq!(rk.tez_accounts_snapshot().len(), 0);
+        assert_eq!(rk.michelson_savepoints(), 0);
         assert_eq!(rk.host().store_has(&COPY_BACKUP).expect("readable"), None);
         assert_eq!(rk.host().store_has(&TMP_PATH).expect("readable"), None);
         assert_eq!(journal.michelson.origination_index(), index_before);

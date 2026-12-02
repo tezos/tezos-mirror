@@ -1589,7 +1589,7 @@ mod test {
                 }
                 if self.serve_snapshot_error {
                     journal.michelson.checkpoint(rk).unwrap();
-                    rk.tez_accounts_release_all();
+                    rk.michelson_release_all();
                     return http::Response::builder()
                         .status(http::StatusCode::BAD_REQUEST)
                         .body(vec![])

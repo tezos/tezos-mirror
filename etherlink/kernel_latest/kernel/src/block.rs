@@ -1318,7 +1318,7 @@ mod tests {
         let error = BlockScope::run(&mut live, Opening::Start, |scope| {
             let copy = scope.rk_mut();
             copy.tez_accounts_mut().set(&probe, b"block").unwrap();
-            copy.tez_accounts_savepoint().unwrap();
+            copy.michelson_savepoint().unwrap();
             Err::<Close<()>, _>(anyhow::anyhow!("the block failed"))
         })
         .expect_err("the block fails");
