@@ -113,6 +113,24 @@ case "$(uname -m)" in
 esac
 
 cd opam-repository
+
+# Remove package versions that opam does not see. opam compares versions like
+# Debian does, so for instance it considers [ocaml-variants.5.5.0+introcaml] and
+# [ocaml-variants.5.5.0+introcaml0] to be the same version, and only loads one
+# of them. [opam admin filter] does not remove the other one, which would then
+# remain in the repository and make [opam list --all] in Dockerfile.build
+# return a package that cannot be installed.
+opam admin list --all --all-versions --short --columns=package |
+  LC_COLLATE=C sort > ../visible-packages
+for d in packages/*/*; do echo "${d##*/}"; done |
+  LC_COLLATE=C sort |
+  LC_COLLATE=C comm -23 - ../visible-packages |
+  while read -r package_version; do
+    echo "Remove ${package_version}, which opam does not see."
+    rm -rf "packages/${package_version%%.*}/${package_version}"
+  done
+rm ../visible-packages
+
 OPAMSOLVERTIMEOUT=600 opam admin filter --yes --resolve \
   "octez-deps,release-tools-deps,ocaml,ocaml-base-compiler,odoc,ledgerwallet,caqti-driver-postgresql,$dummy_pkg" \
   --environment "os=linux,arch=$arch,os-family=alpine,os-distribution=alpine"

@@ -110,7 +110,7 @@ opam pin add https://github.com/mattiasdrp/memtrace.git#16f4b8dfd3956768526c78ce
 # `v0.16.4` cherry-picking a work-in-progress pull request that improves the
 # mechanism to check `-mpopcnt` compatibility.
 echo "---- Pinning base"
-opam pin add https://github.com/vch9/base.git#7f6581ba5e29fd340266cb901a59f24ebfbe67f1 -y
+opam pin add https://github.com/vch9/base.git#7f6581ba5e29fd340266cb901a59f24ebfbe67f1 -n -y
 
 # Ask opam to find a solution that covers both:
 # - 'octez-deps', so that we can compile Octez;
@@ -136,8 +136,6 @@ opam lock opam/virtual/release-tools-deps.opam
 # 0b240d2960133fd3d8aa8f008d7aa79534caa3b9, ocaml-base-compiler now explicitly
 # depends on system libraries.
 # See https://github.com/ocaml/opam-repository/commit/0b240d2960133fd3d8aa8f008d7aa79534caa3b9
-# Similarly, since we rely on eio_main, our dependencies tree contain system
-# dependent libraries (e.g, on Linux, we use uring).
 #
 # Having these system-dependent libraries listed in our lock file make this
 # lock file system-dependent as well. Fortunately, lock files are not close
@@ -148,9 +146,6 @@ opam lock opam/virtual/release-tools-deps.opam
 ed -s octez-deps.opam.locked << EOF
 g/host-arch-/d
 g/host-system-/d
-g/eio_linux/d
-g/eio_posix/d
-g/uring/d
 w
 EOF
 
