@@ -95,6 +95,27 @@ fn compute_fees_balance_updates(
     vec![source_update, block_fees]
 }
 
+/// Debit `fee` from `source`, and return the receipt entries of the debit.
+/// A zero fee has none.
+///
+/// Fails with [`ValidityError::CantPayFees`] when `source` does not hold
+/// `fee`.
+fn debit_fee(
+    tez_accounts: &mut impl KeySpace,
+    source: &TezosImplicitAccount,
+    fee: Mutez,
+) -> Result<Vec<BalanceUpdate>, ValidityError> {
+    let balance = source
+        .balance(tez_accounts)?
+        .checked_sub(fee)
+        .map_err(|_| ValidityError::CantPayFees(fee))?;
+    // TODO: https://linear.app/tezos/issue/ENG-20
+    //   Debit the fee through the token module.
+    #[allow(clippy::disallowed_methods)]
+    source.set_balance(tez_accounts, &balance)?;
+    Ok(compute_fees_balance_updates(source.pkh(), fee))
+}
+
 /// In order to validate an operation, we need to check its signature,
 /// which requires obtaining the public key of the source.
 /// In all cases except Reveal, we obtain the public key from the context.
@@ -175,7 +196,6 @@ fn validate_source(
 
 fn validate_individual_operation(
     content: ManagerOperation<OperationContent>,
-    account_pkh: &PublicKeyHash,
     account_balance: &mut Mutez,
     account_counter: &mut Narith,
     total_fees: &mut Mutez,
@@ -242,17 +262,18 @@ fn validate_individual_operation(
         account_balance
     );
 
-    let balance_updates = compute_fees_balance_updates(account_pkh, fee);
-
     Ok(ValidatedOperation {
-        balance_updates,
+        balance_updates: Vec::new(),
         gas,
         content,
+        fee,
         amount,
     })
 }
 
 pub struct ValidatedOperation {
+    /// The balance updates of the operation: none when it is validated, then
+    /// those of its fee, added when the fee is debited.
     pub balance_updates: Vec<BalanceUpdate>,
     /// Gas available to this operation.
     /// Set from the operation's declared gas_limit, except for the
@@ -260,6 +281,8 @@ pub struct ValidatedOperation {
     /// during validation.
     pub gas: TezlinkOperationGas,
     pub content: ManagerOperation<OperationContent>,
+    /// The fee of the operation.
+    pub fee: Mutez,
     /// The operation's amount (Transaction) or initial balance
     /// (Origination), already validated to lie in the mutez domain.
     /// `Mutez::ZERO` for Reveal, which carries neither.
@@ -300,7 +323,7 @@ pub fn verify_signature(
 }
 
 /// Runs the checks of [`execute_validation`] and returns the validated batch,
-/// with the balance and the counter of the source after the batch.
+/// with the counter of the source after the batch.
 ///
 /// Fails with a [`ValidityError`] when a check fails or when the source cannot
 /// be read.
@@ -309,7 +332,7 @@ fn check_batch(
     operation: tezos_tezlink::operation::Operation,
     skip_signature_check: bool,
     required_fees: Option<Mutez>,
-) -> Result<(ValidatedBatch, Mutez, Narith), ValidityError> {
+) -> Result<(ValidatedBatch, Narith), ValidityError> {
     if operation.content.is_empty() {
         return Err(ValidityError::EmptyBatch);
     }
@@ -357,7 +380,6 @@ fn check_batch(
     let gas_charged_operation = unvalidated_operation.remove(0);
     validated_operations.push(validate_individual_operation(
         gas_charged_operation,
-        source_account.pkh(),
         &mut source_balance,
         &mut source_counter,
         &mut total_fees,
@@ -368,7 +390,6 @@ fn check_batch(
             .map_err(|err| ValidityError::GasLimitSetError(err.to_string()))?;
         let validated_operation = validate_individual_operation(
             content,
-            source_account.pkh(),
             &mut source_balance,
             &mut source_counter,
             &mut total_fees,
@@ -403,7 +424,6 @@ fn check_batch(
             validated_operations,
             total_fees,
         },
-        source_balance,
         source_counter,
     ))
 }
@@ -428,7 +448,7 @@ pub fn execute_validation<Host: StorageV1 + KeySpaceLoader>(
     skip_signature_check: bool,
     required_fees: Option<Mutez>,
 ) -> Result<ValidatedBatch, OperationError> {
-    let (batch, source_balance, source_counter) = check_batch(
+    let (mut batch, source_counter) = check_batch(
         rk.tez_accounts(),
         operation,
         skip_signature_check,
@@ -436,13 +456,12 @@ pub fn execute_validation<Host: StorageV1 + KeySpaceLoader>(
     )
     .map_err(OperationError::Validation)?;
     ValidationScope::run(rk, journal, |tez_accounts| {
-        // TODO: https://linear.app/tezos/issue/ENG-20
-        //   Debit the fee through the token module.
-        #[allow(clippy::disallowed_methods)]
-        batch
-            .source_account
-            .set_balance(tez_accounts, &source_balance)
-            .map_err(|error| OperationError::Validation(error.into()))?;
+        for operation in &mut batch.validated_operations {
+            operation.balance_updates.extend(
+                debit_fee(tez_accounts, &batch.source_account, operation.fee)
+                    .map_err(OperationError::Validation)?,
+            );
+        }
         batch
             .source_account
             .info_update(tez_accounts)
@@ -465,7 +484,7 @@ mod tests {
     // compiling when `check_batch` gets the accounts by `&mut`.
     #[test]
     fn check_batch_only_reads_the_accounts() {
-        type Checked = Result<(ValidatedBatch, Mutez, Narith), ValidityError>;
+        type Checked = Result<(ValidatedBatch, Narith), ValidityError>;
         fn read_only<K: KeySpace>(_: &K) {
             let _: fn(&K, Operation, bool, Option<Mutez>) -> Checked = check_batch;
         }
