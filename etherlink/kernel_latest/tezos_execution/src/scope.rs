@@ -8,9 +8,9 @@
 //! revert.
 //!
 //! [`CracOperationScope`] borrows a keyspace handle through
-//! [`ScopeRuntimeKeyspace`] and opens a savepoint on the snapshot of its
-//! Michelson accounts, while [`OperationScope`] holds a safe copy of the
-//! handle (see [`RuntimeKeyspaces::start_safe`]).
+//! [`ScopeRuntimeKeyspace`] and opens a savepoint on the snapshots of its
+//! Michelson accounts and big maps, while [`OperationScope`] holds a safe copy
+//! of the handle (see [`RuntimeKeyspaces::start_safe`]).
 
 use crate::mir_ctx::TcCtx;
 use tezos_evm_runtime::runtime_keyspaces::{
@@ -63,11 +63,12 @@ pub enum Close<T> {
 
 /// The scope of the Michelson side of a cross-runtime call.
 ///
-/// Open checkpoints the Michelson accounts of the keyspace handle through the
-/// journal, opening a savepoint on their snapshot; close keeps the writes made
-/// under it or restores the accounts. Only [`Self::run`] opens and closes it,
-/// around a body; [`Self::checkpoint_for_parent`] opens one whose close is
-/// left to the enclosing code.
+/// Open checkpoints the Michelson accounts and big maps of the keyspace
+/// handle through the journal, opening a savepoint on their snapshots; close
+/// keeps the writes made under it or restores the accounts and the maps. Only
+/// [`Self::run`] opens and closes it, around a body;
+/// [`Self::checkpoint_for_parent`] opens one whose close is left to the
+/// enclosing code.
 pub struct CracOperationScope<'s, C> {
     ctx: &'s mut C,
     journal: &'s mut TezosXJournal,
@@ -75,7 +76,7 @@ pub struct CracOperationScope<'s, C> {
 }
 
 impl<'s, 'h, C: ScopeRuntimeKeyspace<'h>> CracOperationScope<'s, C> {
-    /// Open the scope: checkpoint the Michelson accounts.
+    /// Open the scope: checkpoint the Michelson accounts and big maps.
     fn open(
         ctx: &'s mut C,
         journal: &'s mut TezosXJournal,
@@ -101,7 +102,7 @@ impl<'s, 'h, C: ScopeRuntimeKeyspace<'h>> CracOperationScope<'s, C> {
     }
 
     /// Close the scope on failure: `checkpoint_revert`, restoring the accounts
-    /// as they were at open.
+    /// and the big maps as they were at open.
     fn revert(self) -> Result<(), SnapshotError> {
         let Self {
             ctx,
@@ -116,9 +117,9 @@ impl<'s, 'h, C: ScopeRuntimeKeyspace<'h>> CracOperationScope<'s, C> {
         (&mut *self.ctx, &mut *self.journal)
     }
 
-    /// Runs `body` under a journal checkpoint of the Michelson accounts, then
-    /// keeps the writes on [`Close::Commit`] or restores the accounts on
-    /// [`Close::Revert`] or a body error.
+    /// Runs `body` under a journal checkpoint of the Michelson accounts and
+    /// big maps, then keeps the writes on [`Close::Commit`] or restores the
+    /// accounts and the maps on [`Close::Revert`] or a body error.
     ///
     /// A commit leaves the checkpoint to the enclosing EVM frame, which can
     /// still revert it. A close error takes precedence over the body's result.
@@ -138,10 +139,10 @@ impl<'s, 'h, C: ScopeRuntimeKeyspace<'h>> CracOperationScope<'s, C> {
         }
     }
 
-    /// Checkpoints the Michelson accounts and leaves the checkpoint to the
-    /// enclosing code, which closes it through the journal: an EVM frame's
-    /// `commit_frame` or `revert_frame`, or `release_savepoints_from` or
-    /// `revert_savepoints_from`.
+    /// Checkpoints the Michelson accounts and big maps and leaves the
+    /// checkpoint to the enclosing code, which closes it through the journal:
+    /// an EVM frame's `commit_frame` or `revert_frame`, or
+    /// `release_savepoints_from` or `revert_savepoints_from`.
     ///
     /// Fails if the savepoint cannot be opened.
     pub fn checkpoint_for_parent(
@@ -172,6 +173,7 @@ fn safe_copy_error(err: SafeCopyError) -> OperationError {
         SafeCopyError::Storage(err) => OperationError::RuntimeError(err),
         SafeCopyError::BigMap(BigMapError::UnsupportedInSafeCopy)
         | SafeCopyError::SavepointsOpen(_)
+        | SafeCopyError::ResumedUnderSavepoints(_)
         | SafeCopyError::NotACopy
         | SafeCopyError::NoCopy => OperationError::BlockAbort(err.to_string()),
     }
