@@ -112,7 +112,7 @@ let master_branch_mirror =
       Rules.(
         If.(
           Predefined_vars.ci_project_path == str nl_tezos_path
-          && push && on_branch "margebot-test")))
+          && push && on_branch "master")))
     ~description:
       (sf
          "Mirrors the 'master' branch of %s to %s on each push."

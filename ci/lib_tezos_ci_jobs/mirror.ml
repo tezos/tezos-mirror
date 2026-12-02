@@ -49,7 +49,7 @@ let job_mirror_master =
            = get && echo username=mirror && echo \
            \"password=${PUBLIC_MIRROR_TOKEN}\"; }; f' push --no-follow-tags \
            https://mirror@gitlab.com/%s.git \
-           \"${CI_COMMIT_SHA}:refs/heads/margebot-test\""
+           \"${CI_COMMIT_SHA}:refs/heads/master\""
           Tezos_ci_pipelines.tezos_tezos_path;
       ]
 
