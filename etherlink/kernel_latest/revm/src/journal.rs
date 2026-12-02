@@ -25,11 +25,14 @@ use revm::{
 use std::vec::Vec;
 
 use evm_inspectors::{Tracer, TracerContainer};
-use tezosx_journal::{LayeredStateError, OriginalSource, TezosXJournal};
+use tezos_evm_logging::{log, Level};
+use tezosx_journal::{
+    GlobalCheckpointDepths, LayeredStateError, OriginalSource, TezosXJournal,
+};
 use tezosx_types::Wei;
 
 use crate::database::EtherlinkVMDB;
-use crate::error::{EvmDbError, EvmRunError};
+use crate::error::{EvmDbError, EvmKernelError, EvmRunError};
 use crate::helpers::legacy::wei_to_alloy;
 use crate::precompiles::send_outbox_message::{
     check_outbox_message_size, SendOutboxRevertReason,
@@ -98,6 +101,93 @@ impl<
     pub fn take_deferred_error(&mut self) -> Option<SnapshotError> {
         self.deferred_error.take()
     }
+
+    /// Record the current state of the revm journal and of the Tezos X
+    /// global checkpoint stacks, so that [`Self::abort_to_mark`] can
+    /// revert every change and close every checkpoint opened after it.
+    // TODO: https://linear.app/tezos/issue/ENG-260
+    // The mark could be hidden behind a closure that closes the checkpoints
+    // by construction. Hardening the global journal itself, e.g. with an
+    // in-memory Michelson journal, would also make the unwind more robust.
+    pub fn checkpoint_mark(&self) -> CheckpointMark {
+        let inner = &self.journal.evm.inner;
+        CheckpointMark {
+            revm: JournalCheckpoint {
+                log_i: inner.logs.len(),
+                journal_i: inner.journal.len(),
+                selfdestructed_i: inner.selfdestructed_addresses.len(),
+            },
+            revm_depth: inner.depth,
+            global: self.journal.global_checkpoint_depths(),
+        }
+    }
+
+    /// Revert all the changes and checkpoints made after `mark`, logging
+    /// the failures: the caller already returns the error that caused it.
+    fn revert_to_mark(&mut self, mark: CheckpointMark) {
+        let global = self.journal.global_checkpoint_depths();
+        // `global_checkpoint` pushes on both stacks and `global_revert`
+        // pops both, so they must be equally deep above the mark. The loop
+        // stops at the first stack to reach it: popping an empty EVM
+        // layered state would revert all its entries.
+        if global.michelson.saturating_sub(mark.global.michelson)
+            != global.evm.saturating_sub(mark.global.evm)
+        {
+            log!(
+                Level::Error,
+                "global checkpoint stacks out of sync: {global:?} above {:?}",
+                mark.global
+            );
+            debug_assert!(false, "global checkpoint stacks out of sync");
+        }
+        loop {
+            let global = self.journal.global_checkpoint_depths();
+            if global.michelson <= mark.global.michelson || global.evm <= mark.global.evm
+            {
+                break;
+            }
+            // `global_revert` pops the checkpoint even when it fails.
+            if let Err(err) = self.journal.global_revert(self.database.rk) {
+                log!(
+                    Level::Error,
+                    "reverting a global checkpoint failed on an exit that was \
+                     already failing: {err:?}"
+                );
+            }
+        }
+        self.journal.evm.inner.checkpoint_revert(mark.revm);
+        self.journal.evm.inner.depth = mark.revm_depth;
+    }
+
+    /// Revert to `mark` after a failed EVM run, and give the error to report:
+    /// a storage failure deferred during the run, else `error`. A
+    /// superseded `error` is logged.
+    pub fn abort_to_mark(
+        &mut self,
+        mark: CheckpointMark,
+        error: EvmRunError,
+    ) -> EvmRunError {
+        let first = match self.take_deferred_error() {
+            Some(deferred) => {
+                log!(
+                    Level::Error,
+                    "run error superseded by a deferred storage error: {error:?}"
+                );
+                EvmKernelError::Snapshot(deferred).into()
+            }
+            None => error,
+        };
+        self.revert_to_mark(mark);
+        first
+    }
+}
+
+/// State of the revm journal and of the Tezos X global checkpoint stacks.
+#[derive(Debug, Clone, Copy)]
+pub struct CheckpointMark {
+    revm: JournalCheckpoint,
+    revm_depth: usize,
+    global: GlobalCheckpointDepths,
 }
 
 /// The checkpoint operations with their durable-storage failure returned
