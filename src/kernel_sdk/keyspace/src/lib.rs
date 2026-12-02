@@ -325,6 +325,32 @@ pub trait KeySpace {
     /// remove all key-value associations from `other`.
     fn move_from(&mut self, other: &mut Self);
 
+    /// Copies the value at `key` of `other` to the same key of `self`, over
+    /// any value there. Does nothing when `other` has no value at `key`.
+    ///
+    /// Errors with the errors of [`Self::set`] on `self`.
+    fn copy_from_key(&mut self, other: &Self, key: &Key) -> Result<(), KeySpaceError> {
+        if let Some(value) = other.get(key) {
+            self.set(key, value)?;
+        }
+        Ok(())
+    }
+
+    /// Moves the value at `key` of `other` to the same key of `self`: copies
+    /// it as [`Self::copy_from_key`] does, then deletes `key` from `other`.
+    ///
+    /// Errors with the errors of [`Self::copy_from_key`], and then leaves the
+    /// value in `other`.
+    fn move_from_key(
+        &mut self,
+        other: &mut Self,
+        key: &Key,
+    ) -> Result<(), KeySpaceError> {
+        self.copy_from_key(other, key)?;
+        other.delete(key);
+        Ok(())
+    }
+
     /// Obtain the hash that represents the current state of the key space. This hash is
     /// sensitive to the key-value associations and the order in which they were added.
     fn hash(&self) -> Vec<u8>;
@@ -544,5 +570,68 @@ mod tests {
         assert_eq!(dst.get(&key(b"/new")), Some(b"src".to_vec()));
         assert!(!dst.contains(&key(b"/old")));
         assert!(!src.contains(&key(b"/new")));
+    }
+
+    #[test]
+    fn copy_from_key_copies_one_value_over_the_old_one() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut dst = load(&mut registry, &mut host, "/dst");
+        let mut src = load(&mut registry, &mut host, "/src");
+        dst.set(&key(b"/copied"), b"dst").unwrap();
+        src.set(&key(b"/copied"), b"src").unwrap();
+        src.set(&key(b"/kept"), b"src").unwrap();
+
+        dst.copy_from_key(&src, &key(b"/copied")).unwrap();
+
+        assert_eq!(dst.get(&key(b"/copied")), Some(b"src".to_vec()));
+        assert_eq!(src.get(&key(b"/copied")), Some(b"src".to_vec()));
+        assert!(!dst.contains(&key(b"/kept")));
+    }
+
+    #[test]
+    fn copy_from_key_of_an_absent_key_keeps_the_target_value() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut dst = load(&mut registry, &mut host, "/dst");
+        let src = load(&mut registry, &mut host, "/src");
+        dst.set(&key(b"/absent"), b"dst").unwrap();
+
+        dst.copy_from_key(&src, &key(b"/absent")).unwrap();
+
+        assert_eq!(dst.get(&key(b"/absent")), Some(b"dst".to_vec()));
+        assert!(!src.contains(&key(b"/absent")));
+    }
+
+    #[test]
+    fn move_from_key_moves_one_value_over_the_old_one() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut dst = load(&mut registry, &mut host, "/dst");
+        let mut src = load(&mut registry, &mut host, "/src");
+        dst.set(&key(b"/moved"), b"dst").unwrap();
+        src.set(&key(b"/moved"), b"src").unwrap();
+        src.set(&key(b"/kept"), b"src").unwrap();
+
+        dst.move_from_key(&mut src, &key(b"/moved")).unwrap();
+
+        assert_eq!(dst.get(&key(b"/moved")), Some(b"src".to_vec()));
+        assert!(!src.contains(&key(b"/moved")));
+        assert_eq!(src.get(&key(b"/kept")), Some(b"src".to_vec()));
+        assert!(!dst.contains(&key(b"/kept")));
+    }
+
+    #[test]
+    fn move_from_key_of_an_absent_key_keeps_the_target_value() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut dst = load(&mut registry, &mut host, "/dst");
+        let mut src = load(&mut registry, &mut host, "/src");
+        dst.set(&key(b"/absent"), b"dst").unwrap();
+
+        dst.move_from_key(&mut src, &key(b"/absent")).unwrap();
+
+        assert_eq!(dst.get(&key(b"/absent")), Some(b"dst".to_vec()));
+        assert!(!src.contains(&key(b"/absent")));
     }
 }
