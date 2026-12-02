@@ -244,22 +244,25 @@ module WASM = struct
       ~path:"etherlink/kernel_latest/kernel/tests/resources/sink_kernel.wasm"
       ()
 
+  let diverging =
+    Uses.make
+      ~tag:"diverging"
+      ~path:
+        "etherlink/kernel_latest/kernel/tests/resources/diverging_kernel.wasm"
+      ()
+
   let mainnet_kernel =
     Uses.make
       ~tag:"mainnet_kernel"
       ~path:"etherlink/kernel_latest/kernel/tests/resources/mainnet_kernel.wasm"
       ()
 
-  let mainnet_commit = "42d5a5ca2188370a51e9b54febcc8017a6a98993"
+  let mainnet_commit = "30d6f6e14ebb5d4ce8ca0fa8089775dcba3a87c2"
 
-  let previewnet_kernel =
-    Uses.make
-      ~tag:"previewnet_kernel"
-      ~path:
-        "etherlink/kernel_latest/kernel/tests/resources/previewnet_kernel.wasm"
-      ()
+  (* Previewnet runs the same kernel as Mainnet. *)
+  let previewnet_kernel = mainnet_kernel
 
-  let previewnet_commit = "ae3d731879b9443f52dc14de64e3208ab256d7a0"
+  let previewnet_commit = mainnet_commit
 
   let tx_kernel = Uses.make ~tag:"tx_kernel" ~path:"tx_kernel.wasm" ()
 

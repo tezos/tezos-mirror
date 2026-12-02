@@ -33,18 +33,11 @@ let storage_version_of_kernel : Constants.kernel -> int = function
   | FarfadetR4 -> 47 (* etherlink/kernel_farfadet_r4_su/kernel/src/storage.rs *)
   | FarfadetR5 -> 47 (* etherlink/kernel_farfadet_r5_su/kernel/src/storage.rs *)
   | FarfadetR6 -> 47 (* etherlink/kernel_farfadet_r6_su/kernel/src/storage.rs *)
-  | Previewnet02 ->
-      54 (* 017753c8:etherlink/kernel_latest/kernel/src/storage.rs *)
-  | Previewnet04 ->
-      56 (* 7e580654:etherlink/kernel_latest/kernel/src/storage.rs *)
-  | Previewnet05 ->
-      57 (* 3038e37e:etherlink/kernel_latest/kernel/src/storage.rs *)
-  | Previewnet06 ->
-      60 (* ae3d7318:etherlink/kernel_latest/kernel/src/storage.rs *)
   | Ganesha -> 65 (* 6d47b6a1:etherlink/kernel_latest/kernel/src/storage.rs *)
   | GaneshaR1 -> 65 (* da2977ec:etherlink/kernel_latest/kernel/src/storage.rs *)
   | GaneshaR2 -> 65 (* 54a7b092:etherlink/kernel_latest/kernel/src/storage.rs *)
   | GaneshaR3 -> 65 (* 42d5a5ca:etherlink/kernel_latest/kernel/src/storage.rs *)
+  | Horus -> 70 (* 30d6f6e1:etherlink/kernel_latest/kernel/src/storage.rs *)
   | Latest -> Int.max_int
 
 let simulation_v0 ~storage_version = storage_version < 12

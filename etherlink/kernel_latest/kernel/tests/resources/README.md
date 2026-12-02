@@ -134,6 +134,38 @@ make -f etherlink.mk evm_kernel.wasm
 cp evm_kernel.wasm etherlink/kernel_latest/kernel/tests/resources/sink_kernel.wasm
 ```
 
+## `diverging_kernel.wasm`
+
+This kernel produces valid blocks that differ from those of the latest
+kernel: it is the latest kernel with an extra data field in each EVM block,
+so every block hash differs. The shadow kernel tests use it to check that an
+observer reports the blocks on which its shadow kernel diverges.
+
+The patch to apply is the following.
+
+```patch
+diff --git a/etherlink/kernel_latest/ethereum/src/block.rs b/etherlink/kernel_latest/ethereum/src/block.rs
+@@ impl EthBlock {
+             gas_used,
+             timestamp,
+-            &None,
++            &Some(b"diverging".to_vec()),
+         );
+         EthBlock {
+@@ impl EthBlock {
+             gas_limit: block_constants.gas_limit,
+-            extra_data: None,
++            extra_data: Some(b"diverging".to_vec()),
+             miner: Some(block_constants.coinbase),
+```
+
+Then, similarly to `failed_migration.wasm`
+
+```bash
+make -f etherlink.mk evm_kernel.wasm
+cp evm_kernel.wasm etherlink/kernel_latest/kernel/tests/resources/diverging_kernel.wasm
+```
+
 ## ghostnet_evm_kernel.wasm
 
 The kernel `ghostnet_evm_kernel.wasm` is a compiled version of the latest

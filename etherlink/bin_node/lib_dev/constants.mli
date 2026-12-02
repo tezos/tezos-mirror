@@ -35,14 +35,11 @@ type kernel =
   | FarfadetR4
   | FarfadetR5
   | FarfadetR6
-  | Previewnet02
-  | Previewnet04
-  | Previewnet05
-  | Previewnet06
   | Ganesha
   | GaneshaR1
   | GaneshaR2
   | GaneshaR3
+  | Horus
   | Latest
 
 val kernel_from_string : string -> kernel option

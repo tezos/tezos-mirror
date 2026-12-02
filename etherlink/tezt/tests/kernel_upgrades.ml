@@ -791,12 +791,8 @@ let test_patch_kernel =
    a kernel is rebaked with a new [STORAGE_VERSION] and a table isn't bumped,
    this test fails with a pointer to the file to fix.
 
-   Coverage here is limited to [etherlink_all] (Mainnet + Latest) — Previewnet
-   cannot be booted by the default [register_all] fixture and is covered by
-   [test_previewnet_storage_version_matches_constant] in [evm_rollup.ml],
-   which calls [setup_evm_kernel] directly with the V49 [/evm/storage_version]
-   pre-seed required to make the previewnet kernel run its V50–V56 migration
-   ladder. *)
+   Coverage here is limited to [etherlink_all] (Mainnet + Latest): Previewnet
+   runs the Mainnet kernel. *)
 let test_kernel_storage_version_matches_constant =
   register_all
     ~__FILE__

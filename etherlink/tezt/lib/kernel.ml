@@ -33,15 +33,15 @@ let commit_of = function
 
 let name_of = function
   | Latest -> None
-  | Previewnet -> Some "previewnet-0.6"
-  | Mainnet -> Some "ganesha-r3"
+  | Previewnet -> Some "horus"
+  | Mainnet -> Some "horus"
 
 let upgrade_to = function
   | Latest -> Latest
   | Mainnet -> Latest
   | Previewnet -> Latest
 
-(* Ganesha-r3 does support the DAL, but enabling it here registers a second,
+(* Horus does support the DAL, but enabling it here registers a second,
    DAL-enabled variant of every Etherlink test against the Mainnet kernel.
    Left off until that CI cost is deliberately taken; flipping it is
    test-registration only. *)
@@ -56,7 +56,7 @@ let supports_dal = function
    value for a network when that network's kernel is rebaked; treat this as
    the single source of truth when picking storage-version-gated paths in
    tezt. *)
-let storage_version = function Latest -> 79 | Previewnet -> 60 | Mainnet -> 65
+let storage_version = function Latest -> 79 | Previewnet -> 70 | Mainnet -> 70
 
 let of_tag tag =
   let contain_exp ~exp =
@@ -72,12 +72,10 @@ let of_tag tag =
 
 (* Select the appropriate EVM version for the specified kernel.
 
-   Mainnet honours an explicitly requested version: ganesha-r3 ships storage
-   version 65, and [kernel_config] emits the evm_version slot for it.
-   Previewnet keeps the default until someone checks that its kernel reads
-   that slot. *)
+   Mainnet and Previewnet honour an explicitly requested version: horus
+   ships storage version 70, and [kernel_config] emits the evm_version slot
+   for it. *)
 let select_evm_version ?evm_version kernel =
   match (evm_version, kernel) with
-  | Some v, (Latest | Mainnet) -> v
-  | None, (Latest | Mainnet) -> Evm_version.Osaka
-  | _, Previewnet -> Evm_version.Osaka
+  | Some v, (Latest | Mainnet | Previewnet) -> v
+  | None, (Latest | Mainnet | Previewnet) -> Evm_version.Osaka
