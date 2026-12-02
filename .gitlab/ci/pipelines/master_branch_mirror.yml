@@ -43,7 +43,7 @@ mirror:master:
   script:
   - git -c credential.helper= -c credential.helper='!f() { test "$1" = get && echo
     username=mirror && echo "password=${PUBLIC_MIRROR_TOKEN}"; }; f' push --no-follow-tags
-    https://mirror@gitlab.com/tezos/tezos.git "${CI_COMMIT_SHA}:refs/heads/margebot-test"
+    https://mirror@gitlab.com/tezos/tezos.git "${CI_COMMIT_SHA}:refs/heads/master"
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'

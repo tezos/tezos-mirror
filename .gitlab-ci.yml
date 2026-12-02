@@ -115,7 +115,7 @@ workflow:
       PIPELINE_TYPE: master_branch
     when: always
   - if: $CI_PROJECT_PATH == "nomadic-labs/private/tezos" && $CI_PIPELINE_SOURCE ==
-      "push" && $CI_COMMIT_BRANCH == "margebot-test"
+      "push" && $CI_COMMIT_BRANCH == "master"
     variables:
       PIPELINE_TYPE: master_branch_mirror
     when: always
@@ -413,7 +413,7 @@ include:
 - local: .gitlab/ci/pipelines/master_branch_mirror.yml
   rules:
   - if: $CI_PROJECT_PATH == "nomadic-labs/private/tezos" && $CI_PIPELINE_SOURCE ==
-      "push" && $CI_COMMIT_BRANCH == "margebot-test"
+      "push" && $CI_COMMIT_BRANCH == "master"
     when: always
 - local: .gitlab/ci/pipelines/octez_latest_release.yml
   rules:
