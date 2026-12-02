@@ -98,6 +98,6 @@ release-cli create \
   --tag-name="${CI_COMMIT_TAG}" \
   --description="Download Teztale, a monitoring tool for the Tezos blockchain.
 
-🔗 New Release Page: https://octez.tezos.com/releases/teztale/" \
-  --assets-link="{\"name\":\"NEW RELEASE PAGE (Use This Instead)\",\"url\":\"https://octez.tezos.com/releases/\",\"link_type\":\"other\"}" \
+🔗 Octez Release Page: https://octez.tezos.com/releases/teztale/" \
+  --assets-link="{\"name\":\"Octez Release Page\",\"url\":\"https://octez.tezos.com/releases/\",\"link_type\":\"other\"}" \
   --assets-link="{\"name\":\"Static binaries\",\"url\":\"${binaries_url}\",\"link_type\":\"package\"}"
