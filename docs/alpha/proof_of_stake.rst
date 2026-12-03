@@ -96,8 +96,9 @@ operations are performed within the same cycle ``n``, the last one
 takes precedence for determining which key to activate at the start of
 cycle ``n + CONSENSUS_KEY_ACTIVATION_DELAY + 1``.
 
-Note that both the manager key and the consensus key give total
-control over the delegate's spendable balance.
+Note that only the manager key gives control over the delegate's
+spendable balance: the consensus key can only sign blocks and consensus
+operations on behalf of the delegate.
 See :ref:`this page<consensus_key_details>` for further important details,
 including client commands that are helpful for handling consensus keys.
 

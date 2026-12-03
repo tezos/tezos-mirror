@@ -119,7 +119,7 @@ Anonymous Operations
 ~~~~~~~~~~~~~~~~~~~~
 
 This class groups all operations that do not require a signature from
-a Tezos account (with an exception, detailed below). They implement
+a Tezos account. They implement
 different functionalities of the protocol, and their common
 characteristic is that they allow the account originating these
 operations to remain anonymous in order to avoid censorship.
@@ -168,13 +168,6 @@ evidence-providing operations.
 
 The ``Activation`` operation allows users which participated in the
 Tezos fundraiser to make their :ref:`accounts <def_account_alpha>` operational.
-
-Finally, the ``Drain_delegate`` operation allows an active
-consensus-key account, i.e., an account to which a baker delegated its
-consensus-signing responsibility, to **empty** its delegate
-account. This operation is used as a deterrent to ensure that a
-delegate secures its consensus key as much as its manager (or main)
-key.
 
 The DAL also adds the anonymous operation ``DAL_entrapment_evidence``, see :doc:`./dal_support`.
 
