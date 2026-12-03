@@ -222,11 +222,42 @@ type 'transaction_object block = {
   blobGasUsed : hex option;
   excessBlobGas : hex option;
   parentBeaconBlockRoot : hash option;
+  slotNumber : quantity option;
+  blockAccessListHash : hash option;
+  requestsHash : hash option;
 }
 
+(** Encoding of blocks, including the optional Amsterdam header fields
+    [slotNumber], [blockAccessListHash] and [requestsHash]. In binary form it
+    appends three optional fields to the layout of
+    [block_encoding_without_amsterdam_fields], even when they are [None]; in
+    JSON form the fields are present only when they are [Some]. *)
 val block_encoding :
   'transaction_object Data_encoding.t ->
   'transaction_object block Data_encoding.t
+
+(** Encoding of blocks without the Amsterdam header fields. It
+    ignores [slotNumber], [blockAccessListHash] and [requestsHash] when
+    encoding and sets them to [None] when decoding. Binary rows written with
+    this encoding are a prefix of the ones written with [block_encoding]. *)
+val block_encoding_without_amsterdam_fields :
+  'transaction_object Data_encoding.t ->
+  'transaction_object block Data_encoding.t
+
+(** Encoding of the Amsterdam header fields [slotNumber],
+    [blockAccessListHash] and [requestsHash], in this order. In binary form,
+    [block_encoding] is [block_encoding_without_amsterdam_fields] followed by
+    this encoding. *)
+val amsterdam_fields_encoding :
+  (quantity option * hash option * hash option) Data_encoding.t
+
+(** [keccak256(rlp([]))], the [blockAccessListHash] of the Amsterdam blocks:
+    the kernel does not produce block access lists. *)
+val empty_block_access_list_hash : hash
+
+(** [sha256("")], the [requestsHash] of the Amsterdam blocks: the kernel does
+    not produce execution requests. *)
+val empty_requests_hash : hash
 
 val block_transactions_encoding :
   'a Data_encoding.t -> 'a block_transactions Data_encoding.t

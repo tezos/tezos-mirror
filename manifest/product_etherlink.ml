@@ -436,6 +436,7 @@ let _octez_evm_node_tests =
       "test_transaction_object";
       "test_evm_store_range";
       "test_block_diff";
+      "test_block_decoding";
     ]
     ~path:"etherlink/bin_node/test"
     ~opam:"octez-evm-node-tests"
@@ -461,6 +462,7 @@ let _octez_evm_node_tests =
         qcheck_alcotest;
         alcotezt;
         evm_node_lib_dev;
+        caqti;
         octez_smart_rollup_lib;
         tezt_lib |> open_ |> open_ ~m:"Base";
         tezt_wrapper |> open_ |> open_ ~m:"Base";

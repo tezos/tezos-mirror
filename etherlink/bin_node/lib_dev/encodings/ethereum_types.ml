@@ -601,6 +601,9 @@ type 'transaction_object block = {
   blobGasUsed : hex option;
   excessBlobGas : hex option;
   parentBeaconBlockRoot : hash option;
+  slotNumber : quantity option;
+  blockAccessListHash : hash option;
+  requestsHash : hash option;
 }
 
 let decode_list decoder list =
@@ -710,6 +713,9 @@ let block_from_rlp_v0 bytes =
         blobGasUsed = None;
         excessBlobGas = None;
         parentBeaconBlockRoot = None;
+        slotNumber = None;
+        blockAccessListHash = None;
+        requestsHash = None;
       }
   | _ -> raise (Invalid_argument "Expected a List of 13 elements")
 
@@ -812,6 +818,9 @@ let block_from_rlp_v1 bytes =
         blobGasUsed = None;
         excessBlobGas = None;
         parentBeaconBlockRoot = None;
+        slotNumber = None;
+        blockAccessListHash = None;
+        requestsHash = None;
       }
   | _ -> raise (Invalid_argument "Expected a List of 15 elements")
 
@@ -834,16 +843,38 @@ let block_from_rlp_v2 bytes =
               "0000000000000000000000000000000000000000000000000000000000000000"));
   }
 
+let empty_block_access_list_hash =
+  Hash (Hex "1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347")
+
+let empty_requests_hash =
+  Hash (Hex "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+
+(* Blocks of the Amsterdam EVM version: same payload as version 2, plus the
+   header fields introduced by Amsterdam. The kernel has no slots, so the slot
+   number is the block number. Block access lists are not produced, so the hash
+   of an empty list, [keccak256(rlp([]))], is returned for
+   [blockAccessListHash]. No execution requests are
+   produced either: [requestsHash] is the SHA-256 of the empty string. *)
+let block_from_rlp_v3 bytes =
+  let block = block_from_rlp_v2 bytes in
+  {
+    block with
+    slotNumber = Some block.number;
+    blockAccessListHash = Some empty_block_access_list_hash;
+    requestsHash = Some empty_requests_hash;
+  }
+
 let block_from_rlp bytes =
   let first_byte = Bytes.get bytes 0 in
   let length = Bytes.length bytes in
-  if first_byte = Char.chr 1 then
-    block_from_rlp_v1 (Bytes.sub bytes 1 (length - 1))
-  else if first_byte = Char.chr 2 then
-    block_from_rlp_v2 (Bytes.sub bytes 1 (length - 1))
-  else block_from_rlp_v0 bytes
+  let payload () = Bytes.sub bytes 1 (length - 1) in
+  match Char.code first_byte with
+  | 1 -> block_from_rlp_v1 (payload ())
+  | 2 -> block_from_rlp_v2 (payload ())
+  | 3 -> block_from_rlp_v3 (payload ())
+  | _ -> block_from_rlp_v0 bytes
 
-let block_encoding transaction_object_encoding =
+let block_encoding_without_amsterdam_fields transaction_object_encoding =
   let open Data_encoding in
   conv
     (fun {
@@ -873,6 +904,9 @@ let block_encoding transaction_object_encoding =
            blobGasUsed;
            excessBlobGas;
            parentBeaconBlockRoot;
+           slotNumber = _;
+           blockAccessListHash = _;
+           requestsHash = _;
          }
        ->
       ( ( ( number,
@@ -955,6 +989,9 @@ let block_encoding transaction_object_encoding =
         blobGasUsed;
         excessBlobGas;
         parentBeaconBlockRoot;
+        slotNumber = None;
+        blockAccessListHash = None;
+        requestsHash = None;
       })
     (merge_objs
        (merge_objs
@@ -993,6 +1030,24 @@ let block_encoding transaction_object_encoding =
           (opt "blobGasUsed" hex_encoding)
           (opt "excessBlobGas" hex_encoding)
           (opt "parentBeaconBlockRoot" hash_encoding)))
+
+let amsterdam_fields_encoding =
+  let open Data_encoding in
+  obj3
+    (opt "slotNumber" quantity_encoding)
+    (opt "blockAccessListHash" hash_encoding)
+    (opt "requestsHash" hash_encoding)
+
+let block_encoding transaction_object_encoding =
+  let open Data_encoding in
+  conv
+    (fun ({slotNumber; blockAccessListHash; requestsHash; _} as block) ->
+      (block, (slotNumber, blockAccessListHash, requestsHash)))
+    (fun (block, (slotNumber, blockAccessListHash, requestsHash)) ->
+      {block with slotNumber; blockAccessListHash; requestsHash})
+    (merge_objs
+       (block_encoding_without_amsterdam_fields transaction_object_encoding)
+       amsterdam_fields_encoding)
 
 type access = {address : address; storage_keys : hex list}
 
