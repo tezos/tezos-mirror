@@ -37,6 +37,8 @@
   `KeySpaceError::widen` does.
 - `KeySpaceError` is the size of one pointer, so a `Result` that holds it is
   small.
+- Add `KeySpace::copy_from_key` and `KeySpace::move_from_key`, which copy or
+  move the value at one key from a key space to another.
 - Add support for the `DalAttestedSlots` inbox message behind the `proto-alpha` flag.
 - Add support for the `ProtocolMigration` inbox message.
 - Add experimental support for compiling kernels to a RISC-V image behind the `proto-alpha` flag.

@@ -943,6 +943,18 @@ impl<KS: KeySpace> BlueprintKeyspaces<KS> {
         (&mut self.base, &mut self.kernel)
     }
 
+    /// The `/base` and `/common_world_state` keyspaces, for a writer that
+    /// needs both at once.
+    pub fn base_and_common_world_state_mut(&mut self) -> (&mut KS, &mut KS) {
+        (&mut self.base, &mut self.common_world_state)
+    }
+
+    /// The `/evm/world_state` and `/common_world_state` keyspaces, for a
+    /// writer that needs both at once.
+    pub fn evm_and_common_world_state_mut(&mut self) -> (&mut KS, &mut KS) {
+        (&mut self.evm_world_state, &mut self.common_world_state)
+    }
+
     /// Keeps `/base` and drops the other keyspaces, so that a
     /// [`RuntimeKeyspaces::init`] on the same host can load the world states
     /// again.

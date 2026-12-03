@@ -35,7 +35,9 @@ use tezos_smart_rollup::entrypoint;
 use tezos_smart_rollup_host::reveal::HostReveal;
 use tezos_smart_rollup_host::storage::{CoreStorage, StorageV1};
 use tezos_smart_rollup_host::wasm::WasmHost;
-use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader, KeySpaceLoaderError};
+use tezos_smart_rollup_keyspace::{
+    KeySpace, KeySpaceError, KeySpaceLoader, KeySpaceLoaderError,
+};
 use tezos_tracing::trace_kernel;
 
 /// Loads the `/base` keyspace and applies the log verbosity it records.
@@ -152,14 +154,14 @@ const KERNEL_VERSION: &str = env!("GIT_HASH");
 #[trace_kernel]
 pub fn stage_zero<Host>(
     host: &mut Host,
-    base: &mut impl KeySpace,
+    bk: &mut BlueprintKeyspaces<impl KeySpace>,
 ) -> Result<MigrationStatus, Error>
 where
     Host: StorageV1 + WasmHost,
 {
     log!(Debug, "Entering stage zero.");
-    init_storage_versioning(base)?;
-    storage_migration(host)
+    init_storage_versioning(bk.base_mut())?;
+    storage_migration(host, bk)
 }
 
 fn set_kernel_version(base: &mut impl KeySpace) -> Result<(), Error> {
@@ -176,7 +178,7 @@ fn set_kernel_version(base: &mut impl KeySpace) -> Result<(), Error> {
 
 /// Writes [`STORAGE_VERSION`] in `base` when `base` holds no storage version,
 /// and leaves a version already there untouched. Fails when the write fails.
-fn init_storage_versioning(base: &mut impl KeySpace) -> Result<(), Error> {
+fn init_storage_versioning(base: &mut impl KeySpace) -> Result<(), KeySpaceError> {
     use crate::storage::STORAGE_VERSION_KEY;
     if base.contains(&STORAGE_VERSION_KEY) {
         Ok(())
@@ -289,7 +291,7 @@ where
     Host: StorageV1 + HostReveal + WasmHost + WithGas + KeySpaceLoader,
 {
     // We always start by doing the migration if needed.
-    match stage_zero(host, bk.base_mut()) {
+    match stage_zero(host, &mut bk) {
         Ok(MigrationStatus::None) => {
             // No migration in progress. However as we want to have the kernel
             // version written in the storage, we check for its existence

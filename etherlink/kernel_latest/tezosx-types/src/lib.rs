@@ -143,6 +143,10 @@ pub enum StorageReadErrorKind {
     /// The value is not a base58check encoding of the requested hash.
     #[error("value is not valid base58check: {0}")]
     InvalidBase58(#[from] FromBase58CheckError),
+
+    /// The value is a number that names no storage version of the kernel.
+    #[error("{0} is not a known storage version")]
+    UnknownStorageVersion(u64),
 }
 
 impl tezos_smart_rollup_keyspace::ExtensionError for StorageReadErrorKind {}
