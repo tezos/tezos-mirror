@@ -62,6 +62,19 @@ and specific to the Ushuaia protocol proposal can be found at:
 
 - `ushuaia-mempool-openapi <../_static/ushuaia-mempool-openapi.html>`__ (version 26.0)
 
+Ushuaia2 RPCs
+-------------
+
+The OpenAPI specifications for RPCs which are specific to the Ushuaia2 (``PtUSHuai``)
+protocol can be found at:
+
+- `ushuaia2-openapi <../_static/ushuaia2-openapi.html>`__ (version 26.0)
+
+The OpenAPI specifications for RPCs which are related to the mempool
+and specific to the Ushuaia2 protocol can be found at:
+
+- `ushuaia2-mempool-openapi <../_static/ushuaia2-mempool-openapi.html>`__ (version 26.0)
+
 Alpha RPCs
 ----------
 
