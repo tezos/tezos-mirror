@@ -60,11 +60,10 @@ fn skip_dir(dir_name: &OsStr) -> bool {
         // as on Ethereum.
         "eip7825_transaction_gas_limit_cap" |
         // The Amsterdam EVM version currently runs with the Osaka gas
-        // table and limits, and only masks SLOTNUM, so the suites below
-        // fail until their EIPs land. Unskip each directory when its
-        // issue lands. Most suites also depend on the gas repricing of
-        // L2-2411 and L2-2399, so unskipping may need exact-name skips
-        // for the remainder.
+        // table and limits, so the suites below fail until their EIPs
+        // land. Unskip each directory when its issue lands. Most suites
+        // also depend on the gas repricing of L2-2411 and L2-2399, so
+        // unskipping may need exact-name skips for the remainder.
         // TODO: L2-2411
         // Amsterdam gas table (EIP-2780, EIP-8038).
         "eip2780_reduce_intrinsic_tx_gas" |
@@ -79,9 +78,13 @@ fn skip_dir(dir_name: &OsStr) -> bool {
         // TODO: L2-2405
         // Increased max contract size.
         "eip7954_increase_max_contract_size" |
-        // TODO: L2-2403
-        // Slot number opcode; the harness also ignores env.slotNumber,
-        // so BlockConstants needs it before unskipping.
+        // TODO: L2-2411
+        // Slot number opcode: Etherlink uses the block number as the slot
+        // number, unlike the fixtures which set env.slotNumber, so only
+        // the slot-independent fixtures can run (slotnum_gas_cost,
+        // slotnum_stack_overflow). Unskip the directory once the
+        // Amsterdam gas table lands, keeping exact-name skips for the
+        // slot-dependent fixtures.
         "eip7843_slotnum" |
         // TODO: L2-2404
         // ETH transfer logs.
@@ -362,7 +365,9 @@ fn get_block_constants(
     spec_id: SpecId,
 ) -> BlockConstants {
     BlockConstants {
-        number: primitive_types::U256::from(env.current_number.to_le_bytes()),
+        number: primitive_types::U256::from_little_endian(
+            &env.current_number.to_le_bytes::<32>(),
+        ),
         coinbase: primitive_types::H160::from(Into::<[u8; 20]>::into(
             env.current_coinbase.0,
         )),
