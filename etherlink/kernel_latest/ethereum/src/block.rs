@@ -181,6 +181,27 @@ impl BlockConstants {
     }
 }
 
+/// The block format a block is stored with, which tells the node which
+/// header fields the block has.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[repr(u8)]
+pub enum EthBlockVersion {
+    /// Blocks produced before Amsterdam, tagged with 0x02.
+    PreAmsterdam = 2,
+    /// Blocks produced under the Amsterdam EVM version, tagged with 0x03.
+    Amsterdam = 3,
+}
+
+impl EthBlockVersion {
+    pub fn of_spec_id(spec_id: SpecId) -> Self {
+        if spec_id.is_enabled_in(SpecId::AMSTERDAM) {
+            Self::Amsterdam
+        } else {
+            Self::PreAmsterdam
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct EthBlock {
     // This choice of a L2 block representation is totally
@@ -205,6 +226,8 @@ pub struct EthBlock {
     pub transactions: Vec<TransactionHash>,
     pub base_fee_per_gas: U256,
     pub mix_hash: H256,
+    /// Not part of the RLP payload: it is carried by the version tag.
+    pub version: EthBlockVersion,
 }
 
 impl EthBlock {
@@ -251,6 +274,7 @@ impl EthBlock {
             miner: Some(block_constants.coinbase),
             base_fee_per_gas,
             mix_hash: H256::zero(),
+            version: EthBlockVersion::of_spec_id(block_constants.spec_id),
         }
     }
 
@@ -288,9 +312,13 @@ impl EthBlock {
     pub fn from_bytes(bytes: &[u8]) -> Result<EthBlock, DecoderError> {
         let first = *bytes.first().ok_or(DecoderError::Custom("Empty bytes"))?;
         match first {
-            0x01 | 0x02 => {
+            tag if tag == 0x01 || tag == EthBlockVersion::PreAmsterdam as u8 => {
                 let decoder = Rlp::new(&bytes[1..]);
-                Self::rlp_decode_v1(&decoder)
+                Self::rlp_decode_v1(&decoder, EthBlockVersion::PreAmsterdam)
+            }
+            tag if tag == EthBlockVersion::Amsterdam as u8 => {
+                let decoder = Rlp::new(&bytes[1..]);
+                Self::rlp_decode_v1(&decoder, EthBlockVersion::Amsterdam)
             }
             _ => {
                 let decoder = Rlp::new(bytes);
@@ -337,6 +365,7 @@ impl EthBlock {
                     transactions,
                     base_fee_per_gas: U256::from(1000000000),
                     mix_hash: H256::zero(),
+                    version: EthBlockVersion::PreAmsterdam,
                 })
             } else {
                 Err(DecoderError::RlpIncorrectListLen)
@@ -346,7 +375,10 @@ impl EthBlock {
         }
     }
 
-    fn rlp_decode_v1(decoder: &Rlp) -> Result<EthBlock, DecoderError> {
+    fn rlp_decode_v1(
+        decoder: &Rlp,
+        version: EthBlockVersion,
+    ) -> Result<EthBlock, DecoderError> {
         if decoder.is_list() {
             if Ok(15) == decoder.item_count() {
                 let mut it = decoder.iter();
@@ -387,6 +419,7 @@ impl EthBlock {
                     transactions,
                     base_fee_per_gas,
                     mix_hash,
+                    version,
                 })
             } else {
                 Err(DecoderError::RlpIncorrectListLen)
@@ -420,13 +453,23 @@ impl EthBlock {
 
 impl VersionedEncoding for EthBlock {
     // Versions history
+    //   - 0x03: Blocks of the Amsterdam EVM version. Same payload as 0x02,
+    //     interpreted by the node as blocks with, in addition to the fields
+    //     of 0x02:
+    //      - `slotNumber`, the slot of the block (the block number here)
+    //      - `blockAccessListHash`, the hash of the block access list
+    //      - `requestsHash`, the hash of the execution requests
     //   - 0x02: Interpreted by the node as blocks with
     //      - `withdrawals` and `withdrawalsRoot` (EIP-4895)
     //      - `blobGasUsed` and `excessBlobGas` (EIP-4844)
     //      - `parentBeaconBlockRoot` (EIP-4788)
     //   - 0x01: EIP-1559 compliant blocks
     //   - No tag: legacy blocks
-    const VERSION: u8 = 2;
+    const VERSION: u8 = EthBlockVersion::PreAmsterdam as u8;
+
+    fn version(&self) -> u8 {
+        self.version as u8
+    }
 
     fn unversionned_encode(&self) -> bytes::BytesMut {
         let mut s = RlpStream::new();
@@ -434,20 +477,27 @@ impl VersionedEncoding for EthBlock {
         s.out()
     }
 
+    // This can only produce [EthBlockVersion::PreAmsterdam]: callers must go
+    // through [EthBlock::from_bytes], which reads the version tag.
     fn unversionned_decode(decoder: &Rlp) -> Result<Self, DecoderError> {
-        Self::rlp_decode_v1(decoder)
+        Self::rlp_decode_v1(decoder, EthBlockVersion::PreAmsterdam)
     }
 }
 
 #[cfg(test)]
 mod tests {
 
-    use super::EthBlock;
+    use super::{EthBlock, EthBlockVersion};
     use crate::eth_gen::OwnedHash;
-    use crate::rlp_helpers::VersionedEncoding;
+    use crate::rlp_helpers::{
+        append_option_explicit, append_timestamp, append_u256_le, append_u64_le,
+        VersionedEncoding,
+    };
     use crate::transaction::TRANSACTION_HASH_SIZE;
     use crate::Bloom;
     use primitive_types::{H256, U256};
+    use revm::primitives::hardfork::SpecId;
+    use rlp::RlpStream;
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
 
     fn block_encoding_roundtrip(v: EthBlock) {
@@ -478,6 +528,7 @@ mod tests {
             gas_used: U256::zero(),
             base_fee_per_gas: U256::zero(),
             mix_hash: H256::default(),
+            version: EthBlockVersion::PreAmsterdam,
         }
     }
 
@@ -487,5 +538,123 @@ mod tests {
             let v: EthBlock = dummy_block(tx_length);
             block_encoding_roundtrip(v);
         }
+    }
+
+    #[test]
+    fn roundtrip_amsterdam_version() {
+        for tx_length in 0..3 {
+            let mut v = dummy_block(tx_length);
+            v.version = EthBlockVersion::Amsterdam;
+            block_encoding_roundtrip(v);
+        }
+    }
+
+    #[test]
+    fn version_follows_the_spec() {
+        for (spec, version) in [
+            (SpecId::SHANGHAI, EthBlockVersion::PreAmsterdam),
+            (SpecId::CANCUN, EthBlockVersion::PreAmsterdam),
+            (SpecId::OSAKA, EthBlockVersion::PreAmsterdam),
+            (SpecId::AMSTERDAM, EthBlockVersion::Amsterdam),
+        ] {
+            assert_eq!(EthBlockVersion::of_spec_id(spec), version, "{spec:?}");
+        }
+    }
+
+    #[test]
+    fn version_tags() {
+        let mut block = dummy_block(1);
+        assert_eq!(block.to_bytes()[0], 2);
+        block.version = EthBlockVersion::Amsterdam;
+        assert_eq!(block.to_bytes()[0], 3);
+    }
+
+    #[test]
+    fn amsterdam_payload_is_the_pre_amsterdam_one() {
+        let mut block = dummy_block(2);
+        let pre = block.to_bytes();
+        block.version = EthBlockVersion::Amsterdam;
+        let amsterdam = block.to_bytes();
+        assert_eq!(pre[1..], amsterdam[1..]);
+    }
+
+    /// Pins the version 2 (tag 2) encoding of `dummy_block(1)`: it must
+    /// never change.
+    const DUMMY_BLOCK_V2_HEX: &str = concat!(
+        "02f90262a02a0000000000000000000000000000000000000000000000000000",
+        "0000000000a00303030303030303030303030303030303030303030303030303",
+        "030303030303a002020202020202020202020202020202020202020202020202",
+        "02020202020202b9010000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "00000000000000000000a0303030303030303030303030303030303030303030",
+        "3030303030303030303030a03030303030303030303030303030303030303030",
+        "303030303030303030303030a030303030303030303030303030303030303030",
+        "303030303030303030303030308080880000000000000400e1a0000000000000",
+        "0000000000000000000000000000000000000000000000000000a00000000000",
+        "000000000000000000000000000000000000000000000000000000880a000000",
+        "00000000a0000000000000000000000000000000000000000000000000000000",
+        "0000000000a00000000000000000000000000000000000000000000000000000",
+        "000000000000",
+    );
+
+    #[test]
+    fn pre_amsterdam_encoding_is_unchanged() {
+        assert_eq!(hex::encode(dummy_block(1).to_bytes()), DUMMY_BLOCK_V2_HEX);
+    }
+
+    fn decode_tagged(tag: Option<u8>, payload: &[u8]) -> EthBlock {
+        let mut bytes = tag.into_iter().collect::<Vec<u8>>();
+        bytes.extend_from_slice(payload);
+        EthBlock::from_bytes(&bytes).expect("block should decode")
+    }
+
+    #[test]
+    fn decode_each_version() {
+        let block = dummy_block(1);
+        let bytes = block.to_bytes();
+        let payload = &bytes[1..];
+
+        // Tags 1 and 2 share the payload.
+        for tag in [1, 2] {
+            assert_eq!(decode_tagged(Some(tag), payload), block);
+        }
+        // Tag 3 is the same payload, flagged as Amsterdam.
+        let amsterdam = decode_tagged(Some(3), payload);
+        assert_eq!(amsterdam.version, EthBlockVersion::Amsterdam);
+        assert_eq!(
+            amsterdam,
+            EthBlock {
+                version: EthBlockVersion::Amsterdam,
+                ..block.clone()
+            }
+        );
+
+        // No tag: legacy blocks, 13 fields and no fee fields.
+        let mut s = RlpStream::new_list(13);
+        append_u256_le(&mut s, &block.number);
+        s.append(&block.hash);
+        s.append(&block.parent_hash);
+        s.append(&block.logs_bloom);
+        s.append(&block.transactions_root);
+        s.append(&block.state_root);
+        s.append(&block.receipts_root);
+        append_option_explicit(&mut s, &block.miner, RlpStream::append);
+        append_option_explicit(&mut s, &block.extra_data, RlpStream::append);
+        append_u64_le(&mut s, &block.gas_limit);
+        let transactions: Vec<Vec<u8>> =
+            block.transactions.iter().map(|x| x.to_vec()).collect();
+        s.append_list::<Vec<u8>, _>(&transactions);
+        append_u256_le(&mut s, &block.gas_used);
+        append_timestamp(&mut s, block.timestamp);
+        let legacy = decode_tagged(None, &s.out());
+        assert_eq!(legacy.version, EthBlockVersion::PreAmsterdam);
+        assert_eq!(legacy.number, block.number);
+        assert_eq!(legacy.transactions, block.transactions);
     }
 }
