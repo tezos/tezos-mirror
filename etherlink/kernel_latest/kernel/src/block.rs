@@ -26,7 +26,7 @@ use crate::l2block::L2Block;
 use crate::migration::allow_path_not_found;
 use crate::outbox_queue::flush_outbox_queue;
 use crate::storage;
-use crate::storage::{inside_stage_one, read_block_in_progress_in_safe_copy};
+use crate::storage::inside_stage_one;
 use crate::transaction::TransactionContent;
 use crate::upgrade;
 use crate::upgrade::KernelUpgrade;
@@ -43,7 +43,9 @@ use tezos_evm_runtime::extensions::WithGas;
 use tezos_evm_runtime::runtime_keyspaces::close_left_copy;
 #[cfg(feature = "irmin-compat")]
 use tezos_evm_runtime::runtime_keyspaces::TMP_PATH;
-use tezos_evm_runtime::runtime_keyspaces::{BlueprintKeyspaces, RuntimeKeyspaces};
+use tezos_evm_runtime::runtime_keyspaces::{
+    BlueprintKeyspaces, RuntimeKeyspaces, SafeCopyError,
+};
 use tezos_smart_rollup_host::reveal::HostReveal;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
@@ -226,37 +228,49 @@ pub fn bip_from_blueprint(
     bip
 }
 
+/// Reads the next blueprint and builds its block in progress, on the live
+/// keyspaces of `rk`, `base` and `kernel`.
+///
+/// Returns [`BlueprintParsing::Postponed`] when the blueprint comes at or after
+/// the activation of `kernel_upgrade`: the upgrade is applied instead, and the
+/// blueprint waits for the new kernel. Returns [`BlueprintParsing::None`] when
+/// no blueprint is ready. Errors when the blueprint cannot be read or when the
+/// upgrade fails.
 #[cfg_attr(feature = "benchmark", inline(never))]
 fn build_next_bip_from_blueprints<Host>(
-    host: &mut Host,
-    bk: &mut BlueprintKeyspaces<impl KeySpace>,
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    base: &mut impl KeySpace,
+    kernel: &mut impl KeySpace,
     chain_config: &TezosXChainConfig,
     next: &NextBlueprintInfo,
     config: &mut Configuration,
     kernel_upgrade: &Option<KernelUpgrade>,
 ) -> anyhow::Result<BlueprintParsing<BlockInProgress>>
 where
-    Host: HostReveal,
+    Host: HostReveal + KeySpaceLoader,
 {
     log!(Debug, "Next blueprint number: {:?}", next.number);
-    let base = bk.base_mut();
     let (blueprint, size) = { read_blueprint(base, config, next)? };
     log!(Benchmarking, "Size of blueprint: {}", size);
     match blueprint {
         Some(blueprint) => {
             if let Some(kernel_upgrade) = kernel_upgrade {
                 if blueprint.timestamp >= kernel_upgrade.activation_timestamp {
-                    let (base, kernel) = bk.base_and_kernel_mut();
-                    upgrade::upgrade(host, base, kernel, kernel_upgrade.preimage_hash)?;
+                    upgrade::upgrade(
+                        rk.host_mut(),
+                        base,
+                        kernel,
+                        kernel_upgrade.preimage_hash,
+                    )?;
                     // We abort the call, as there is no blueprint to execute,
                     // the kernel will reboot.
                     return Ok(BlueprintParsing::Postponed);
                 }
             }
             let tezos_parent_hash =
-                block_storage::read_tez_current_hash_or_genesis(bk.tez_world_state());
+                block_storage::read_tez_current_hash_or_genesis(rk.tez_world_state());
             let bip: BlockInProgress = bip_from_blueprint(
-                bk.common_world_state(),
+                rk.common_world_state(),
                 chain_config,
                 next.number,
                 next.previous_chain_header.hash(),
@@ -553,8 +567,17 @@ where
 
     let registry = chain_config.init_registry();
 
+    // From here on, the runtime keyspaces hold the world states: only
+    // `/base` and `/kernel`, which no safe copy copies, stay in hand.
+    let (mut base, mut kernel) = bk.into_base_and_kernel();
+    let mut rk = RuntimeKeyspaces::init(host)?;
+
     // Check if a safe copy holds a BIP to resume its execution
-    let stored_block_in_progress = read_block_in_progress_in_safe_copy(host)?;
+    let stored_block_in_progress = match rk.resume_safe() {
+        Ok(copy) => storage::read_block_in_progress(copy.common_world_state())?,
+        Err(SafeCopyError::NoCopy) => None,
+        Err(err) => return Err(err.into()),
+    };
     let (block_in_progress_provenance, block_in_progress) = match stored_block_in_progress
     {
         Some(block_in_progress) => {
@@ -562,15 +585,16 @@ where
             (BlockInProgressProvenance::Storage, block_in_progress)
         }
         None => {
-            // The upgrade writes through `bk`, on the live keyspaces:
-            // `start_safe` below copies them.
-            upgrade::possible_sequencer_upgrade(&mut bk)?;
+            // No safe copy is open: the upgrade writes on the live keyspaces,
+            // which `start_safe` below copies.
+            upgrade::possible_sequencer_upgrade(rk.common_world_state_mut(), &mut base)?;
 
             log!(Debug, "Creating BIP from Blueprint.");
             // Execute at most one of the stored blueprints
             let block_in_progress = match build_next_bip_from_blueprints(
-                host,
-                &mut bk,
+                &mut rk,
+                &mut base,
+                &mut kernel,
                 chain_config,
                 &next,
                 config,
@@ -599,10 +623,7 @@ where
 
     let processed_blueprint = block_in_progress.number;
 
-    // The block runs in a safe copy of the runtime keyspaces: only `/base`,
-    // which is not copied, stays in hand.
-    let mut base = bk.into_base();
-    let mut rk = RuntimeKeyspaces::init(host)?;
+    // The block runs in a safe copy of the runtime keyspaces.
     let opening = block_opening(&block_in_progress_provenance);
     let closed_block = BlockScope::run(&mut rk, opening, |scope| {
         let computation_result = compute_bip(
@@ -1806,9 +1827,12 @@ mod tests {
         let mut bk = load_keyspaces(&mut host).unwrap();
         storage_migration(&mut host, &mut bk).unwrap();
 
+        let (mut base, mut kernel) = bk.into_base_and_kernel();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let parsed = build_next_bip_from_blueprints(
-            &mut host,
-            &mut bk,
+            &mut rk,
+            &mut base,
+            &mut kernel,
             &chain_config,
             &NextBlueprintInfo::genesis(),
             &mut dummy_configuration(),

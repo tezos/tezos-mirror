@@ -765,7 +765,10 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
     /// Errors with the [`PathError`] of the concatenation if it exceeds the
     /// path size limit.
     fn copy_prefix(&self) -> Result<OwnedPath, PathError> {
-        copy_prefix_of(self.host.prefix.as_ref())
+        match &self.host.prefix {
+            None => Ok(OwnedPath::from(TMP_PATH)),
+            Some(prefix) => concat(&TMP_PATH, prefix),
+        }
     }
 
     /// Loads the keyspaces of a safe copy of `self`, named after
@@ -1010,31 +1013,6 @@ fn delete_if_present(
     host.store_delete(path)
 }
 
-/// The prefix of a safe copy of a handle with `prefix`: `/tmp` and `prefix`.
-///
-/// Errors with the [`PathError`] of the concatenation if it exceeds the path
-/// size limit.
-fn copy_prefix_of(prefix: Option<&OwnedPath>) -> Result<OwnedPath, PathError> {
-    match prefix {
-        None => Ok(OwnedPath::from(TMP_PATH)),
-        Some(prefix) => concat(&TMP_PATH, prefix),
-    }
-}
-
-/// Loads the copy of the keyspace `name` that a safe copy of a handle built
-/// by [`RuntimeKeyspaces::init`] on `host` holds, e.g. to read what a dropped
-/// copy left on a kernel reboot. The keyspace is empty when no copy holds it.
-///
-/// Errors with [`SafeCopyError::Loader`] with the loader's error: a keyspace
-/// already held elsewhere, or a name the loader cannot accept.
-pub fn load_in_safe_copy<Host: KeySpaceLoader>(
-    host: &mut Host,
-    name: Name,
-) -> Result<Host::KeySpace, SafeCopyError> {
-    let prefix = copy_prefix_of(None)?;
-    Ok(host.load_or_create(prefixed_name(&prefix, &name)?)?)
-}
-
 /// The keyspaces of a safe copy and its big maps, by id, for
 /// [`RuntimeKeyspaces::promote_from`].
 pub struct CopyKeyspaces<KS> {
@@ -1091,8 +1069,9 @@ pub type MockRuntimeKeyspaces<'host> = RuntimeKeyspaces<'host, MockKernelHost>;
 ///
 /// The handles address the durable roots, not the safe copy of a block.
 /// The kernel does not write through the world states while a safe copy is
-/// open, and calls [`Self::into_base`] before it loads a
-/// [`RuntimeKeyspaces`] on the same host, which holds the world states again.
+/// open, and calls [`Self::into_base`] or [`Self::into_base_and_kernel`]
+/// before it loads a [`RuntimeKeyspaces`] on the same host, which holds the
+/// world states again.
 pub struct BlueprintKeyspaces<KS> {
     base: KS,
     tez_world_state: KS,
@@ -1187,6 +1166,12 @@ impl<KS: KeySpace> BlueprintKeyspaces<KS> {
     /// again.
     pub fn into_base(self) -> KS {
         self.base
+    }
+
+    /// Keeps `/base` and `/kernel` and drops the world states, so that a
+    /// [`RuntimeKeyspaces::init`] on the same host can load them again.
+    pub fn into_base_and_kernel(self) -> (KS, KS) {
+        (self.base, self.kernel)
     }
 }
 
@@ -1788,20 +1773,6 @@ mod tests {
         );
         nested.michelson_release_to(0).unwrap();
         assert_eq!(nested.host().host.store_has(&backup).unwrap(), None);
-    }
-
-    #[test]
-    fn load_in_safe_copy_reads_what_a_dropped_copy_left() {
-        let mut host = seeded_host();
-        {
-            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-            let mut copy = rk.start_safe().unwrap();
-            copy.common_world_state_mut().set(&PROBE, b"left").unwrap();
-        }
-        let left = load_in_safe_copy(&mut host, COMMON_WORLD_STATE_KEYSPACE_NAME)
-            .unwrap()
-            .get(&PROBE);
-        assert_eq!(left.as_deref(), Some(&b"left"[..]));
     }
 
     #[test]
