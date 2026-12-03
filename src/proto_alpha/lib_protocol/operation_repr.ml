@@ -88,8 +88,6 @@ module Kind = struct
 
   type update_consensus_key = Update_consensus_key_kind
 
-  type drain_delegate = Drain_delegate_kind
-
   type failing_noop = Failing_noop_kind
 
   type register_global_constant = Register_global_constant_kind
@@ -365,12 +363,6 @@ and _ contents =
       ballot : Vote_repr.ballot;
     }
       -> Kind.ballot contents
-  | Drain_delegate : {
-      consensus_key : Signature.Public_key_hash.t;
-      delegate : Implicit_account_repr.t;
-      destination : Implicit_account_repr.t;
-    }
-      -> Kind.drain_delegate contents
   | Failing_noop : string -> Kind.failing_noop contents
   | Manager_operation : {
       source : Implicit_account_repr.t;
@@ -1460,26 +1452,8 @@ module Encoding = struct
             Ballot {source; period; proposal; ballot});
       }
 
-  let drain_delegate_case =
-    Case
-      {
-        tag = 9;
-        name = "drain_delegate";
-        encoding =
-          obj3
-            (req "consensus_key" Signature.Public_key_hash.encoding)
-            (req "delegate" Implicit_account_repr.encoding)
-            (req "destination" Implicit_account_repr.encoding);
-        select =
-          (function Contents (Drain_delegate _ as op) -> Some op | _ -> None);
-        proj =
-          (function
-          | Drain_delegate {consensus_key; delegate; destination} ->
-              (consensus_key, delegate, destination));
-        inj =
-          (fun (consensus_key, delegate, destination) ->
-            Drain_delegate {consensus_key; delegate; destination});
-      }
+  (* Tag 9 was the tag of the [Drain_delegate] operation, which has been
+     removed. It should not be reused. *)
 
   let failing_noop_case =
     Case
@@ -1693,7 +1667,6 @@ module Encoding = struct
       PCase increase_paid_storage_case;
       PCase update_consensus_key_case;
       PCase update_companion_key_case;
-      PCase drain_delegate_case;
       PCase failing_noop_case;
       PCase register_global_constant_case;
       PCase transfer_ticket_case;
@@ -2043,7 +2016,6 @@ let acceptable_pass (op : packed_operation) =
   | Single (Double_baking_evidence _) -> Some anonymous_pass
   | Single (Dal_entrapment_evidence _) -> Some anonymous_pass
   | Single (Activate_account _) -> Some anonymous_pass
-  | Single (Drain_delegate _) -> Some anonymous_pass
   | Single (Manager_operation _) -> Some manager_pass
   | Cons (Manager_operation _, _ops) -> Some manager_pass
 
@@ -2136,7 +2108,7 @@ let check_signature (type kind) encoding key chain_id (op : kind operation) =
             ( Failing_noop _ | Proposals _ | Ballot _ | Seed_nonce_revelation _
             | Vdf_revelation _ | Double_consensus_operation_evidence _
             | Double_baking_evidence _ | Dal_entrapment_evidence _
-            | Activate_account _ | Drain_delegate _ | Manager_operation _
+            | Activate_account _ | Manager_operation _
             | Preattestations_aggregate _ | Attestations_aggregate _ ) ->
             Generic_operation
         | Cons (Manager_operation _, _ops) -> Generic_operation
@@ -2239,8 +2211,6 @@ let equal_contents_kind : type a b. a contents -> b contents -> (a, b) eq option
   | Proposals _, _ -> None
   | Ballot _, Ballot _ -> Some Eq
   | Ballot _, _ -> None
-  | Drain_delegate _, Drain_delegate _ -> Some Eq
-  | Drain_delegate _, _ -> None
   | Failing_noop _, Failing_noop _ -> Some Eq
   | Failing_noop _, _ -> None
   | Manager_operation op1, Manager_operation op2 -> (
@@ -2525,9 +2495,6 @@ let dal_entrapment_info
     The [weight] of an {!Activate_account} depends on its public key
    hash.
 
-    The [weight] of an {!Drain_delegate} depends on the public key
-   hash of the delegate.
-
     The [weight] of {!Manager_operation} depends on its [fee] and
    [gas_limit] ratio expressed in {!Q.t}. *)
 type _ weight =
@@ -2551,9 +2518,6 @@ type _ weight =
       -> anonymous_pass_type weight
   | Weight_activate_account :
       Ed25519.Public_key_hash.t
-      -> anonymous_pass_type weight
-  | Weight_drain_delegate :
-      Implicit_account_repr.t
       -> anonymous_pass_type weight
   | Weight_manager : Q.t * Implicit_account_repr.t -> manager_pass_type weight
   | Weight_noop : noop_pass_type weight
@@ -2669,8 +2633,6 @@ let weight_of : packed_operation -> operation_weight =
       W (Anonymous, Weight_dal_entrapment_evidence info)
   | Single (Activate_account {id; _}) ->
       W (Anonymous, Weight_activate_account id)
-  | Single (Drain_delegate {delegate; _}) ->
-      W (Anonymous, Weight_drain_delegate delegate)
   | Single (Manager_operation _) as ops ->
       let manweight, src = weight_manager ops in
       W (Manager, Weight_manager (manweight, src))
@@ -2866,61 +2828,49 @@ let compare_anonymous_weight w1 w2 =
       compare_round_infos infos1 infos2
   | ( ( Weight_double_baking _ | Weight_dal_entrapment_evidence _
       | Weight_seed_nonce_revelation _ | Weight_vdf_revelation _
-      | Weight_activate_account _ | Weight_drain_delegate _ ),
+      | Weight_activate_account _ ),
       Weight_double_consensus_operation _ ) ->
       -1
   | ( Weight_double_consensus_operation _,
       ( Weight_double_baking _ | Weight_dal_entrapment_evidence _
       | Weight_seed_nonce_revelation _ | Weight_vdf_revelation _
-      | Weight_activate_account _ | Weight_drain_delegate _ ) ) ->
+      | Weight_activate_account _ ) ) ->
       1
   | Weight_double_baking infos1, Weight_double_baking infos2 ->
       compare_baking_infos infos1 infos2
   | ( ( Weight_dal_entrapment_evidence _ | Weight_seed_nonce_revelation _
-      | Weight_vdf_revelation _ | Weight_activate_account _
-      | Weight_drain_delegate _ ),
+      | Weight_vdf_revelation _ | Weight_activate_account _ ),
       Weight_double_baking _ ) ->
       -1
   | ( Weight_double_baking _,
       ( Weight_dal_entrapment_evidence _ | Weight_seed_nonce_revelation _
-      | Weight_vdf_revelation _ | Weight_activate_account _
-      | Weight_drain_delegate _ ) ) ->
+      | Weight_vdf_revelation _ | Weight_activate_account _ ) ) ->
       1
   | Weight_dal_entrapment_evidence info1, Weight_dal_entrapment_evidence info2
     ->
       compare_dal_entrapment_infos info1 info2
   | ( ( Weight_seed_nonce_revelation _ | Weight_vdf_revelation _
-      | Weight_activate_account _ | Weight_drain_delegate _ ),
+      | Weight_activate_account _ ),
       Weight_dal_entrapment_evidence _ ) ->
       -1
   | ( Weight_dal_entrapment_evidence _,
       ( Weight_seed_nonce_revelation _ | Weight_vdf_revelation _
-      | Weight_activate_account _ | Weight_drain_delegate _ ) ) ->
+      | Weight_activate_account _ ) ) ->
       1
   | Weight_vdf_revelation solution1, Weight_vdf_revelation solution2 ->
       Seed_repr.compare_vdf_solution solution1 solution2
-  | ( ( Weight_seed_nonce_revelation _ | Weight_activate_account _
-      | Weight_drain_delegate _ ),
+  | ( (Weight_seed_nonce_revelation _ | Weight_activate_account _),
       Weight_vdf_revelation _ ) ->
       -1
   | ( Weight_vdf_revelation _,
-      ( Weight_seed_nonce_revelation _ | Weight_activate_account _
-      | Weight_drain_delegate _ ) ) ->
+      (Weight_seed_nonce_revelation _ | Weight_activate_account _) ) ->
       1
   | Weight_seed_nonce_revelation l1, Weight_seed_nonce_revelation l2 ->
       Compare.Int32.compare l1 l2
-  | ( (Weight_activate_account _ | Weight_drain_delegate _),
-      Weight_seed_nonce_revelation _ ) ->
-      -1
-  | ( Weight_seed_nonce_revelation _,
-      (Weight_activate_account _ | Weight_drain_delegate _) ) ->
-      1
+  | Weight_activate_account _, Weight_seed_nonce_revelation _ -> -1
+  | Weight_seed_nonce_revelation _, Weight_activate_account _ -> 1
   | Weight_activate_account pkh1, Weight_activate_account pkh2 ->
       Ed25519.Public_key_hash.compare pkh1 pkh2
-  | Weight_drain_delegate _, Weight_activate_account _ -> -1
-  | Weight_activate_account _, Weight_drain_delegate _ -> 1
-  | Weight_drain_delegate pkh1, Weight_drain_delegate pkh2 ->
-      Implicit_account_repr.compare pkh1 pkh2
 
 (** {5 Comparison of valid {!Manager_operation}} *)
 

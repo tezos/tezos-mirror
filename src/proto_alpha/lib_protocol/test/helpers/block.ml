@@ -1214,8 +1214,7 @@ let balance_updates_of_single_content : type a.
   | Seed_nonce_revelation_result balance_updates
   | Vdf_revelation_result balance_updates
   | Dal_entrapment_evidence_result {balance_updates; _}
-  | Activate_account_result balance_updates
-  | Drain_delegate_result {balance_updates; _} ->
+  | Activate_account_result balance_updates ->
       balance_updates
   | Manager_operation_result
       {balance_updates; internal_operation_results; operation_result} ->

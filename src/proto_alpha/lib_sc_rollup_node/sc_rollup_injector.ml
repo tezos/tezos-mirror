@@ -232,7 +232,6 @@ module Proto_client = struct
     | Activate_account_result _ -> Successful
     | Proposals_result -> Successful
     | Ballot_result -> Successful
-    | Drain_delegate_result _ -> Successful
     | Manager_operation_result {operation_result; _} ->
         manager_operation_result_status operation_result
 

@@ -51,7 +51,7 @@ type state = {
   block : Block.t;
   pred : Block.t option;
   bootstraps : Implicit_account_repr.t list;
-  delegates : (Implicit_account_repr.t * Implicit_account_repr.t option) list;
+  delegates : Implicit_account_repr.t list;
   seed_nonce_to_reveal : (Raw_level.t * Nonce_hash.t) list;
   commitments : secret_account list;
   protocol_hashes : Protocol_hash.t list;
@@ -128,7 +128,6 @@ type op_kind =
   | KDbl_consensus
   | KDbl_baking
   | KEntrapment
-  | KDrain
   | KManager
 
 val pp_op_kind : Format.formatter -> op_kind -> unit

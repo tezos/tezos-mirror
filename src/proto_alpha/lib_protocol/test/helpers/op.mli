@@ -809,13 +809,6 @@ val update_companion_key :
   public_key ->
   (packed_operation, tztrace) result Lwt.t
 
-val drain_delegate :
-  Context.t ->
-  consensus_key:Signature.Public_key_hash.t ->
-  delegate:Implicit_account_repr.t ->
-  destination:Implicit_account_repr.t ->
-  packed_operation tzresult Lwt.t
-
 (** [zk_rollup_publish ctxt source ~zk_rollup ~op] tries to add an operation
     to the pending list of a ZK Rollup. *)
 val zk_rollup_publish :

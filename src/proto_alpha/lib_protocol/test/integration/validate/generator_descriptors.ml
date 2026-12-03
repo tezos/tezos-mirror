@@ -39,7 +39,7 @@ type state = {
   block : Block.t;
   pred : Block.t option;
   bootstraps : Implicit_account_repr.t list;
-  delegates : (Implicit_account_repr.t * Implicit_account_repr.t option) list;
+  delegates : Implicit_account_repr.t list;
   seed_nonce_to_reveal : (Raw_level.t * Nonce_hash.t) list;
   commitments : secret_account list;
   protocol_hashes : Protocol_hash.t list;
@@ -87,7 +87,7 @@ let init_state block ~(bootstraps : Contract.t list) =
     block;
     pred = None;
     bootstraps;
-    delegates = List.map (fun pkh -> (pkh, None)) bootstraps;
+    delegates = bootstraps;
     seed_nonce_to_reveal = [];
     commitments = [];
     protocol_hashes = [];
@@ -496,89 +496,6 @@ let double_baking_descriptor =
         List.map_es gen state.slashable_bakes);
   }
 
-(** A drain delegate operation is valid when, preserved_cycle before, the
-    delegate has updated its key. This key must then has enough fund in order to
-    be revealed.
-
-   At the first level of preserved cycle in the past, the key is funded by a
-   bootstrap account. At the second level, it reveals and at the third the
-   delegate updates its key to this key. *)
-let drain_delegate_prelude state =
-  let open Lwt_result_syntax in
-  let* ctxt =
-    let+ incr = Incremental.begin_construction state.block in
-    Incremental.alpha_ctxt incr
-  in
-  let blocks_per_cycle = Alpha_context.Constants.blocks_per_cycle ctxt in
-  let rem =
-    Int32.rem state.block.Block.header.Block_header.shell.level blocks_per_cycle
-  in
-  if rem = 0l then
-    (* Create (n / 2) consensus keys *)
-    let delegates =
-      List.mapi
-        (fun i -> function
-          | (delegate, None) as del ->
-              if i mod 2 = 0 then
-                let acc = Account.new_account () in
-                (* FIXME-PA *)
-                (delegate, Some (Implicit_account_repr.Forbidden.of_pkh acc.pkh))
-              else del
-          | del -> del (* should not happen but apparently does...*))
-        state.delegates
-    in
-    let dels =
-      List.filter_map
-        (function _del, None -> None | del, Some ck -> Some (del, ck))
-        delegates
-    in
-    let* ops =
-      List.fold_left_es
-        (fun ops (del, ck) ->
-          (* FIXME-PA *)
-          let* {Account.pk; _} =
-            Account.find (Implicit_account_repr.Forbidden.to_pkh ck)
-          in
-          let* op =
-            Op.update_consensus_key (B state.block) (Contract.Implicit del) pk
-          in
-          return (op :: ops))
-        []
-        dels
-    in
-    let state = {state with delegates} in
-    return (ops, state)
-  else return ([], state)
-
-let drain_delegate_descriptor =
-  {
-    parameters = Fun.id;
-    required_cycle = (fun params -> params.constants.consensus_rights_delay + 1);
-    required_block = (fun _ -> 0);
-    prelude =
-      ( On (init_params.constants.consensus_rights_delay + 1),
-        drain_delegate_prelude );
-    opt_prelude = None;
-    candidates_generator =
-      (fun state ->
-        let gen (delegate, consensus_key_opt) =
-          let open Lwt_result_syntax in
-          match consensus_key_opt with
-          | None -> return_none
-          | Some consensus_key ->
-              let* op =
-                Op.drain_delegate
-                  (B state.block) (* FIXME-PA *)
-                  ~consensus_key:
-                    (Implicit_account_repr.Forbidden.to_pkh consensus_key)
-                  ~delegate
-                  ~destination:consensus_key
-              in
-              return_some op
-        in
-        List.filter_map_es gen state.delegates);
-  }
-
 let vdf_revelation_descriptor =
   let open Lwt_result_syntax in
   {
@@ -626,7 +543,7 @@ let preattestation_descriptor =
     candidates_generator =
       (fun state ->
         let open Lwt_result_syntax in
-        let gen (manager_pkh, _ck_opt) =
+        let gen manager_pkh =
           let* attesters = Context.get_attesters (B state.block) in
           if
             List.exists
@@ -654,7 +571,7 @@ let attestation_descriptor =
     candidates_generator =
       (fun state ->
         let open Lwt_result_syntax in
-        let gen (manager_pkh, _ck_opt) =
+        let gen manager_pkh =
           let* attesters = Context.get_attesters (B state.block) in
           if
             List.exists
@@ -871,7 +788,6 @@ type op_kind =
   | KDbl_consensus
   | KDbl_baking
   | KEntrapment
-  | KDrain
   | KManager
 
 let op_kind_of_packed_operation op =
@@ -889,7 +805,6 @@ let op_kind_of_packed_operation op =
   | Single (Activate_account _) -> KActivate
   | Single (Proposals _) -> KProposals
   | Single (Ballot _) -> KBallotExp
-  | Single (Drain_delegate _) -> KDrain
   | Single (Manager_operation _) -> KManager
   | Cons (Manager_operation _, _) -> KManager
   | Single (Failing_noop _) -> assert false
@@ -911,8 +826,7 @@ let pp_op_kind fmt kind =
     | KActivate -> "activate_account"
     | KDbl_consensus -> "double_consensus"
     | KDbl_baking -> "double_baking"
-    | KEntrapment -> "dal_entrapment"
-    | KDrain -> "drain_delegate")
+    | KEntrapment -> "dal_entrapment")
 
 let descriptor_of ~nb_bootstrap ~max_batch_size = function
   | KManager -> manager_descriptor max_batch_size nb_bootstrap
@@ -929,7 +843,6 @@ let descriptor_of ~nb_bootstrap ~max_batch_size = function
   | KDbl_consensus -> double_consensus_descriptor
   | KDbl_baking -> double_baking_descriptor
   | KEntrapment -> entrapment_descriptor
-  | KDrain -> drain_delegate_descriptor
 
 let descriptors_of ~nb_bootstrap ~max_batch_size =
   List.map (descriptor_of ~nb_bootstrap ~max_batch_size)
@@ -950,7 +863,6 @@ let non_exclusive_kinds =
     KActivate;
     KDbl_consensus;
     KDbl_baking;
-    KDrain;
   ]
 
 let all_kinds = voting_kinds @ nonce_generation_kinds @ non_exclusive_kinds

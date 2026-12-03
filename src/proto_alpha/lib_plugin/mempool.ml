@@ -573,7 +573,6 @@ let pre_filter info config
   | Single (Activate_account _)
   | Single (Proposals _)
   | Single (Vdf_revelation _)
-  | Single (Drain_delegate _)
   | Single (Ballot _) ->
       `Passed_prefilter other_prio
   | Single (Manager_operation _) as op -> prefilter_manager_op op
@@ -657,7 +656,7 @@ let do_not_replace op =
       ( Failing_noop _ | Proposals _ | Ballot _ | Seed_nonce_revelation _
       | Vdf_revelation _ | Double_consensus_operation_evidence _
       | Double_baking_evidence _ | Dal_entrapment_evidence _
-      | Activate_account _ | Drain_delegate _ | Manager_operation _ )
+      | Activate_account _ | Manager_operation _ )
   | Cons (Manager_operation _, _) ->
       false
 
@@ -746,7 +745,7 @@ let find_manager {shell = _; protocol_data = Operation_data {contents; _}} =
       | Attestations_aggregate _ | Proposals _ | Ballot _
       | Seed_nonce_revelation _ | Vdf_revelation _ | Double_baking_evidence _
       | Double_consensus_operation_evidence _ | Dal_entrapment_evidence _
-      | Activate_account _ | Drain_delegate _ | Failing_noop _ ) ->
+      | Activate_account _ | Failing_noop _ ) ->
       None
 
 (* The purpose of this module is to offer a version of
@@ -799,9 +798,10 @@ module Conflict_map = struct
     | Some manager -> (
         match Implicit_account_repr.Map.find manager conflict_map with
         | None ->
-            (* This can only happen when the pre-existing conflicting
-               operation is a [Drain_delegate], which cannot be replaced by a
-               manager operation regardless of the latter's fee. *)
+            (* This should not happen: the only operation that can
+               conflict with a manager operation is another manager
+               operation from the same source, which is recorded in
+               [conflict_map]. *)
             None
         | Some op_to_replace ->
             fee_needed_to_replace_by_fee config ~candidate_op ~op_to_replace)
@@ -917,7 +917,6 @@ let sources_from_operation ctxt
         return_nil
     | Single (Proposals {source; _}) | Single (Ballot {source; _}) ->
         return [source]
-    | Single (Drain_delegate {delegate; _}) -> return [delegate]
     | Single (Manager_operation {source; _}) -> return [source]
     | Cons (Manager_operation {source; _}, _) -> return [source]
   in

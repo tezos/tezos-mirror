@@ -379,7 +379,6 @@ let process_operations (cctxt : #Protocol_client_context.full) state
       | Single (Double_baking_evidence _)
       | Single (Dal_entrapment_evidence _)
       | Single (Activate_account _)
-      | Single (Drain_delegate _)
       | Single (Failing_noop _)
       | Single (Manager_operation _)
       | Cons (Manager_operation _, _) ->

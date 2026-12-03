@@ -124,8 +124,6 @@ module Kind : sig
 
   type update_consensus_key = Update_consensus_key_kind
 
-  type drain_delegate = Drain_delegate_kind
-
   type failing_noop = Failing_noop_kind
 
   type register_global_constant = Register_global_constant_kind
@@ -363,15 +361,6 @@ and _ contents =
       ballot : Vote_repr.ballot;
     }
       -> Kind.ballot contents
-  (* [Drain_delegate { consensus_key ; delegate ; destination }]
-     transfers the spendable balance of the [delegate] to [destination]
-     when [consensus_key] is the active consensus key of [delegate].. *)
-  | Drain_delegate : {
-      consensus_key : Signature.Public_key_hash.t;
-      delegate : Implicit_account_repr.t;
-      destination : Implicit_account_repr.t;
-    }
-      -> Kind.drain_delegate contents
   (* Failing_noop: An operation never considered by the state machine
      and which will always fail at [apply]. This allows end-users to
      sign arbitrary messages which have no computational semantics. *)
@@ -668,8 +657,7 @@ val compare_by_passes : packed_operation -> packed_operation -> int
    {!Preattestation} > {!Proposals} > {!Ballot} >
    {!Double_preattestation_evidence} > {!Double_attestation_evidence} >
    {!Double_baking_evidence} > {!Dal_entrapment_evidence} > {!Vdf_revelation} >
-   {!Seed_nonce_revelation} > {!Activate_account} > {!Drain_delegate} >
-   {!Manager_operation}.
+   {!Seed_nonce_revelation} > {!Activate_account} > {!Manager_operation}.
 
    {!Attestation} and {!Preattestation} are compared by the pair of their
    [level] and [round] such as the farther to the current state [level] and
@@ -704,8 +692,6 @@ val compare_by_passes : packed_operation -> packed_operation -> int
    Two {!Seed_nonce_relevation} ops are compared by their [level].
 
    Two {!Activate_account} ops are compared by their [id].
-
-   Two {!Drain_delegate} ops are compared by their [delegate].
 
    Two {!Manager_operation}s are compared in the lexicographic order of
    the pair of their [fee]/[gas_limit] ratios and [source]. *)
@@ -785,8 +771,6 @@ module Encoding : sig
   val proposals_case : Kind.proposals case
 
   val ballot_case : Kind.ballot case
-
-  val drain_delegate_case : Kind.drain_delegate case
 
   val failing_noop_case : Kind.failing_noop case
 
