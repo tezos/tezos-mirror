@@ -617,29 +617,6 @@ let update_consensus_key cctxt =
 let update_companion_key cctxt =
   update_consensus_or_companion_key ~kind:Companion cctxt
 
-let drain_delegate cctxt ~chain ~block ?confirmations ?dry_run ?verbose_signing
-    ?simulation ~consensus_sk ~consensus_pkh ~destination ~delegate () =
-  let open Lwt_result_syntax in
-  let operation =
-    Single
-      (Drain_delegate {consensus_key = consensus_pkh; delegate; destination})
-  in
-  let* oph, op, result =
-    Injection.inject_operation
-      cctxt
-      ~chain
-      ~block
-      ?confirmations
-      ?dry_run
-      ?verbose_signing
-      ?simulation
-      ~src_sk:consensus_sk
-      operation
-  in
-  match Apply_results.pack_contents_list op result with
-  | Apply_results.Single_and_result ((Drain_delegate _ as op), result) ->
-      return (oph, op, result)
-
 let set_deposits_limit cctxt ~chain ~block ?confirmations ?dry_run
     ?verbose_signing ?simulation ?fee contract ~src_pk ~manager_sk
     ~fee_parameter limit_opt =

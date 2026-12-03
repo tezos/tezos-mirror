@@ -254,21 +254,6 @@ val update_companion_key :
   Signature.public_key ->
   Kind.update_consensus_key Kind.manager Injection.result tzresult Lwt.t
 
-val drain_delegate :
-  #Protocol_client_context.full ->
-  chain:Shell_services.chain ->
-  block:Shell_services.block ->
-  ?confirmations:int ->
-  ?dry_run:bool ->
-  ?verbose_signing:bool ->
-  ?simulation:bool ->
-  consensus_sk:Client_keys.sk_uri ->
-  consensus_pkh:Signature.public_key_hash ->
-  destination:Implicit_account_repr.t ->
-  delegate:Implicit_account_repr.t ->
-  unit ->
-  Kind.drain_delegate Injection.result tzresult Lwt.t
-
 (** Calls {!Injection.inject_manager_operation}
     with {!Annotated_manager_operation.Single_manager} {!Alpha_context.Set_deposits_limit} [limit_opt]
     as operation. *)
