@@ -1914,6 +1914,9 @@ mod compute_alias_tests {
 
 #[cfg(test)]
 mod simulation_tests {
+    // Tests write account records whole to set up their state.
+    #![allow(clippy::disallowed_methods)]
+
     use super::{
         tezosx_simulate_fn, TEZOSX_SIMULATION_INPUT_KEY, TEZOSX_SIMULATION_RESULT_KEY,
     };

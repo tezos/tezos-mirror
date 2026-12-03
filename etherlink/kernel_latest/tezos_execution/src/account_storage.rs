@@ -1011,7 +1011,19 @@ pub fn get_tezos_account_info_or_init_at(
 /// [`key_to_tezos_account`].
 ///
 /// Fails with a [`KeySpaceError`] when the write fails.
+// Sealed by `disallowed-methods`. Use `TezosAccountInfoUpdate` for the
+// fields other than the balance.
 pub fn set_tezos_account_info_at(
+    tez_accounts: &mut impl KeySpace,
+    key: &Key,
+    info: TezosAccountInfo,
+) -> Result<(), KeySpaceError> {
+    write_tezos_account_info_at(tez_accounts, key, info)
+}
+
+/// Encodes `info` at `key`, the info record of an implicit account.
+// Keep private: the seal on `set_tezos_account_info_at` relies on it.
+fn write_tezos_account_info_at(
     tez_accounts: &mut impl KeySpace,
     key: &Key,
     info: TezosAccountInfo,
@@ -1025,6 +1037,31 @@ pub fn set_tezos_account_info_at(
 fn counter_to_nonce(counter: &Narith) -> Result<u64, WriteKind> {
     u64::try_from(&counter.0)
         .map_err(|e| WriteKind::Encode(BinError::custom(e.to_string())))
+}
+
+/// A pending write of an implicit account's info record that cannot
+/// change its balance. Dropping it writes nothing.
+struct TezosAccountInfoUpdate<'a, K: KeySpace> {
+    tez_accounts: &'a mut K,
+    key: &'a Key,
+    info: TezosAccountInfo,
+}
+
+impl<K: KeySpace> TezosAccountInfoUpdate<'_, K> {
+    fn with_nonce(mut self, nonce: u64) -> Self {
+        self.info.nonce = nonce;
+        self
+    }
+
+    fn with_pub_key(mut self, pub_key: PublicKey) -> Self {
+        self.info.pub_key = Some(pub_key);
+        self
+    }
+
+    /// Write the record back with the balance it was read with.
+    fn apply(self) -> Result<(), KeySpaceError> {
+        write_tezos_account_info_at(self.tez_accounts, self.key, self.info)
+    }
 }
 
 pub struct TezosImplicitAccount {
@@ -1056,13 +1093,27 @@ impl TezosAccount for TezosImplicitAccount {
     ) -> Result<(), KeySpaceError> {
         let mut info = get_tezos_account_info_or_init_at(tez_accounts, &self.key)?;
         info.balance = *balance;
-        set_tezos_account_info_at(tez_accounts, &self.key, info)
+        write_tezos_account_info_at(tez_accounts, &self.key, info)
     }
 }
 
 impl TezosImplicitAccount {
     pub fn pkh(&self) -> &PublicKeyHash {
         &self.pkh
+    }
+
+    /// Read this account's info record, or the default one when it is
+    /// absent, and open it for a balance-preserving update.
+    fn info_update<'a, K: KeySpace>(
+        &'a self,
+        tez_accounts: &'a mut K,
+    ) -> Result<TezosAccountInfoUpdate<'a, K>, KeySpaceError> {
+        let info = get_tezos_account_info_or_init_at(tez_accounts, &self.key)?;
+        Ok(TezosAccountInfoUpdate {
+            tez_accounts,
+            key: &self.key,
+            info,
+        })
     }
 
     /// Returns the counter of the account, or zero when the account has no record.
@@ -1085,10 +1136,11 @@ impl TezosImplicitAccount {
         tez_accounts: &mut impl KeySpace,
         counter: &Narith,
     ) -> Result<(), KeySpaceError> {
-        let mut info = get_tezos_account_info_or_init_at(tez_accounts, &self.key)?;
-        info.nonce = counter_to_nonce(counter)
-            .map_err(|kind| KeySpaceError::write(tez_accounts.name(), &self.key, kind))?;
-        set_tezos_account_info_at(tez_accounts, &self.key, info)
+        let update = self.info_update(tez_accounts)?;
+        let nonce = counter_to_nonce(counter).map_err(|kind| {
+            KeySpaceError::write(update.tez_accounts.name(), &self.key, kind)
+        })?;
+        update.with_nonce(nonce).apply()
     }
 
     /// Sets the balance and the counter of the account in one write of its record, and
@@ -1107,7 +1159,7 @@ impl TezosImplicitAccount {
         info.balance = *balance;
         info.nonce = counter_to_nonce(counter)
             .map_err(|kind| KeySpaceError::write(tez_accounts.name(), &self.key, kind))?;
-        set_tezos_account_info_at(tez_accounts, &self.key, info)
+        write_tezos_account_info_at(tez_accounts, &self.key, info)
     }
 
     /// Returns the manager of the account: its public key once revealed, its public key
@@ -1147,9 +1199,9 @@ impl TezosImplicitAccount {
         tez_accounts: &mut impl KeySpace,
         public_key: &tezos_smart_rollup::types::PublicKey,
     ) -> Result<(), KeySpaceError> {
-        let mut info = get_tezos_account_info_or_init_at(tez_accounts, &self.key)?;
-        info.pub_key = Some(public_key.clone());
-        set_tezos_account_info_at(tez_accounts, &self.key, info)
+        self.info_update(tez_accounts)?
+            .with_pub_key(public_key.clone())
+            .apply()
     }
 
     /// Returns whether the account has a record.
@@ -1191,7 +1243,11 @@ impl TezosImplicitAccount {
         if self.allocated(tez_accounts)? {
             return Ok(true);
         }
-        set_tezos_account_info_at(tez_accounts, &self.key, TezosAccountInfo::default())?;
+        write_tezos_account_info_at(
+            tez_accounts,
+            &self.key,
+            TezosAccountInfo::default(),
+        )?;
         // TODO: use a global counter instead of initializing counter at 0
         self.set_counter(tez_accounts, &0u64.into())?;
         self.set_manager_public_key_hash(tez_accounts)?;
@@ -1232,7 +1288,8 @@ mod tests {
 
 #[cfg(test)]
 mod test {
-    // Tests read blobs directly; there is no operation to charge.
+    // Tests read blobs directly, with no operation to charge, and write
+    // account records whole to set up their state.
     #![allow(clippy::disallowed_methods)]
 
     use super::*;
