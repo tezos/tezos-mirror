@@ -348,7 +348,7 @@ module Triggers = struct
      * List.length points = 42
      * max_connections = 36
      *)
-    let run points_with_holding_fd =
+    let _run points_with_holding_fd =
       let expected_connections = 24 in
       let max_connections i =
         if i = 0 then 3 * expected_connections / 2
@@ -558,8 +558,14 @@ let main () =
            [
              wrap addr "triggers.too-few-connections" (fun points ->
                  Triggers.Too_few_connections.run points);
+             (* FIXME: https://gitlab.com/tezos/tezos/-/issues/8295
+                This test is flaky: it sometimes fails, and used to hang until
+                the CI job timed out. It is disabled until the lib_p2p owners
+                review a fix such as !23196. *)
+             (*
              wrap addr "triggers.too-many-connections" (fun points ->
-                 Triggers.Too_many_connections.run points);
+                 Triggers.Too_many_connections._run points);
+             *)
            ] );
        ]
 
