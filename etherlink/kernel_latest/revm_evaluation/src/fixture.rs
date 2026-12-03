@@ -131,6 +131,7 @@ pub enum SpecName {
     Cancun,
     Prague,
     Osaka,
+    Amsterdam,
     Unknown(String),
 }
 
@@ -141,6 +142,7 @@ impl From<String> for SpecName {
             "Cancun" => SpecName::Cancun,
             "Prague" => SpecName::Prague,
             "Osaka" => SpecName::Osaka,
+            "Amsterdam" => SpecName::Amsterdam,
             _ => SpecName::Unknown(name),
         }
     }
@@ -153,6 +155,7 @@ impl SpecName {
             SpecName::Cancun => Some(SpecId::CANCUN),
             SpecName::Prague => Some(SpecId::PRAGUE),
             SpecName::Osaka => Some(SpecId::OSAKA),
+            SpecName::Amsterdam => Some(SpecId::AMSTERDAM),
             SpecName::Unknown(_) => None,
         }
     }
