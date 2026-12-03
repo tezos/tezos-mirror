@@ -332,7 +332,7 @@ let test_forged_payload =
    keep progressing normally afterward, with the contract correctly NOT
    originated?
 
-   Only run on U025, the deployed protocol. The node, client and baker are
+   Only run on U026, the deployed protocol. The node, client and baker are
    the ones built from this tree, i.e. with the default decode bound and the
    payload length check in [Base58.register_encoding]'s [of_raw] wrapper
    (formerly an [assert], which this forgery reached on the pre-fix code).
@@ -348,7 +348,7 @@ let test_forged_payload_real_node =
       "Base58 decode bound: forged payload application result on a real node"
     ~tags:[team; "client"; "node"; "baker"; "michelson"; "base58"; "security"]
     ~uses:(fun _ -> [Constant.octez_agnostic_baker])
-    ~supports:(Protocol.Between_protocols (025, 025))
+    ~supports:(Protocol.Between_protocols (026, 026))
   @@ fun protocol ->
   let* node, client =
     Client.init_with_protocol `Client ~protocol () ~timestamp:Now
