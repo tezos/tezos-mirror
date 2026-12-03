@@ -289,14 +289,28 @@ type t = {
      When true: use deterministic SWRR precomputed selections
      When false: fall back to legacy alias sampler (Sampler)
 
-     Migration safety:
-     - Can be toggled between cycles without breaking consensus
-     - Both systems maintain independent state (no conflicts)
-     - Smooth protocol upgrade path from alias sampler to deterministic selection
+     Turning it on (at a protocol migration): the cycles whose rights were
+     already selected with the alias sampler keep it, and SWRR selects the
+     bakers of the cycles selected afterwards.
 
-     Toggling behavior:
-     - Disabled → Enabled: SWRR is used to compute future cycles instead of alias; 
-     already computed cycles with alias are used until then. *)
+     Until a protocol with the flag on is active on mainnet, the code must
+     work with the flag both on and off, even if alpha sets it to true: it can
+     still be set back to false if needed.
+
+     Turning it off is not supported once a protocol with the flag on is
+     active on mainnet: the following protocols must keep the flag true. A
+     protocol that turns it off must handle the following at its migration,
+     and its tests must cover the transition:
+     - The cycles whose rights were already selected with SWRR have no alias
+       sampler state ([Storage.Delegate_sampler_state]). With the flag off,
+       [Delegate_sampler.baking_rights_owner] reads it for these cycles and
+       fails with a missing key, and so does everything that calls it: block
+       validation, the attesting rights, and the DAL shard assignment, in the
+       protocol and in the plugin's RPCs. No block can be validated.
+     - The SWRR credits ([Storage.Stake.SWRR_credits]) are never removed:
+       they keep the values of the last cycle selected with SWRR. If a later
+       protocol turns the flag back on, its first selection starts from these
+       stale credits, unless a migration removes them. *)
   swrr_new_baker_lottery_enable : bool;
   (* Tz5 ML-DSA-44 account feature flag *)
   tz5_account_enable : bool;
