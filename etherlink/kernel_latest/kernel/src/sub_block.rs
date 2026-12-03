@@ -37,15 +37,19 @@ use tezos_ethereum::{
 };
 use tezos_evm_logging::__trace_kernel_add_attrs;
 use tezos_evm_runtime::extensions::WithGas;
-use tezos_evm_runtime::runtime_keyspaces::{BlueprintKeyspaces, RuntimeKeyspaces};
+use tezos_evm_runtime::runtime_keyspaces::{
+    BlueprintKeyspaces, RuntimeKeyspaces, SafeCopyError,
+};
 use tezos_smart_rollup::types::Timestamp;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
 use tezos_smart_rollup_keyspace::extensions::KeySpaceExtRlp;
-use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError, KeySpaceLoader};
+use tezos_smart_rollup_keyspace::{
+    Key, KeySpace, KeySpaceError, KeySpaceLoader, ReadKind,
+};
 use tezos_tezlink::block::OperationsWithReceipts;
 use tezos_tracing::trace_kernel;
-use tezosx_types::Wei;
+use tezosx_types::{StorageReadErrorKind, Wei};
 
 // Key to the single-transaction execution input, inside the `/base` keyspace.
 // Resolves to the durable path `/base/instant_confirmation/input_tx`.
@@ -242,7 +246,13 @@ where
 
     let registry = config.init_registry();
 
-    let stored_block_in_progress = storage::read_block_in_progress_in_safe_copy(host)?;
+    drop(bk);
+    let mut rk = RuntimeKeyspaces::init(host)?;
+    let stored_block_in_progress = match rk.resume_safe() {
+        Ok(copy) => storage::read_block_in_progress(copy.common_world_state())?,
+        Err(SafeCopyError::NoCopy) => None,
+        Err(err) => return Err(err.into()),
+    };
     let (block_in_progress_provenance, mut block_in_progress) =
         match stored_block_in_progress {
             Some(bip) => {
@@ -266,7 +276,7 @@ where
                     index: 0,
                     michelson_index: 0,
                     ethereum_parent_hash: match block_storage::read_current_hash(
-                        bk.evm_world_state(),
+                        rk.evm_world_state(),
                     ) {
                         Some(hash) => hash,
                         None => H256::zero(),
@@ -283,7 +293,7 @@ where
                     cumulative_tezos_operation_receipts: OperationsWithReceipts::default(
                     ),
                     tezos_parent_hash: block_storage::read_tez_current_hash_or_genesis(
-                        bk.tez_world_state(),
+                        rk.tez_world_state(),
                     ),
                 },
             ),
@@ -291,8 +301,6 @@ where
 
     block_in_progress.repush_tx(input_data.tx);
 
-    drop(bk);
-    let mut rk = RuntimeKeyspaces::init(host)?;
     // A run that succeeds leaves the copy open for the next transaction or for
     // the assembly of the block; one that fails reverts it, and the block in
     // progress it holds with it.
@@ -380,10 +388,17 @@ where
 
     let mut configuration = fetch_configuration(&bk);
     let mut base = bk.into_base();
-    let block_in_progress = storage::read_block_in_progress_in_safe_copy(host)?
-        .ok_or_else(|| anyhow!("Critical: BIP is not available for assemble block"))?;
     let mut rk = RuntimeKeyspaces::init(host)?;
     let mut safe_rk = rk.resume_safe()?;
+    let common_world_state = safe_rk.common_world_state();
+    let block_in_progress = storage::read_block_in_progress(common_world_state)?
+        .ok_or_else(|| {
+            KeySpaceError::<StorageReadErrorKind>::read(
+                common_world_state.name(),
+                &storage::BLOCK_IN_PROGRESS_KEY,
+                ReadKind::Ext(StorageReadErrorKind::NotFound),
+            )
+        })?;
     let delayed_hashes = block_in_progress.delayed_txs.clone();
     let number = block_in_progress.number;
     let finalized = crate::gas_price::register_block(

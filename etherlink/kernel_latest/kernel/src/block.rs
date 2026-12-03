@@ -804,7 +804,8 @@ mod tests {
     use crate::registry_impl::RegistryImpl;
     use crate::retrieve_block_fees;
     use crate::storage::{
-        read_last_info_per_level_timestamp, store_last_info_per_level_timestamp,
+        read_block_in_progress, read_last_info_per_level_timestamp,
+        store_last_info_per_level_timestamp,
     };
     use crate::storage::{
         store_block_in_progress, store_storage_version, StorageVersion,
@@ -1114,11 +1115,24 @@ mod tests {
     const PROMOTED_BLOCK_IN_PROGRESS: RefPath =
         RefPath::assert_from(b"/common_world_state/block_in_progress");
 
+    /// Returns whether a run left its safe copy open. A run leaves it open only
+    /// after it stores its block in progress there.
+    fn safe_copy_is_open(rk: &mut RuntimeKeyspaces<'_, MockKernelHost>) -> bool {
+        match rk.resume_safe() {
+            Ok(_) => true,
+            Err(SafeCopyError::NoCopy) => false,
+            Err(err) => panic!("cannot resume the safe copy: {err}"),
+        }
+    }
+
     /// The block in progress a run left in its safe copy.
     fn block_in_progress_in_safe_copy(
         rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
-    ) -> Option<BlockInProgress> {
-        read_block_in_progress_in_safe_copy(rk.host_mut()).unwrap()
+    ) -> BlockInProgress {
+        let copy = rk.resume_safe().expect("a run left its safe copy open");
+        read_block_in_progress(copy.common_world_state())
+            .unwrap()
+            .expect("an open safe copy holds the block in progress")
     }
 
     /// Leaves `bip` in a safe copy, the way a run that asks for a reboot does.
@@ -1153,8 +1167,7 @@ mod tests {
         .expect("the second transaction runs");
 
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let bip =
-            block_in_progress_in_safe_copy(&mut rk).expect("a block is in progress");
+        let bip = block_in_progress_in_safe_copy(&mut rk);
         assert_eq!(bip.valid_txs.len(), 2);
         assert_eq!(bip.cumulative_receipts.len(), 2);
     }
@@ -1173,7 +1186,7 @@ mod tests {
         )
         .expect("the first transaction runs");
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        assert!(block_in_progress_in_safe_copy(&mut rk).is_some());
+        assert!(safe_copy_is_open(&mut rk));
         drop(rk);
 
         // With no gas left in the kernel run, the transaction asks for a
@@ -1193,7 +1206,7 @@ mod tests {
         );
         assert!(host.store_has(&TMP_PATH).unwrap().is_none());
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
+        assert!(!safe_copy_is_open(&mut rk));
     }
 
     /// A sub-block run that fails to load its safe copy writes nothing: the
@@ -1233,8 +1246,7 @@ mod tests {
             Some(&SafeCopyError::Loader(KeySpaceLoaderError::AlreadyLoaded))
         );
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let bip =
-            block_in_progress_in_safe_copy(&mut rk).expect("a block is in progress");
+        let bip = block_in_progress_in_safe_copy(&mut rk);
         drop(rk);
         assert_eq!(bip.valid_txs.len(), 1);
         assert_eq!(bip.cumulative_receipts.len(), 1);
@@ -1248,8 +1260,7 @@ mod tests {
         )
         .expect("the second transaction runs");
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let bip =
-            block_in_progress_in_safe_copy(&mut rk).expect("a block is in progress");
+        let bip = block_in_progress_in_safe_copy(&mut rk);
         assert_eq!(bip.valid_txs.len(), 2);
         assert_eq!(bip.cumulative_receipts.len(), 2);
     }
@@ -1283,7 +1294,7 @@ mod tests {
         );
         assert!(host.store_has(&TMP_PATH).unwrap().is_none());
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
+        assert!(!safe_copy_is_open(&mut rk));
     }
 
     /// An `assemble_block` that fails to finalize the block in progress
@@ -1309,7 +1320,7 @@ mod tests {
 
         assert!(host.store_has(&TMP_PATH).unwrap().is_none());
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
+        assert!(!safe_copy_is_open(&mut rk));
     }
 
     /// A resumed block that fails drops its safe copy, and the block in
@@ -1456,7 +1467,7 @@ mod tests {
             .store_has(&BASE_CURRENT_BLOCK_HEADER_PATH)
             .unwrap()
             .is_none());
-        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
+        assert!(!safe_copy_is_open(&mut rk));
         assert!(rk
             .host()
             .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
@@ -1709,8 +1720,7 @@ mod tests {
         .expect("the transaction runs");
 
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let bip =
-            block_in_progress_in_safe_copy(&mut rk).expect("a block is in progress");
+        let bip = block_in_progress_in_safe_copy(&mut rk);
         assert!(bip.base_fee_per_gas > U256::from(DUMMY_BASE_FEE_PER_GAS));
     }
 
@@ -2000,7 +2010,7 @@ mod tests {
             read_current_number(rk.common_world_state()).unwrap(),
             U256::zero()
         );
-        let bip = block_in_progress_in_safe_copy(&mut rk).expect("a block in progress");
+        let bip = block_in_progress_in_safe_copy(&mut rk);
         drop(rk);
         assert_eq!(bip.number, U256::one());
         (host, chain_config, configuration)
@@ -2050,7 +2060,7 @@ mod tests {
         .unwrap();
 
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let bip = block_in_progress_in_safe_copy(&mut rk).expect("a block in progress");
+        let bip = block_in_progress_in_safe_copy(&mut rk);
         drop(rk);
         assert!(!bip.valid_txs.is_empty());
         assert!(blueprint_exists(&load_base(&mut host).unwrap(), U256::one()).unwrap());
@@ -2085,7 +2095,7 @@ mod tests {
             .expect("a current block");
         assert_eq!(block.number, U256::one());
         assert_eq!(block.transactions.len(), 3);
-        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
+        assert!(!safe_copy_is_open(&mut rk));
         assert!(rk
             .host()
             .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
@@ -2118,7 +2128,7 @@ mod tests {
         assert_eq!(migrate_from(&mut host, crate::storage::STORAGE_VERSION), 0);
         assert_eq!(host.store_read_all(&in_progress).unwrap(), bip_bytes);
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        assert!(block_in_progress_in_safe_copy(&mut rk).is_some());
+        assert!(safe_copy_is_open(&mut rk));
         drop(rk);
 
         produce_until_finished(&mut host, &chain_config, &mut configuration);
@@ -2129,7 +2139,7 @@ mod tests {
             .expect("a current block");
         assert_eq!(block.number, U256::one());
         assert_eq!(block.transactions.len(), 3);
-        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
+        assert!(!safe_copy_is_open(&mut rk));
         assert!(rk
             .host()
             .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
@@ -5720,8 +5730,7 @@ mod tests {
         ));
 
         // The block is in progress, therefore it is in the safe copy.
-        let bip = block_in_progress_in_safe_copy(&mut rk)
-            .expect("The reboot context should have a block in progress");
+        let bip = block_in_progress_in_safe_copy(&mut rk);
 
         assert_eq!(
             bip.number,
@@ -5815,8 +5824,7 @@ mod tests {
         ));
 
         // The block is in progress, therefore it is in the safe copy.
-        let bip = block_in_progress_in_safe_copy(&mut rk)
-            .expect("The reboot context should have a block in progress");
+        let bip = block_in_progress_in_safe_copy(&mut rk);
 
         assert_eq!(
             bip.number,
@@ -5848,7 +5856,7 @@ mod tests {
             .unwrap()
             .expect("a current block");
         assert_eq!(block.transactions.len(), 2);
-        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
+        assert!(!safe_copy_is_open(&mut rk));
         assert!(rk
             .host()
             .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
@@ -5922,7 +5930,7 @@ mod tests {
             read_current_number(rk.common_world_state()).unwrap(),
             U256::zero()
         );
-        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
+        assert!(!safe_copy_is_open(&mut rk));
         assert!(rk
             .host()
             .store_has(&PROMOTED_BLOCK_IN_PROGRESS)

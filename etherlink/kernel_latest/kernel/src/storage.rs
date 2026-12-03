@@ -115,7 +115,7 @@ const MAXIMUM_GAS_PER_TRANSACTION_KEY: Key =
     Key::from_static(b"/maximum_gas_per_transaction");
 
 // Key of the block in progress in the `/common_world_state` keyspace.
-const BLOCK_IN_PROGRESS_KEY: Key = Key::from_static(b"/block_in_progress");
+pub(crate) const BLOCK_IN_PROGRESS_KEY: Key = Key::from_static(b"/block_in_progress");
 
 /// Relative key of the rollup events index inside the `/base` keyspace. It
 /// resolves to the absolute durable path `/base/rollup_events`, where the
