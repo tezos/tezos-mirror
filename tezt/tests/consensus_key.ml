@@ -93,6 +93,17 @@ open Helpers
    function that identifies which error should happen, to avoid the
    tests succeeding for wrong reasons. *)
 
+(* The [Drain_delegate] operation only exists up to protocol 026. *)
+let drain_delegate_max_protocol = 026
+
+let drain_delegate_supported protocol =
+  Protocol.number protocol <= drain_delegate_max_protocol
+
+(* [when_drain_delegate_supported protocol f] runs [f] if [protocol] has
+   the [Drain_delegate] operation, and does nothing otherwise. *)
+let when_drain_delegate_supported protocol f =
+  if drain_delegate_supported protocol then f () else unit
+
 let test_update_consensus_key =
   Protocol.register_regression_test
     ~__FILE__
@@ -307,6 +318,7 @@ let test_update_consensus_key =
       client
   in
 
+  when_drain_delegate_supported protocol @@ fun () ->
   Log.info "Invalid drain: unregistered delegate." ;
   let* () =
     Client.drain_delegate
@@ -639,11 +651,12 @@ let transfer ?hooks ?(expect_failure = false)
   in
   Client.bake_for_and_wait ~keys:[baker] client
 
-let register ?(regression = true) title test =
+let register ?(regression = true) ?supports title test =
   Protocol.(if regression then register_regression_test else register_test)
     ~__FILE__
     ~title
     ~tags:[team; "consensus_key"]
+    ?supports
   @@ fun protocol ->
   let parameters =
     (* we update paramaters for faster testing: no need to wait
@@ -1004,6 +1017,7 @@ let register ~protocols =
   in
   let () =
     register
+      ~supports:(Protocol.Until_protocol drain_delegate_max_protocol)
       "Test drain delegate with (baker = delegate & consensus = destination)"
       (fun protocol client baker_0 _baker_1 account_0 _account_1 _account_2 ->
         let delegate = baker_0 in
@@ -1020,6 +1034,7 @@ let register ~protocols =
   in
   let () =
     register
+      ~supports:(Protocol.Until_protocol drain_delegate_max_protocol)
       "Test drain delegate with (baker = delegate & consensus <> destination)"
       (fun protocol client baker_0 _baker_1 account_0 account_1 _account_2 ->
         let delegate = baker_0 in
@@ -1036,6 +1051,7 @@ let register ~protocols =
   in
   let () =
     register
+      ~supports:(Protocol.Until_protocol drain_delegate_max_protocol)
       "Test drain delegate with (baker <> delegate & consensus = destination)"
       (fun protocol client baker_0 baker_1 account_0 _account_1 _account_2 ->
         let delegate = baker_0 in
@@ -1052,6 +1068,7 @@ let register ~protocols =
   in
   let () =
     register
+      ~supports:(Protocol.Until_protocol drain_delegate_max_protocol)
       "Test drain delegate with (baker <> delegate & consensus <> destination)"
       (fun protocol client baker_0 baker_1 account_0 account_1 _account_2 ->
         let delegate = baker_0 in
