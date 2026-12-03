@@ -5808,6 +5808,26 @@ let test_selfdestruct_to_self_in_creation ~evm_version =
       ~error_msg:
         "The child created after the reverted attempt is at %L, expected the \
          same address %R") ;
+  (* The creation is the only movement of value: no log burns the balance
+     the child keeps, and the self-destruct itself logs nothing. *)
+  let*@! receipt = Rpc.get_transaction_receipt ~tx_hash:tx evm_node in
+  let expected_logs =
+    match evm_version with
+    | Evm_version.Amsterdam ->
+        [
+          transfer_log ~from:sender.address ~to_:address funding;
+          transfer_log ~from:address ~to_:child funding;
+        ]
+    | Shanghai | Cancun | Prague | Osaka -> []
+  in
+  Check.(
+    (transfer_logs receipt.logs = expected_logs)
+      (list (tuple3 string (list string) string))
+      ~error_msg:"Expected the transfer logs %R, got %L") ;
+  Check.(
+    (List.length receipt.logs = List.length expected_logs)
+      int
+      ~error_msg:"Expected %R logs in the receipt, got %L") ;
   let*@ balance = Rpc.get_balance ~address:child evm_node in
   let expected =
     match evm_version with
