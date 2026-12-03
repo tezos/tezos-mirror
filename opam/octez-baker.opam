@@ -15,7 +15,6 @@ depends: [
   "bls12-381" { = version }
   "octez-shell-libs" { = version }
   "octez-baker-lib" { = version }
-  "octez-protocol-025-PsUshuai-libs" { = version }
   "octez-protocol-026-PtUSHuai-libs" { = version }
 ]
 depopts: [
@@ -23,6 +22,7 @@ depopts: [
   "octez-protocol-022-PsRiotum-libs"
   "octez-protocol-023-PtSeouLo-libs"
   "octez-protocol-024-PtTALLiN-libs"
+  "octez-protocol-025-PsUshuai-libs"
   "octez-protocol-alpha-libs"
 ]
 conflicts: [
@@ -30,6 +30,7 @@ conflicts: [
   "octez-protocol-022-PsRiotum-libs" { != version }
   "octez-protocol-023-PtSeouLo-libs" { != version }
   "octez-protocol-024-PtTALLiN-libs" { != version }
+  "octez-protocol-025-PsUshuai-libs" { != version }
   "octez-protocol-alpha-libs" { != version }
 ]
 build: [

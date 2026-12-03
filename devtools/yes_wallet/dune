@@ -10,7 +10,6 @@
   ezjsonm
   octez-node-config
   octez-shell-libs.store
-  tezos-protocol-025-PsUshuai.protocol
   tezos-protocol-026-PtUSHuai.protocol
   tezos-protocol-alpha.protocol)
  (library_flags (:standard -linkall))

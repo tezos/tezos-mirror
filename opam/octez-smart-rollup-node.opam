@@ -16,7 +16,6 @@ depends: [
   "octez-shell-libs" { = version }
   "octez-l2-libs" { = version }
   "octez-smart-rollup-node-lib" { = version }
-  "octez-smart-rollup-node-PsUshuai" { = version }
   "octez-smart-rollup-node-PtUSHuai" { = version }
 ]
 depopts: [
@@ -27,6 +26,7 @@ depopts: [
   "octez-smart-rollup-node-PsRiotum"
   "octez-smart-rollup-node-PtSeouLo"
   "octez-smart-rollup-node-PtTALLiN"
+  "octez-smart-rollup-node-PsUshuai"
   "octez-smart-rollup-node-alpha"
 ]
 conflicts: [
@@ -37,6 +37,7 @@ conflicts: [
   "octez-smart-rollup-node-PsRiotum" { != version }
   "octez-smart-rollup-node-PtSeouLo" { != version }
   "octez-smart-rollup-node-PtTALLiN" { != version }
+  "octez-smart-rollup-node-PsUshuai" { != version }
   "octez-smart-rollup-node-alpha" { != version }
 ]
 build: [
