@@ -333,12 +333,24 @@ val init_sequencer_sandbox :
 val send_transaction_to_sequencer :
   ?timestamp:string -> (unit -> 'a Lwt.t) -> Evm_node.t -> 'a Lwt.t
 
-(** [send_transactions_to_sequencer sends evm_node] sends the
-    transactions using [sends] and produces a block to include them.
-    Returns the number of transactions included in the block together
-    with the results of [sends]. *)
-val send_transactions_to_sequencer :
-  sends:(unit -> 'a Lwt.t) list -> Evm_node.t -> (int * 'a list) Lwt.t
+(** [send_raw_transactions_to_sequencer ?timeout ~raw_txs sequencer] sends the
+    signed transactions [raw_txs] (hexadecimal, without [0x]) to [sequencer] in
+    order, and produces a block once the block producer of [sequencer] holds all
+    of them. Returns the number of transactions of that block, and the hashes
+    that [sequencer] gives for [raw_txs], in the order of [raw_txs].
+
+    With instant confirmations, the block producer holds a transaction only
+    once it is preconfirmed, and [eth_sendRawTransaction] can answer before
+    that: the function then waits for the preconfirmation of each transaction,
+    for at most [timeout] seconds each. Without [timeout], it waits for ever
+    for a transaction that the block producer drops.
+
+    Fails if [sequencer] refuses a transaction or a preconfirmation times out. *)
+val send_raw_transactions_to_sequencer :
+  ?timeout:float ->
+  raw_txs:string list ->
+  Evm_node.t ->
+  (int * string list) Lwt.t
 
 (** Run [octez-client transfer amount from giver to bridge --entrypoint deposit --arg '(Pair "sr_address" l2_address)']. *)
 val deposit :

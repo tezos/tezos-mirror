@@ -741,20 +741,36 @@ let send_transaction_to_sequencer_dont_produce_block
   let* _ = wait_for in
   Lwt.return transaction
 
-let send_transactions_to_sequencer ~(sends : (unit -> 'a Lwt.t) list) sequencer
-    =
+let send_raw_transactions_to_sequencer ?timeout ~raw_txs sequencer =
   let open Rpc.Syntax in
-  let* res =
-    Lwt_list.map_s
-      (fun tx -> send_transaction_to_sequencer_dont_produce_block tx sequencer)
-      sends
+  let* config = Evm_node.Config_file.read sequencer in
+  let instant_confirmations =
+    JSON.(
+      config |-> "experimental_features" |-> "preconfirmation_stream_enabled"
+      |> as_bool_opt)
+    |> Option.value ~default:false
   in
-  (* Once the transactions are in the transaction pool the next block
-     will include them. *)
+  let* sent =
+    Lwt_list.map_s
+      (fun raw_tx ->
+        let preconfirmed =
+          if instant_confirmations then
+            let hash =
+              `Hex raw_tx |> Hex.to_bytes
+              |> Tezos_crypto.Hacl.Hash.Keccak_256.digest |> Hex.of_bytes
+              |> Hex.show |> add_0x
+            in
+            let* _hash = Evm_node.wait_for_inclusion ?timeout ~hash sequencer in
+            unit
+          else unit
+        in
+        let*@ hash = Rpc.send_raw_transaction ~raw_tx sequencer in
+        return (hash, preconfirmed))
+      raw_txs
+  in
+  let* () = Lwt.join (List.map snd sent) in
   let*@ n = produce_block sequencer in
-  (* Resolve the transactions sends to make sure they were included. *)
-  let* transactions = Lwt.all res in
-  Lwt.return (n, transactions)
+  return (n, List.map fst sent)
 
 let send_transaction_to_sequencer ?timestamp (transaction : unit -> 'a Lwt.t)
     sequencer =
