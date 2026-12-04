@@ -2097,7 +2097,6 @@ images.debian:
   - changes:
     - images/base-images/Dockerfile.debian
     - images/base-images/Dockerfile.debian-build
-    - images/base-images/Dockerfile.debian-homebrew
     - images/base-images/Dockerfile.debian-jsonnet
     - images/base-images/Dockerfile.debian-release
     - images/base-images/Dockerfile.debian-systemd
@@ -2122,7 +2121,6 @@ images.debian:
     - scripts/install_build_deps.sh
     - scripts/kiss-fetch.sh
     - scripts/kiss-logs.sh
-    - scripts/packaging/homebrew_install.sh
     - scripts/packaging/tests/tests-common.inc.sh
     - scripts/version.sh
     when: on_success
@@ -2265,54 +2263,6 @@ images.debian-build.merge:
   variables:
     DOCKER_VERSION: 28.5.1
     IMAGE_NAME: ${GCP_REGISTRY}/tezos/tezos/debian-build
-  retry:
-    max: 2
-    when:
-    - script_failure
-    - runner_system_failure
-  parallel:
-    matrix:
-    - RELEASE:
-      - trixie
-
-images.debian-homebrew:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-31bfd6e2
-  stage: build
-  tags:
-  - gcp_very_high_cpu
-  rules:
-  - changes:
-    - images/base-images/Dockerfile.debian
-    - images/base-images/Dockerfile.debian-homebrew
-    - images/scripts/install-gcloud.sh
-    - images/scripts/install_datadog_static.sh
-    - scripts/ci/build-base-images.sh
-    - scripts/kiss-fetch.sh
-    - scripts/packaging/homebrew_install.sh
-    when: on_success
-  needs:
-  - trigger
-  - images.debian
-  dependencies: []
-  timeout: 60 minutes
-  interruptible: true
-  before_script:
-  - SCRIPT_STEP_BEGIN=$(date +%s)
-  - . ./scripts/ci/datadog_send_job_info.sh
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
-  script:
-  - ./scripts/ci/docker_initialize.sh
-  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-homebrew
-  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
-  after_script:
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
-  services:
-  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
-  variables:
-    DISTRIBUTION: debian-homebrew
-    DOCKER_VERSION: 28.5.1
-    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
-    PLATFORM: linux/amd64
   retry:
     max: 2
     when:
