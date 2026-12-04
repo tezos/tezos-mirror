@@ -7,7 +7,7 @@
 use tezos_ethereum::keyspace::KeySpaceExtU256;
 use tezos_evm_runtime::runtime_keyspaces::{RuntimeKeyspaces, SafeCopyError};
 use tezos_smart_rollup_host::storage::StorageV1;
-use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError, KeySpaceLoader};
 use tezosx_token::{AccountRef, EvmHolder, EvmLedger, Sink, Source, TokenError};
 use tezosx_types::Wei;
 
@@ -140,11 +140,10 @@ fn add_to_da_fees_pot(
     let new = current
         .checked_add(amount)
         .map_err(|_| EvmDbError::BalanceOverflow { current, amount })?;
-    Ok(eth_accounts.store_u256_le(&DA_FEES_POT, new.as_u256_ref())?)
+    Ok(store_da_fees_pot(eth_accounts, new)?)
 }
 
-/// Take `amount` off the DA-fee pot, removing its key when that empties
-/// it — see [`DA_FEES_POT`] for why the drained pot leaves no trace.
+/// Take `amount` off the DA-fee pot.
 fn sub_from_da_fees_pot(
     eth_accounts: &mut impl KeySpace,
     amount: Wei,
@@ -153,11 +152,21 @@ fn sub_from_da_fees_pot(
     let new = current
         .checked_sub(amount)
         .map_err(|_| EvmDbError::BalanceUnderflow { current, amount })?;
-    if new.is_zero() {
+    Ok(store_da_fees_pot(eth_accounts, new)?)
+}
+
+/// Writes `value` as the DA-fee pot, in the layout that [`read_da_fees_pot`]
+/// reads, or removes the key when `value` is zero: see [`DA_FEES_POT`] for
+/// why the drained pot leaves no trace.
+fn store_da_fees_pot(
+    eth_accounts: &mut impl KeySpace,
+    value: Wei,
+) -> Result<(), KeySpaceError> {
+    if value.is_zero() {
         eth_accounts.delete(&DA_FEES_POT);
         return Ok(());
     }
-    Ok(eth_accounts.store_u256_le(&DA_FEES_POT, new.as_u256_ref())?)
+    eth_accounts.store_u256_le(&DA_FEES_POT, value.as_u256_ref())
 }
 
 /// Report a storage failure in the token module's terms. The two balance
