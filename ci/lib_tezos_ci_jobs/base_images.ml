@@ -449,7 +449,8 @@ let job_ubuntu_build_based_images_merge =
 (* The systemd images are only used by the systemd package tests of the
    [debian.daily] pipeline, which will be removed together with the
    Debian/Ubuntu packaging code. The debian-systemd and ubuntu-systemd jobs
-   are thus not registered in merge request pipelines. *)
+   are thus not registered in merge request pipelines, and are disabled in
+   scheduled pipelines unless [ENABLE_SYSTEMD_IMAGES] is set to [true]. *)
 let job_debian_systemd_based_images =
   base_image_job
     ~image_name:"debian-systemd"
@@ -459,7 +460,10 @@ let job_debian_systemd_based_images =
     "images/base-images/Dockerfile.debian-systemd"
     ~__POS__
     ~description:"Build debian-systemd base images"
-    ~only_if:(Cacio.Condition.changes Files.(debian_systemd @ debian_base))
+    ~only_if:
+      Cacio.Condition.(
+        changes Files.(debian_systemd @ debian_base)
+        && variable_matches "ENABLE_SYSTEMD_IMAGES" "true")
     ~needs:[(Job, job_debian_based_images)]
     "images.debian-systemd"
 
@@ -474,7 +478,10 @@ let job_ubuntu_systemd_based_images =
     "images/base-images/Dockerfile.debian-systemd"
     ~__POS__
     ~description:"Build ubuntu-systemd base images"
-    ~only_if:(Cacio.Condition.changes Files.(debian_systemd @ debian_base))
+    ~only_if:
+      Cacio.Condition.(
+        changes Files.(debian_systemd @ debian_base)
+        && variable_matches "ENABLE_SYSTEMD_IMAGES" "true")
     ~needs:[(Job, job_ubuntu_based_images)]
     "images.ubuntu-systemd"
 
@@ -626,9 +633,9 @@ let () =
     ]
   in
   Tezos_ci_pipelines.register_merge_request_jobs jobs ;
-  (* The systemd jobs are only registered in scheduled pipelines
-     (see [job_debian_systemd_based_images]), and the debian-homebrew job is
-     disabled there (see [job_debian_homebrew_based_images]). *)
+  (* The debian-homebrew and systemd jobs are disabled in scheduled pipelines
+     (see [job_debian_homebrew_based_images] and
+     [job_debian_systemd_based_images]). *)
   let scheduled_jobs =
     (Cacio.Auto, job_debian_homebrew_based_images)
     :: (Cacio.Auto, job_debian_systemd_based_images)
