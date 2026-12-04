@@ -48,23 +48,6 @@ All our installation scenarios are tested daily, including by automated means, t
 These tests are performed by applying scenarios in several standard environments, from scratch.
 However, if you encounter problems when performing one of the installation scenarios in your own environment, you may want to take a look at :doc:`get_troubleshooting`.
 
-.. _installing_packages:
-
-Installing binary packages
---------------------------
-
-.. _installing_deb:
-
-Ubuntu and Debian Octez packages
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. warning::
-
-   Starting from Octez version 26, Nomadic Labs no longer publishes Debian and
-   Ubuntu packages for Octez. Packages built along the same lines, called
-   Tzinit packages, are available instead. See :doc:`tzinit-packages` for
-   instructions on how to migrate.
-
 .. _getting_static_binaries:
 
 Getting static binaries
@@ -99,18 +82,6 @@ locally with your own GPG key (first create one with ``gpg --quick-gen-key
 "<your name> <your email>"`` if you do not have one)::
 
   gpg --lsign-key 7AE089A61391B6C20186DE05AB2D2EF43BE148D3
-
-.. _using_homebrew:
-
-Using Homebrew
---------------
-
-.. warning::
-
-   Starting from Octez version 26, Nomadic Labs no longer publishes a Homebrew
-   formula for Octez. Homebrew formulae providing prebuilt binaries for macOS,
-   called Tzinit formulae, are available instead. See :doc:`tzinit-homebrew`
-   for instructions on how to migrate.
 
 .. _using_docker_images:
 
@@ -396,6 +367,14 @@ If the above options are not enough, you can always replace the default ``entryp
           PROTOCOL: alpha
      ...
 
+Building from sources
+---------------------
+
+.. toctree::
+   :maxdepth: 2
+
+   howtobuild
+
 .. _installing_binaries:
 
 Installing binaries
@@ -419,13 +398,41 @@ There are several packages:
 - ``octez-baker``: the Octez baking and VDF daemons
 - ``octez-signer``: the remote signer, to hold keys on (and sign from) a different machine from the baker or client
 
+.. _installing_packages:
+
+Installing binary packages
+--------------------------
+
+.. _installing_deb:
+
+Ubuntu and Debian Octez packages
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. warning::
+
+   Starting from Octez version 26, Nomadic Labs no longer publishes Debian and
+   Ubuntu packages for Octez. Packages built along the same lines, called
+   Tzinit packages, are available instead. See :doc:`tzinit-packages` for
+   instructions on how to migrate.
+
+.. _using_homebrew:
+
+Using Homebrew
+--------------
+
+.. warning::
+
+   Starting from Octez version 26, Nomadic Labs no longer publishes a Homebrew
+   formula for Octez. Homebrew formulae providing prebuilt binaries for macOS,
+   called Tzinit formulae, are available instead. See :doc:`tzinit-homebrew`
+   for instructions on how to migrate.
+
 Appendix
 --------
 
 .. toctree::
    :maxdepth: 2
 
-   howtobuild
    tzinit-packages
    tzinit-homebrew
    cosign-verify
