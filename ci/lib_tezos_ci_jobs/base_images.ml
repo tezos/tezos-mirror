@@ -360,7 +360,8 @@ let job_rust_based_images_merge =
 
    This image is only used by the Homebrew jobs, which no longer run and
    will be removed. The job is thus not registered in merge request
-   pipelines. *)
+   pipelines, and is disabled in scheduled pipelines unless
+   [ENABLE_DEBIAN_HOMEBREW_IMAGE] is set to [true]. *)
 let job_debian_homebrew_based_images =
   base_image_job
     ~image_name:"debian-homebrew"
@@ -370,7 +371,10 @@ let job_debian_homebrew_based_images =
     "images/base-images/Dockerfile.debian-homebrew"
     ~__POS__
     ~description:"Build debian-homebrew base images"
-    ~only_if:(Cacio.Condition.changes Files.(debian_homebrew @ debian_base))
+    ~only_if:
+      Cacio.Condition.(
+        changes Files.(debian_homebrew @ debian_base)
+        && variable_matches "ENABLE_DEBIAN_HOMEBREW_IMAGE" "true")
     ~needs:[(Job, job_debian_based_images)]
     "images.debian-homebrew"
 
@@ -620,7 +624,7 @@ let () =
     ]
   in
   Tezos_ci_pipelines.register_merge_request_jobs jobs ;
-  (* The debian-homebrew job is only registered in scheduled pipelines
+  (* The debian-homebrew job is disabled in scheduled pipelines
      (see [job_debian_homebrew_based_images]). *)
   let scheduled_jobs = (Cacio.Auto, job_debian_homebrew_based_images) :: jobs in
   Cacio.register_jobs Tezos_ci_pipelines.base_images_daily scheduled_jobs ;
