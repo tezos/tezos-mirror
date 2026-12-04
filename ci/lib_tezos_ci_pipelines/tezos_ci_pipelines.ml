@@ -411,13 +411,6 @@ let debian_daily =
     ~description:
       "Daily pipeline containing all Debian jobs (build and extended tests)."
 
-let homebrew_daily =
-  new_global_scheduled_pipeline
-    "homebrew.daily"
-    (lazy Rules.homebrew_daily)
-    ~description:
-      "Daily pipeline containing all Homebrew jobs (build and extended tests)."
-
 (* Rebuilds the base images on the [master-ci-images] branch.
    [DOCKER_FORCE_BUILD] disables the Docker layer cache, so the images are
    rebuilt fresh. This periodic refresh is necessary to avoid image deletion
