@@ -1060,22 +1060,6 @@ impl HasConsumedMilligas for RevealSuccess {
     }
 }
 
-// PlaceHolder Type for temporary unused fields
-#[derive(PartialEq, Debug, Eq)]
-pub struct Empty;
-
-impl BinWriter for Empty {
-    fn bin_write(&self, _: &mut Vec<u8>) -> tezos_enc::BinResult {
-        Ok(())
-    }
-}
-
-impl NomReader<'_> for Empty {
-    fn nom_read(input: &'_ [u8]) -> tezos_nom::NomResult<'_, Self> {
-        Ok((input, Self))
-    }
-}
-
 // alpha.contract_id.originated (22 bytes, 8-bit tag)
 // **************************************************
 //
