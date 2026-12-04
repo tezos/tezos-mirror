@@ -23,18 +23,19 @@ fn write_wei(
     evm_world_state.write_u256_le(key, value.as_u256_ref())
 }
 
-/// Adds `burned_fee` to the burned-fees total of the `/evm/world_state`
-/// keyspace, with saturation. A total that is absent or shorter than 32 bytes
-/// counts as zero. Errors when the write fails.
+/// Adds `burned_fee` to the total that [`read_burned_fees`] reads, with
+/// saturation. Errors when the write fails.
 pub fn update_burned_fees(
     evm_world_state: &mut impl KeySpace,
     burned_fee: Wei,
 ) -> Result<(), KeySpaceError> {
-    let current = read_wei(evm_world_state, &EVM_BURNED_FEES_KEY).unwrap_or(Wei::ZERO);
+    let current = read_burned_fees(evm_world_state);
     let new = current.saturating_add(burned_fee);
     write_wei(evm_world_state, &EVM_BURNED_FEES_KEY, &new)
 }
 
+/// Returns the burned-fees total of the `/evm/world_state` keyspace, zero when
+/// it is absent or holds fewer than 32 bytes.
 pub fn read_burned_fees(evm_world_state: &impl KeySpace) -> Wei {
     read_wei(evm_world_state, &EVM_BURNED_FEES_KEY).unwrap_or(Wei::ZERO)
 }
