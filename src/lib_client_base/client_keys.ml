@@ -725,9 +725,15 @@ module Make (Signature : Signature_S) :
   let sign cctxt ?watermark sk_uri buf =
     let open Lwt_result_syntax in
     with_scheme_simple_signer sk_uri (fun (module Signer) ->
-        let* signature =
-          Signer.sign ~version:Signature.version ?watermark sk_uri buf
+        (* Version 4 has the same schemes as version 3: request version 3,
+           which signers predating version 4 also accept. *)
+        let version : Tezos_crypto.Signature.version =
+          match Signature.version with
+          | Version_4 -> Version_3
+          | (Version_0 | Version_1 | Version_2 | Version_3) as version ->
+              version
         in
+        let* signature = Signer.sign ~version ?watermark sk_uri buf in
         let* pk_uri = Signer.neuterize sk_uri in
         let* pubkey =
           let* o = Secret_key.rev_find cctxt sk_uri in
@@ -1094,13 +1100,35 @@ module V3 = Make (struct
   let generate_key = generate_key ?algo:None
 
   module Adapter = struct
-    let identity x = Ok x
+    let public_key_hash :
+        Tezos_crypto.Signature.Public_key_hash.t -> Public_key_hash.t tzresult =
+      let open Result_syntax in
+      function
+      | Ed25519 k -> return (Ed25519 k : Public_key_hash.t)
+      | Secp256k1 k -> return (Secp256k1 k : Public_key_hash.t)
+      | P256 k -> return (P256 k : Public_key_hash.t)
+      | Bls k -> return (Bls k : Public_key_hash.t)
+      | Mldsa44 k -> return (Mldsa44 k : Public_key_hash.t)
 
-    let public_key_hash = identity
+    let public_key :
+        Tezos_crypto.Signature.Public_key.t -> Public_key.t tzresult =
+      let open Result_syntax in
+      function
+      | Ed25519 k -> return (Ed25519 k : Public_key.t)
+      | Secp256k1 k -> return (Secp256k1 k : Public_key.t)
+      | P256 k -> return (P256 k : Public_key.t)
+      | Bls k -> return (Bls k : Public_key.t)
+      | Mldsa44 k -> return (Mldsa44 k : Public_key.t)
 
-    let public_key = identity
-
-    let signature = identity
+    let signature : Tezos_crypto.Signature.t -> t tzresult =
+      let open Result_syntax in
+      function
+      | Ed25519 k -> return (Ed25519 k : t)
+      | Secp256k1 k -> return (Secp256k1 k : t)
+      | P256 k -> return (P256 k : t)
+      | Bls k -> return (Bls k : t)
+      | Unknown k -> return (Unknown k : t)
+      | Mldsa44 k -> return (Mldsa44 k : t)
   end
 end)
 
@@ -1120,6 +1148,7 @@ module V_latest = Make (struct
   end
 end)
 
+module V4 = V_latest
 include V_latest
 
 module Mnemonic = struct

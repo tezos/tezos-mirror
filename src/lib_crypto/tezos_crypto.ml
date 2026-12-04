@@ -45,6 +45,7 @@ module Hashed = struct
     Smart_rollup_merkelized_payload_hashes_hash
   module Injector_operations_hash = Injector_operations_hash
   module Account_hash = Account_hash
+  module Account_hash_v0 = Account_hash_v0
 end
 
 module Signature = struct

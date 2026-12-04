@@ -428,9 +428,9 @@ let get_ongoing_games cctxt rollup staker =
     (fun (game, staker1, staker2) ->
       ( Sc_rollup_proto_types.Game.to_octez game,
         (* FIXME-PA *)
-        Tezos_crypto.Signature.Of_V3.public_key_hash
+        Tezos_crypto.Signature.Of_V4.public_key_hash
           (Protocol.Implicit_account_repr.Forbidden.to_pkh staker1),
-        Tezos_crypto.Signature.Of_V3.public_key_hash
+        Tezos_crypto.Signature.Of_V4.public_key_hash
           (Protocol.Implicit_account_repr.Forbidden.to_pkh staker2) ))
     games
 

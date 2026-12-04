@@ -16,7 +16,7 @@
 module S = Tezos_crypto.Signature
 open Signer_messages
 
-let versions = [S.Version_0; S.Version_1; S.Version_2; S.Version_3]
+let versions = [S.Version_0; S.Version_1; S.Version_2; S.Version_3; S.Version_4]
 
 let pkh_of_algo algo =
   let pkh, _pk, _sk = S.generate_key ~algo () in
@@ -73,14 +73,15 @@ let test_tags () =
     [(S.Ed25519, 0); (S.Secp256k1, 1); (S.P256, 2); (S.Bls, 3); (S.Mldsa44, 4)]
 
 (** Every unversioned request round-trips. BLS is the exception: it has no
-    unversioned case, so it is normalised to the latest version. *)
+    unversioned case, so it is normalised to version 3, which signers
+    predating version 4 support. *)
 let test_roundtrip () =
   List.iter
     (fun algo ->
       let pkh = pkh_of_algo algo in
       let expected =
         match algo with
-        | S.Bls -> Pkh_with_version (pkh, S.V_latest.version)
+        | S.Bls -> Pkh_with_version (pkh, S.Version_3)
         | _ -> Pkh pkh
       in
       match decode (encode_exn (Pkh pkh)) with

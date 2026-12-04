@@ -264,7 +264,7 @@ let find_whitelist cctxt ?block rollup_address =
   @@ Option.map
        (* FIXME-PA *)
        (List.map (fun pkh ->
-            Tezos_crypto.Signature.Of_V3.public_key_hash
+            Tezos_crypto.Signature.Of_V4.public_key_hash
               (Protocol.Implicit_account_repr.Forbidden.to_pkh pkh)))
        whitelist
 

@@ -922,7 +922,14 @@ let sources_from_operation ctxt
     | Cons (Manager_operation {source; _}, _) -> return [source]
   in
   (* FIXME-PA *)
-  return @@ List.map Implicit_account_repr.Forbidden.to_pkh sources
+  let map_pkh_env pkhs =
+    List.map
+      (fun pkh ->
+        Tezos_crypto.Signature.Of_V4.public_key_hash
+          (Implicit_account_repr.Forbidden.to_pkh pkh))
+      pkhs
+  in
+  return @@ map_pkh_env sources
 
 module Internal_for_tests = struct
   let default_config_with_clock_drift clock_drift =

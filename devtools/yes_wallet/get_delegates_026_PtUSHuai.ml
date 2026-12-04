@@ -43,13 +43,13 @@ module Get_delegates = struct
     include Tezos_crypto.Signature.V3
 
     module To_latest = struct
-      let public_key_hash = Fun.id
+      let public_key_hash = Tezos_crypto.Signature.Of_V3.public_key_hash
 
-      let public_key = Fun.id
+      let public_key = Tezos_crypto.Signature.Of_V3.public_key
 
-      let secret_key = Fun.id
+      let secret_key = Tezos_crypto.Signature.Of_V3.secret_key
 
-      let signature = Fun.id
+      let signature = Tezos_crypto.Signature.Of_V3.signature
     end
 
     module Of_latest = Tezos_crypto.Signature.V3.Of_V_latest

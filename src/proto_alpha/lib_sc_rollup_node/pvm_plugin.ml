@@ -156,7 +156,9 @@ let outbox_message_summary (output : Sc_rollup.output) =
         Outbox_message.Whitelist_update
           (Option.map
              (* FIXME-PA *)
-             (List.map Protocol.Implicit_account_repr.Forbidden.to_pkh)
+             (List.map (fun pkh ->
+                  Tezos_crypto.Signature.Of_V4.public_key_hash
+                    (Protocol.Implicit_account_repr.Forbidden.to_pkh pkh)))
              pkhs)
     | {message = Atomic_transaction_batch {transactions}; _} ->
         let transactions = List.map outbox_transaction_summary transactions in

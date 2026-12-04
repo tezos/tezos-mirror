@@ -524,7 +524,7 @@ let monitor_attestable_slots (dal_node_rpc_ctxt : Tezos_rpc.Context.generic)
     Tezos_rpc.Context.make_streamed_call
       Tezos_dal_node_services.Services.monitor_attestable_slots
       dal_node_rpc_ctxt
-      ((), Tezos_crypto.Signature.Of_V3.public_key_hash pkh)
+      ((), Tezos_crypto.Signature.Of_V4.public_key_hash pkh)
       ()
       ()
   in
@@ -550,7 +550,7 @@ let register_dal_profiles dal_node_rpc_ctxt delegates =
         (List.map
            (fun pkh ->
              (* FIXME-PA *)
-             Tezos_crypto.Signature.Of_V3.public_key_hash
+             Tezos_crypto.Signature.Of_V4.public_key_hash
                (Protocol.Implicit_account_repr.Forbidden.to_pkh pkh))
            delegates)
       ()

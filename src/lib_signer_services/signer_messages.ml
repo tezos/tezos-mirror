@@ -68,7 +68,9 @@ let pkh_encoding =
                  (req "version" Tezos_crypto.Signature.version_encoding)))
            (function
              | Pkh (Bls _ as x) ->
-                 Some (x, Tezos_crypto.Signature.V_latest.version)
+                 (* Version 3, which signers predating version 4 support:
+                    BLS signatures are the same in both. *)
+                 Some (x, Tezos_crypto.Signature.Version_3)
              | Pkh_with_version ((Bls _ as x), version) -> Some (x, version)
              | _ -> None)
            (function x, version -> Pkh_with_version (x, version));

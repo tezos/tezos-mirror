@@ -113,7 +113,7 @@ let injector_operation_of_manager : type kind.
       in
       (* FIXME-PA *)
       let opponent =
-        Tezos_crypto.Signature.Of_V3.public_key_hash
+        Tezos_crypto.Signature.Of_V4.public_key_hash
           (Protocol.Implicit_account_repr.Forbidden.to_pkh opponent)
       in
       Some (Refute {rollup; opponent; refutation; index_proof = []})

@@ -74,7 +74,7 @@ let input_encoding default_sender default_source default_destination :
                 Internal (Transfer {payload; sender; source; destination})) ->
               let source =
                 (* FIXME-PA *)
-                Tezos_crypto.Signature.Of_V3.public_key_hash
+                Tezos_crypto.Signature.Of_V4.public_key_hash
                   (Implicit_account_repr.Forbidden.to_pkh source)
               in
               Some (payload, sender, source, destination)
@@ -83,7 +83,7 @@ let input_encoding default_sender default_source default_destination :
           let source =
             (* FIXME-PA *)
             Implicit_account_repr.Forbidden.of_pkh
-              (Signature.V3.Of_V_latest.get_public_key_hash_exn source)
+              (Signature.V4.Of_V_latest.get_public_key_hash_exn source)
           in
           `Inbox_message
             (Internal (Transfer {payload; sender; source; destination})));

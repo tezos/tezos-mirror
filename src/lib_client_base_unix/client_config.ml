@@ -218,14 +218,14 @@ let default_media_type = Media_type.Command_line.Any
 
 let default_daily_logs_path = None
 
-let signing_version_for_test =
-  Option.map
-    (function
-      | "0" -> Signature.Version_0
-      | "1" -> Signature.Version_1
-      | "2" -> Signature.Version_2
-      | _ -> Signature.V_latest.version)
-    (Sys.getenv_opt "TEZOS_SIGNER_SIGNING_VERSION")
+let signing_version_for_test () =
+  let open Result_syntax in
+  match Sys.getenv_opt "TEZOS_SIGNER_SIGNING_VERSION" with
+  | None -> return_none
+  | Some v -> (
+      match Signature.version_of_string v with
+      | Ok version -> return_some version
+      | Error _ -> error_with "Invalid TEZOS_SIGNER_SIGNING_VERSION %S" v)
 
 open Filename.Infix
 
@@ -1270,6 +1270,7 @@ let parse_config_args (ctx : #Client_context.full) argv =
     Option.either remote_signer
     @@ Option.either remote_signer_env cfg.remote_signer
   in
+  let*? signing_version_for_test = signing_version_for_test () in
   let signing_version =
     Option.either signing_version_for_test cfg.signing_version
   in
