@@ -408,6 +408,9 @@ pub fn execute_validation(
 ) -> Result<ValidatedBatch, ValidityError> {
     let (batch, source_balance, source_counter) =
         check_batch(tez_accounts, operation, skip_signature_check, required_fees)?;
+    // TODO: https://linear.app/tezos/issue/ENG-20
+    //   Debit the fee through the token module.
+    #[allow(clippy::disallowed_methods)]
     batch.source_account.set_balance_and_counter(
         tez_accounts,
         &source_balance,

@@ -70,6 +70,7 @@ use tezosx_interfaces::Milligas;
 use tezosx_interfaces::{Origin, Registry};
 use tezosx_journal::TemporaryBigMapIdAllocator;
 use tezosx_journal::TezosXJournal;
+use tezosx_token::{AccountRef, Giver, Receiver, TezosHolder, Token, TokenError};
 use tezosx_types::Mutez;
 
 use crate::account_storage::{
@@ -77,6 +78,7 @@ use crate::account_storage::{
 };
 use crate::gas::Cost;
 pub use crate::gas::TezlinkOperationGas;
+use crate::ledger::{tezos_receipt, AccountsLedger, AccountsLedgerError};
 pub use crate::mir_ctx::address_from_contract;
 use crate::mir_ctx::{
     convert_big_map_diff, BlockCtx, Ctx, ExecCtx, InterpretContext, OperationCtx, TcCtx,
@@ -196,6 +198,7 @@ pub mod context;
 pub(crate) mod counting_host;
 pub mod enshrined_contracts;
 mod gas;
+pub mod ledger;
 pub mod mir_ctx;
 pub mod scope;
 pub mod storage_fees;
@@ -523,16 +526,64 @@ fn contract_from_address(address: AddressHash) -> Result<Contract, TransferError
     }
 }
 
+/// The transfer error reporting a failed move on the Michelson ledger.
+/// Failures a move between two Michelson accounts cannot produce are
+/// reported as [TransferError::UnexpectedTokenFailure].
+fn transfer_error(error: TokenError<Mutez, AccountsLedgerError>) -> TransferError {
+    match error {
+        TokenError::BalanceTooLow {
+            holder: AccountRef::Tezos(TezosHolder::Account(contract)),
+            balance,
+            amount,
+        } => TransferError::BalanceTooLow(BalanceTooLow {
+            contract,
+            balance,
+            amount,
+        }),
+        TokenError::BalanceOverflow {
+            holder: AccountRef::Tezos(TezosHolder::Account(contract)),
+            balance,
+            amount,
+        } => TransferError::BalanceOverflow(BalanceOverflow {
+            contract,
+            balance,
+            amount,
+        }),
+        TokenError::Backend(AccountsLedgerError::KeySpace(error)) => {
+            TransferError::KeySpace(error)
+        }
+        TokenError::Backend(AccountsLedgerError::Key(error)) => error.into(),
+        // TODO: https://linear.app/tezos/issue/ENG-530
+        //   Remove the unreachable cases once the token module's types
+        //   exclude them.
+        TokenError::Backend(
+            AccountsLedgerError::UnsupportedSource(_)
+            | AccountsLedgerError::UnsupportedSink(_),
+        )
+        | TokenError::BalanceTooLow { .. }
+        | TokenError::BalanceOverflow { .. }
+        | TokenError::NotDrained { .. } => {
+            TransferError::UnexpectedTokenFailure(format!("{error:?}"))
+        }
+    }
+}
+
 fn transfer_tez(
     tez_accounts: &mut impl KeySpace,
     giver_account: &impl TezosAccount,
     amount: Mutez,
     receiver_account: &impl TezosAccount,
 ) -> Result<TransferSuccess, TransferError> {
-    let balance_updates =
-        compute_balance_updates(giver_account, receiver_account, amount);
-
-    apply_balance_changes(tez_accounts, giver_account, receiver_account, amount)?;
+    let updates = Token::transfer_mutez(
+        &mut AccountsLedger::new(tez_accounts),
+        Giver::Holder(TezosHolder::Account(giver_account.contract())),
+        Receiver::Holder(TezosHolder::Account(receiver_account.contract())),
+        amount,
+    )
+    .map_err(transfer_error)?;
+    let balance_updates = tezos_receipt(updates).map_err(|account| {
+        TransferError::UnexpectedTokenFailure(format!("no Tezos balance for {account:?}"))
+    })?;
     Ok(TransferSuccess {
         storage: None,
         lazy_storage_diff: None,
@@ -580,6 +631,9 @@ fn credit_destination_without_debiting_sender(
             amount,
         })
     })?;
+    // TODO: https://linear.app/tezos/issue/ENG-24
+    //   Mint the credit of a cross-runtime call through the token module.
+    #[allow(clippy::disallowed_methods)]
     receiver_account.set_balance(tez_accounts, &new_receiver_balance)?;
     Ok(TransferSuccess {
         storage: None,
@@ -613,6 +667,9 @@ fn burn_tez(
             amount,
         })
     })?;
+    // TODO: https://linear.app/tezos/issue/ENG-18
+    //   Burn the storage fee through the token module.
+    #[allow(clippy::disallowed_methods)]
     account.set_balance(tez_accounts, &new_balance)?;
     Ok(new_balance)
 }
@@ -2776,6 +2833,9 @@ fn apply_balance_changes(
             amount,
         })
     })?;
+    // TODO: https://linear.app/tezos/issue/ENG-17
+    //   Fund the originated contract through the token module.
+    #[allow(clippy::disallowed_methods)]
     giver_account.set_balance(tez_accounts, &new_giver_balance)?;
     let receiver_balance = receiver_account.balance(tez_accounts)?;
     let new_receiver_balance = receiver_balance.checked_add(amount).map_err(|_| {
@@ -2785,6 +2845,9 @@ fn apply_balance_changes(
             amount,
         })
     })?;
+    // TODO: https://linear.app/tezos/issue/ENG-17
+    //   Fund the originated contract through the token module.
+    #[allow(clippy::disallowed_methods)]
     receiver_account.set_balance(tez_accounts, &new_receiver_balance)?;
 
     log!(Debug,
@@ -3029,6 +3092,9 @@ fn apply_fee_refund(
     // Credit source account with the refund. Fallible (a checked add), but
     // classified as a block abort by the caller — see the comment there.
     let source_account = context::implicit_from_public_key_hash(&source_pkh)?;
+    // TODO: https://linear.app/tezos/issue/ENG-20
+    //   Refund the fee through the token module.
+    #[allow(clippy::disallowed_methods)]
     account_storage::add_balance(&source_account, tez_accounts, fee_refund)?;
 
     log!(
@@ -3330,7 +3396,8 @@ pub(crate) mod test_utils {
 
 #[cfg(test)]
 mod tests {
-    // Tests read blobs directly; there is no operation to charge.
+    // Tests read blobs directly, with no operation to charge, and set
+    // balances directly to set up their state.
     #![allow(clippy::disallowed_methods)]
 
     use tezos_evm_runtime::runtime::MockKernelHost;

@@ -508,6 +508,8 @@ impl<M: NoStorageFees> OperationStorageFees for M {
 
 #[cfg(test)]
 mod tests {
+    // Tests set balances directly to set up their state.
+    #![allow(clippy::disallowed_methods)]
     use super::*;
     use tezos_crypto_rs::hash::ContractKt1Hash;
     use tezos_evm_runtime::runtime::MockKernelHost;

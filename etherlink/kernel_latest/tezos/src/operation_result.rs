@@ -265,6 +265,11 @@ pub enum TransferError {
     /// `CracError::BlockAbort` like the `FailedTo*` variants.
     #[error("Address registry reported a storage I/O failure: {0}")]
     AddressRegistryAbort(String),
+    /// The token module reported a failure that a move between two
+    /// Michelson accounts cannot produce. Kernel-internal; routes to
+    /// `CracError::BlockAbort`.
+    #[error("Unexpected token module failure: {0}")]
+    UnexpectedTokenFailure(String),
     /// A credit would push the destination's balance past the mutez domain.
     /// User-triggerable (the destination's existing balance plus the
     /// transferred amount), so this is an operation-level failure, not a
@@ -817,6 +822,9 @@ impl TransferError {
             ),
             TransferError::AddressRegistryAbort(_) => {
                 fallback(ErrorKind::Temporary, "transfer.address_registry_abort")
+            }
+            TransferError::UnexpectedTokenFailure(_) => {
+                fallback(ErrorKind::Temporary, "transfer.unexpected_token_failure")
             }
         }
     }

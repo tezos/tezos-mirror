@@ -10,5 +10,6 @@ license = "MIT"
 
 [dependencies]
 primitive-types.workspace = true
+tezos-protocol.workspace = true
 thiserror.workspace = true
 tezosx-types.workspace = true
