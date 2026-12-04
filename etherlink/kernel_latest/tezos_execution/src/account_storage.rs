@@ -259,11 +259,12 @@ impl From<KeySpaceError> for MeteredReadError {
 /// no value, having charged nothing. Probing the size first is what makes gas
 /// *bound* the read: charging afterwards cannot un-read the bytes. Same shape
 /// as [`crate::mir_ctx::read_big_map_value_metered`].
+/// Fails only when the gas runs out.
 fn read_all_metered(
     tez_accounts: &impl KeySpace,
     operation_gas: &mut TezlinkOperationGas,
     key: &Key,
-) -> Result<Option<Vec<u8>>, MeteredReadError> {
+) -> Result<Option<Vec<u8>>, mir::gas::OutOfGas> {
     let Some(size) = tez_accounts.value_length(key) else {
         return Ok(None);
     };
