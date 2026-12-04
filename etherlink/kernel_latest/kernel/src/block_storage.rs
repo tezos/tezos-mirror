@@ -12,6 +12,7 @@ use tezos_ethereum::{
 };
 use tezos_evm_logging::{log, Level::Info};
 use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError};
+use tezos_tezlink::block::TezBlock;
 
 use crate::l2block::L2Block;
 
@@ -193,6 +194,14 @@ pub fn read_current_number(world_state: &impl KeySpace) -> Option<U256> {
 /// reads as its first 32 bytes.
 pub fn read_current_hash(world_state: &impl KeySpace) -> Option<H256> {
     world_state.get_h256(&CURRENT_BLOCK_HASH_KEY)
+}
+
+/// Returns the hash of the current block of `tez_world_state`, as
+/// [`read_current_hash`] reads it, or [`TezBlock::genesis_block_hash`] when
+/// that read returns `None`.
+pub fn read_tez_current_hash_or_genesis(tez_world_state: &impl KeySpace) -> H256 {
+    read_current_hash(tez_world_state)
+        .unwrap_or_else(|| H256(*TezBlock::genesis_block_hash()))
 }
 
 /// Returns the encoding of the current block of `tez_world_state`, or `None`

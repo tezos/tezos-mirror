@@ -250,9 +250,7 @@ where
                 }
             }
             let tezos_parent_hash =
-                block_storage::read_current_hash(bk.tez_world_state()).unwrap_or_else(
-                    || H256(*tezos_tezlink::block::TezBlock::genesis_block_hash()),
-                );
+                block_storage::read_tez_current_hash_or_genesis(bk.tez_world_state());
             let bip: BlockInProgress = bip_from_blueprint(
                 bk.common_world_state(),
                 chain_config,
