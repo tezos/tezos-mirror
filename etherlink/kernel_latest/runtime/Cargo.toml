@@ -22,6 +22,10 @@ tracing = { workspace = true, optional = true }
 [dev-dependencies]
 
 [features]
-default = []
+default = ["irmin-compat"]
+# The durable storage is Irmin's: a keyspace is stored at the durable path of
+# its name, so the big maps of a safe copy are copied and promoted as one
+# tree, `/tez/big_maps`.
+irmin-compat = ["tezos-smart-rollup-keyspace/irmin-compat"]
 dummy-store-get-hash = []
 tracing = ["dep:tracing", "tezos-evm-logging/tracing"]

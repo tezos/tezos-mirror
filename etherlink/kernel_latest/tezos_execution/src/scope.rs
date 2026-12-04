@@ -170,8 +170,7 @@ fn safe_copy_error(err: SafeCopyError) -> OperationError {
             OperationError::KeySpace(err)
         }
         SafeCopyError::Storage(err) => OperationError::RuntimeError(err),
-        SafeCopyError::BigMap(BigMapError::Record(_))
-        | SafeCopyError::MalformedRecord
+        SafeCopyError::BigMap(BigMapError::UnsupportedInSafeCopy)
         | SafeCopyError::SavepointsOpen(_)
         | SafeCopyError::NotACopy
         | SafeCopyError::NoCopy => OperationError::BlockAbort(err.to_string()),
