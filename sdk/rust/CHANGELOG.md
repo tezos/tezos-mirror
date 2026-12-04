@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Implement trait `BinWriter` for `&T` whenever `T` implements `BinWriter`.
 - `HashType::b58check_to_sized_hash` method has been added to `HashType`. Conversion chains like `.as_ref().try_into().unwrap()` can be replaced by `.into()`.
 - Derive `PartialEq` and `Eq` for `FromBase58CheckError`.
+- Add the `ContractTzxHash` hash, and `AccountHash`, the identifier of an implicit account: a public key hash or a `tzx` hash, with its infallible binary form `AccountHash::to_binary`.
 
 ### Changed
 
