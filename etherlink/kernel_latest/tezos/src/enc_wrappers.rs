@@ -4,15 +4,12 @@
 
 //! Encoding wrappers for Tezos data types used in Tezlink.
 
-/// Wrapper types over used in Tezlink, implementing
-/// `NomReader` and `BinWriter` to enable derivation for more complex encodings in a tezos compatible way.
 use primitive_types::U256;
 use rlp::Encodable;
 use std::fmt::Display;
-use tezos_data_encoding::{enc::BinWriter, nom::NomReader};
 use thiserror::Error;
 
-#[derive(PartialEq, Debug, NomReader, BinWriter, Clone, Copy)]
+#[derive(PartialEq, Debug, Clone, Copy)]
 pub struct BlockNumber {
     pub block_number: u32,
 }
