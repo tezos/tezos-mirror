@@ -154,10 +154,14 @@ where
             .context("cannot save the pointer's data")
     }
 
+    /// Reads the data held by the pointer, `None` when it is missing.
+    fn read_data(&self, ks: &impl KeySpace, prefix: &Key) -> Result<Option<Elt>> {
+        ks.read_rlp(&Self::data_key(&self.id, prefix)?)
+            .context("cannot read the pointer's data")
+    }
+
     fn get_data(&self, ks: &impl KeySpace, prefix: &Key) -> Result<Elt> {
-        let key = Self::data_key(&self.id, prefix)?;
-        ks.read_rlp(&key)
-            .context("cannot read the pointer's data")?
+        self.read_data(ks, prefix)?
             .context("the pointer's data is missing")
     }
 
@@ -300,8 +304,7 @@ where
         else {
             return Ok(None);
         };
-        ks.read_rlp(&Pointer::<Id, Elt>::data_key(&pointer.id, &self.prefix)?)
-            .context("cannot read the pointer's data")
+        pointer.read_data(ks, &self.prefix)
     }
 
     /// Removes and returns the element at position index within the vector.
