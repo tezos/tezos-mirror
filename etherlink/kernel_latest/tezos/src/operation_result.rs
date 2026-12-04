@@ -980,17 +980,6 @@ impl NomReader<'_> for ApplyOperationError {
     }
 }
 
-// As we're encoding the OperationError with a single String, the NomReader function is broken.
-// This is not an issue TODO: https://linear.app/tezos/issue/L2-834/errors-are-dropped-in-tezos-blocks
-impl NomReader<'_> for OperationError {
-    fn nom_read(input: &'_ [u8]) -> tezos_nom::NomResult<'_, Self> {
-        Err(nom::Err::Error(DecodeError::from_error_kind(
-            input,
-            nom::error::ErrorKind::Fail,
-        )))
-    }
-}
-
 pub trait HasConsumedMilligas {
     fn consumed_milligas(&self) -> &Narith;
 }
