@@ -1573,7 +1573,6 @@ images.debian:
     - images/base-images/Dockerfile.debian-build
     - images/base-images/Dockerfile.debian-jsonnet
     - images/base-images/Dockerfile.debian-release
-    - images/base-images/Dockerfile.debian-systemd
     - images/base-images/Dockerfile.rust
     - images/base-images/Dockerfile.rust-sdk-bindings
     - images/scripts/install-gcloud.sh
@@ -1585,17 +1584,12 @@ images.debian:
     - opam/virtual/dream.opam.locked
     - opam/virtual/octez-deps.opam.locked
     - opam/virtual/release-tools-deps.opam.locked
-    - script-inputs/active_protocol_versions_without_number
     - scripts/ci/build-base-images.sh
     - scripts/ci/docker-merge-base-images.sh
-    - scripts/ci/octez-packages-version.sh
-    - scripts/ci/systemd-entrypoint.service
-    - scripts/ci/systemd-entrypoint.sh
     - scripts/install_build_deps.rust.sh
     - scripts/install_build_deps.sh
     - scripts/kiss-fetch.sh
     - scripts/kiss-logs.sh
-    - scripts/packaging/tests/tests-common.inc.sh
     - scripts/version.sh
     when: on_success
   needs: []
@@ -1931,57 +1925,6 @@ images.debian-rust.merge:
     - script_failure
     - runner_system_failure
 
-images.debian-systemd:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-31bfd6e2
-  stage: build
-  tags:
-  - gcp_very_high_cpu
-  rules:
-  - changes:
-    - images/base-images/Dockerfile.debian
-    - images/base-images/Dockerfile.debian-systemd
-    - images/scripts/install-gcloud.sh
-    - images/scripts/install_datadog_static.sh
-    - script-inputs/active_protocol_versions_without_number
-    - scripts/ci/build-base-images.sh
-    - scripts/ci/octez-packages-version.sh
-    - scripts/ci/systemd-entrypoint.service
-    - scripts/ci/systemd-entrypoint.sh
-    - scripts/kiss-fetch.sh
-    - scripts/packaging/tests/tests-common.inc.sh
-    when: on_success
-  needs:
-  - images.debian
-  dependencies: []
-  timeout: 60 minutes
-  interruptible: true
-  before_script:
-  - SCRIPT_STEP_BEGIN=$(date +%s)
-  - . ./scripts/ci/datadog_send_job_info.sh
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
-  script:
-  - ./scripts/ci/docker_initialize.sh
-  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-systemd
-  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
-  after_script:
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
-  services:
-  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
-  variables:
-    DISTRIBUTION: debian-systemd
-    DOCKER_VERSION: 28.5.1
-    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian:${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
-    PLATFORM: linux/amd64
-  retry:
-    max: 2
-    when:
-    - script_failure
-    - runner_system_failure
-  parallel:
-    matrix:
-    - RELEASE:
-      - trixie
-
 images.ubuntu:
   image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-31bfd6e2
   stage: build
@@ -1991,7 +1934,6 @@ images.ubuntu:
   - changes:
     - images/base-images/Dockerfile.debian
     - images/base-images/Dockerfile.debian-build
-    - images/base-images/Dockerfile.debian-systemd
     - images/scripts/install-gcloud.sh
     - images/scripts/install_datadog_static.sh
     - images/scripts/install_opam_static.sh
@@ -2000,17 +1942,12 @@ images.ubuntu:
     - opam/virtual/dream.opam.locked
     - opam/virtual/octez-deps.opam.locked
     - opam/virtual/release-tools-deps.opam.locked
-    - script-inputs/active_protocol_versions_without_number
     - scripts/ci/build-base-images.sh
     - scripts/ci/docker-merge-base-images.sh
-    - scripts/ci/octez-packages-version.sh
-    - scripts/ci/systemd-entrypoint.service
-    - scripts/ci/systemd-entrypoint.sh
     - scripts/install_build_deps.rust.sh
     - scripts/install_build_deps.sh
     - scripts/kiss-fetch.sh
     - scripts/kiss-logs.sh
-    - scripts/packaging/tests/tests-common.inc.sh
     - scripts/version.sh
     when: on_success
   needs: []
@@ -2153,59 +2090,6 @@ images.ubuntu-build.merge:
   variables:
     DOCKER_VERSION: 28.5.1
     IMAGE_NAME: ${GCP_REGISTRY}/tezos/tezos/ubuntu-build
-  retry:
-    max: 2
-    when:
-    - script_failure
-    - runner_system_failure
-  parallel:
-    matrix:
-    - RELEASE:
-      - "22.04"
-      - "24.04"
-      - "26.04"
-
-images.ubuntu-systemd:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-31bfd6e2
-  stage: build
-  tags:
-  - gcp_very_high_cpu
-  rules:
-  - changes:
-    - images/base-images/Dockerfile.debian
-    - images/base-images/Dockerfile.debian-systemd
-    - images/scripts/install-gcloud.sh
-    - images/scripts/install_datadog_static.sh
-    - script-inputs/active_protocol_versions_without_number
-    - scripts/ci/build-base-images.sh
-    - scripts/ci/octez-packages-version.sh
-    - scripts/ci/systemd-entrypoint.service
-    - scripts/ci/systemd-entrypoint.sh
-    - scripts/kiss-fetch.sh
-    - scripts/packaging/tests/tests-common.inc.sh
-    when: on_success
-  needs:
-  - images.ubuntu
-  dependencies: []
-  timeout: 60 minutes
-  interruptible: true
-  before_script:
-  - SCRIPT_STEP_BEGIN=$(date +%s)
-  - . ./scripts/ci/datadog_send_job_info.sh
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
-  script:
-  - ./scripts/ci/docker_initialize.sh
-  - scripts/ci/build-base-images.sh images/base-images/Dockerfile.debian-systemd
-  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
-  after_script:
-  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
-  services:
-  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
-  variables:
-    DISTRIBUTION: ubuntu-systemd
-    DOCKER_VERSION: 28.5.1
-    IMAGE_PATH: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/ubuntu:${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
-    PLATFORM: linux/amd64
   retry:
     max: 2
     when:

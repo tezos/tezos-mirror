@@ -446,6 +446,10 @@ let job_ubuntu_build_based_images_merge =
 
 (* ── Cacio: debian-systemd ───────────────────────────────────────────────── *)
 
+(* The systemd images are only used by the systemd package tests of the
+   [debian.daily] pipeline, which will be removed together with the
+   Debian/Ubuntu packaging code. The debian-systemd and ubuntu-systemd jobs
+   are thus not registered in merge request pipelines. *)
 let job_debian_systemd_based_images =
   base_image_job
     ~image_name:"debian-systemd"
@@ -608,8 +612,6 @@ let () =
       (Auto, job_docker_ci_based_images);
       (Auto, job_jsonnet_based_images);
       (Auto, job_rust_sdk_bindings_based_images);
-      (Auto, job_debian_systemd_based_images);
-      (Auto, job_ubuntu_systemd_based_images);
       (Auto, job_debian_build_based_images);
       (Auto, job_debian_build_based_images_merge);
       (Auto, job_ubuntu_build_based_images);
@@ -624,9 +626,15 @@ let () =
     ]
   in
   Tezos_ci_pipelines.register_merge_request_jobs jobs ;
-  (* The debian-homebrew job is disabled in scheduled pipelines
-     (see [job_debian_homebrew_based_images]). *)
-  let scheduled_jobs = (Cacio.Auto, job_debian_homebrew_based_images) :: jobs in
+  (* The systemd jobs are only registered in scheduled pipelines
+     (see [job_debian_systemd_based_images]), and the debian-homebrew job is
+     disabled there (see [job_debian_homebrew_based_images]). *)
+  let scheduled_jobs =
+    (Cacio.Auto, job_debian_homebrew_based_images)
+    :: (Cacio.Auto, job_debian_systemd_based_images)
+    :: (Cacio.Auto, job_ubuntu_systemd_based_images)
+    :: jobs
+  in
   Cacio.register_jobs Tezos_ci_pipelines.base_images_daily scheduled_jobs ;
   (* Same jobs as the daily pipeline; the [base_images.refresh] pipeline only
      runs on the [master-ci-images] branch (see [Rules.base_images_refresh]). *)
