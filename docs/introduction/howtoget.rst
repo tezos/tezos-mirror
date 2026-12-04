@@ -375,29 +375,6 @@ Building from sources
 
    howtobuild
 
-.. _installing_binaries:
-
-Installing binaries
--------------------
-
-Depending on your operating system, you may install Octez (dynamically-linked)
-binaries and their dependencies by first downloading the packages for your
-distribution from the `Octez release page
-<https://gitlab.com/tezos/tezos/-/releases>`__, browsing to your distribution
-and then installing them with your package tool manager. Most of the
-configuration options are accessible by the user in ``/etc/default/<package>``.
-
-If you are upgrading from a different package distributor such as `Serokell's tezos-packaging <https://github.com/serokell/tezos-packaging>`__,
-please pay attention to the possible differences between the two packages, in
-particular regarding the home directory for the ``tezos`` user.
-
-There are several packages:
-
-- ``octez-client``: the client for manipulating wallets and signing items
-- ``octez-node``: the Octez node
-- ``octez-baker``: the Octez baking and VDF daemons
-- ``octez-signer``: the remote signer, to hold keys on (and sign from) a different machine from the baker or client
-
 .. _installing_packages:
 
 Installing binary packages

@@ -129,8 +129,6 @@ and then installing them with your package tool manager.
    please pay attention to the possible differences between the two kinds of packages, in
    particular regarding the home directory for the ``tezos`` user.
 
-For more details, see :ref:`the installation instructions <installing_binaries>`.
-
 Changelog
 ---------
 
