@@ -185,11 +185,6 @@ const TEZOSX_CALLER_ADDRESS_BYTES: [u8; 20] = [
 
 pub const TEZOSX_CALLER_ADDRESS: Address = Address::new(TEZOSX_CALLER_ADDRESS_BYTES);
 
-/// Same address as [`TEZOSX_CALLER_ADDRESS`] but as `primitive_types::H160`,
-/// for use in contexts that don't depend on alloy types.
-pub const TEZOSX_CALLER_H160: primitive_types::H160 =
-    primitive_types::H160(TEZOSX_CALLER_ADDRESS_BYTES);
-
 #[cfg(test)]
 pub(crate) const PRECOMPILE_BURN_ADDRESS: Address = Address(FixedBytes::new([
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,

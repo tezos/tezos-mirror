@@ -554,11 +554,6 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
         &mut self.host
     }
 
-    /// Drops the handle and gives the host back.
-    pub fn into_host(self) -> &'host mut Host {
-        self.host.host
-    }
-
     /// Loads the keyspaces from `host`.
     ///
     /// Errors with the loader's error: a keyspace already held elsewhere, or

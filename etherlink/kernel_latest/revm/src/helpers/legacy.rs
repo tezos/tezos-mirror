@@ -193,10 +193,6 @@ pub fn h256_to_alloy(value: &H256) -> B256 {
     B256::from_slice(&value.to_fixed_bytes())
 }
 
-pub fn alloy_to_h256(value: &B256) -> H256 {
-    H256::from_slice(value.as_slice())
-}
-
 /// Convert a kernel-side access list (`Vec<tezos_ethereum::access_list::AccessListItem>`)
 /// into the revm-native `AccessList`.
 pub fn access_list_to_revm(

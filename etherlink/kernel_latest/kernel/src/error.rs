@@ -55,8 +55,6 @@ pub enum StorageError {
     AccountInitialisation,
     #[error("Storage error: failed to initialize a genesis account")]
     GenesisAccountInitialisation,
-    #[error("Storage error: error while reading a value (incorrect size). Expected {expected} but got {actual}")]
-    InvalidLoadValue { expected: usize, actual: usize },
     #[error("Storage error: storing the current block hash failed")]
     BlockHashStorageFailed,
     #[error(transparent)]
@@ -116,11 +114,6 @@ pub enum EncodingError {
     Entrypoint(EntrypointError),
     #[error("Invalid serialization")]
     Bin(BinError),
-    // BinWriter error comes from the storage crate which need to
-    // implement PartialEq + Display which is why we're keeping a
-    // String instead of a BinError
-    #[error("Storage error: Failed to encode a value with BinWriter: {0}")]
-    BinWriterError(String),
 }
 
 #[derive(Error, Debug)]
@@ -286,19 +279,11 @@ impl From<IndexableStorageError> for Error {
 impl From<GenStorageError> for Error {
     fn from(e: GenStorageError) -> Self {
         match e {
-            GenStorageError::Path(e) => Error::Storage(StorageError::Path(e)),
             GenStorageError::Runtime(e) => Error::Storage(StorageError::Runtime(e)),
             GenStorageError::Key(e) => Error::Storage(StorageError::Key(e)),
             GenStorageError::KeySpace(e) => Error::Storage(StorageError::KeySpace(e)),
             GenStorageError::Storage(e) => Error::Storage(StorageError::Storage(e)),
             GenStorageError::RlpDecoderError(e) => Error::RlpDecoderError(e),
-            GenStorageError::InvalidLoadValue { expected, actual } => {
-                Error::Storage(StorageError::InvalidLoadValue { expected, actual })
-            }
-            GenStorageError::BinWriteError(msg) => {
-                Error::Encoding(EncodingError::BinWriterError(msg))
-            }
-            GenStorageError::NomReadError(msg) => Error::NomReadError(msg),
             GenStorageError::TcError(msg) => Error::TcError(msg),
             GenStorageError::TryFromBigIntError(msg) => Error::TryFromBigIntError(msg),
             GenStorageError::Internal(msg) => Error::Internal(msg),

@@ -997,7 +997,7 @@ module State = struct
     {top_level_gas = Z.zero; crac_from_michelson_gas = Z.zero}
 
   (* Sentinel [from] for synthetic Michelson->EVM CRAC receipts;
-     mirrors [TEZOSX_CALLER_H160] in [revm/precompiles/constants.rs]. *)
+     mirrors [TEZOSX_CALLER_ADDRESS] in [revm/precompiles/constants.rs]. *)
   let tezosx_caller_h160 =
     Ethereum_types.Address (Hex "7e20580000000000000000000000000000000001")
 

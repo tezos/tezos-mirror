@@ -47,7 +47,7 @@ use tezosx_types::Mutez;
 use crate::account_storage::TezosAccount;
 use crate::mir_ctx::{
     HasContractAccount, HasCracChainDepth, HasCrossRuntime, HasDelegatedStorageCost,
-    HasHost, HasOperationGas, HasOriginLookup, HasSourcePublicKey,
+    HasOperationGas, HasOriginLookup, HasSourcePublicKey,
 };
 
 /// Errors from CRAC-capable operations. The two variants have fundamentally
@@ -220,7 +220,6 @@ pub(crate) fn execute_enshrined_contract<'a, 'host, Host>(
     entrypoint: &Entrypoint,
     value: Micheline<'a>,
     ctx: &mut (impl CtxTrait<'a>
-              + HasHost
               + HasContractAccount
               + HasOperationGas
               + HasSourcePublicKey
@@ -793,7 +792,6 @@ pub const ALIAS_MATERIALIZED_EVENT_TAG: &str = "alias_materialized";
 /// `(native_runtime, (native_address, alias))`.
 fn materialize_alias<'a, 'host, Host>(
     ctx: &mut (impl CtxTrait<'a>
-              + HasHost
               + HasOperationGas
               + HasCrossRuntime<'host, Host>
               + HasDelegatedStorageCost),
@@ -1272,7 +1270,6 @@ fn alias_creation_error(
 fn inject_context_headers<'a, 'host, Host>(
     mut request: http::Request<Vec<u8>>,
     ctx: &mut (impl CtxTrait<'a>
-              + HasHost
               + HasOperationGas
               + HasSourcePublicKey
               + HasOriginLookup
@@ -1595,7 +1592,6 @@ fn build_ethereum_request(
 /// the caller's own runtime is refused (see `ERR_SAME_RUNTIME_NAC`).
 fn dispatch_crac_call<'a, 'host, Host>(
     ctx: &mut (impl CtxTrait<'a>
-              + HasHost
               + HasContractAccount
               + HasOperationGas
               + HasSourcePublicKey

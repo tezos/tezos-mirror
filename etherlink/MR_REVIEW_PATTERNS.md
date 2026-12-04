@@ -17,7 +17,7 @@ Do not open-code conversions, encodings, or RPC flows. The codebase has centrali
 - `Ethereum_types.timestamp_of_bytes` (timestamp parsing)
 - `wei::wei_from_mutez` / `mutez_from_wei` (cross-precision conversion)
 - `rlp_helpers::append_list` / `decode_list` (RLP encoding)
-- `read_u256_le` / `append_u64_le` (LE integer encoding)
+- `KeySpaceExtU256::get_u256_le` / `append_u64_le` (LE integer encoding)
 - `Tez` module (OCaml-side tez operations)
 - `Durable_storage_path.sequencer_key` (storage path constants)
 
