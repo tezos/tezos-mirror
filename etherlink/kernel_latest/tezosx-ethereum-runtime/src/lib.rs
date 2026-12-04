@@ -3296,11 +3296,7 @@ mod tests {
                 delegation_code_hash,
                 "no delegation code_hash may be written when init fails"
             );
-            let classification = alias_account
-                .info_without_migration(rk.eth_accounts())
-                .unwrap()
-                .map(|info| info.origin)
-                .unwrap_or_default();
+            let classification = alias_account.origin(rk.eth_accounts()).unwrap();
             assert_eq!(
                 classification,
                 AccountOrigin::Unclassified,

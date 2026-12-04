@@ -495,6 +495,19 @@ impl StorageAccount {
         }
     }
 
+    /// Returns the origin of this account, [`AccountOrigin::default`] when the
+    /// account has no info record. Unlike [`Self::info`], it never migrates a
+    /// legacy record. Errors when the record does not decode.
+    pub fn origin(
+        &self,
+        eth_accounts: &impl KeySpace,
+    ) -> Result<AccountOrigin, EvmDbError> {
+        Ok(self
+            .info_without_migration(eth_accounts)?
+            .map(|info| info.origin)
+            .unwrap_or_default())
+    }
+
     /// Read this account's record and open it for a balance-preserving
     /// update, migrating a legacy split-field record on the way like
     /// [`Self::info`] does.

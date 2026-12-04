@@ -156,13 +156,7 @@ where
     ) -> Result<AccountOrigin, EvmDbError> {
         match self.original_account_infos.get(address) {
             Some(info) => Ok(info.origin.clone()),
-            None => {
-                let storage_account = StorageAccount::from_address(address)?;
-                Ok(storage_account
-                    .info_without_migration(self.rk.eth_accounts())?
-                    .map(|info| info.origin)
-                    .unwrap_or_default())
-            }
+            None => StorageAccount::from_address(address)?.origin(self.rk.eth_accounts()),
         }
     }
 

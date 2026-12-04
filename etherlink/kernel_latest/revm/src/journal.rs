@@ -976,12 +976,8 @@ impl<
             Some(origin) => Some(origin),
             None => StorageAccount::from_address(&source)
                 .map_err(EvmDbError::from)
-                .and_then(|a| {
-                    Ok(a.info_without_migration(self.database.rk.eth_accounts())?
-                        .map(|info| info.origin)
-                        .unwrap_or_default()
-                        .into())
-                })
+                .and_then(|a| a.origin(self.database.rk.eth_accounts()))
+                .map(Into::into)
                 .map_err(|e| e.into_with_remainder(remaining))?,
         };
         let alias_info = match resolve_routing(origin, target_runtime) {
@@ -1123,12 +1119,8 @@ impl<
             Some(origin) => Some(origin),
             None => StorageAccount::from_address(&source)
                 .map_err(EvmDbError::from)
-                .and_then(|a| {
-                    Ok(a.info_without_migration(self.database.rk.eth_accounts())?
-                        .map(|info| info.origin)
-                        .unwrap_or_default()
-                        .into())
-                })
+                .and_then(|a| a.origin(self.database.rk.eth_accounts()))
+                .map(Into::into)
                 .map_err(|e| e.into_with_remainder(remaining))?,
         };
         let native_address = match resolve_routing(origin, target_runtime) {
@@ -1259,10 +1251,8 @@ mod tests {
     fn read_origin(eth_accounts: &impl KeySpace, source: &Address) -> Option<Origin> {
         StorageAccount::from_address(source)
             .unwrap()
-            .info_without_migration(eth_accounts)
+            .origin(eth_accounts)
             .unwrap()
-            .map(|info| info.origin)
-            .unwrap_or_default()
             .into()
     }
 
