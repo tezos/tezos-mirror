@@ -24,6 +24,10 @@
 //! `restore_top` copies it back and keeps it for a later restore. `commit`
 //! drops every backup, keeping the live writes.
 //!
+//! [`LazySnapshot`] is the stack of a `root` that is not backed up when a
+//! savepoint opens, but on the first write to it under that savepoint. It
+//! opens no savepoint: its owner counts them, and hands it their count.
+//!
 //! The snapshot never loads the live `root`: its owner keeps the handle and
 //! lends it to the operations that read or restore it. Only the backups are
 //! owned by the [`Snapshot`]. The operations are crate-private:
@@ -124,15 +128,15 @@ impl<KS: KeySpace> Snapshot<KS> {
     /// that a revert drops. Nothing checks it: every loader yields the same
     /// keyspace type, hence the operations are crate-private.
     ///
-    /// Fails `Loader(AlreadyLoaded)` if another snapshot of `root` holds
-    /// the backup keyspace and `loader` tracks the keyspaces it lent (the
-    /// NDS loader does not), and `Loader(InvalidName)` if the backup name,
-    /// or the name `loader` derives from it, exceeds the name size limit.
+    /// Fails `AlreadyLoaded` if another snapshot of `root` holds the backup
+    /// keyspace and `loader` tracks the keyspaces it lent (the NDS loader
+    /// does not), and `InvalidName` if the backup name, or the name `loader`
+    /// derives from it, exceeds the name size limit.
     pub(crate) fn savepoint(
         &mut self,
         loader: &mut impl KeySpaceLoader<KeySpace = KS>,
         live: &KS,
-    ) -> Result<(), SnapshotError> {
+    ) -> Result<(), KeySpaceLoaderError> {
         // TODO: SDK-148
         // Under NDS, each backup name is mapped to its own database for
         // good: clearing a backup keeps its database allocated, so the
@@ -193,6 +197,126 @@ impl<KS: KeySpace> Snapshot<KS> {
     /// when a caller leaves early on an error) leaves its backups in storage.
     /// They are harmless, as the next `savepoint` at the same index
     /// overwrites them, but they occupy durable storage until then.
+    pub(crate) fn commit(&mut self) {
+        self.drop_above(0)
+    }
+}
+
+/// A stack of backups of a single `root`, each taken on the first write to
+/// `root` after a savepoint opens, rather than when it opens.
+///
+/// The savepoints are opened elsewhere, e.g. by a [`Snapshot`] of another
+/// root: each call takes their count, the height. Savepoint `i`, the
+/// `i + 1`-th oldest, has a backup only if `root` was written while it was
+/// the top one. One with none restores what the next backup above it holds,
+/// or the live `root` if none is above: `root` was not written from the
+/// moment it opened until then. A savepoint under which `root` is only read
+/// costs no copy.
+///
+/// Backups are named after their position in the stack, not after the
+/// savepoint they back up, so that a backup a release moves down keeps a
+/// name no later backup claims. The constraints of [`Snapshot`] on the names
+/// and on deleting the prefix of the backups apply here too.
+pub struct LazySnapshot<KS: KeySpace> {
+    /// Backups, oldest first, with the index of the savepoint each one backs
+    /// up: strictly increasing, and below the height.
+    backups: Vec<(usize, KS)>,
+}
+
+impl<KS: KeySpace> LazySnapshot<KS> {
+    /// A snapshot holding no backup.
+    pub(crate) fn new() -> Self {
+        Self {
+            backups: Vec::new(),
+        }
+    }
+
+    /// Whether the top backup backs up savepoint `index`.
+    fn backs_up(&self, index: usize) -> bool {
+        matches!(self.backups.last(), Some((top, _)) if *top == index)
+    }
+
+    /// Backs up the borrowed `live` root for the top of the `height`
+    /// savepoints open, unless it holds a backup for it already. Call it
+    /// before each write to `live`. No-op with no savepoint open.
+    ///
+    /// `loader` is the prefixed host of the handle that owns `live`, and the
+    /// errors are those of [`Snapshot::savepoint`]: no backup is taken then.
+    pub(crate) fn before_write(
+        &mut self,
+        loader: &mut impl KeySpaceLoader<KeySpace = KS>,
+        live: &KS,
+        height: usize,
+    ) -> Result<(), KeySpaceLoaderError> {
+        let Some(top) = height.checked_sub(1) else {
+            return Ok(());
+        };
+        if self.backs_up(top) {
+            return Ok(());
+        }
+        // TODO: SDK-148
+        // As for `Snapshot::savepoint`.
+        let mut backup =
+            loader.load_or_create(frame_name(live.name(), self.backups.len())?)?;
+        backup.copy_from(live);
+        self.backups.push((top, backup));
+        Ok(())
+    }
+
+    /// Releases the savepoints above the `height` oldest, keeping the live
+    /// writes. The new top savepoint, if it has no backup, takes the lowest
+    /// backup of those released: what `root` held when it opened, as it was
+    /// not written since then until that backup was taken.
+    ///
+    /// The caller checks that at least `height` savepoints are open.
+    pub(crate) fn release_to(&mut self, height: usize) {
+        let Some(top) = height.checked_sub(1) else {
+            return self.commit();
+        };
+        let mut kept = self.backups.partition_point(|(index, _)| *index < top);
+        // The backup of `top`, or else the lowest one above it.
+        if let Some((index, _)) = self.backups.get_mut(kept) {
+            *index = top;
+            kept += 1;
+        }
+        self.drop_above(kept);
+    }
+
+    /// Clears and drops the backups above the `kept` oldest.
+    fn drop_above(&mut self, kept: usize) {
+        for (_, mut backup) in self.backups.split_off(kept) {
+            backup.clear();
+        }
+    }
+
+    /// Restores the borrowed `live` root from the top of the `height`
+    /// savepoints open, and releases it. Moves its backup back over `live`
+    /// if it has one, or else leaves `live`, not written since it opened.
+    ///
+    /// The caller checks that a savepoint is open.
+    pub(crate) fn rollback(&mut self, live: &mut KS, height: usize) {
+        let Some(top) = height.checked_sub(1) else {
+            return;
+        };
+        if let Some((_, mut backup)) = self.backups.pop_if(|(index, _)| *index == top) {
+            live.move_from(&mut backup);
+        }
+    }
+
+    /// Restores the borrowed `live` root from the top of the `height`
+    /// savepoints open, keeping it for a later restore. See
+    /// [`Self::rollback`].
+    pub(crate) fn restore_top(&self, live: &mut KS, height: usize) {
+        if let Some((top, backup)) = self.backups.last() {
+            if height.checked_sub(1) == Some(*top) {
+                live.copy_from(backup);
+            }
+        }
+    }
+
+    /// Drops every backup still held, keeping the live writes. As for
+    /// [`Snapshot::commit`], a snapshot dropped without it leaves its backups
+    /// in storage.
     pub(crate) fn commit(&mut self) {
         self.drop_above(0)
     }
@@ -476,9 +600,83 @@ mod tests {
         let mut second = Snapshot::new();
         assert_eq!(
             second.savepoint(&mut host, &root),
-            Err(SnapshotError::Loader(KeySpaceLoaderError::AlreadyLoaded))
+            Err(KeySpaceLoaderError::AlreadyLoaded)
         );
         assert!(second.is_empty());
         assert_eq!(first.len(), 1);
+    }
+
+    #[test]
+    fn lazy_backs_up_on_the_first_write_under_each_savepoint_only() {
+        let mut host = MockKernelHost::default();
+        let mut root = live(&mut host, ROOT_A);
+        set(&mut root, b"/balance", b"v0");
+
+        let mut snapshot = LazySnapshot::new();
+        // No savepoint open: nothing to back up.
+        snapshot.before_write(&mut host, &root, 0).unwrap();
+        assert_eq!(snapshot.backups.len(), 0);
+        // Two savepoints open, `root` written twice under the top one.
+        snapshot.before_write(&mut host, &root, 2).unwrap();
+        set(&mut root, b"/balance", b"v1");
+        snapshot.before_write(&mut host, &root, 2).unwrap();
+        set(&mut root, b"/balance", b"v2");
+
+        assert_eq!(snapshot.backups.len(), 1);
+        let (index, backup) = &snapshot.backups[0];
+        assert_eq!(*index, 1);
+        assert_eq!(backup.name().as_ref(), BACKUP_0);
+        assert_eq!(get(backup, b"/balance"), Some(b"v0".to_vec()));
+    }
+
+    #[test]
+    fn lazy_rollback_of_a_savepoint_with_no_backup_keeps_live() {
+        let mut host = MockKernelHost::default();
+        let mut root = live(&mut host, ROOT_A);
+        set(&mut root, b"/balance", b"v0");
+
+        let mut snapshot = LazySnapshot::new();
+        // Written under savepoint 0, not under 1 nor 2.
+        snapshot.before_write(&mut host, &root, 1).unwrap();
+        set(&mut root, b"/balance", b"v1");
+
+        snapshot.restore_top(&mut root, 3);
+        assert_eq!(get(&root, b"/balance"), Some(b"v1".to_vec()));
+        snapshot.rollback(&mut root, 3);
+        snapshot.rollback(&mut root, 2);
+        assert_eq!(get(&root, b"/balance"), Some(b"v1".to_vec()));
+        assert_eq!(snapshot.backups.len(), 1);
+        snapshot.restore_top(&mut root, 1);
+        assert_eq!(get(&root, b"/balance"), Some(b"v0".to_vec()));
+        set(&mut root, b"/balance", b"v1");
+        snapshot.rollback(&mut root, 1);
+        assert_eq!(get(&root, b"/balance"), Some(b"v0".to_vec()));
+        assert_eq!(snapshot.backups.len(), 0);
+    }
+
+    #[test]
+    fn lazy_release_moves_the_lowest_released_backup_down() {
+        let mut host = MockKernelHost::default();
+        let mut root = live(&mut host, ROOT_A);
+        set(&mut root, b"/balance", b"v0");
+
+        let mut snapshot = LazySnapshot::new();
+        // Written under savepoints 1 and 2 only.
+        snapshot.before_write(&mut host, &root, 2).unwrap();
+        set(&mut root, b"/balance", b"v1");
+        snapshot.before_write(&mut host, &root, 3).unwrap();
+        set(&mut root, b"/balance", b"v2");
+
+        // Savepoint 0 restores what savepoint 1 held: `v0`.
+        snapshot.release_to(1);
+        assert_eq!(snapshot.backups.len(), 1);
+        assert_eq!(get(&root, b"/balance"), Some(b"v2".to_vec()));
+        assert_eq!(read(&mut host, BACKUP_1, b"/balance"), None);
+        // Written under it again: it holds a backup already.
+        snapshot.before_write(&mut host, &root, 1).unwrap();
+        set(&mut root, b"/balance", b"v3");
+        assert_eq!(snapshot.backups.len(), 1);
+        snapshot.rollback(&mut root, 1);
+        assert_eq!(get(&root, b"/balance"), Some(b"v0".to_vec()));
     }
 }

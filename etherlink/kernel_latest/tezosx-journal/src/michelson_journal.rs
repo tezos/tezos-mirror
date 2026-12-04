@@ -102,20 +102,28 @@ impl std::error::Error for DispatchSlotError {}
 ///
 /// # Snapshot, savepoint, checkpoint
 ///
-/// The journal undoes the Michelson account writes of a reverted call. Three
-/// names cover it, from storage up to the journal API:
+/// The journal undoes the writes of a reverted call to the Michelson
+/// accounts and to the big maps loaded. Three names cover it, from storage
+/// up to the journal API:
 ///
 /// - **Snapshot**: the [`Snapshot`](tezos_evm_runtime::snapshot::Snapshot)
-///   held by a [`RuntimeKeyspaces`] for its `/tez/tez_accounts`. It is a
-///   stack of backups of that keyspace, not a backup itself. There is one
-///   per `RuntimeKeyspaces`: the transaction's and, during a Tezos operation
-///   batch, the one of the batch's safe copy, nested in the transaction's.
-/// - **Savepoint**: one backup on a snapshot's stack, a copy of the accounts
-///   taken at some point (`/__savepoint/<index><root>`, under the prefix of
-///   its `RuntimeKeyspaces`). Released, it is
-///   deleted and the writes made since are kept. Rolled back, it is moved
-///   back over the accounts. `savepoints` counts those open across every
-///   snapshot the journal drives, oldest first.
+///   held by a [`RuntimeKeyspaces`] for its `/tez/tez_accounts`, and the
+///   [`LazySnapshot`](tezos_evm_runtime::snapshot::LazySnapshot) it holds
+///   for each big map it loaded. Each is a stack of backups of its
+///   keyspace, not a backup itself. Each `RuntimeKeyspaces` holds its own:
+///   the transaction's and, during a Tezos operation batch, the one of the
+///   batch's safe copy, nested in the transaction's.
+/// - **Savepoint**: a state of the accounts and of the big maps loaded to
+///   roll back to. Opening one backs up the accounts; a big map is backed
+///   up on the first write to it under the savepoint. A backup is the
+///   keyspace `/__savepoint/<index><root>`, under the prefix of the
+///   `RuntimeKeyspaces`, where `<index>` is its position in the stack of
+///   backups of `<root>`: the index of the savepoint for the accounts, but
+///   not for a big map, which only some savepoints back up. Released, the
+///   backups are deleted and the writes made since are kept. Rolled back,
+///   they are moved back over the accounts and the maps. `savepoints`
+///   counts those open across every `RuntimeKeyspaces` the journal drives,
+///   oldest first.
 /// - **Checkpoint**: the journal-level operation that opens a savepoint
 ///   and returns its index ([`Self::checkpoint`]), to commit or revert it
 ///   later ([`Self::checkpoint_commit`], [`Self::checkpoint_revert`]). The
@@ -651,7 +659,7 @@ impl MichelsonJournal {
         rk: &mut RuntimeKeyspaces<'_, Host>,
     ) -> Result<(), SnapshotError> {
         let enclosing = self.enclosing_savepoints(rk);
-        rk.tez_accounts_release_all();
+        rk.michelson_release_all();
         let released = enclosing?..self.savepoints;
         self.savepoints = released.start;
         match self.external_checkpoints.iter().find(|frame| {
@@ -693,9 +701,9 @@ impl MichelsonJournal {
     // Called by EVM journal on checkpoint revert.
     //
     // Pops the current frame's watermark, restores the accounts of `rk`
-    // to their state at the start of this call frame, and migrates
-    // applied CRAC receipts pushed during this frame to the
-    // backtracked list with every result transformed to `BackTracked`.
+    // and the big maps it loaded to their state at the start of this call
+    // frame, and migrates applied CRAC receipts pushed during this frame to
+    // the backtracked list with every result transformed to `BackTracked`.
     // The state effects of those CRACs are rolled back via the frame's
     // savepoint — the receipt is kept purely as an indexer record of
     // what was attempted (matching L1 manager-op semantics where
@@ -716,14 +724,15 @@ impl MichelsonJournal {
 
     // Called by Michelson CRAC logic.
     //
-    // Backs up the accounts of `rk` in a new savepoint before
-    // execution and returns an index used to commit or revert.
+    // Opens a new savepoint before execution and returns an index used to
+    // commit or revert. The accounts of `rk` are backed up now, a big map it
+    // loaded on the first write to it under the savepoint.
     pub fn checkpoint<Host: KeySpaceLoader>(
         &mut self,
         rk: &mut RuntimeKeyspaces<'_, Host>,
     ) -> Result<usize, SnapshotError> {
         let new_index = self.savepoints;
-        rk.tez_accounts_savepoint()?;
+        rk.michelson_savepoint()?;
         self.savepoints += 1;
         Ok(new_index)
     }
@@ -747,7 +756,8 @@ impl MichelsonJournal {
     // Called by Michelson CRAC logic.
     //
     // Releases the savepoints opened after `checkpoint_index`, then rolls
-    // the accounts of `rk` back to the savepoint at `checkpoint_index`.
+    // the accounts of `rk` and the big maps it loaded back to the
+    // savepoint at `checkpoint_index`.
     // Fails `NoSavepoint`, leaving everything untouched, if the accounts
     // snapshot of `rk` does not hold that savepoint: it was released
     // already, or it belongs to an enclosing snapshot.
@@ -806,9 +816,9 @@ impl MichelsonJournal {
     }
 
     /// Undo work that failed after opening savepoints since `watermark` (a
-    /// [`Self::savepoint_count`]): restore the accounts of `rk` from the
-    /// first of them, and release them. Nothing is restored if the work
-    /// opened none.
+    /// [`Self::savepoint_count`]): restore the accounts of `rk` and the big
+    /// maps it loaded from the first of them, and release them. Nothing is
+    /// restored if the work opened none.
     ///
     /// As in [`Self::release_savepoints_from`], the revert point of an open
     /// EVM frame is restored from but kept.
@@ -822,7 +832,7 @@ impl MichelsonJournal {
         }
         self.release_to(rk, watermark.saturating_add(1))?;
         if self.is_frame_revert_point(watermark) {
-            rk.tez_accounts_restore_top()
+            rk.michelson_restore_top()
         } else {
             self.rollback(rk)
         }
@@ -853,7 +863,7 @@ impl MichelsonJournal {
         &self,
         rk: &RuntimeKeyspaces<'_, Host>,
     ) -> Result<usize, SnapshotError> {
-        let held = rk.tez_accounts_snapshot().len();
+        let held = rk.michelson_savepoints();
         self.savepoints
             .checked_sub(held)
             .ok_or(SnapshotError::UntrackedSavepoints {
@@ -892,19 +902,20 @@ impl MichelsonJournal {
         if height < enclosing {
             return Err(SnapshotError::NoSavepoint);
         }
-        rk.tez_accounts_release_to(height - enclosing)?;
-        self.savepoints = enclosing + rk.tez_accounts_snapshot().len();
+        rk.michelson_release_to(height - enclosing)?;
+        self.savepoints = enclosing + rk.michelson_savepoints();
         Ok(())
     }
 
-    /// Restore the accounts of `rk` from the top savepoint, and release it.
+    /// Restore the accounts of `rk` and the big maps it loaded from the top
+    /// savepoint, and release it.
     fn rollback<Host: KeySpaceLoader>(
         &mut self,
         rk: &mut RuntimeKeyspaces<'_, Host>,
     ) -> Result<(), SnapshotError> {
         let enclosing = self.enclosing_savepoints(rk)?;
-        rk.tez_accounts_rollback()?;
-        self.savepoints = enclosing + rk.tez_accounts_snapshot().len();
+        rk.michelson_rollback()?;
+        self.savepoints = enclosing + rk.michelson_savepoints();
         Ok(())
     }
 }
@@ -913,12 +924,15 @@ impl MichelsonJournal {
 mod tests {
     use super::*;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_evm_runtime::runtime_keyspaces::MockRuntimeKeyspaces;
+    use tezos_evm_runtime::runtime_keyspaces::{BigMapKeyspaceId, MockRuntimeKeyspaces};
     use tezos_smart_rollup_host::{path::OwnedPath, storage::StorageV1};
     use tezos_smart_rollup_keyspace::{Key, KeySpace};
 
     /// The single key the tests write in the accounts.
     const DATA: Key = Key::from_static(b"/data");
+
+    /// The big map the tests write, at the key they write in the accounts.
+    const MAP: BigMapKeyspaceId = BigMapKeyspaceId(0);
 
     /// Load the keyspaces, whose accounts snapshot the savepoints go on.
     fn start_world(host: &mut MockKernelHost) -> MockRuntimeKeyspaces<'_> {
@@ -934,6 +948,14 @@ mod tests {
 
     fn read_data<Host: KeySpaceLoader>(rk: &RuntimeKeyspaces<'_, Host>) -> Vec<u8> {
         rk.tez_accounts().get(&DATA).unwrap()
+    }
+
+    fn write_map<Host: KeySpaceLoader>(rk: &mut RuntimeKeyspaces<'_, Host>, data: &[u8]) {
+        rk.big_map_mut(&MAP).unwrap().set(&DATA, data).unwrap();
+    }
+
+    fn read_map<Host: KeySpaceLoader>(rk: &mut RuntimeKeyspaces<'_, Host>) -> Vec<u8> {
+        rk.big_map(&MAP).unwrap().get(&DATA).unwrap()
     }
 
     /// Whether the backup of savepoint `i` is held.
@@ -2255,6 +2277,31 @@ mod tests {
         assert!(has_snap(&rk, 0));
     }
 
+    // Undoing a work that wrote a big map under a savepoint above the
+    // frame's first: the release moves the only backup of the map down to
+    // the frame's revert point, which restores from it and keeps it.
+    #[test]
+    fn revert_savepoints_from_restores_a_big_map_written_under_a_later_savepoint() {
+        let mut host = MockKernelHost::default();
+        let mut rk = start_world(&mut host);
+        let mut journal = MichelsonJournal::new(OperationHash::default());
+        write_map(&mut rk, b"v0");
+        journal.push_external_checkpoint();
+
+        let watermark = journal.savepoint_count();
+        journal.checkpoint(&mut rk).unwrap();
+        journal.checkpoint(&mut rk).unwrap();
+        write_map(&mut rk, b"v1");
+        journal.revert_savepoints_from(&mut rk, watermark).unwrap();
+
+        assert_eq!(read_map(&mut rk), b"v0");
+        assert_eq!(journal.savepoint_count(), 1);
+        // The frame still reverts through it.
+        write_map(&mut rk, b"v2");
+        journal.revert_frame(&mut rk).unwrap();
+        assert_eq!(read_map(&mut rk), b"v0");
+    }
+
     // Only the originations pushed since the watermark are taken: the earlier
     // ones belong to whoever took that watermark first.
     #[test]
@@ -2426,7 +2473,7 @@ mod tests {
             journal.checkpoint_revert(&mut inner, idx_outer),
             Err(SnapshotError::NoSavepoint)
         );
-        assert_eq!(inner.tez_accounts_snapshot().len(), 1);
+        assert_eq!(inner.michelson_savepoints(), 1);
         assert_eq!(journal.savepoint_count(), 2);
         assert_eq!(read_data(&inner), b"inner");
 
@@ -2451,7 +2498,7 @@ mod tests {
             journal.release_all_savepoints(&mut inner),
             Err(SnapshotError::FrameRevertPointReleased { watermark: 1 })
         );
-        assert!(inner.tez_accounts_snapshot().is_empty());
+        assert_eq!(inner.michelson_savepoints(), 0);
         assert_eq!(journal.savepoint_count(), 1);
     }
 
@@ -2473,7 +2520,7 @@ mod tests {
             journal.release_all_savepoints(&mut inner),
             Err(SnapshotError::FrameRevertPointReleased { watermark: 2 })
         );
-        assert!(inner.tez_accounts_snapshot().is_empty());
+        assert_eq!(inner.michelson_savepoints(), 0);
         assert_eq!(journal.savepoint_count(), 1);
     }
 
@@ -2527,7 +2574,7 @@ mod tests {
         journal.revert_frame(&mut inner).unwrap();
         assert_eq!(read_data(&inner), b"i0");
         assert_eq!(journal.savepoint_count(), 1);
-        assert!(inner.tez_accounts_snapshot().is_empty());
+        assert_eq!(inner.michelson_savepoints(), 0);
     }
 
     // A savepoint released already (here by a commit of an older one)
@@ -2578,7 +2625,7 @@ mod tests {
             journal.checkpoint_commit(&mut inner, idx_outer),
             Err(SnapshotError::NoSavepoint)
         );
-        assert_eq!(inner.tez_accounts_snapshot().len(), 1);
+        assert_eq!(inner.michelson_savepoints(), 1);
         assert_eq!(journal.savepoint_count(), 2);
 
         journal.release_all_savepoints(&mut inner).unwrap();
@@ -2606,7 +2653,7 @@ mod tests {
             journal.commit_frame(&mut inner),
             Err(SnapshotError::NoSavepoint)
         );
-        assert_eq!(inner.tez_accounts_snapshot().len(), 1);
+        assert_eq!(inner.michelson_savepoints(), 1);
         assert_eq!(journal.savepoint_count(), 2);
 
         journal.release_all_savepoints(&mut inner).unwrap();
@@ -2651,7 +2698,7 @@ mod tests {
 
         write_data(&mut rk, b"v0");
         let idx = journal.checkpoint(&mut rk).unwrap();
-        rk.tez_accounts_savepoint().unwrap();
+        rk.michelson_savepoint().unwrap();
         write_data(&mut rk, b"va");
         let untracked = || {
             Err(SnapshotError::UntrackedSavepoints {
@@ -2663,12 +2710,12 @@ mod tests {
         assert_eq!(journal.checkpoint_revert(&mut rk, idx), untracked());
         assert_eq!(journal.checkpoint_commit(&mut rk, idx), untracked());
         assert_eq!(read_data(&rk), b"va");
-        assert_eq!(rk.tez_accounts_snapshot().len(), 2);
+        assert_eq!(rk.michelson_savepoints(), 2);
         assert_eq!(journal.savepoint_count(), 1);
 
         assert_eq!(journal.release_all_savepoints(&mut rk), untracked());
         assert_eq!(read_data(&rk), b"va");
-        assert!(rk.tez_accounts_snapshot().is_empty());
+        assert_eq!(rk.michelson_savepoints(), 0);
         assert!(!has_snap(&rk, 0));
         assert!(!has_snap(&rk, 1));
     }

@@ -12694,7 +12694,7 @@ mod tests {
             "Expected a block abort, got {result:?}"
         );
         assert_eq!(rk.tez_accounts().name().to_string(), "/tez/tez_accounts");
-        assert_eq!(rk.tez_accounts_snapshot().len(), 0);
+        assert_eq!(rk.michelson_savepoints(), 0);
         assert_eq!(rk.host().store_has(&TMP_PATH).unwrap(), None);
         // The validation writes stay: the fee is paid, the amount is not.
         assert_eq!(

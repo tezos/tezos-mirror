@@ -209,8 +209,8 @@ impl<
     }
 
     /// Revert to `checkpoint` across every runtime's state. The Michelson
-    /// side restores `/tez/tez_accounts` from the frame's savepoint of its
-    /// snapshot.
+    /// side restores `/tez/tez_accounts` and the big maps loaded from the
+    /// frame's savepoint.
     pub fn checkpoint_revert_checked(
         &mut self,
         checkpoint: JournalCheckpoint,
