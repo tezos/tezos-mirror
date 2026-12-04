@@ -909,10 +909,6 @@ pub fn read_next_blueprint(
     read_blueprint(bk.base_mut(), config, &next)
 }
 
-pub fn drop_blueprint(base: &mut impl KeySpace, number: U256) -> Result<(), Error> {
-    delete_blueprint(base, number)
-}
-
 pub fn delete_blueprint(base: &mut impl KeySpace, number: U256) -> Result<(), Error> {
     let exists = blueprint_exists(base, number)?;
     if !exists {

@@ -122,7 +122,7 @@ index 5c5086b640e..941b593fb29 100644
      let coinbase = sequencer_pool_address.unwrap_or_default();
 
      let next = read_next_blueprint_info(bk.common_world_state())?;
-+    drop_blueprint(bk.base_mut(), next.number)?;
++    delete_blueprint(bk.base_mut(), next.number)?;
 
      let outbox_queue = OutboxQueue::new(&WITHDRAWAL_OUTBOX_QUEUE, u32::MAX)?;
 ```
