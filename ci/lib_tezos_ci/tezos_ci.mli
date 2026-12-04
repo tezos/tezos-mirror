@@ -406,8 +406,6 @@ module Images : sig
 
     val ubuntu_build_24_04 : Image.t
 
-    val debian_homebrew_trixie : Image.t
-
     val debian_rust_trixie : Image.t
 
     (** Image containing all dependencies required to build the Rust SDK

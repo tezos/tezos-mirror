@@ -167,8 +167,6 @@ module Base_images = struct
 
   let debian_jsonnet_trixie = make_img "debian-jsonnet:trixie"
 
-  let debian_homebrew_trixie = make_img "debian-homebrew:trixie"
-
   (* [debian-rust-trixie] contains libclang for building rocksdb in CI. *)
   let debian_rust_trixie = make_img "debian-rust:trixie"
 
