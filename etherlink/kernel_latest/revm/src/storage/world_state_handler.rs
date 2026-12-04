@@ -66,9 +66,7 @@ pub fn store_sequencer(
     common_world_state: &mut impl KeySpace,
     public_key: &PublicKey,
 ) -> Result<(), KeySpaceError> {
-    let pk_b58 = PublicKey::to_b58check(public_key);
-    let bytes = String::as_bytes(&pk_b58);
-    common_world_state.set(&SEQUENCER_KEY_KEY, bytes)
+    common_world_state.store_b58_public_key(&SEQUENCER_KEY_KEY, public_key)
 }
 
 /// Key of the waiting governance sequencer upgrade, inside the

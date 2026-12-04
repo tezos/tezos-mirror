@@ -96,7 +96,8 @@ fn decode_b58<T>(
         .map_err(|err| KeySpaceError::read(keyspace_name, key, ReadKind::Ext(err.into())))
 }
 
-/// Base58 reads of contract addresses and public keys over a [`KeySpace`].
+/// Base58 reads of contract addresses and public keys, and base58 writes of
+/// public keys, over a [`KeySpace`].
 ///
 /// The value holds the base58 text. Invalid values are reported as
 /// [`StorageReadErrorKind::InvalidBase58`] instead of being silently treated
@@ -144,6 +145,17 @@ pub trait KeySpaceExtB58: KeySpace {
         };
         decode_b58(self.name(), key, &bytes, PublicKey::from_b58check).map(Some)
     }
+
+    /// Writes the base58check text of `public_key` at `key`, in place of the
+    /// value there, in the format that [`Self::get_b58_public_key`] reads.
+    /// Errors as [`KeySpace::set`] does.
+    fn store_b58_public_key(
+        &mut self,
+        key: &Key,
+        public_key: &PublicKey,
+    ) -> Result<(), KeySpaceError> {
+        self.set(key, public_key.to_b58check())
+    }
 }
 
 impl<KS: KeySpace> KeySpaceExtB58 for KS {}
@@ -154,6 +166,8 @@ mod tests {
     use tezos_data_encoding::enc::BinWriter;
     use tezos_data_encoding::types::Narith;
     use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_smart_rollup_host::path::RefPath;
+    use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_smart_rollup_keyspace::extensions::KeySpaceExtBin;
     use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
@@ -261,6 +275,29 @@ mod tests {
         assert_eq!(
             ks.get_b58_public_key(&key),
             invalid_base58(FromBase58CheckError::InvalidBase58)
+        );
+    }
+
+    /// Makes sure that a stored public key replaces a longer value, reads
+    /// back, and sits at the absolute path as its base58check text.
+    #[test]
+    fn public_key_base58_store() {
+        let mut host = MockKernelHost::default();
+        let public_key_b58 = "edpkv4NmL2YPe8eiVGXUDXmPQybD725ofKirTzGRxs1X9UmaG3voKw";
+        let public_key = PublicKey::from_b58check(public_key_b58).unwrap();
+        {
+            let mut ks = host.load_or_create("/some".parse().unwrap()).unwrap();
+            let key = key(b"/public_key");
+            ks.set(&key, [0xff; 64]).unwrap();
+
+            ks.store_b58_public_key(&key, &public_key).unwrap();
+
+            assert_eq!(ks.get_b58_public_key(&key).unwrap(), Some(public_key));
+        }
+        assert_eq!(
+            host.store_read_all(&RefPath::assert_from(b"/some/public_key"))
+                .unwrap(),
+            public_key_b58.as_bytes()
         );
     }
 }
