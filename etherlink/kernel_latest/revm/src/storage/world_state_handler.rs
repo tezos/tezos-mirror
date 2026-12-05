@@ -428,9 +428,8 @@ impl StorageAccount {
         &self,
         eth_accounts: &mut impl KeySpace,
     ) -> Result<AccountInfo, EvmDbError> {
-        if let Some(bytes) = eth_accounts.get(&self.segment_key(&INFO)?) {
-            return Ok(AccountInfo::decode(&Rlp::new(&bytes))
-                .map_err(|_| RuntimeError::DecodingError)?);
+        if let Some(info) = self.info_without_migration(eth_accounts)? {
+            return Ok(info);
         }
 
         // Without an `INFO` record it's either :
