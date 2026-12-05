@@ -34,9 +34,10 @@ use tezos_smart_rollup::types::Timestamp;
 use tezos_smart_rollup_core::MAX_INPUT_MESSAGE_SIZE;
 use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_keyspace::extensions::{KeySpaceExtNum, KeySpaceExtRlp};
-use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError};
+use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError, ReadKind};
 use tezos_tezlink::block::TezBlock;
 use tezos_tezlink::protocol::{Protocol, INITIAL_PROTOCOL};
+use tezosx_types::StorageReadErrorKind;
 
 // Relative key (under the `/base` keyspace) of the current blueprint
 // generation. This generation number is used to decide if a blueprint is
@@ -258,10 +259,18 @@ fn store_blueprint_generation(
     base.store_u256_le(&key, generation).map_err(Error::from)
 }
 
+// Reads the number of chunks of the blueprint `number`, a little-endian `u16`.
+// Errors with `StorageReadErrorKind::NotFound` when it is absent or holds fewer
+// than 2 bytes.
 fn read_blueprint_nb_chunks(base: &impl KeySpace, number: U256) -> Result<u16, Error> {
     let key = blueprint_nb_chunks_key(number)?;
     base.get_le(&key).ok_or_else(|| {
-        tezos_storage::error::Error::Runtime(RuntimeError::PathNotFound).into()
+        KeySpaceError::read(
+            base.name(),
+            &key,
+            ReadKind::Ext(StorageReadErrorKind::NotFound),
+        )
+        .into()
     })
 }
 
