@@ -767,7 +767,7 @@ mod tests {
     use crate::blueprint::Blueprint;
     use crate::blueprint_storage::{
         blueprint_exists, read_current_block_header, read_current_blueprint_header,
-        store_inbox_blueprint_by_number,
+        store_inbox_blueprint_by_number, CURRENT_BLOCK_HEADER_KEY,
     };
     use crate::blueprint_storage::{
         store_current_tez_block_header, store_inbox_blueprint, BlueprintHeader,
@@ -834,6 +834,7 @@ mod tests {
     use tezos_smart_rollup_keyspace::Key;
     use tezos_smart_rollup_keyspace::KeySpaceLoader;
     use tezos_smart_rollup_keyspace::KeySpaceLoaderError;
+    use tezos_smart_rollup_keyspace::{KeySpaceError, ReadKind};
 
     use tezos_protocol::contract::Contract;
     use tezos_smart_rollup::types::PublicKey;
@@ -847,13 +848,25 @@ mod tests {
     const CURRENT_BLOCK_HEADER_PATH: RefPath =
         RefPath::assert_from(b"/common_world_state/current_block_header");
 
-    fn read_current_number(common_world_state: &impl KeySpace) -> anyhow::Result<U256> {
-        Ok(read_current_blueprint_header(common_world_state)?.number)
+    fn read_current_number(
+        common_world_state: &impl KeySpace,
+    ) -> Result<U256, KeySpaceError<StorageReadErrorKind>> {
+        read_current_blueprint_header(common_world_state)?
+            .map(|blueprint_header| blueprint_header.number)
+            .ok_or_else(|| {
+                KeySpaceError::read(
+                    common_world_state.name(),
+                    &CURRENT_BLOCK_HEADER_KEY,
+                    ReadKind::Ext(StorageReadErrorKind::NotFound),
+                )
+            })
     }
 
     /// Runs [`read_current_number`] on the `/common_world_state` of `host`.
     fn current_number(host: &mut MockKernelHost) -> anyhow::Result<U256> {
-        read_current_number(RuntimeKeyspaces::init(host)?.common_world_state())
+        Ok(read_current_number(
+            RuntimeKeyspaces::init(host)?.common_world_state(),
+        )?)
     }
 
     use tezos_smart_rollup_host::storage::StorageV1;
@@ -868,7 +881,7 @@ mod tests {
     use tezos_tezlink::operation::RevealContent;
     use tezos_tezlink::operation::Script;
     use tezos_tezlink::operation::TransferContent;
-    use tezosx_types::Mutez;
+    use tezosx_types::{Mutez, StorageReadErrorKind};
 
     #[derive(Clone)]
     struct Bootstrap {
@@ -1805,8 +1818,9 @@ mod tests {
         .expect("the block is produced");
 
         let rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let header =
-            read_current_block_header::<EVMBlockHeader>(rk.common_world_state()).unwrap();
+        let header = read_current_block_header::<EVMBlockHeader>(rk.common_world_state())
+            .unwrap()
+            .unwrap();
         let block = block_storage::read_current_etherlink_block(rk.evm_world_state())
             .unwrap()
             .expect("a current block");
@@ -2037,8 +2051,9 @@ mod tests {
             assert!(host.store_has(old).unwrap().is_none());
         }
         let rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let header =
-            read_current_block_header::<EVMBlockHeader>(rk.common_world_state()).unwrap();
+        let header = read_current_block_header::<EVMBlockHeader>(rk.common_world_state())
+            .unwrap()
+            .unwrap();
         assert_eq!(header.blueprint_header.number, U256::one());
         assert_eq!(header.chain_header.hash, block.hash);
     }

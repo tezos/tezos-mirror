@@ -289,7 +289,14 @@ where
         }
     };
     let blueprint_header = match read_current_blueprint_header(rk.common_world_state()) {
-        Ok(h) => h,
+        Ok(Some(h)) => h,
+        Ok(None) => {
+            log!(
+                Error,
+                "Tezos X simulation: no blueprint header, no block was produced"
+            );
+            return;
+        }
         Err(err) => {
             log!(
                 Error,
@@ -801,6 +808,9 @@ where
     let blueprint_header = read_current_blueprint_header(rk.common_world_state())
         .map_err(|err| {
             RunCodeError::Host(format!("cannot read the blueprint header: {err:?}"))
+        })?
+        .ok_or_else(|| {
+            RunCodeError::Host("no blueprint header, no block was produced".to_owned())
         })?;
 
     let params = run_code_params(

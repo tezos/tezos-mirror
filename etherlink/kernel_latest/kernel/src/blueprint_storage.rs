@@ -48,7 +48,8 @@ use tezosx_types::StorageReadErrorKind;
 const BLUEPRINT_CURRENT_GENERATION_KEY: Key = Key::from_static(b"/blueprints/generation");
 
 // Key to the current block header, inside the `/common_world_state` keyspace.
-const CURRENT_BLOCK_HEADER_KEY: Key = Key::from_static(b"/current_block_header");
+pub(crate) const CURRENT_BLOCK_HEADER_KEY: Key =
+    Key::from_static(b"/current_block_header");
 
 // The current Tezos block header is read and written through the
 // `/tez/world_state` keyspace at this relative key.
@@ -334,14 +335,9 @@ pub fn store_inbox_blueprint(
 #[inline(always)]
 pub fn read_next_blueprint_number_or_zero(
     common_world_state: &impl KeySpace,
-) -> Result<U256, Error> {
-    match read_current_blueprint_header(common_world_state) {
-        Ok(blueprint_header) => Ok(blueprint_header.number + 1),
-        Err(Error::Storage(StorageError::Runtime(RuntimeError::PathNotFound))) => {
-            Ok(U256::zero())
-        }
-        Err(err) => Err(err),
-    }
+) -> Result<U256, KeySpaceError> {
+    Ok(read_current_blueprint_header(common_world_state)?
+        .map_or(U256::zero(), |blueprint_header| blueprint_header.number + 1))
 }
 
 impl Encodable for EVMBlockHeader {
@@ -463,22 +459,25 @@ pub fn store_current_block_header(
         .map_err(Error::from)
 }
 
+/// Reads the header of the current block from `common_world_state`.
+///
+/// Returns `None` when no block was produced. Errors when it does not decode.
 pub fn read_current_block_header<H: Decodable>(
     common_world_state: &impl KeySpace,
-) -> Result<BlockHeader<H>, Error> {
-    common_world_state
-        .read_rlp(&CURRENT_BLOCK_HEADER_KEY)?
-        .ok_or_else(|| {
-            tezos_storage::error::Error::Runtime(RuntimeError::PathNotFound).into()
-        })
+) -> Result<Option<BlockHeader<H>>, KeySpaceError> {
+    common_world_state.read_rlp(&CURRENT_BLOCK_HEADER_KEY)
 }
 
+/// Reads the blueprint header of the current block from `common_world_state`.
+///
+/// Returns `None` when no block was produced. Errors when it does not decode.
 pub fn read_current_blueprint_header(
     common_world_state: &impl KeySpace,
-) -> Result<BlueprintHeader, Error> {
-    let block_header =
-        read_current_block_header::<rlp_helpers::IgnoredField>(common_world_state)?;
-    Ok(block_header.blueprint_header)
+) -> Result<Option<BlueprintHeader>, KeySpaceError> {
+    Ok(
+        read_current_block_header::<rlp_helpers::IgnoredField>(common_world_state)?
+            .map(|block_header| block_header.blueprint_header),
+    )
 }
 
 /// The number of the next blueprint, with the timestamp and chain header of the current block.
@@ -503,21 +502,20 @@ impl NextBlueprintInfo {
 /// Reads the info of the blueprint after the current block header; genesis if there is no header.
 pub fn read_next_blueprint_info_or_genesis(
     common_world_state: &impl KeySpace,
-) -> Result<NextBlueprintInfo, Error> {
-    match read_current_block_header::<EVMBlockHeader>(common_world_state) {
-        Ok(BlockHeader {
-            blueprint_header,
-            chain_header,
-        }) => Ok(NextBlueprintInfo {
-            number: blueprint_header.number + 1,
-            previous_timestamp: blueprint_header.timestamp,
-            previous_chain_header: chain_header,
-        }),
-        Err(Error::Storage(StorageError::Runtime(RuntimeError::PathNotFound))) => {
-            Ok(NextBlueprintInfo::genesis())
-        }
-        Err(err) => Err(err),
-    }
+) -> Result<NextBlueprintInfo, KeySpaceError> {
+    Ok(
+        match read_current_block_header::<EVMBlockHeader>(common_world_state)? {
+            Some(BlockHeader {
+                blueprint_header,
+                chain_header,
+            }) => NextBlueprintInfo {
+                number: blueprint_header.number + 1,
+                previous_timestamp: blueprint_header.timestamp,
+                previous_chain_header: chain_header,
+            },
+            None => NextBlueprintInfo::genesis(),
+        },
+    )
 }
 
 pub fn store_current_tez_block_header(
@@ -1188,8 +1186,9 @@ mod tests {
             rk.host().store_read_all(&CURRENT_BLOCK_HEADER).unwrap(),
             block_header.rlp_bytes().to_vec()
         );
-        let read =
-            read_current_block_header::<EVMBlockHeader>(rk.common_world_state()).unwrap();
+        let read = read_current_block_header::<EVMBlockHeader>(rk.common_world_state())
+            .unwrap()
+            .unwrap();
         assert_eq!(read.blueprint_header.number, 7.into());
         assert_eq!(read.blueprint_header.timestamp, Timestamp::from(10));
         assert!(rk
