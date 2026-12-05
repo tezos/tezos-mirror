@@ -1208,13 +1208,12 @@ impl TezosImplicitAccount {
         if self.allocated(tez_accounts)? {
             return Ok(true);
         }
+        // TODO: use a global counter instead of initializing counter at 0
         write_tezos_account_info_at(
             tez_accounts,
             &self.key,
             TezosAccountInfo::default(),
         )?;
-        // TODO: use a global counter instead of initializing counter at 0
-        self.set_counter(tez_accounts, &0u64.into())?;
         Ok(false)
     }
 }
