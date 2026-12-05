@@ -42,10 +42,6 @@ pub fn read_ticketer(
     common_world_state.get_b58_kt1(&NATIVE_TOKEN_TICKETER_KEY)
 }
 
-/// Key of the pending sequencer key change that the `change_sequencer_key`
-/// precompile stores, inside the `/common_world_state` keyspace.
-pub const SEQUENCER_KEY_CHANGE_KEY: Key = Key::from_static(b"/sequencer_key_change");
-
 /// Reads the sequencer public key from the `/common_world_state` keyspace.
 ///
 /// Returns `None` when the key is absent. Invalid UTF-8 and invalid base58check

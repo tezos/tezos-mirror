@@ -7,12 +7,14 @@ use revm::primitives::U256;
 use tezos_ethereum::keyspace::KeySpaceExtU256;
 use tezos_evm_logging::{log, Level::Info};
 use tezos_smart_rollup_keyspace::extensions::KeySpaceExtRlp;
-use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError};
+use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError};
 
-use crate::storage::world_state_handler::{
-    SEQUENCER_KEY_CHANGE_COUNTER_KEY, SEQUENCER_KEY_CHANGE_KEY,
-};
+use crate::storage::world_state_handler::SEQUENCER_KEY_CHANGE_COUNTER_KEY;
 pub use evm_types::SequencerKeyChange;
+
+/// Key of the pending sequencer key change that the `change_sequencer_key`
+/// precompile stores, inside the `/common_world_state` keyspace.
+pub const SEQUENCER_KEY_CHANGE_KEY: Key = Key::from_static(b"/sequencer_key_change");
 
 pub fn store_sequencer_key_change<Host>(
     common_world_state: &mut Host,

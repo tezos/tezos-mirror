@@ -1297,11 +1297,12 @@ mod test {
         storage::{
             sequencer_key_change::{
                 read_sequencer_change_counter, read_sequencer_key_change,
+                SEQUENCER_KEY_CHANGE_KEY,
             },
             world_state_handler::{
                 AccountInfo, AccountOrigin, StorageAccount,
                 GOVERNANCE_SEQUENCER_UPGRADE_KEY, NATIVE_TOKEN_TICKETER_KEY,
-                SEQUENCER_KEY_CHANGE_KEY, SEQUENCER_KEY_KEY,
+                SEQUENCER_KEY_KEY,
             },
         },
         test::utilities::CallAndRevert::{self, callAndRevertCall},
