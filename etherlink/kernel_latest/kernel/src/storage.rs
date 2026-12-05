@@ -713,9 +713,8 @@ pub fn store_l1_level(base: &mut impl KeySpace, level: u32) -> Result<(), KeySpa
 pub fn store_last_info_per_level_timestamp(
     base: &mut impl KeySpace,
     timestamp: Timestamp,
-) -> Result<(), Error> {
-    base.store_le(&INFO_PER_LEVEL_TIMESTAMP_KEY, &timestamp.i64())?;
-    Ok(())
+) -> Result<(), KeySpaceError> {
+    base.store_le(&INFO_PER_LEVEL_TIMESTAMP_KEY, &timestamp.i64())
 }
 
 /// Reads the timestamp of the last info-per-level message from `/base`.
