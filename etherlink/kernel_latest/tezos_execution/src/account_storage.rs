@@ -676,9 +676,6 @@ impl TezosOriginatedAccount {
         })
     }
 
-    /// Returns the code size that the `/info` record of the contract holds.
-    ///
-    /// Fails as [`Self::read_info`] does.
     /// [Self::storage], with the durable read charged before it happens, at
     /// the same cost — the base charge included on an enshrined contract,
     /// whose storage is synthetic. Prefer it over [Self::storage] likewise.
@@ -703,6 +700,9 @@ impl TezosOriginatedAccount {
         )
     }
 
+    /// Returns the code size that the `/info` record of the contract holds.
+    ///
+    /// Fails as [`Self::read_info`] does.
     pub fn code_size(
         &self,
         tez_accounts: &impl KeySpace,
