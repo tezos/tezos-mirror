@@ -124,7 +124,6 @@ impl<Id: Encodable, Elt> Encodable for Pointer<Id, Elt> {
     }
 }
 
-#[allow(dead_code)]
 impl<Id, Elt> Pointer<Id, Elt>
 where
     Id: Decodable + Encodable + AsRef<[u8]>,
@@ -185,7 +184,6 @@ where
     }
 }
 
-#[allow(dead_code)]
 impl<Id, Elt> LinkedList<Id, Elt>
 where
     Id: AsRef<[u8]> + Encodable + Decodable + Clone + PartialEq,
@@ -220,6 +218,7 @@ where
     }
 
     /// Returns true if the list contains no elements.
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.pointers.is_none()
     }
@@ -431,6 +430,7 @@ where
 
     /// Returns the first element of the list
     /// or `None` if it is empty.
+    #[cfg(test)]
     pub fn first(&self, ks: &impl KeySpace) -> Result<Option<Elt>> {
         let Some(LinkedListPointer { front, .. }) = &self.pointers else {
             return Ok(None);
@@ -448,6 +448,7 @@ where
     }
 
     /// Removes the first element of the list and returns it
+    #[cfg(test)]
     pub fn pop_first(&mut self, ks: &mut impl KeySpace) -> Result<Option<Elt>> {
         let Some(LinkedListPointer { front, .. }) = &self.pointers else {
             return Ok(None);
