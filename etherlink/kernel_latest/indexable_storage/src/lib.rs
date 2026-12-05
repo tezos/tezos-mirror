@@ -36,11 +36,11 @@ impl KeyspaceIndexableStorage {
         Self { prefix }
     }
 
-    fn value_key(&self, index: u64) -> Result<Key, IndexableStorageError> {
+    fn value_key(&self, index: u64) -> Result<Key, KeyError> {
         // The index being an integer, it is always a valid key segment; the
         // construction can only fail if `prefix` plus the segment exceeds
         // the maximum key size.
-        Key::try_from(format!("{}/{}", self.prefix, index)).map_err(Into::into)
+        self.prefix.concat(format!("/{index}"))
     }
 
     fn length_key(&self) -> Result<Key, IndexableStorageError> {

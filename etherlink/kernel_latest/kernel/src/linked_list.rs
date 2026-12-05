@@ -130,7 +130,8 @@ where
     Elt: Encodable + Decodable,
 {
     fn pointer_key(id: &Id, prefix: &Key) -> Result<Key> {
-        Key::try_from(format!("{}/{}/pointer", prefix, hex::encode(id)))
+        prefix
+            .concat(format!("/{}/pointer", hex::encode(id)))
             .context("invalid pointer key")
     }
 
@@ -143,7 +144,8 @@ where
 
     /// Key to the data held by the pointer.
     fn data_key(id: &Id, prefix: &Key) -> Result<Key> {
-        Key::try_from(format!("{}/{}/data", prefix, hex::encode(id)))
+        prefix
+            .concat(format!("/{}/data", hex::encode(id)))
             .context("invalid data key")
     }
 
