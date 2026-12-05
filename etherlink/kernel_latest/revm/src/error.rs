@@ -84,8 +84,6 @@ impl IntoWithRemainder for EvmDbError {
 /// - validation
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum EvmKernelError {
-    #[error("Runtime error: {0}")]
-    Runtime(#[from] RuntimeError),
     #[error(transparent)]
     Key(#[from] KeyError),
     #[error(transparent)]
@@ -207,7 +205,6 @@ impl From<EvmDbError> for TezosXRuntimeError {
 impl From<EvmKernelError> for TezosXRuntimeError {
     fn from(value: EvmKernelError) -> Self {
         match value {
-            EvmKernelError::Runtime(err) => TezosXRuntimeError::Runtime(err),
             EvmKernelError::Snapshot(err) => {
                 TezosXRuntimeError::Snapshot(err.to_string())
             }
