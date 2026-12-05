@@ -955,7 +955,7 @@ mod tests {
     use tezos_ethereum::transaction::TRANSACTION_HASH_SIZE;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_smart_rollup_encoding::public_key::PublicKey;
-    use tezos_smart_rollup_host::path::{concat, OwnedPath, RefPath};
+    use tezos_smart_rollup_host::path::{concat, OwnedPath, PathError, RefPath};
     use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_tezlink::protocol::TARGET_TEZOS_PROTOCOL;
 
@@ -968,12 +968,12 @@ mod tests {
         RefPath::assert_from(b"/tez/world_state/current_chain_header");
     const EVM_BLUEPRINTS: RefPath = RefPath::assert_from(b"/base/blueprints");
 
-    fn blueprint_path(number: U256) -> Result<OwnedPath, StorageError> {
+    fn blueprint_path(number: U256) -> Result<OwnedPath, PathError> {
         let number_as_path: Vec<u8> = format!("/{number}").into();
         // The key being an integer value, it will always be valid as a path,
         // `assert_from` cannot fail.
         let number_subkey = RefPath::assert_from(&number_as_path);
-        concat(&EVM_BLUEPRINTS, &number_subkey).map_err(StorageError::from)
+        concat(&EVM_BLUEPRINTS, &number_subkey)
     }
 
     fn test_invalid_sequencer_blueprint_is_removed(enable_dal: bool) {

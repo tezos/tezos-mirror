@@ -1320,7 +1320,6 @@ dependencies = [
  "tezos-smart-rollup-keyspace",
  "tezos-smart-rollup-mock",
  "tezos-smart-rollup-panic-hook",
- "tezos-smart-rollup-storage",
  "tezos-storage-latest",
  "tezos-tracing-latest",
  "tezos_crypto_rs",
@@ -3452,7 +3451,6 @@ dependencies = [
  "tezos-smart-rollup-host",
  "tezos-smart-rollup-macros",
  "tezos-smart-rollup-mock",
- "tezos-smart-rollup-storage",
  "tezos_data_encoding",
 ]
 
@@ -3575,15 +3573,6 @@ dependencies = [
  "rustversion",
  "tezos-smart-rollup-build-utils",
  "tezos-smart-rollup-core",
-]
-
-[[package]]
-name = "tezos-smart-rollup-storage"
-version = "0.2.2"
-dependencies = [
- "tezos-smart-rollup-debug",
- "tezos-smart-rollup-host",
- "thiserror 2.0.18",
 ]
 
 [[package]]

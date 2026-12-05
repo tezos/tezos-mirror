@@ -4,15 +4,7 @@
 // SPDX-FileCopyrightText: 2023 Marigold <contact@marigold.dev>
 //
 // SPDX-License-Identifier: MIT
-use core::str::Utf8Error;
-use primitive_types::U256;
 use rlp::DecoderError;
-use tezos_data_encoding::enc::BinError;
-use tezos_ethereum::tx_common::SigError;
-use tezos_indexable_storage::IndexableStorageError;
-use tezos_smart_rollup_encoding::entrypoint::EntrypointError;
-use tezos_smart_rollup_encoding::michelson::ticket::TicketError;
-use tezos_smart_rollup_host::path::PathError;
 use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_keyspace::extensions::DataRevealError;
 use tezos_smart_rollup_keyspace::{KeyError, KeySpaceError};
@@ -22,40 +14,14 @@ use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum TransferError {
-    #[error("Transaction error: couldn't reconstruct the caller address")]
-    InvalidCallerAddress,
-    #[error("Transaction error: couldn't verify the signature")]
-    InvalidSignature,
-    #[error("Transaction error: incorrect nonce, expected {expected} but got {actual}")]
-    InvalidNonce { expected: U256, actual: U256 },
-    #[error("Transaction error: not enough funds to apply transaction")]
-    NotEnoughBalance,
     #[error("Transaction error: cumulative gas overflowed")]
     CumulativeGasUsedOverflow,
-    #[error("Transaction error: invalid address format {0}")]
-    InvalidAddressFormat(Utf8Error),
-    #[error("Transaction error: invalid chain id {expected} but got {actual}")]
-    InvalidChainId { expected: U256, actual: U256 },
-    #[error("Transaction error: {0}")]
-    Custom(&'static str),
 }
 
 #[derive(Error, Debug, Eq, PartialEq)]
 pub enum StorageError {
     #[error(transparent)]
-    Path(PathError),
-    #[error(transparent)]
     Runtime(RuntimeError),
-    #[error(transparent)]
-    Storage(tezos_smart_rollup_storage::StorageError),
-    #[error("Storage error: index out of bound")]
-    IndexOutOfBounds,
-    #[error("Storage error: failed to initialize an account")]
-    AccountInitialisation,
-    #[error("Storage error: failed to initialize a genesis account")]
-    GenesisAccountInitialisation,
-    #[error("Storage error: storing the current block hash failed")]
-    BlockHashStorageFailed,
     #[error(transparent)]
     KeySpace(#[from] KeySpaceError<StorageReadErrorKind>),
     #[error(transparent)]
@@ -106,16 +72,6 @@ impl From<KeySpaceError> for KernelUpgradeError {
 }
 
 #[derive(Error, Debug)]
-pub enum EncodingError {
-    #[error("Invalid ticket")]
-    Ticket(TicketError),
-    #[error("Invalid entrypoint")]
-    Entrypoint(EntrypointError),
-    #[error("Invalid serialization")]
-    Bin(BinError),
-}
-
-#[derive(Error, Debug)]
 #[allow(clippy::enum_variant_names)]
 pub enum Error {
     #[error(transparent)]
@@ -128,8 +84,6 @@ pub enum Error {
     RlpDecoderError(DecoderError),
     #[error("Storage error: Failed to decode a value with NomReader: {0}")]
     NomReadError(String),
-    #[error("Invalid parsing")]
-    InvalidParsing,
     #[error("Invalid run transaction: {0}")]
     InvalidRunTransaction(revm_etherlink::EvmRunError),
     #[error("Simulation failed: {0}")]
@@ -137,14 +91,8 @@ pub enum Error {
     /// The storage migration of the kernel failed with the given error.
     #[error("Storage migration failed: {0:#}")]
     MigrationFailed(anyhow::Error),
-    #[error(transparent)]
-    InvalidSignature(SigError),
-    #[error("Invalid signature check")]
-    InvalidSignatureCheck,
     #[error("Issue during reboot")]
     Reboot,
-    #[error(transparent)]
-    Encoding(EncodingError),
     #[error("Error while initializing REVM precompile bytecodes")]
     RevmPrecompileInitError,
     #[error("Overflow occurred during an arithmetic operation")]
@@ -181,22 +129,6 @@ impl From<revm_etherlink::EvmRunError> for Error {
     }
 }
 
-impl From<PathError> for StorageError {
-    fn from(e: PathError) -> Self {
-        Self::Path(e)
-    }
-}
-impl From<RuntimeError> for StorageError {
-    fn from(e: RuntimeError) -> Self {
-        Self::Runtime(e)
-    }
-}
-
-impl From<PathError> for Error {
-    fn from(e: PathError) -> Self {
-        Self::Storage(StorageError::Path(e))
-    }
-}
 impl From<RuntimeError> for Error {
     fn from(e: RuntimeError) -> Self {
         Self::Storage(StorageError::Runtime(e))
@@ -215,12 +147,6 @@ impl From<KeyError> for Error {
     }
 }
 
-impl From<TransferError> for Error {
-    fn from(e: TransferError) -> Self {
-        Self::Transfer(e)
-    }
-}
-
 impl From<DecoderError> for Error {
     fn from(e: DecoderError) -> Self {
         Self::RlpDecoderError(e)
@@ -230,44 +156,6 @@ impl From<DecoderError> for Error {
 impl From<StorageError> for Error {
     fn from(e: StorageError) -> Self {
         Self::Storage(e)
-    }
-}
-
-impl From<tezos_smart_rollup_storage::StorageError> for Error {
-    fn from(e: tezos_smart_rollup_storage::StorageError) -> Self {
-        Self::Storage(StorageError::Storage(e))
-    }
-}
-
-impl From<TicketError> for Error {
-    fn from(e: TicketError) -> Self {
-        Self::Encoding(EncodingError::Ticket(e))
-    }
-}
-
-impl From<EntrypointError> for Error {
-    fn from(e: EntrypointError) -> Self {
-        Self::Encoding(EncodingError::Entrypoint(e))
-    }
-}
-
-impl From<BinError> for Error {
-    fn from(e: BinError) -> Self {
-        Self::Encoding(EncodingError::Bin(e))
-    }
-}
-
-impl From<IndexableStorageError> for Error {
-    fn from(e: IndexableStorageError) -> Self {
-        match e {
-            IndexableStorageError::IndexOutOfBounds => {
-                Error::Storage(StorageError::IndexOutOfBounds)
-            }
-            IndexableStorageError::KeySpace(e) => {
-                Error::Storage(StorageError::KeySpace(e))
-            }
-            IndexableStorageError::Key(e) => Error::Storage(StorageError::Key(e)),
-        }
     }
 }
 

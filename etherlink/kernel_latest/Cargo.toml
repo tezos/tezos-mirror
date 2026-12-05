@@ -105,7 +105,6 @@ tezos-smart-rollup = { path = "../../src/kernel_sdk/sdk", default-features = fal
   "dlmalloc",
   "panic-hook",
   "data-encoding",
-  "storage",
   "testing",
 ] }
 tezos-smart-rollup-core = { path = "../../src/kernel_sdk/core" }
@@ -120,7 +119,6 @@ tezos-smart-rollup-encoding = { path = "../../src/kernel_sdk/encoding", default-
   "proto-alpha",
 ] }
 tezos-smart-rollup-mock = { path = "../../src/kernel_sdk/mock" }
-tezos-smart-rollup-storage = { path = "../../src/kernel_sdk/storage" }
 tezos-smart-rollup-keyspace = { path = "../../src/kernel_sdk/keyspace", features = [
   "rlp",
   "tezos-encoding",
