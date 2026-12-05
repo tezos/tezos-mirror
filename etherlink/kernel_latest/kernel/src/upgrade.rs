@@ -39,9 +39,9 @@ pub const KERNEL_ROOT_HASH_KEY: Key = Key::from_static(b"/kernel_root_hash");
 /// Key of the kernel that the rollup boots, in the `/kernel` keyspace.
 pub const KERNEL_BOOT_KEY: Key = Key::from_static(b"/boot.wasm");
 use revm_etherlink::storage::sequencer_key_change::increment_sequencer_change_counter;
+use revm_etherlink::storage::sequencer_key_change::remove_sequencer_key_change;
 use revm_etherlink::storage::world_state_handler::store_sequencer;
 use revm_etherlink::storage::world_state_handler::GOVERNANCE_SEQUENCER_UPGRADE_KEY;
-use revm_etherlink::storage::world_state_handler::SEQUENCER_KEY_CHANGE_KEY;
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct KernelUpgrade {
@@ -248,7 +248,7 @@ fn sequencer_upgrade(
     increment_sequencer_change_counter(bk.common_world_state_mut())?;
     store_sequencer_pool_address(bk.common_world_state_mut(), pool_address)?;
     delete_sequencer_upgrade(bk.common_world_state_mut());
-    delete_sequencer_key_change(bk.common_world_state_mut());
+    remove_sequencer_key_change(bk.common_world_state_mut());
     log!(Info, "Sequencer has been updated.");
     Ok(())
 }
@@ -271,10 +271,6 @@ pub use revm_etherlink::storage::sequencer_key_change::{
     read_sequencer_key_change, SequencerKeyChange as EVMBasedSequencerKeyChange,
 };
 
-fn delete_sequencer_key_change(common_world_state: &mut impl KeySpace) {
-    common_world_state.delete(&SEQUENCER_KEY_CHANGE_KEY);
-}
-
 fn sequencer_key_change(
     common_world_state: &mut impl KeySpace,
     key_change: EVMBasedSequencerKeyChange,
@@ -282,7 +278,7 @@ fn sequencer_key_change(
     log!(Info, "EVM based sequencer key change initialisation.");
 
     store_sequencer(common_world_state, key_change.sequencer_key())?;
-    delete_sequencer_key_change(common_world_state);
+    remove_sequencer_key_change(common_world_state);
 
     log!(Info, "Sequencer key has been updated.");
     Ok(())

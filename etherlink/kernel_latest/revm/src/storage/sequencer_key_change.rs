@@ -37,6 +37,12 @@ pub fn read_sequencer_key_change(
     common_world_state.read_rlp(&SEQUENCER_KEY_CHANGE_KEY)
 }
 
+/// Removes the pending sequencer key change. Does nothing when no change is
+/// pending.
+pub fn remove_sequencer_key_change(common_world_state: &mut impl KeySpace) {
+    common_world_state.delete(&SEQUENCER_KEY_CHANGE_KEY);
+}
+
 /// Reads the sequencer key change counter from the `/common_world_state`
 /// keyspace. Returns zero when the key is absent or holds fewer than 32 bytes,
 /// which every caller treats as "no change yet". This is the counter value the
