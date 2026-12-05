@@ -49,7 +49,7 @@ use tezos_execution::{RunCodeError, RunCodeOutput, RunCodeParams};
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup_host::storage::{CoreStorage, StorageV1};
 use tezos_smart_rollup_host::wasm::WasmHost;
-use tezos_smart_rollup_keyspace::extensions::KeySpaceExtRlp;
+use tezos_smart_rollup_keyspace::extensions::{KeySpaceExtBin, KeySpaceExtRlp};
 use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceLoader};
 use tezosx_interfaces::{AliasInfo, Registry};
 use tezosx_types::{canonicalize_native_address, Mutez, RuntimeId};
@@ -712,16 +712,7 @@ where
             run_code_from_input(&mut kernel_host, &chain_config, &payload).into()
         }
     };
-    let mut bytes = Vec::new();
-    if let Err(err) = result.bin_write(&mut bytes) {
-        log!(
-            Error,
-            "Error encoding the Tezos X run_code result: {:?}",
-            err
-        );
-        return;
-    }
-    if let Err(err) = base.set(&TEZOSX_RUN_CODE_RESULT_KEY, bytes) {
+    if let Err(err) = base.store_bin(&TEZOSX_RUN_CODE_RESULT_KEY, &result) {
         log!(
             Error,
             "Error writing the Tezos X run_code result: {:?}",
