@@ -11,8 +11,8 @@ use tezos_crypto_rs::hash::{ContractKt1Hash, HashTrait};
 use tezos_crypto_rs::public_key::PublicKey;
 use tezos_data_encoding::nom::NomReader;
 use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError, Name, ReadKind};
+use tezosx_types::StorageReadErrorKind;
 
-use crate::error::StorageReadErrorKind;
 use crate::KT1_B58_SIZE;
 
 /// Binary reads over a [`KeySpace`] that read at most a given number of

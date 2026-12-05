@@ -5,7 +5,6 @@
 //
 // SPDX-License-Identifier: MIT
 use core::str::Utf8Error;
-use num_bigint::{BigUint, TryFromBigIntError};
 use primitive_types::U256;
 use rlp::DecoderError;
 use tezos_data_encoding::enc::BinError;
@@ -17,8 +16,8 @@ use tezos_smart_rollup_host::path::PathError;
 use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_keyspace::extensions::DataRevealError;
 use tezos_smart_rollup_keyspace::{KeyError, KeySpaceError};
-use tezos_storage::error::{Error as GenStorageError, StorageReadErrorKind};
 use tezos_tezlink::enc_wrappers::BlockNumberOverflowError;
+use tezosx_types::StorageReadErrorKind;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -150,10 +149,6 @@ pub enum Error {
     RevmPrecompileInitError,
     #[error("Overflow occurred during an arithmetic operation")]
     Overflow(String),
-    #[error("Typechecking error: {0}")]
-    TcError(String),
-    #[error("BigInt conversion error: {0}")]
-    TryFromBigIntError(TryFromBigIntError<BigUint>),
     #[error("Internal invariant violation: {0}")]
     Internal(String),
     #[error("Unexpected error from native bridge: {0}")]
@@ -272,21 +267,6 @@ impl From<IndexableStorageError> for Error {
                 Error::Storage(StorageError::KeySpace(e))
             }
             IndexableStorageError::Key(e) => Error::Storage(StorageError::Key(e)),
-        }
-    }
-}
-
-impl From<GenStorageError> for Error {
-    fn from(e: GenStorageError) -> Self {
-        match e {
-            GenStorageError::Runtime(e) => Error::Storage(StorageError::Runtime(e)),
-            GenStorageError::Key(e) => Error::Storage(StorageError::Key(e)),
-            GenStorageError::KeySpace(e) => Error::Storage(StorageError::KeySpace(e)),
-            GenStorageError::Storage(e) => Error::Storage(StorageError::Storage(e)),
-            GenStorageError::RlpDecoderError(e) => Error::RlpDecoderError(e),
-            GenStorageError::TcError(msg) => Error::TcError(msg),
-            GenStorageError::TryFromBigIntError(msg) => Error::TryFromBigIntError(msg),
-            GenStorageError::Internal(msg) => Error::Internal(msg),
         }
     }
 }

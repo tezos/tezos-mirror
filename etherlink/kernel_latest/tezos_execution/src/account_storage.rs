@@ -28,10 +28,9 @@ use tezos_smart_rollup_keyspace::extensions::{KeySpaceExtBin, KeySpaceExtRlp};
 use tezos_smart_rollup_keyspace::{
     Key, KeyError, KeySpace, KeySpaceError, ReadKind, WriteKind,
 };
-use tezos_storage::error::StorageReadErrorKind;
 use tezos_storage::keyspace::KeySpaceExtBounded;
 use tezosx_interfaces::Origin;
-use tezosx_types::{Mutez, MutezError};
+use tezosx_types::{Mutez, MutezError, StorageReadErrorKind};
 
 // Key of the RLP info record, under `key_to_implicit_account_prefix`. The
 // record holds the balance, the counter and, after a reveal, the public key.

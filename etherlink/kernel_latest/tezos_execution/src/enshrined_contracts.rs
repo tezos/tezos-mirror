@@ -25,7 +25,6 @@ use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeyError, KeySpace, KeySpaceError, KeySpaceLoader};
-use tezos_storage::error::StorageReadErrorKind;
 use tezos_tezlink::block::AppliedOperation;
 use tezos_tezlink::operation_result::{
     ApplyOperationError, ContentResult, InternalOperationSum, TransferError,
@@ -42,7 +41,7 @@ use tezosx_interfaces::{
     X_TEZOS_TIMESTAMP,
 };
 use tezosx_journal::TezosXJournal;
-use tezosx_types::Mutez;
+use tezosx_types::{Mutez, StorageReadErrorKind};
 
 use crate::account_storage::TezosAccount;
 use crate::context::OriginReadError;

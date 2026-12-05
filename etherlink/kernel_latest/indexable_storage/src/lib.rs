@@ -5,7 +5,7 @@
 
 use tezos_smart_rollup_keyspace::extensions::KeySpaceExtNum;
 use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceError, ReadKind};
-use tezos_storage::error::StorageReadErrorKind;
+use tezosx_types::StorageReadErrorKind;
 use thiserror::Error;
 
 #[derive(Error, Debug, Eq, PartialEq)]
