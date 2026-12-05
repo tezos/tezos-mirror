@@ -32,11 +32,8 @@ use tezos_crypto_rs::hash::OperationHash;
 use tezos_crypto_rs::public_key_hash::PublicKeyHash;
 use tezos_data_encoding::enc::BinWriter;
 use tezos_data_encoding::nom::NomReader;
-use tezos_ethereum::{
-    rlp_helpers::{
-        append_option_canonical, decode_field, decode_field_bool, decode_tx_hash, next,
-    },
-    transaction::TransactionHash,
+use tezos_ethereum::rlp_helpers::{
+    append_option_canonical, decode_field, decode_field_bool, next,
 };
 use tezos_evm_logging::{log, Level::*};
 use tezos_evm_runtime::extensions::WithGas;
@@ -123,12 +120,9 @@ where
     let Some(mut base) = load_base_or_log(&mut kernel_host) else {
         return;
     };
-    let payload = base.get(&DELAYED_INPUT_KEY).unwrap();
-    let transaction_hash: TransactionHash = decode_tx_hash(Rlp::new(&payload)).unwrap();
+    let transaction_hash = base.read_rlp(&DELAYED_INPUT_KEY).unwrap().unwrap();
     let mut delayed_inbox = DelayedInbox::from_base(&base).unwrap();
-    delayed_inbox
-        .delete(&mut base, crate::delayed_inbox::Hash(transaction_hash))
-        .unwrap();
+    delayed_inbox.delete(&mut base, transaction_hash).unwrap();
 }
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]
