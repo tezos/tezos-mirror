@@ -691,12 +691,6 @@ pub fn store_sequencer_pool_address(
     common_world_state.set(&SEQUENCER_POOL_KEY, address.to_fixed_bytes())
 }
 
-/// The error a missing key reads as, for the integer accessors that require
-/// one to be present.
-fn path_not_found() -> tezos_storage::error::Error {
-    tezos_storage::error::Error::Runtime(RuntimeError::PathNotFound)
-}
-
 /// Reads the last L1 level seen from `/base`.
 ///
 /// Errors with [`StorageReadErrorKind::NotFound`] when it is absent or holds
@@ -1079,10 +1073,12 @@ pub fn is_enable_fa_bridge(base: &impl KeySpace) -> bool {
     base.contains(&ENABLE_FA_BRIDGE_KEY)
 }
 
-pub fn max_blueprint_lookahead_in_seconds(base: &impl KeySpace) -> anyhow::Result<i64> {
-    Ok(base
-        .get_le(&MAX_BLUEPRINT_LOOKAHEAD_IN_SECONDS_KEY)
-        .ok_or_else(path_not_found)?)
+/// Reads the maximum time, in seconds, that a blueprint timestamp can be
+/// ahead of the last L1 timestamp seen, from `/base`.
+///
+/// Returns `None` when it is absent or holds fewer than 8 bytes.
+pub fn max_blueprint_lookahead_in_seconds(base: &impl KeySpace) -> Option<i64> {
+    base.get_le(&MAX_BLUEPRINT_LOOKAHEAD_IN_SECONDS_KEY)
 }
 
 /// Smart Contract of the delayed bridge
@@ -1298,7 +1294,7 @@ pub(crate) mod tests {
 
         assert_eq!(super::read_delayed_transaction_bridge(&base).unwrap(), None);
         assert_eq!(super::read_maximum_allowed_ticks(&base), None);
-        assert!(super::max_blueprint_lookahead_in_seconds(&base).is_err());
+        assert_eq!(super::max_blueprint_lookahead_in_seconds(&base), None);
         assert!(!super::is_enable_fa_bridge(&base));
         assert!(!super::enable_dal(&base, false));
         assert!(!super::is_legacy_dal_signals_disabled(&base));
