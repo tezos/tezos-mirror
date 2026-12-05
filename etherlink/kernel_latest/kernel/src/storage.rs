@@ -26,7 +26,6 @@ use tezos_evm_runtime::runtime_keyspaces::{
 };
 use tezos_indexable_storage::KeyspaceIndexableStorage;
 use tezos_smart_rollup::host::RuntimeError;
-use tezos_smart_rollup_encoding::public_key::PublicKey;
 use tezos_smart_rollup_encoding::public_key_hash::PublicKeyHash;
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
 #[cfg(test)]
@@ -217,8 +216,6 @@ const DELAYED_INBOX_TIMEOUT_KEY: Key = Key::from_static(b"/delayed_inbox_timeout
 // timed out, inside the `/base` keyspace. Resolves to the durable path
 // `/base/delayed_inbox_min_levels`.
 const DELAYED_INBOX_MIN_LEVELS_KEY: Key = Key::from_static(b"/delayed_inbox_min_levels");
-
-use revm_etherlink::storage::world_state_handler::SEQUENCER_KEY_KEY;
 
 // Key to the one-shot "keep rollup events" flag, inside the `/base` keyspace.
 // Written by the installer/node; the reader goes through the `/base` keyspace.
@@ -991,19 +988,6 @@ pub fn read_dal_publishers_whitelist(
     }
 }
 
-/// Stores the base58check encoding of `public_key` in the
-/// `/common_world_state` keyspace.
-///
-/// Returns an error when the write fails.
-pub fn store_sequencer(
-    common_world_state: &mut impl KeySpace,
-    public_key: &PublicKey,
-) -> Result<(), KeySpaceError> {
-    let pk_b58 = PublicKey::to_b58check(public_key);
-    let bytes = String::as_bytes(&pk_b58);
-    common_world_state.set(&SEQUENCER_KEY_KEY, bytes)
-}
-
 pub fn clear_events(base: &mut impl KeySpace) -> anyhow::Result<()> {
     // The `keep_rollup_events` flag and the events index both live under the
     // `/base` keyspace, so the threaded handle covers the whole operation.
@@ -1116,7 +1100,8 @@ pub(crate) mod tests {
         store_sequencer_key_change, write_sequencer_change_counter,
     };
     use revm_etherlink::storage::world_state_handler::{
-        read_sequencer, remove_sequencer, GOVERNANCE_SEQUENCER_UPGRADE_KEY,
+        read_sequencer, remove_sequencer, store_sequencer,
+        GOVERNANCE_SEQUENCER_UPGRADE_KEY,
     };
     use rlp::Encodable;
     use tezos_data_encoding::enc::BinWriter;
@@ -2039,7 +2024,7 @@ pub(crate) mod tests {
 
     /// Writes the five keys of the sequencer state through their helpers.
     fn write_sequencer_state(common_world_state: &mut impl KeySpace) {
-        super::store_sequencer(common_world_state, &sequencer_state_key()).unwrap();
+        store_sequencer(common_world_state, &sequencer_state_key()).unwrap();
         common_world_state
             .set(
                 &GOVERNANCE_SEQUENCER_UPGRADE_KEY,

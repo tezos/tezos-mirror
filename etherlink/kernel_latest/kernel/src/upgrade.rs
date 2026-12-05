@@ -12,7 +12,7 @@ use core::fmt;
 use crate::error::{Error, KernelUpgradeError};
 use crate::event::Event;
 use crate::storage;
-use crate::storage::{store_sequencer, store_sequencer_pool_address};
+use crate::storage::store_sequencer_pool_address;
 use anyhow::Context;
 use primitive_types::H160;
 use rlp::Decodable;
@@ -39,6 +39,7 @@ pub const KERNEL_ROOT_HASH_KEY: Key = Key::from_static(b"/kernel_root_hash");
 /// Key of the kernel that the rollup boots, in the `/kernel` keyspace.
 pub const KERNEL_BOOT_KEY: Key = Key::from_static(b"/boot.wasm");
 use revm_etherlink::storage::sequencer_key_change::increment_sequencer_change_counter;
+use revm_etherlink::storage::world_state_handler::store_sequencer;
 use revm_etherlink::storage::world_state_handler::GOVERNANCE_SEQUENCER_UPGRADE_KEY;
 use revm_etherlink::storage::world_state_handler::SEQUENCER_KEY_CHANGE_KEY;
 

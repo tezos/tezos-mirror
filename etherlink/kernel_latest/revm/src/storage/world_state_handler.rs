@@ -62,6 +62,19 @@ pub fn remove_sequencer(common_world_state: &mut impl KeySpace) {
     common_world_state.delete(&SEQUENCER_KEY_KEY);
 }
 
+/// Stores the base58check encoding of `public_key` in the
+/// `/common_world_state` keyspace.
+///
+/// Returns an error when the write fails.
+pub fn store_sequencer(
+    common_world_state: &mut impl KeySpace,
+    public_key: &PublicKey,
+) -> Result<(), KeySpaceError> {
+    let pk_b58 = PublicKey::to_b58check(public_key);
+    let bytes = String::as_bytes(&pk_b58);
+    common_world_state.set(&SEQUENCER_KEY_KEY, bytes)
+}
+
 /// Key of the waiting governance sequencer upgrade, inside the
 /// `/common_world_state` keyspace.
 pub const GOVERNANCE_SEQUENCER_UPGRADE_KEY: Key = Key::from_static(b"/sequencer_upgrade");
