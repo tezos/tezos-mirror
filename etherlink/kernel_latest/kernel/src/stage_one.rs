@@ -470,7 +470,7 @@ mod tests {
             tezos_smart_rollup_keyspace::Key::from_static(b"/rollup_events"),
         )
         .unwrap();
-        let last = events.length(bk.base()).unwrap() - 1;
+        let last = events.length(bk.base()) - 1;
         let event = events.get_value(bk.base(), last).unwrap();
         let event = rlp::Rlp::new(&event);
         assert_eq!(
