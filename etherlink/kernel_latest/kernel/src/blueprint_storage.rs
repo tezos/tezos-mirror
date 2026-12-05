@@ -214,23 +214,20 @@ fn blueprint_generation_key(number: U256) -> Result<Key, KeyError> {
 // The blueprint accessors below read and write `/base/blueprints` through the
 // `/base` keyspace that their caller passes.
 
-fn read_current_generation_or_default(
-    base: &impl KeySpace,
-    default: U256,
-) -> Result<U256, Error> {
-    Ok(base.get_u256_le_or(&BLUEPRINT_CURRENT_GENERATION_KEY, default))
+// The current generation of the blueprints, zero when it is absent.
+fn read_current_generation_or_zero(base: &impl KeySpace) -> U256 {
+    base.get_u256_le_or(&BLUEPRINT_CURRENT_GENERATION_KEY, U256::zero())
 }
 
 fn store_current_generation(
     base: &mut impl KeySpace,
     generation: &U256,
-) -> Result<(), Error> {
+) -> Result<(), KeySpaceError> {
     base.store_u256_le(&BLUEPRINT_CURRENT_GENERATION_KEY, generation)
-        .map_err(Error::from)
 }
 
 fn increment_current_generation(base: &mut impl KeySpace) -> Result<(), Error> {
-    let current_generation = read_current_generation_or_default(base, U256::zero())?;
+    let current_generation = read_current_generation_or_zero(base);
     let new_generation =
         current_generation
             .checked_add(U256::one())
@@ -298,7 +295,7 @@ pub fn store_sequencer_blueprint(
     blueprint: UnsignedSequencerBlueprint,
 ) -> Result<(), Error> {
     store_blueprint_nb_chunks(base, blueprint.number, blueprint.nb_chunks)?;
-    let current_generation = read_current_generation_or_default(base, U256::zero())?;
+    let current_generation = read_current_generation_or_zero(base);
     store_blueprint_generation(base, blueprint.number, &current_generation)?;
     let store_blueprint = StoreBlueprint::SequencerChunk(blueprint.chunk);
     store_blueprint_chunk(
@@ -315,7 +312,7 @@ pub fn store_inbox_blueprint_by_number(
     number: U256,
 ) -> Result<(), Error> {
     store_blueprint_nb_chunks(base, number, 1)?;
-    let current_generation = read_current_generation_or_default(base, U256::zero())?;
+    let current_generation = read_current_generation_or_zero(base);
     store_blueprint_generation(base, number, &current_generation)?;
     let store_blueprint = StoreBlueprint::InboxBlueprint(blueprint);
     store_blueprint_chunk(base, number, 0, &store_blueprint)
@@ -873,7 +870,7 @@ pub fn read_blueprint(
     let exists = blueprint_exists(base, number)?;
     if exists {
         let nb_chunks = read_blueprint_nb_chunks(base, number)?;
-        let current_generation = read_current_generation_or_default(base, U256::zero())?;
+        let current_generation = read_current_generation_or_zero(base);
         let blueprint_generation =
             read_blueprint_generation_or_default(base, number, U256::zero())?;
         // If the generation is not the current one, the blueprint is stale
