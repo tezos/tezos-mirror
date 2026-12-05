@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 use evm_inspectors::error::InspectorError;
-use evm_types::{CustomPrecompileError, IntoWithRemainder};
+use evm_types::{CustomPrecompileAbort, CustomPrecompileError, IntoWithRemainder};
 use revm::{
     bytecode::BytecodeDecodeError,
     context::{
@@ -19,7 +19,7 @@ use tezos_evm_runtime::runtime_keyspaces::BigMapError;
 use tezos_evm_runtime::snapshot::SnapshotError;
 use tezos_indexable_storage::IndexableStorageError;
 use tezos_smart_rollup_host::runtime::RuntimeError;
-use tezos_smart_rollup_keyspace::{KeyError, KeySpaceError};
+use tezos_smart_rollup_keyspace::{ErrorKind, KeyError, KeySpaceError, ReadKind};
 use tezosx_interfaces::{KernelStorageError, TezosXRuntimeError};
 use tezosx_token::TokenError;
 use tezosx_types::{GasConversionError, StorageReadErrorKind, Wei};
@@ -61,6 +61,16 @@ impl IntoWithRemainder for EvmDbError {
     fn into_with_remainder(self, gas: Gas) -> CustomPrecompileError {
         match self {
             EvmDbError::Runtime(e) => e.into_with_remainder(gas),
+            // A stored value that does not decode is a fault of the state,
+            // not of the call.
+            EvmDbError::KeySpace(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::Read(ReadKind::Rlp(_) | ReadKind::Nom(_))
+                ) =>
+            {
+                CustomPrecompileAbort::KeySpaceRead(e).into()
+            }
             other => CustomPrecompileError::Revert(other.to_string(), gas),
         }
     }
@@ -219,5 +229,46 @@ impl From<InspectorError> for EvmKernelError {
 impl From<InspectorError> for EvmRunError {
     fn from(value: InspectorError) -> Self {
         EvmRunError::Kernel(value.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tezos_crypto_rs::public_key::PublicKey;
+    use tezos_data_encoding::nom::NomReader;
+    use tezos_smart_rollup_keyspace::Key;
+
+    fn keyspace_read_error(kind: ReadKind<StorageReadErrorKind>) -> EvmDbError {
+        EvmDbError::KeySpace(KeySpaceError::read(
+            &"/eth_accounts".parse().unwrap(),
+            &Key::from_static(b"/info"),
+            kind,
+        ))
+    }
+
+    /// Makes sure that a stored value that does not decode aborts the
+    /// precompile call.
+    #[test]
+    fn keyspace_decoding_error_aborts() {
+        let rlp = ReadKind::Rlp(rlp::DecoderError::RlpIsTooShort);
+        let nom = ReadKind::Nom(PublicKey::nom_read_exact(&[]).unwrap_err());
+        for kind in [rlp, nom] {
+            assert!(matches!(
+                keyspace_read_error(kind).into_with_remainder(Gas::new(0)),
+                CustomPrecompileError::Abort(CustomPrecompileAbort::KeySpaceRead(_))
+            ));
+        }
+    }
+
+    /// Makes sure that a keyspace read error other than a decoding error
+    /// reverts the precompile call.
+    #[test]
+    fn keyspace_not_found_reverts() {
+        let error = keyspace_read_error(ReadKind::Ext(StorageReadErrorKind::NotFound));
+        assert!(matches!(
+            error.into_with_remainder(Gas::new(0)),
+            CustomPrecompileError::Revert(_, _)
+        ));
     }
 }

@@ -2533,7 +2533,7 @@ mod test {
             matches!(
                 &result,
                 Err(EvmRunError::RevmDB(EVMError::Database(
-                    EvmDbError::Runtime(_)
+                    EvmDbError::KeySpace(_)
                 )))
             ),
             "expected the credit's account load to fail, got {result:?}"
@@ -9037,8 +9037,7 @@ mod test {
         use tezos_evm_runtime::runtime::MockKernelHost;
         use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
         use tezos_evm_runtime::snapshot::SnapshotError;
-        use tezos_smart_rollup_host::runtime::RuntimeError;
-        use tezos_smart_rollup_keyspace::{Key, KeySpace};
+        use tezos_smart_rollup_keyspace::{ErrorKind, Key, KeySpace, ReadKind};
         use tezosx_interfaces::RuntimeId;
         use tezosx_journal::TezosXJournal;
         use tezosx_types::Wei;
@@ -9200,10 +9199,10 @@ mod test {
         fn assert_broken_account<T: std::fmt::Debug>(result: Result<T, EvmRunError>) {
             assert!(
                 matches!(
-                    result,
+                    &result,
                     Err(EvmRunError::RevmDB(EVMError::Database(
-                        EvmDbError::Runtime(RuntimeError::DecodingError)
-                    )))
+                        EvmDbError::KeySpace(err)
+                    ))) if matches!(err.kind(), ErrorKind::Read(ReadKind::Rlp(_)))
                 ),
                 "unexpected result: {result:?}"
             );

@@ -488,13 +488,7 @@ impl StorageAccount {
         &self,
         eth_accounts: &impl KeySpace,
     ) -> Result<Option<AccountInfo>, EvmDbError> {
-        match eth_accounts.get(&self.segment_key(&INFO)?) {
-            Some(bytes) => Ok(Some(
-                AccountInfo::decode(&Rlp::new(&bytes))
-                    .map_err(|_| RuntimeError::DecodingError)?,
-            )),
-            None => Ok(None),
-        }
+        Ok(eth_accounts.read_rlp(&self.segment_key(&INFO)?)?)
     }
 
     /// Returns the origin of this account, [`AccountOrigin::default`] when the
