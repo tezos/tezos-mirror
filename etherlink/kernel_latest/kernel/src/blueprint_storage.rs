@@ -210,8 +210,8 @@ fn blueprint_generation_key(number: U256) -> Result<Key, StorageError> {
     blueprint_key(number, "/generation")
 }
 
-// The blueprint accessors below route `/base/blueprints` through the `/base`
-// keyspace, each loading the handle transiently.
+// The blueprint accessors below read and write `/base/blueprints` through the
+// `/base` keyspace that their caller passes.
 
 fn read_current_generation_or_default(
     base: &impl KeySpace,
