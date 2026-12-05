@@ -59,7 +59,7 @@ impl KeyspaceIndexableStorage {
         ks: &mut impl KeySpace,
         length: u64,
     ) -> Result<(), IndexableStorageError> {
-        ks.set(&self.length_key()?, length.to_le_bytes())
+        ks.store_le(&self.length_key()?, &length)
             .map_err(Into::into)
     }
 
