@@ -40,14 +40,14 @@ use tezos_smart_rollup::types::Timestamp;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WASM_CHUNK_SIZE;
 use tezos_smart_rollup_keyspace::extensions::KeySpaceExtBin;
-use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceLoader};
+use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError, KeySpaceLoader};
 use tezos_tezlink::enc_wrappers::BlockNumber;
 use tezos_tezlink::lazy_storage_diff::{
     Alloc, BigMapDiff, Copy, LazyStorageDiff, LazyStorageDiffList, StorageDiff, Update,
 };
-use tezos_tezlink::operation_result::{AddressRegistry, TransferError};
+use tezos_tezlink::operation_result::AddressRegistry;
 use tezosx_journal::TemporaryBigMapIdAllocator;
-use tezosx_types::Mutez;
+use tezosx_types::{Mutez, StorageReadErrorKind};
 use typed_arena::Arena;
 
 /// The cross-runtime [`tezosx_interfaces::Registry`] specialized to the
@@ -210,11 +210,11 @@ pub fn address_from_contract(contract: Contract) -> AddressHash {
 
 impl ExecCtx {
     pub fn create(
-        tez_accounts: &mut impl KeySpace,
+        tez_accounts: &impl KeySpace,
         sender_account: &impl TezosAccount,
         dest_account: &TezosOriginatedAccount,
         amount: Mutez,
-    ) -> Result<Self, TransferError> {
+    ) -> Result<Self, KeySpaceError<StorageReadErrorKind>> {
         let sender = address_from_contract(sender_account.contract());
         let amount: i64 = amount.into();
         let self_address = address_from_contract(dest_account.contract());

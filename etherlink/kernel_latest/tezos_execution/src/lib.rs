@@ -1631,7 +1631,7 @@ where
                     MeteredReadError::Storage(err) => err.into(),
                 })?;
             let exec_ctx = ExecCtx::create(
-                tc_ctx.rk.tez_accounts_mut(),
+                tc_ctx.rk.tez_accounts(),
                 sender_account,
                 &dest_account,
                 amount,
