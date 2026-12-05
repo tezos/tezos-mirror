@@ -197,6 +197,8 @@ impl From<EvmDbError> for TezosXRuntimeError {
     fn from(value: EvmDbError) -> Self {
         match value {
             EvmDbError::Runtime(err) => TezosXRuntimeError::Runtime(err),
+            EvmDbError::Key(err) => TezosXRuntimeError::Key(err),
+            EvmDbError::KeySpace(err) => TezosXRuntimeError::KeySpace(err),
             other => TezosXRuntimeError::Storage(other.into()),
         }
     }
@@ -205,6 +207,8 @@ impl From<EvmDbError> for TezosXRuntimeError {
 impl From<EvmKernelError> for TezosXRuntimeError {
     fn from(value: EvmKernelError) -> Self {
         match value {
+            EvmKernelError::Key(err) => TezosXRuntimeError::Key(err),
+            EvmKernelError::KeySpace(err) => err.into(),
             EvmKernelError::Snapshot(err) => {
                 TezosXRuntimeError::Snapshot(err.to_string())
             }
