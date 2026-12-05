@@ -690,10 +690,17 @@ where
     let next_blueprint_number: U256 =
         read_next_blueprint_number(bk.common_world_state())?;
     let experimental_features = ExperimentalFeatures::read_from_storage(bk.base());
-    let (legacy_dal_signals_disabled, dal_publishers_whitelist) = (
-        crate::storage::is_legacy_dal_signals_disabled(bk.base()),
-        crate::storage::read_dal_publishers_whitelist(bk.base()).unwrap_or_default(),
-    );
+    let legacy_dal_signals_disabled =
+        crate::storage::is_legacy_dal_signals_disabled(bk.base());
+    // An absent or invalid whitelist authorizes no publisher.
+    let dal_publishers_whitelist =
+        match crate::storage::read_dal_publishers_whitelist(bk.base()) {
+            Ok(whitelist) => whitelist,
+            Err(err) => {
+                log!(Error, "Invalid DAL publishers whitelist: {}", err);
+                vec![]
+            }
+        };
     let maximum_allowed_ticks = config_common.maximum_allowed_ticks;
     let mut parsing_context = SequencerParsingContext {
         sequencer: config_sequencer.sequencer.clone(),
