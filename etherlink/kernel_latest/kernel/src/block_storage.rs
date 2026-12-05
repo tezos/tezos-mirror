@@ -109,7 +109,7 @@ pub(crate) fn update_block_indexes(
         }
         world_state.delete(&block_index_key(old_block_number));
     }
-    world_state.set(&block_index_key(block_number), block.hash().as_bytes())?;
+    world_state.store_h256(&block_index_key(block_number), &block.hash())?;
     if maintain_live_blocks {
         // Membership is tested with `contains`, so an empty marker suffices;
         // the value is never read.
