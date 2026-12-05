@@ -45,6 +45,7 @@ use tezosx_journal::TezosXJournal;
 use tezosx_types::Mutez;
 
 use crate::account_storage::TezosAccount;
+use crate::context::OriginReadError;
 use crate::mir_ctx::{
     HasContractAccount, HasCracChainDepth, HasCrossRuntime, HasDelegatedStorageCost,
     HasOperationGas, HasOriginLookup, HasSourcePublicKey,
@@ -2134,8 +2135,7 @@ where
         fn read_origin_for_address(
             &self,
             address: &AddressHash,
-        ) -> Result<Option<tezosx_interfaces::Origin>, tezos_storage::error::Error>
-        {
+        ) -> Result<Option<tezosx_interfaces::Origin>, OriginReadError> {
             crate::context::read_origin_for_address(self.tez_accounts, address)
         }
     }
@@ -5403,7 +5403,7 @@ pub(crate) mod tests {
         fn read_origin_for_address(
             &self,
             _address: &AddressHash,
-        ) -> Result<Option<Origin>, tezos_storage::error::Error> {
+        ) -> Result<Option<Origin>, OriginReadError> {
             Ok(self.0.clone())
         }
     }

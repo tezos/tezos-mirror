@@ -10,11 +10,12 @@ use crate::account_storage::{TezosImplicitAccount, TezosOriginatedAccount};
 use mir::ast::{big_map::BigMapId, AddressHash};
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::PublicKeyHash;
-use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace};
+use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceError};
 use tezos_tezlink::operation_result::{
     ContextError, ImplicitToOriginated, OriginatedToImplicit,
 };
 use tezosx_interfaces::Origin;
+use tezosx_types::TezosXRuntimeError;
 
 // Account resolution helpers.
 
@@ -60,11 +61,31 @@ pub fn originated_from_contract(
     }
 }
 
+/// Failure of [`read_origin_for_address`].
+#[derive(Debug, thiserror::Error)]
+pub enum OriginReadError {
+    /// The account key of the KT1 is not valid.
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    /// The origin record of the KT1 does not decode.
+    #[error(transparent)]
+    KeySpace(#[from] KeySpaceError),
+}
+
+impl From<OriginReadError> for TezosXRuntimeError {
+    fn from(e: OriginReadError) -> Self {
+        match e {
+            OriginReadError::Key(e) => TezosXRuntimeError::Key(e),
+            OriginReadError::KeySpace(e) => e.into(),
+        }
+    }
+}
+
 /// Read the origin classification (native / alias) for the given address.
 pub fn read_origin_for_address(
     tez_accounts: &impl KeySpace,
     address: &AddressHash,
-) -> Result<Option<Origin>, tezos_storage::error::Error> {
+) -> Result<Option<Origin>, OriginReadError> {
     match address {
         // A tz1/2/3 is a public-key hash: it is intrinsically Tezos-native
         // and can never be an alias (aliases are materialized as KT1

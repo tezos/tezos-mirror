@@ -8,7 +8,7 @@ use crate::account_storage::{
     read_all_metered, Code, MeteredReadError, TezosAccount, TezosImplicitAccount,
     TezosOriginatedAccount,
 };
-use crate::context::{address_registry, big_maps::*};
+use crate::context::{address_registry, big_maps::*, OriginReadError};
 use crate::get_contract_entrypoint_metered;
 use crate::{
     consume_storage_read_milligas, consume_storage_write_milligas, contract_from_address,
@@ -928,7 +928,7 @@ pub trait HasOriginLookup {
     fn read_origin_for_address(
         &self,
         address: &AddressHash,
-    ) -> Result<Option<tezosx_interfaces::Origin>, tezos_storage::error::Error>;
+    ) -> Result<Option<tezosx_interfaces::Origin>, OriginReadError>;
 }
 
 /// Access the per-operation CRAC journal.
@@ -982,7 +982,7 @@ impl<'a, 'operation, 'host, Host: KeySpaceLoader + StorageV1, R: Registry> HasOr
     fn read_origin_for_address(
         &self,
         address: &AddressHash,
-    ) -> Result<Option<tezosx_interfaces::Origin>, tezos_storage::error::Error> {
+    ) -> Result<Option<tezosx_interfaces::Origin>, OriginReadError> {
         crate::context::read_origin_for_address(self.tc_ctx.rk.tez_accounts(), address)
     }
 }
@@ -1028,7 +1028,7 @@ impl<'operation, 'host, Host: KeySpaceLoader + StorageV1> HasOriginLookup
     fn read_origin_for_address(
         &self,
         address: &AddressHash,
-    ) -> Result<Option<tezosx_interfaces::Origin>, tezos_storage::error::Error> {
+    ) -> Result<Option<tezosx_interfaces::Origin>, OriginReadError> {
         crate::context::read_origin_for_address(self.rk.tez_accounts(), address)
     }
 }
@@ -3579,8 +3579,7 @@ pub(crate) mod mock {
         fn read_origin_for_address(
             &self,
             address: &AddressHash,
-        ) -> Result<Option<tezosx_interfaces::Origin>, tezos_storage::error::Error>
-        {
+        ) -> Result<Option<tezosx_interfaces::Origin>, OriginReadError> {
             crate::context::read_origin_for_address(self.rk.tez_accounts(), address)
         }
     }
