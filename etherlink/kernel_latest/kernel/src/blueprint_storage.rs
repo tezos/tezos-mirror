@@ -6,7 +6,7 @@
 use crate::blueprint::Blueprint;
 use crate::chains::{ExperimentalFeatures, TezosXChainConfig, TezosXTransaction};
 use crate::configuration::{Configuration, ConfigurationMode, SequencerConfig};
-use crate::error::{Error, StorageError};
+use crate::error::Error;
 use crate::l2block::L2Block;
 use crate::sequencer_blueprint::{
     BlueprintWithDelayedHashes, UnsignedSequencerBlueprint,
@@ -33,7 +33,7 @@ use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup::types::Timestamp;
 use tezos_smart_rollup_core::MAX_INPUT_MESSAGE_SIZE;
 use tezos_smart_rollup_keyspace::extensions::{KeySpaceExtNum, KeySpaceExtRlp};
-use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError, ReadKind};
+use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceError, ReadKind};
 use tezos_tezlink::block::TezBlock;
 use tezos_tezlink::protocol::{Protocol, INITIAL_PROTOCOL};
 use tezosx_types::StorageReadErrorKind;
@@ -190,24 +190,24 @@ impl From<L2Block> for BlockHeader<ChainHeader> {
 // to the `/base` prefix (`/blueprints/<n>/...`) that resolve, once concatenated
 // with the prefix, to the historical durable paths. This is the sole definition
 // of that shape; a sub-key passes its own suffix, the blueprint itself none.
-fn blueprint_key(number: U256, suffix: &str) -> Result<Key, StorageError> {
-    Key::try_from(format!("/blueprints/{number}{suffix}")).map_err(StorageError::from)
+fn blueprint_key(number: U256, suffix: &str) -> Result<Key, KeyError> {
+    Key::try_from(format!("/blueprints/{number}{suffix}"))
 }
 
 // The blueprint's own key, with no sub-key appended.
-fn blueprint_root_key(number: U256) -> Result<Key, StorageError> {
+fn blueprint_root_key(number: U256) -> Result<Key, KeyError> {
     blueprint_key(number, "")
 }
 
-fn blueprint_chunk_key(number: U256, chunk_index: u16) -> Result<Key, StorageError> {
+fn blueprint_chunk_key(number: U256, chunk_index: u16) -> Result<Key, KeyError> {
     blueprint_key(number, &format!("/{chunk_index}"))
 }
 
-fn blueprint_nb_chunks_key(number: U256) -> Result<Key, StorageError> {
+fn blueprint_nb_chunks_key(number: U256) -> Result<Key, KeyError> {
     blueprint_key(number, "/nb_chunks")
 }
 
-fn blueprint_generation_key(number: U256) -> Result<Key, StorageError> {
+fn blueprint_generation_key(number: U256) -> Result<Key, KeyError> {
     blueprint_key(number, "/generation")
 }
 

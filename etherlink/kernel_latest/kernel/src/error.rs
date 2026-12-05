@@ -153,12 +153,6 @@ impl From<DecoderError> for Error {
     }
 }
 
-impl From<StorageError> for Error {
-    fn from(e: StorageError) -> Self {
-        Self::Storage(e)
-    }
-}
-
 impl From<BlockNumberOverflowError> for Error {
     fn from(e: BlockNumberOverflowError) -> Self {
         Self::BlockNumberOverflowError(e)
