@@ -706,9 +706,8 @@ pub fn read_l1_level(
     })
 }
 
-pub fn store_l1_level(base: &mut impl KeySpace, level: u32) -> Result<(), Error> {
-    base.store_le(&L1_LEVEL_KEY, &level)?;
-    Ok(())
+pub fn store_l1_level(base: &mut impl KeySpace, level: u32) -> Result<(), KeySpaceError> {
+    base.store_le(&L1_LEVEL_KEY, &level)
 }
 
 pub fn store_last_info_per_level_timestamp(
