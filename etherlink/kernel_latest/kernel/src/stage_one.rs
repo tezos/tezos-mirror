@@ -468,7 +468,8 @@ mod tests {
         assert!(!blueprint_exists(bk.base(), U256::zero()).unwrap());
         let events = tezos_indexable_storage::KeyspaceIndexableStorage::new(
             tezos_smart_rollup_keyspace::Key::from_static(b"/rollup_events"),
-        );
+        )
+        .unwrap();
         let last = events.length(bk.base()).unwrap() - 1;
         let event = events.get_value(bk.base(), last).unwrap();
         let event = rlp::Rlp::new(&event);

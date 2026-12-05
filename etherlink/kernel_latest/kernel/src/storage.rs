@@ -990,6 +990,7 @@ pub fn read_dal_publishers_whitelist(
 /// Returns the rollup events index under [`EVENTS_KEY`].
 fn events() -> KeyspaceIndexableStorage {
     KeyspaceIndexableStorage::new(EVENTS_KEY)
+        .expect("`/rollup_events/length` is a valid key")
 }
 
 pub fn clear_events(base: &mut impl KeySpace) -> anyhow::Result<()> {

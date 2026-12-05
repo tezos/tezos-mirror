@@ -29,11 +29,16 @@ impl From<KeySpaceError> for IndexableStorageError {
 /// `<prefix>/length` and the values at `<prefix>/<index>`.
 pub struct KeyspaceIndexableStorage {
     prefix: Key,
+    length_key: Key,
 }
 
 impl KeyspaceIndexableStorage {
-    pub fn new(prefix: Key) -> Self {
-        Self { prefix }
+    /// Returns the storage under `prefix`.
+    ///
+    /// Errors when `<prefix>/length` exceeds the maximum key size.
+    pub fn new(prefix: Key) -> Result<Self, KeyError> {
+        let length_key = prefix.concat("/length")?;
+        Ok(Self { prefix, length_key })
     }
 
     fn value_key(&self, index: u64) -> Result<Key, KeyError> {
@@ -43,15 +48,11 @@ impl KeyspaceIndexableStorage {
         self.prefix.concat(format!("/{index}"))
     }
 
-    fn length_key(&self) -> Result<Key, IndexableStorageError> {
-        Key::try_from(format!("{}/length", self.prefix)).map_err(Into::into)
-    }
-
     /// Returns the number of values in the storage: the little-endian `u64`
     /// at `<prefix>/length`, or 0 when that value is absent or shorter than
     /// 8 bytes.
     pub fn length(&self, ks: &impl KeySpace) -> Result<u64, IndexableStorageError> {
-        Ok(ks.get_le_or(&self.length_key()?, 0))
+        Ok(ks.get_le_or(&self.length_key, 0))
     }
 
     fn store_length(
@@ -59,8 +60,7 @@ impl KeyspaceIndexableStorage {
         ks: &mut impl KeySpace,
         length: u64,
     ) -> Result<(), IndexableStorageError> {
-        ks.store_le(&self.length_key()?, &length)
-            .map_err(Into::into)
+        ks.store_le(&self.length_key, &length).map_err(Into::into)
     }
 
     /// Returns the value at the given index. Fails if the index is greater
@@ -119,7 +119,7 @@ impl KeyspaceIndexableStorage {
         for index in 0..length {
             ks.delete(&self.value_key(index)?);
         }
-        ks.delete(&self.length_key()?);
+        ks.delete(&self.length_key);
         Ok(())
     }
 }
@@ -132,7 +132,7 @@ mod tests {
     use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
     fn keyspace_storage() -> KeyspaceIndexableStorage {
-        KeyspaceIndexableStorage::new(Key::from_bytes(b"/values").unwrap())
+        KeyspaceIndexableStorage::new(Key::from_bytes(b"/values").unwrap()).unwrap()
     }
 
     #[test]

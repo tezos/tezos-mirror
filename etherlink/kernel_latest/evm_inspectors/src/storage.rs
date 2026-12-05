@@ -32,20 +32,14 @@ pub fn trace_tx_key(hash: &Option<B256>, segment: &[u8]) -> Result<Key, KeyError
 pub fn call_trace_storage(
     hash: &Option<B256>,
 ) -> Result<KeyspaceIndexableStorage, KeyError> {
-    Ok(KeyspaceIndexableStorage::new(trace_tx_key(
-        hash,
-        CALL_TRACE_SEGMENT,
-    )?))
+    KeyspaceIndexableStorage::new(trace_tx_key(hash, CALL_TRACE_SEGMENT)?)
 }
 
 /// Struct logs of `hash`, in the `/common_world_state` keyspace.
 pub fn struct_logs_storage(
     hash: &Option<B256>,
 ) -> Result<KeyspaceIndexableStorage, KeyError> {
-    Ok(KeyspaceIndexableStorage::new(trace_tx_key(
-        hash,
-        STRUCT_LOGS_SEGMENT,
-    )?))
+    KeyspaceIndexableStorage::new(trace_tx_key(hash, STRUCT_LOGS_SEGMENT)?)
 }
 
 pub fn flush_call_traces(
