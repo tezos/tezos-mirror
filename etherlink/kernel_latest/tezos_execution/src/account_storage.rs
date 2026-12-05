@@ -1091,7 +1091,7 @@ impl TezosAccount for TezosImplicitAccount {
     }
 
     /// Also fails with a read error when the record of the account does not decode, and
-    /// with a write error when `balance` does not fit in 256 bits.
+    /// with a write error when the keyspace refuses the record.
     fn set_balance(
         &self,
         tez_accounts: &mut impl KeySpace,
