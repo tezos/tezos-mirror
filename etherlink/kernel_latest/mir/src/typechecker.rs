@@ -262,8 +262,6 @@ pub enum TcError {
 #[allow(missing_docs)]
 #[derive(Debug, PartialEq, Eq, Clone, thiserror::Error)]
 pub enum TcInvariant {
-    #[error("stack index out of bounds")]
-    StackIndexOob,
     #[error("attempted to pop from an empty type stack")]
     EmptyTypeStackPop,
     #[error("type mismatch when popping the type stack: expected {expected}")]
@@ -272,8 +270,6 @@ pub enum TcInvariant {
     TypeStackTooShort { index: usize, len: usize },
     #[error("type stack unexpectedly empty")]
     EmptyTypeStack,
-    #[error("comparison of incomparable values")]
-    ComparisonOfIncomparable,
     #[error("expected Micheline::App")]
     ExpectedMichelineApp,
     #[error("PAIR {n} produced no elements during typechecking")]
