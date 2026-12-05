@@ -168,7 +168,9 @@ where
 /// when the write fails.
 ///
 /// A stored version that is not UTF-8 text is logged, then replaced.
-fn store_kernel_version_if_changed(base: &mut impl KeySpace) -> Result<(), Error> {
+fn store_kernel_version_if_changed(
+    base: &mut impl KeySpace,
+) -> Result<(), KeySpaceError> {
     match read_kernel_version(base) {
         Ok(Some(version)) if version == KERNEL_VERSION => Ok(()),
         Ok(_) => store_kernel_version(base, KERNEL_VERSION),

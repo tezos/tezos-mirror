@@ -38,7 +38,7 @@ use tezos_smart_rollup_keyspace::{
 use tezos_storage::keyspace::KeySpaceExtB58;
 use tezosx_types::StorageReadErrorKind;
 
-use crate::error::{ChunkedTransactionError, Error};
+use crate::error::ChunkedTransactionError;
 use rlp::{Decodable, DecoderError, Encodable, Rlp, RlpStream};
 use tezos_ethereum::rlp_helpers::{
     check_is_list, decode_tx_hash, FromRlpBytes, VersionedEncoding,
@@ -845,12 +845,13 @@ pub fn read_kernel_version(
     }
 }
 
+/// Writes `kernel_version` as the version of the kernel that last ran, in
+/// `/base`. Errors when the write fails.
 pub fn store_kernel_version(
     base: &mut impl KeySpace,
     kernel_version: &str,
-) -> Result<(), Error> {
+) -> Result<(), KeySpaceError> {
     base.set(&KERNEL_VERSION_KEY, kernel_version.as_bytes())
-        .map_err(Error::from)
 }
 
 // DO NOT RENAME: function name is used during benchmark
