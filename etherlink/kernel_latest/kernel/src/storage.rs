@@ -912,8 +912,8 @@ pub fn delete_block_in_progress(common_world_state: &mut impl KeySpace) {
 
 pub fn enable_dal(base: &impl KeySpace, is_evm_node: bool) -> bool {
     // When run from the EVM node, the DAL feature is always considered as
-    // disabled. The flag is passed as a boolean because it is read through
-    // the raw host at bootstrap, before any keyspace exists.
+    // disabled. The flag comes from the common configuration, which reads it
+    // once per run.
     base.contains(&ENABLE_DAL_KEY) && !is_evm_node
 }
 
