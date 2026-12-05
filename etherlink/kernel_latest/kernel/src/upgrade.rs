@@ -211,10 +211,9 @@ pub fn store_sequencer_upgrade(
         sequencer_upgrade.sequencer.to_b58check(),
         sequencer_upgrade.activation_timestamp
     );
-    let bytes = &sequencer_upgrade.rlp_bytes();
-    Event::SequencerUpgrade(sequencer_upgrade).store(bk.base_mut(), common)?;
+    Event::SequencerUpgrade(sequencer_upgrade.clone()).store(bk.base_mut(), common)?;
     bk.common_world_state_mut()
-        .set(&GOVERNANCE_SEQUENCER_UPGRADE_KEY, bytes)
+        .store_rlp(&GOVERNANCE_SEQUENCER_UPGRADE_KEY, &sequencer_upgrade)
         .context("Failed to store sequencer upgrade")
 }
 
