@@ -277,7 +277,7 @@ where
 mod tests {
     #![allow(clippy::disallowed_methods)]
     use super::*;
-    use crate::delayed_inbox::{Hash, DELAYED_INBOX_KEY};
+    use crate::delayed_inbox::{delayed_inbox_meta_key, Hash, DELAYED_INBOX_KEY};
     use crate::linked_list::LinkedList;
     use crate::outbox_queue::flush_outbox_queue;
     use crate::outbox_queue::tests::{message, output};
@@ -645,7 +645,9 @@ mod tests {
         let ids = [Hash([1; 32]), Hash([2; 32])];
         {
             let mut base = host.load_or_create("/base".parse().unwrap()).unwrap();
-            let mut list = LinkedList::new(DELAYED_INBOX_KEY, &base).unwrap();
+            let mut list =
+                LinkedList::new(DELAYED_INBOX_KEY, delayed_inbox_meta_key(), &base)
+                    .unwrap();
             list.push(&mut base, &ids[0], &10u8).unwrap();
             list.push(&mut base, &ids[1], &20u8).unwrap();
         }
@@ -657,14 +659,24 @@ mod tests {
         .unwrap();
         {
             let base = host.load_or_create("/base".parse().unwrap()).unwrap();
-            assert!(LinkedList::<Hash, u8>::new(DELAYED_INBOX_KEY, &base).is_err());
+            assert!(LinkedList::<Hash, u8>::new(
+                DELAYED_INBOX_KEY,
+                delayed_inbox_meta_key(),
+                &base
+            )
+            .is_err());
         }
 
         let status = run_step(&mut host, StorageVersion::V78).unwrap();
         assert!(matches!(status, MigrationStatus::Done));
         assert_eq!(host.store_read_all(&DELAYED_INBOX_META).unwrap(), pointers);
         let base = host.load_or_create("/base".parse().unwrap()).unwrap();
-        let list = LinkedList::<Hash, u8>::new(DELAYED_INBOX_KEY, &base).unwrap();
+        let list = LinkedList::<Hash, u8>::new(
+            DELAYED_INBOX_KEY,
+            delayed_inbox_meta_key(),
+            &base,
+        )
+        .unwrap();
         assert_eq!(list.first_with_id(&base).unwrap(), Some((ids[0], 10)));
         assert_eq!(list.find(&base, &ids[1]).unwrap(), Some(20));
     }
@@ -683,7 +695,12 @@ mod tests {
         assert!(matches!(status, MigrationStatus::Done));
         assert!(host.store_has(&DELAYED_INBOX_META).unwrap().is_none());
         let base = host.load_or_create("/base".parse().unwrap()).unwrap();
-        let list = LinkedList::<Hash, u8>::new(DELAYED_INBOX_KEY, &base).unwrap();
+        let list = LinkedList::<Hash, u8>::new(
+            DELAYED_INBOX_KEY,
+            delayed_inbox_meta_key(),
+            &base,
+        )
+        .unwrap();
         assert!(list.is_empty());
     }
 
@@ -704,7 +721,9 @@ mod tests {
         let mut host = MockKernelHost::default();
         {
             let mut base = host.load_or_create("/base".parse().unwrap()).unwrap();
-            let mut list = LinkedList::new(DELAYED_INBOX_KEY, &base).unwrap();
+            let mut list =
+                LinkedList::new(DELAYED_INBOX_KEY, delayed_inbox_meta_key(), &base)
+                    .unwrap();
             list.push(&mut base, &Hash([1; 32]), &10u8).unwrap();
         }
         let pointers = host.store_read_all(&DELAYED_INBOX_META).unwrap();

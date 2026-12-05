@@ -6,7 +6,7 @@ use crate::{
     chains::TezosXTransaction,
     configuration::{CommonConfig, EVM_CHAIN_ID},
     event::Event,
-    linked_list::{LinkedList, LinkedListLoadError},
+    linked_list::LinkedList,
     storage::{self, read_last_info_per_level_timestamp},
     transaction::{Transaction, TransactionContent},
 };
@@ -23,7 +23,7 @@ use tezos_evm_logging::{log, Level::*};
 use tezos_evm_runtime::runtime_keyspaces::BlueprintKeyspaces;
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
 use tezos_smart_rollup_keyspace::extensions::KeySpaceExtNum;
-use tezos_smart_rollup_keyspace::{Key, KeySpace};
+use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError};
 
 use tezos_tezlink::operation::Operation;
 
@@ -33,6 +33,14 @@ pub struct DelayedInbox(LinkedList<Hash, DelayedInboxItem>);
 /// to the historical absolute path `/base/delayed-inbox`, so an existing
 /// on-chain delayed inbox keeps being read after the upgrade.
 pub const DELAYED_INBOX_KEY: Key = Key::from_static(b"/delayed-inbox");
+
+/// Returns the key of the front and back pointers of the delayed inbox, inside
+/// the `/base` keyspace: [`DELAYED_INBOX_KEY`] followed by `/meta`.
+pub fn delayed_inbox_meta_key() -> Key {
+    DELAYED_INBOX_KEY
+        .concat("/meta")
+        .expect("`/delayed-inbox/meta` is a valid key")
+}
 
 // Maximum number of transaction included in a blueprint when
 // forcing timed-out transactions from the delayed inbox.
@@ -221,8 +229,9 @@ impl Decodable for DelayedInboxItem {
 impl DelayedInbox {
     /// Loads the delayed inbox from `base`, the `/base` keyspace, or an empty
     /// one when `base` has none. Fails as [`LinkedList::new`] does.
-    pub fn from_base(base: &impl KeySpace) -> Result<Self, LinkedListLoadError> {
-        let linked_list = LinkedList::new(DELAYED_INBOX_KEY, base)?;
+    pub fn from_base(base: &impl KeySpace) -> Result<Self, KeySpaceError> {
+        let linked_list =
+            LinkedList::new(DELAYED_INBOX_KEY, delayed_inbox_meta_key(), base)?;
         Ok(Self(linked_list))
     }
 
