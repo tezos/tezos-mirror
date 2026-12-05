@@ -206,8 +206,6 @@ pub enum EnshrinedViewDispatchError {
         "enshrined view dispatch: could not resolve caller alias in the peer runtime"
     )]
     AliasResolution,
-    #[error("enshrined view dispatch: gas-budget translation overflow")]
-    BudgetOverflow,
     /// Destination string supplied by the Michelson caller could not be
     /// parsed into a valid URL. Caller-side mistake — routes to 400.
     #[error("enshrined view dispatch: invalid destination {destination:?}")]
