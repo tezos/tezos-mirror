@@ -238,13 +238,13 @@ fn increment_current_generation(base: &mut impl KeySpace) -> Result<(), Error> {
     Ok(())
 }
 
-fn read_blueprint_generation_or_default(
+// The generation of the blueprint `number`, zero when it is absent.
+fn read_blueprint_generation_or_zero(
     base: &impl KeySpace,
     number: U256,
-    default: U256,
-) -> Result<U256, Error> {
+) -> Result<U256, KeyError> {
     let key = blueprint_generation_key(number)?;
-    Ok(base.get_u256_le_or(&key, default))
+    Ok(base.get_u256_le_or(&key, U256::zero()))
 }
 
 fn store_blueprint_generation(
@@ -871,8 +871,7 @@ pub fn read_blueprint(
     if exists {
         let nb_chunks = read_blueprint_nb_chunks(base, number)?;
         let current_generation = read_current_generation_or_zero(base);
-        let blueprint_generation =
-            read_blueprint_generation_or_default(base, number, U256::zero())?;
+        let blueprint_generation = read_blueprint_generation_or_zero(base, number)?;
         // If the generation is not the current one, the blueprint is stale
         if blueprint_generation < current_generation {
             invalidate_blueprint(base, number, &BlueprintValidity::StaleBlueprint)?;
@@ -1297,8 +1296,8 @@ mod tests {
         // ...and the migrated readers read the same values back.
         assert_eq!(read_blueprint_nb_chunks(&base, number).unwrap(), nb_chunks);
         assert_eq!(
-            read_blueprint_generation_or_default(&base, number, U256::one()).unwrap(),
-            U256::zero()
+            base.get_u256_le(&blueprint_generation_key(number).unwrap()),
+            Some(U256::zero())
         );
         assert_eq!(
             read_blueprint_chunk(&base, number, chunk_index)
