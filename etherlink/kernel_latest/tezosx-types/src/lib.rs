@@ -212,12 +212,6 @@ impl From<tezos_smart_rollup_keyspace::KeySpaceError> for TezosXRuntimeError {
     }
 }
 
-impl From<KernelStorageError> for TezosXRuntimeError {
-    fn from(e: KernelStorageError) -> Self {
-        TezosXRuntimeError::Storage(e)
-    }
-}
-
 impl From<CheckNativeAddressError> for TezosXRuntimeError {
     fn from(e: CheckNativeAddressError) -> Self {
         TezosXRuntimeError::CheckNativeAddressError(e)
