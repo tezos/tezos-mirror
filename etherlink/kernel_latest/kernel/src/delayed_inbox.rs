@@ -222,7 +222,7 @@ impl DelayedInbox {
     /// Loads the delayed inbox from `base`, the `/base` keyspace, or an empty
     /// one when `base` has none. Fails as [`LinkedList::new`] does.
     pub fn from_base(base: &impl KeySpace) -> Result<Self, LinkedListLoadError> {
-        let linked_list = LinkedList::new(&DELAYED_INBOX_KEY, base)?;
+        let linked_list = LinkedList::new(DELAYED_INBOX_KEY, base)?;
         Ok(Self(linked_list))
     }
 

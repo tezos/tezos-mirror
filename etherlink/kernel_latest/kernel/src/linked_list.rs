@@ -196,11 +196,11 @@ where
     ///
     /// Errors when `{prefix}/meta` is not a valid key, or when its value does
     /// not decode.
-    pub fn new(prefix: &Key, ks: &impl KeySpace) -> Result<Self, LinkedListLoadError> {
+    pub fn new(prefix: Key, ks: &impl KeySpace) -> Result<Self, LinkedListLoadError> {
         let meta_key = prefix.concat("/meta")?;
         let pointers = ks.read_rlp(&meta_key)?;
         Ok(Self {
-            prefix: prefix.clone(),
+            prefix,
             meta_key,
             pointers,
             _type: PhantomData,
@@ -580,7 +580,7 @@ mod tests {
         let mut host = MockKernelHost::default();
         let ks = keyspace(&mut host);
         let list =
-            LinkedList::<Hash, u8>::new(&PREFIX, &ks).expect("list should be created");
+            LinkedList::<Hash, u8>::new(PREFIX, &ks).expect("list should be created");
         assert!(list.is_empty())
     }
 
@@ -588,7 +588,7 @@ mod tests {
     fn test_find_returns_none_when_empty() {
         let mut host = MockKernelHost::default();
         let ks = keyspace(&mut host);
-        let list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+        let list = LinkedList::new(PREFIX, &ks).expect("list should be created");
         let hash = Hash([0; 8]);
         let read: Option<u8> = list.find(&ks, &hash).expect("storage should work");
         assert!(read.is_none())
@@ -598,7 +598,7 @@ mod tests {
     fn test_insert() {
         let mut host = MockKernelHost::default();
         let mut ks = keyspace(&mut host);
-        let mut list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+        let mut list = LinkedList::new(PREFIX, &ks).expect("list should be created");
         let id = Hash([0x0; 8]);
         let elt = 0x32_u8;
 
@@ -616,7 +616,7 @@ mod tests {
     fn test_remove() {
         let mut host = MockKernelHost::default();
         let mut ks = keyspace(&mut host);
-        let mut list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+        let mut list = LinkedList::new(PREFIX, &ks).expect("list should be created");
         let id = Hash([0x0; 8]);
         let elt = 0x32_u8;
 
@@ -635,7 +635,7 @@ mod tests {
     fn test_remove_nothing() {
         let mut host = MockKernelHost::default();
         let mut ks = keyspace(&mut host);
-        let mut list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+        let mut list = LinkedList::new(PREFIX, &ks).expect("list should be created");
         let id = Hash([0x0; 8]);
 
         let removed: Option<u8> = list.remove(&mut ks, &id).expect("storage should work");
@@ -647,7 +647,7 @@ mod tests {
     fn test_first() {
         let mut host = MockKernelHost::default();
         let mut ks = keyspace(&mut host);
-        let mut list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+        let mut list = LinkedList::new(PREFIX, &ks).expect("list should be created");
         let id = Hash([0x0; 8]);
         let elt = 0x32_u8;
 
@@ -665,7 +665,7 @@ mod tests {
     fn test_first_when_only_two_elements() {
         let mut host = MockKernelHost::default();
         let mut ks = keyspace(&mut host);
-        let mut list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+        let mut list = LinkedList::new(PREFIX, &ks).expect("list should be created");
         let id_1 = Hash([0x0; 8]);
         let id_2 = Hash([0x1; 8]);
 
@@ -686,7 +686,7 @@ mod tests {
     fn test_first_after_two_push() {
         let mut host = MockKernelHost::default();
         let mut ks = keyspace(&mut host);
-        let mut list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+        let mut list = LinkedList::new(PREFIX, &ks).expect("list should be created");
         let id_1 = Hash([0x0; 8]);
         let id_2 = Hash([0x1; 8]);
 
@@ -709,7 +709,7 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut ks = keyspace(&mut host);
         let mut list: LinkedList<Hash, u8> =
-            LinkedList::new(&PREFIX, &ks).expect("list should be created");
+            LinkedList::new(PREFIX, &ks).expect("list should be created");
         let id_1 = Hash([0x0; 8]);
         let id_2 = Hash([0x1; 8]);
         list.push(&mut ks, &id_1, &0x32_u8)
@@ -718,7 +718,7 @@ mod tests {
             .expect("push should have worked");
         list.delete(&mut ks).expect("delete should have worked");
         let reloaded_list: LinkedList<Hash, u8> =
-            LinkedList::new(&PREFIX, &ks).expect("list should be created");
+            LinkedList::new(PREFIX, &ks).expect("list should be created");
         assert!(reloaded_list.is_empty());
     }
 
@@ -726,7 +726,7 @@ mod tests {
     fn test_meta_holds_only_the_pointers() {
         let mut host = MockKernelHost::default();
         let mut ks = keyspace(&mut host);
-        let mut list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+        let mut list = LinkedList::new(PREFIX, &ks).expect("list should be created");
         let meta_key = Key::from_static(b"/list/meta");
         let id = Hash([0x0; 8]);
 
@@ -758,7 +758,7 @@ mod tests {
         let elt = 0x42_u8;
         {
             let mut ks = host.load_or_create("/base".parse().unwrap()).unwrap();
-            let mut list = LinkedList::new(&Key::from_static(b"/delayed-inbox"), &ks)
+            let mut list = LinkedList::new(Key::from_static(b"/delayed-inbox"), &ks)
                 .expect("list should be created");
             list.push(&mut ks, &id, &elt).expect("push should work");
         }
@@ -787,7 +787,7 @@ mod tests {
         ks: &mut impl KeySpace,
         elements: &HashMap<[u8; 8], u8>,
     ) -> LinkedList<Hash, u8> {
-        let mut list = LinkedList::new(&PREFIX, ks).expect("list should be created");
+        let mut list = LinkedList::new(PREFIX, ks).expect("list should be created");
         for (pos, (id, elt)) in elements.iter().enumerate() {
             list.push(ks, &Hash(*id), elt).expect("storage should work");
 
@@ -797,7 +797,7 @@ mod tests {
     }
 
     fn make_list(n: u8, ks: &mut impl KeySpace) -> (LinkedList<Hash, u8>, Vec<Hash>) {
-        let mut list = LinkedList::new(&PREFIX, ks).expect("list should be created");
+        let mut list = LinkedList::new(PREFIX, ks).expect("list should be created");
         let mut elements = vec![];
         for i in 0..n {
             let id = Hash([i; 8]);
@@ -908,7 +908,7 @@ mod tests {
         fn test_push_element_create_non_empty_list((elements, _) in elements()) {
             let mut host = MockKernelHost::default();
             let mut ks = keyspace(&mut host);
-            let mut list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+            let mut list = LinkedList::new(PREFIX, &ks).expect("list should be created");
             assert!(list.is_empty());
             for (id, elt) in elements {
                 list.push(&mut ks, &Hash(id), &elt).expect("storage should work");
@@ -920,7 +920,7 @@ mod tests {
         fn test_remove_from_empty_creates_empty_list(elements: Vec<[u8; 8]>) {
             let mut host = MockKernelHost::default();
             let mut ks = keyspace(&mut host);
-            let mut list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+            let mut list = LinkedList::new(PREFIX, &ks).expect("list should be created");
             assert!(list.is_empty());
             for id in elements {
                 let _: Option<u8> = list.remove(&mut ks, &Hash(id)).expect("storage to work");
@@ -960,13 +960,13 @@ mod tests {
             // Reconstructing the list from the keyspace re-reads its metadata,
             // simulating a reboot while the durable storage persists.
             for (id, elt) in &elements {
-                let mut list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+                let mut list = LinkedList::new(PREFIX, &ks).expect("list should be created");
                 list.push(&mut ks, &Hash(*id), elt)
                     .expect("storage should work");
                 assert!(!list.is_empty())
             }
             for (id, elt) in &elements {
-                let list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+                let list = LinkedList::new(PREFIX, &ks).expect("list should be created");
                 let read: u8 = list
                     .find(&ks, &Hash(*id))
                     .expect("storage should work")
@@ -979,7 +979,7 @@ mod tests {
         fn test_pop_first_after_push((elements, _) in elements()) {
             let mut host = MockKernelHost::default();
             let mut ks = keyspace(&mut host);
-            let mut list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+            let mut list = LinkedList::new(PREFIX, &ks).expect("list should be created");
 
             for (id, elt) in elements {
                 list.push(&mut ks, &Hash(id), &elt).expect("storage should work");
@@ -992,7 +992,7 @@ mod tests {
         fn test_pop_first_keep_the_order((elements, _) in elements()) {
             let mut host = MockKernelHost::default();
             let mut ks = keyspace(&mut host);
-            let mut list = LinkedList::new(&PREFIX, &ks).expect("list should be created");
+            let mut list = LinkedList::new(PREFIX, &ks).expect("list should be created");
 
             let mut inserted = vec![];
             let mut removed = vec![];
