@@ -585,7 +585,7 @@ impl TezosOriginatedAccount {
         &self,
         tez_accounts: &impl KeySpace,
         info: &OriginatedContractInfo,
-    ) -> Result<u64, KeySpaceError<StorageReadErrorKind>> {
+    ) -> Result<u64, KeySpaceError> {
         info.encoded_len().map_err(|e| {
             KeySpaceError::write(
                 tez_accounts.name(),
