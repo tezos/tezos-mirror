@@ -130,8 +130,8 @@ const EVM_CHAIN_ID_KEY: Key = Key::from_static(b"/chain_id");
 // `/tez/world_state` keyspace at this relative key.
 const MICHELSON_RUNTIME_CHAIN_ID_KEY: Key = Key::from_static(b"/chain_id");
 
-// The absolute form remains for its writers (migrations and tests write the
-// flag through the raw host); the reader goes through the `/base` keyspace.
+// The absolute form of the flag, for the tests that write it through the raw
+// host.
 #[cfg(test)]
 pub const ENABLE_TEZOS_RUNTIME: RefPath =
     RefPath::assert_from(b"/base/feature_flags/enable_tezos_runtime");
