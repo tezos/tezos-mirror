@@ -68,7 +68,7 @@ pub fn store_current(
     maintain_live_blocks: bool,
 ) -> Result<(), KeySpaceError> {
     store_current_number(world_state, block.number())?;
-    world_state.set(&CURRENT_BLOCK_HASH_KEY, block.hash().as_bytes())?;
+    world_state.store_h256(&CURRENT_BLOCK_HASH_KEY, &block.hash())?;
     update_block_indexes(world_state, block, maintain_live_blocks)?;
     world_state.set(&CURRENT_BLOCK_KEY, block.to_bytes())?;
     log!(
