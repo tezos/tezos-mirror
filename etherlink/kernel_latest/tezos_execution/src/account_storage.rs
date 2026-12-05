@@ -710,16 +710,6 @@ impl TezosOriginatedAccount {
         Ok(self.read_info(tez_accounts)?.code_size.into())
     }
 
-    /// Returns the storage size that the `/info` record of the contract holds.
-    ///
-    /// Fails as [`Self::read_info`] does.
-    pub fn storage_size(
-        &self,
-        tez_accounts: &mut impl KeySpace,
-    ) -> Result<Narith, KeySpaceError<StorageReadErrorKind>> {
-        Ok(self.read_info(tez_accounts)?.storage_size)
-    }
-
     /// Returns the contract's `used_bytes` watermark, or `0` if nothing
     /// has been written yet.
     ///
