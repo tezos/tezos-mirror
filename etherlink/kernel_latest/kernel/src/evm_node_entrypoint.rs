@@ -1076,16 +1076,10 @@ where
             )),
         },
     };
-    let mut bytes = Vec::new();
-    if let Err(err) = result.bin_write(&mut bytes) {
-        log!(
-            Error,
-            "Error encoding the Tezos X compute_alias result: {:?}",
-            err
-        );
-        return;
-    }
-    if let Err(err) = bk.base_mut().set(&TEZOSX_COMPUTE_ALIAS_RESULT_KEY, bytes) {
+    if let Err(err) = bk
+        .base_mut()
+        .store_bin(&TEZOSX_COMPUTE_ALIAS_RESULT_KEY, &result)
+    {
         log!(
             Error,
             "Error writing the Tezos X compute_alias result: {:?}",
