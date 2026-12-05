@@ -695,7 +695,7 @@ where
     // An absent or invalid whitelist authorizes no publisher.
     let dal_publishers_whitelist =
         match crate::storage::read_dal_publishers_whitelist(bk.base()) {
-            Ok(whitelist) => whitelist,
+            Ok(whitelist) => whitelist.unwrap_or_default(),
             Err(err) => {
                 log!(Error, "Invalid DAL publishers whitelist: {}", err);
                 vec![]
