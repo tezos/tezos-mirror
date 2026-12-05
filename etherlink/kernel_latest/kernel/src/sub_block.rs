@@ -42,7 +42,8 @@ use tezos_evm_runtime::runtime_keyspaces::{BlueprintKeyspaces, RuntimeKeyspaces}
 use tezos_smart_rollup::types::Timestamp;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
-use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceLoader};
+use tezos_smart_rollup_keyspace::extensions::KeySpaceExtRlp;
+use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError, KeySpaceLoader};
 use tezos_tezlink::block::OperationsWithReceipts;
 use tezos_tracing::trace_kernel;
 use tezosx_types::Wei;
@@ -126,15 +127,12 @@ impl Decodable for AssembleBlockInput {
 
 pub fn read_assemble_block_input(
     base: &mut impl KeySpace,
-) -> Result<Option<AssembleBlockInput>, Error> {
-    match base.get(&ASSEMBLE_BLOCK_INPUT_KEY) {
-        Some(bytes) => {
-            let input = AssembleBlockInput::from_rlp_bytes(&bytes)?;
-            base.delete(&ASSEMBLE_BLOCK_INPUT_KEY);
-            Ok(Some(input))
-        }
-        None => Ok(None),
+) -> Result<Option<AssembleBlockInput>, KeySpaceError> {
+    let input = base.read_rlp(&ASSEMBLE_BLOCK_INPUT_KEY)?;
+    if input.is_some() {
+        base.delete(&ASSEMBLE_BLOCK_INPUT_KEY);
     }
+    Ok(input)
 }
 
 pub fn read_single_tx_execution_input(
