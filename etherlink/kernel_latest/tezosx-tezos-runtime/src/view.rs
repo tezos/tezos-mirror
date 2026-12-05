@@ -452,7 +452,7 @@ mod tests {
     #[test]
     fn classify_interpret_error_other_is_bad_request() {
         assert!(matches!(
-            classify_interpret_error(InterpretError::MutezOverflow),
+            classify_interpret_error(InterpretError::Overflow),
             TezosXRuntimeError::BadRequest(_)
         ));
     }

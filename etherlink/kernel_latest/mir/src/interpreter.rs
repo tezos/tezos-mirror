@@ -48,9 +48,6 @@ pub enum InterpretError {
     /// Cryptographic error.
     #[error(transparent)]
     CryptoError(#[from] CryptoError),
-    /// When performing mutez arithmetic, an overflow occurred.
-    #[error("mutez overflow")]
-    MutezOverflow,
     /// During a type conversion, a negative mutez was found.
     #[error("negative mutez")]
     NegativeMutez,
