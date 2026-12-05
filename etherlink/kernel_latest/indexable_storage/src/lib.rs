@@ -3,6 +3,7 @@
 //
 // SPDX-License-Identifier: MIT
 
+use tezos_smart_rollup_keyspace::extensions::KeySpaceExtNum;
 use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceError, ReadKind};
 use tezos_storage::error::StorageReadErrorKind;
 use thiserror::Error;
@@ -46,18 +47,11 @@ impl KeyspaceIndexableStorage {
         Key::try_from(format!("{}/length", self.prefix)).map_err(Into::into)
     }
 
-    /// `length` returns the number of keys in the storage. If the length
-    /// key does not exist, the storage is considered as empty and returns
-    /// '0'.
+    /// Returns the number of values in the storage: the little-endian `u64`
+    /// at `<prefix>/length`, or 0 when that value is absent or shorter than
+    /// 8 bytes.
     pub fn length(&self, ks: &impl KeySpace) -> Result<u64, IndexableStorageError> {
-        // The buffer is zero-initialised and the read size deliberately
-        // unchecked, so a missing key is an empty storage and a short value
-        // is zero-extended.
-        let mut bytes = [0u8; std::mem::size_of::<u64>()];
-        match ks.read(&self.length_key()?, 0, &mut bytes) {
-            Some(_) => Ok(u64::from_le_bytes(bytes)),
-            None => Ok(0),
-        }
+        Ok(ks.get_le_or(&self.length_key()?, 0))
     }
 
     fn store_length(
@@ -145,6 +139,15 @@ mod tests {
     fn test_keyspace_empty() {
         let mut host = MockKernelHost::default();
         let ks = host.load_or_create("/indexed".parse().unwrap()).unwrap();
+        assert_eq!(keyspace_storage().length(&ks).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_keyspace_short_length_is_empty() {
+        let mut host = MockKernelHost::default();
+        let mut ks = host.load_or_create("/indexed".parse().unwrap()).unwrap();
+        ks.set(&Key::from_static(b"/values/length"), [1u8; 4])
+            .unwrap();
         assert_eq!(keyspace_storage().length(&ks).unwrap(), 0);
     }
 
