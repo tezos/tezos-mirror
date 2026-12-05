@@ -33,7 +33,6 @@ use tezos_ethereum::{
     block::{BlockConstants, BlockFees},
     rlp_helpers::{
         append_timestamp, decode_field, decode_field_u256_le, decode_timestamp, next,
-        FromRlpBytes,
     },
 };
 use tezos_evm_logging::__trace_kernel_add_attrs;
@@ -137,15 +136,12 @@ pub fn read_assemble_block_input(
 
 pub fn read_single_tx_execution_input(
     base: &mut impl KeySpace,
-) -> Result<Option<SingleTxExecutionInput>, Error> {
-    match base.get(&SINGLE_TX_EXECUTION_INPUT_KEY) {
-        Some(bytes) => {
-            let input = SingleTxExecutionInput::from_rlp_bytes(&bytes)?;
-            base.delete(&SINGLE_TX_EXECUTION_INPUT_KEY);
-            Ok(Some(input))
-        }
-        None => Ok(None),
+) -> Result<Option<SingleTxExecutionInput>, KeySpaceError> {
+    let input = base.read_rlp(&SINGLE_TX_EXECUTION_INPUT_KEY)?;
+    if input.is_some() {
+        base.delete(&SINGLE_TX_EXECUTION_INPUT_KEY);
     }
+    Ok(input)
 }
 
 fn block_constants(
