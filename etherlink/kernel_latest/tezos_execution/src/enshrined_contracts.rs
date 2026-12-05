@@ -1735,7 +1735,6 @@ where
             | TezosXRuntimeError::ConversionError(_)
             | TezosXRuntimeError::Runtime(_)
             | TezosXRuntimeError::Storage(_)
-            | TezosXRuntimeError::Path(_)
             | TezosXRuntimeError::Custom(_)
             | TezosXRuntimeError::BadRequest(_)
             | TezosXRuntimeError::NotFound(_)

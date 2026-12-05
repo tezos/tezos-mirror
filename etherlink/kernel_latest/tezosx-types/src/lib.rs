@@ -168,8 +168,6 @@ pub enum TezosXRuntimeError {
     Runtime(#[from] RuntimeError),
     #[error("Storage error: {0}")]
     Storage(KernelStorageError),
-    #[error("Path error: {0}")]
-    Path(#[from] tezos_smart_rollup_host::path::PathError),
     #[error(transparent)]
     Key(#[from] tezos_smart_rollup_keyspace::KeyError),
     /// A read or a write of a key space failed.
