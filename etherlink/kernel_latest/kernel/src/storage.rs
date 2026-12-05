@@ -697,9 +697,20 @@ fn path_not_found() -> tezos_storage::error::Error {
     tezos_storage::error::Error::Runtime(RuntimeError::PathNotFound)
 }
 
-pub fn read_l1_level(base: &impl KeySpace) -> Result<u32, Error> {
-    base.get_le(&L1_LEVEL_KEY)
-        .ok_or_else(|| path_not_found().into())
+/// Reads the last L1 level seen from `/base`.
+///
+/// Errors with [`StorageReadErrorKind::NotFound`] when it is absent or holds
+/// fewer than 4 bytes.
+pub fn read_l1_level(
+    base: &impl KeySpace,
+) -> Result<u32, KeySpaceError<StorageReadErrorKind>> {
+    base.get_le(&L1_LEVEL_KEY).ok_or_else(|| {
+        KeySpaceError::read(
+            base.name(),
+            &L1_LEVEL_KEY,
+            ReadKind::Ext(StorageReadErrorKind::NotFound),
+        )
+    })
 }
 
 pub fn store_l1_level(base: &mut impl KeySpace, level: u32) -> Result<(), Error> {
