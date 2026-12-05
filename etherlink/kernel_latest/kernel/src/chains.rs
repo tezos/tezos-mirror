@@ -50,7 +50,7 @@ use tezos_execution::{
 use tezos_smart_rollup::types::Timestamp;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
-use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError, KeySpaceLoader};
 use tezos_tezlink::{
     block::{AppliedOperation, TezBlock},
     enc_wrappers::BlockNumber,
@@ -391,15 +391,15 @@ pub struct TezosXBlockConstants {
 
 fn read_or_init_michelson_to_evm_gas_multiplier(
     evm_world_state: &mut impl KeySpace,
-) -> u64 {
+) -> Result<u64, KeySpaceError> {
     match read_michelson_to_evm_gas_multiplier(evm_world_state) {
-        Some(value) => value,
+        Some(value) => Ok(value),
         None => {
-            let _ = store_michelson_to_evm_gas_multiplier(
+            store_michelson_to_evm_gas_multiplier(
                 evm_world_state,
                 DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER,
-            );
-            DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER
+            )?;
+            Ok(DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER)
         }
     }
 }
@@ -431,7 +431,7 @@ impl TezosXChainConfig {
             .to_mutez_exact()
             .map_err(|_| crate::Error::InvalidConversion)?;
         let michelson_to_evm_gas_multiplier =
-            read_or_init_michelson_to_evm_gas_multiplier(evm_world_state);
+            read_or_init_michelson_to_evm_gas_multiplier(evm_world_state)?;
         Ok(TezosXBlockConstants {
             evm_runtime_block_constants: block_in_progress.constants(
                 self.evm_chain_id,
