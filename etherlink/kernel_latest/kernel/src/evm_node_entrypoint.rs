@@ -26,7 +26,7 @@ use mir::gas::Gas;
 use mir::parser::Parser;
 use primitive_types::{H160, H256, U256};
 use revm_etherlink::storage::block_scope::{BlockScope, Close, Opening};
-use rlp::{Rlp, RlpStream};
+use rlp::Rlp;
 use std::collections::HashMap;
 use tezos_crypto_rs::hash::OperationHash;
 use tezos_crypto_rs::public_key_hash::PublicKeyHash;
@@ -49,6 +49,7 @@ use tezos_execution::{RunCodeError, RunCodeOutput, RunCodeParams};
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup_host::storage::{CoreStorage, StorageV1};
 use tezos_smart_rollup_host::wasm::WasmHost;
+use tezos_smart_rollup_keyspace::extensions::KeySpaceExtRlp;
 use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceLoader};
 use tezosx_interfaces::{AliasInfo, Registry};
 use tezosx_types::{canonicalize_native_address, Mutez, RuntimeId};
@@ -547,9 +548,7 @@ where
         }
     };
     // Result is RLP-encoded as a value containing the serialized operation.
-    let mut stream = RlpStream::new();
-    stream.append(&op_bytes);
-    if let Err(err) = base.set(&TEZOSX_SIMULATION_RESULT_KEY, stream.out()) {
+    if let Err(err) = base.store_rlp(&TEZOSX_SIMULATION_RESULT_KEY, &op_bytes) {
         log!(Error, "Error writing Tezos X simulation result: {:?}", err);
     }
 }
