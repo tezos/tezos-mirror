@@ -32,7 +32,6 @@ use tezos_evm_runtime::runtime_keyspaces::BlueprintKeyspaces;
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup::types::Timestamp;
 use tezos_smart_rollup_core::MAX_INPUT_MESSAGE_SIZE;
-use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_keyspace::extensions::{KeySpaceExtNum, KeySpaceExtRlp};
 use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError, ReadKind};
 use tezos_tezlink::block::TezBlock;
@@ -787,16 +786,15 @@ fn invalidate_blueprint(
     delete_blueprint(base, number)
 }
 
-// Reads a single blueprint chunk through the `/base` keyspace.
+// Reads a single blueprint chunk through the `/base` keyspace, `None` when it
+// was not received.
 fn read_blueprint_chunk(
     base: &impl KeySpace,
     number: U256,
     chunk_index: u16,
-) -> Result<StoreBlueprint, Error> {
+) -> Result<Option<StoreBlueprint>, Error> {
     let key = blueprint_chunk_key(number, chunk_index)?;
-    base.read_rlp(&key)?.ok_or_else(|| {
-        tezos_storage::error::Error::Runtime(RuntimeError::PathNotFound).into()
-    })
+    Ok(base.read_rlp(&key)?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -816,14 +814,9 @@ fn read_all_chunks_and_validate(
         return Ok((None, 0));
     };
     for i in 0..nb_chunks {
-        let chunk = read_blueprint_chunk(base, number, i);
-        let stored_chunk = match chunk {
-            Ok(chunk) => chunk,
-            Err(Error::Storage(StorageError::Runtime(RuntimeError::PathNotFound))) => {
-                delete_blueprint(base, number)?;
-                return Ok((None, 0));
-            }
-            Err(err) => return Err(err.into()),
+        let Some(stored_chunk) = read_blueprint_chunk(base, number, i)? else {
+            delete_blueprint(base, number)?;
+            return Ok((None, 0));
         };
         // The tick model is based on the size of the chunk, we overapproximate it.
         size += MAX_INPUT_MESSAGE_SIZE;
@@ -1311,7 +1304,9 @@ mod tests {
             U256::zero()
         );
         assert_eq!(
-            read_blueprint_chunk(&base, number, chunk_index).unwrap(),
+            read_blueprint_chunk(&base, number, chunk_index)
+                .unwrap()
+                .unwrap(),
             StoreBlueprint::SequencerChunk(chunk)
         );
 
@@ -1320,6 +1315,27 @@ mod tests {
         delete_blueprint(&mut base, number).unwrap();
         assert!(!blueprint_exists(&base, number).unwrap());
         assert!(rk.host_mut().store_read_all(&chunk_path).is_err());
+    }
+
+    #[test]
+    fn missing_sequencer_chunk_removes_the_partial_blueprint() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let next = NextBlueprintInfo::genesis();
+        let first = UnsignedSequencerBlueprint {
+            chunk: vec![7],
+            number: next.number,
+            nb_chunks: 2,
+            chunk_index: 0,
+            chain_id: None,
+        };
+        store_sequencer_blueprint(&mut base, first).unwrap();
+        assert!(blueprint_exists(&base, next.number).unwrap());
+        assert_eq!(
+            read_blueprint(&mut base, &Configuration::default(), &next).unwrap(),
+            (None, 0)
+        );
+        assert!(!blueprint_exists(&base, next.number).unwrap());
     }
 
     #[test]
