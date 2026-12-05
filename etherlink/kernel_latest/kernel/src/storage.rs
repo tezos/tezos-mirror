@@ -25,7 +25,6 @@ use tezos_evm_runtime::runtime_keyspaces::{
     load_in_safe_copy, COMMON_WORLD_STATE_KEYSPACE_NAME,
 };
 use tezos_indexable_storage::KeyspaceIndexableStorage;
-use tezos_smart_rollup::host::RuntimeError;
 use tezos_smart_rollup_encoding::public_key_hash::PublicKeyHash;
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
 #[cfg(test)]
@@ -829,14 +828,23 @@ pub fn read_storage_version(
     }
 }
 
-pub fn read_kernel_version(base: &impl KeySpace) -> Result<String, Error> {
+/// Reads the version of the kernel that last ran, from `/base`, or `None` when
+/// it is absent.
+///
+/// Errors with [`StorageReadErrorKind::InvalidUtf8`] when the value is not UTF-8
+/// text.
+pub fn read_kernel_version(
+    base: &impl KeySpace,
+) -> Result<Option<String>, KeySpaceError<StorageReadErrorKind>> {
     match base.get(&KERNEL_VERSION_KEY) {
-        Some(bytes) => {
-            let kernel_version =
-                std::str::from_utf8(&bytes).map_err(|_| Error::InvalidConversion)?;
-            Ok(kernel_version.to_owned())
-        }
-        None => Err(RuntimeError::PathNotFound.into()),
+        None => Ok(None),
+        Some(bytes) => String::from_utf8(bytes).map(Some).map_err(|err| {
+            KeySpaceError::read(
+                base.name(),
+                &KERNEL_VERSION_KEY,
+                ReadKind::Ext(StorageReadErrorKind::InvalidUtf8(err)),
+            )
+        }),
     }
 }
 
@@ -1478,7 +1486,10 @@ pub(crate) mod tests {
         assert!(base.contains(&super::STORAGE_VERSION_KEY));
 
         super::store_kernel_version(&mut base, "kernel-test").unwrap();
-        assert_eq!(super::read_kernel_version(&base).unwrap(), "kernel-test");
+        assert_eq!(
+            super::read_kernel_version(&base).unwrap().as_deref(),
+            Some("kernel-test")
+        );
         assert_eq!(
             rk.host_mut()
                 .store_read_all(&RefPath::assert_from(b"/base/kernel_version"))
@@ -1540,6 +1551,36 @@ pub(crate) mod tests {
                 999
             )))
         ));
+    }
+
+    #[test]
+    fn read_kernel_version_of_an_absent_or_non_utf8_value() {
+        use tezos_smart_rollup_keyspace::{ErrorKind, ReadKind};
+        use tezosx_types::StorageReadErrorKind;
+
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        assert_eq!(super::read_kernel_version(&base).unwrap(), None);
+
+        base.set(&super::KERNEL_VERSION_KEY, [0xff]).unwrap();
+        let error = super::read_kernel_version(&base).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::Read(ReadKind::Ext(StorageReadErrorKind::InvalidUtf8(_)))
+        ));
+    }
+
+    #[test]
+    fn store_kernel_version_if_changed_replaces_a_non_utf8_version() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        base.set(&super::KERNEL_VERSION_KEY, [0xff]).unwrap();
+
+        crate::store_kernel_version_if_changed(&mut base).unwrap();
+        assert_eq!(
+            super::read_kernel_version(&base).unwrap().as_deref(),
+            Some(crate::KERNEL_VERSION)
+        );
     }
 
     #[test]

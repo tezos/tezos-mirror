@@ -166,15 +166,19 @@ where
 
 /// Writes [`KERNEL_VERSION`] in `base` unless `base` already holds it. Fails
 /// when the write fails.
+///
+/// A stored version that is not UTF-8 text is logged, then replaced.
 fn store_kernel_version_if_changed(base: &mut impl KeySpace) -> Result<(), Error> {
     match read_kernel_version(base) {
-        Ok(kernel_version) => {
-            if kernel_version != KERNEL_VERSION {
-                store_kernel_version(base, KERNEL_VERSION)?
-            };
-            Ok(())
+        Ok(Some(version)) if version == KERNEL_VERSION => Ok(()),
+        Ok(_) => store_kernel_version(base, KERNEL_VERSION),
+        Err(err) => {
+            log!(
+                Error,
+                "Replacing the kernel version that does not read: {err}"
+            );
+            store_kernel_version(base, KERNEL_VERSION)
         }
-        Err(_) => store_kernel_version(base, KERNEL_VERSION),
     }
 }
 

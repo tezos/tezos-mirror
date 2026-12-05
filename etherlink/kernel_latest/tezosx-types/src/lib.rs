@@ -30,6 +30,7 @@ pub use pricing::{
 pub use wei::{Wei, WeiError, WeiToMutezError, ONE_MUTEZ_WEI};
 
 use primitive_types::U256;
+use std::string::FromUtf8Error;
 use tezos_crypto_rs::base58::FromBase58CheckError;
 use tezos_data_encoding::{enc::BinWriter, encoding::HasEncoding, nom::NomReader};
 use tezos_smart_rollup_host::runtime::RuntimeError;
@@ -147,6 +148,10 @@ pub enum StorageReadErrorKind {
     /// The value is a number that names no storage version of the kernel.
     #[error("{0} is not a known storage version")]
     UnknownStorageVersion(u64),
+
+    /// The value is not UTF-8 text.
+    #[error("value is not UTF-8 text: {0}")]
+    InvalidUtf8(#[from] FromUtf8Error),
 }
 
 impl tezos_smart_rollup_keyspace::ExtensionError for StorageReadErrorKind {}
