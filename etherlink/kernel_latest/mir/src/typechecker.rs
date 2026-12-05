@@ -513,10 +513,6 @@ pub enum NoMatchingOverloadReason {
     /// Expected a type `or 'a 'b` in the input stack, but did not find it.
     #[error("expected or 'a 'b, but got {0:?}")]
     ExpectedOr(Type),
-    /// Expected a comparable type in the input stack, but it was not
-    /// comparable.
-    #[error("type not comparable: {0:?}")]
-    TypeNotComparable(Type),
 }
 
 /// More detailed explanation for [TcError::StacksNotEqual]
