@@ -228,7 +228,9 @@ fn retrieve_base_fee_per_gas(
     }
 }
 
-fn read_or_init_da_fee(evm_world_state: &mut impl KeySpace) -> Result<U256, Error> {
+fn read_or_init_da_fee(
+    evm_world_state: &mut impl KeySpace,
+) -> Result<U256, KeySpaceError> {
     match read_da_fee(evm_world_state) {
         Some(da_fee) => Ok(da_fee),
         None => {
