@@ -35,7 +35,6 @@ use tezos_data_encoding::nom::NomReader;
 use tezos_ethereum::{
     rlp_helpers::{
         append_option_canonical, decode_field, decode_field_bool, decode_tx_hash, next,
-        FromRlpBytes,
     },
     transaction::TransactionHash,
 };
@@ -95,8 +94,12 @@ where
     let Some(mut bk) = load_keyspaces_or_log(&mut kernel_host) else {
         return;
     };
-    let payload = bk.base().get(&DELAYED_INPUT_KEY).unwrap();
-    let transaction = Transaction::from_rlp_bytes(&payload).unwrap().into();
+    let transaction = bk
+        .base()
+        .read_rlp::<Transaction>(&DELAYED_INPUT_KEY)
+        .unwrap()
+        .unwrap()
+        .into();
     let mut delayed_inbox = DelayedInbox::from_base(bk.base()).unwrap();
     let common = fetch_common_config(&bk);
     delayed_inbox
