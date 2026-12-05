@@ -13,6 +13,8 @@
   it is no longer than the integer.
 - Add `KeySpaceExtRlp` behind the `rlp` feature, `store_rlp`, `read_rlp` and
   `read_rlp_or` for every `KeySpace`.
+- Add `store_rlp_list` to `KeySpaceExtRlp`. It writes a slice of values as one
+  rlp list.
 - Add `KeySpaceExtBin` behind the `tezos-encoding` feature, `store_bin`,
   `read_nom` and `read_nom_or` for every `KeySpace`.
 - `reveal_loop` fails with `RevealLoopError`, in place of a `&'static str`,

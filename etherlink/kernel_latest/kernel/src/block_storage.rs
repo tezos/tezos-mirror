@@ -11,6 +11,7 @@ use tezos_ethereum::{
     transaction::{TransactionObject, TransactionReceipt},
 };
 use tezos_evm_logging::{log, Level::Info};
+use tezos_smart_rollup_keyspace::extensions::KeySpaceExtRlp;
 use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError};
 use tezos_tezlink::block::TezBlock;
 
@@ -142,9 +143,9 @@ pub fn store_current_transactions_objects(
     evm_world_state: &mut impl KeySpace,
     transactions_objects: &[TransactionObject],
 ) -> Result<(), KeySpaceError> {
-    evm_world_state.set(
+    evm_world_state.store_rlp_list(
         &CURRENT_BLOCK_TRANSACTIONS_OBJECTS_KEY,
-        rlp::encode_list(transactions_objects),
+        transactions_objects,
     )
 }
 
