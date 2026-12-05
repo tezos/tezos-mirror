@@ -8,13 +8,13 @@ use revm::{
     primitives::{Address, Bytes, B256, KECCAK_EMPTY, U256},
     state::{AccountInfo as RevmAccountInfo, Bytecode},
 };
-use rlp::{Decodable, Encodable, Rlp};
+use rlp::{Decodable, Rlp};
 use tezos_crypto_rs::hash::ContractKt1Hash;
 use tezos_crypto_rs::public_key::PublicKey;
 use tezos_data_encoding::{enc::BinWriter, nom::NomReader};
 use tezos_ethereum::keyspace::{KeySpaceExtHash, KeySpaceExtU256};
 use tezos_smart_rollup_host::runtime::RuntimeError;
-use tezos_smart_rollup_keyspace::extensions::KeySpaceExtNum;
+use tezos_smart_rollup_keyspace::extensions::{KeySpaceExtNum, KeySpaceExtRlp};
 use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceError};
 use tezos_storage::keyspace::KeySpaceExtB58;
 use tezosx_interfaces::{AliasInfo, Origin};
@@ -736,7 +736,7 @@ impl StorageAccount {
         deposit: &FaDepositWithProxy,
     ) -> Result<(), EvmDbError> {
         let deposit_key = self.deposit_key(deposit_id)?;
-        Ok(eth_accounts.set(&deposit_key, deposit.rlp_bytes())?)
+        Ok(eth_accounts.store_rlp(&deposit_key, deposit)?)
     }
 
     pub(crate) fn read_deposit_from_queue(
