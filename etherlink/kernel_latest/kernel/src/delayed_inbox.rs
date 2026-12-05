@@ -415,7 +415,7 @@ impl DelayedInbox {
             configured_timeout
         };
         let current_level = storage::read_l1_level(base)?;
-        let min_levels = storage::read_delayed_inbox_min_levels_or_default(base)?;
+        let min_levels = storage::read_delayed_inbox_min_levels_or_default(base);
         let popped =
             self.first_if_timed_out(base, now, timeout, current_level, min_levels)?;
         Ok(popped.is_some())

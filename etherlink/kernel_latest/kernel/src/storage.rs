@@ -1037,9 +1037,7 @@ pub fn read_delayed_inbox_timeout_or_default(base: &impl KeySpace) -> u64 {
     timeout
 }
 
-pub fn read_delayed_inbox_min_levels_or_default(
-    base: &impl KeySpace,
-) -> anyhow::Result<u32> {
+pub fn read_delayed_inbox_min_levels_or_default(base: &impl KeySpace) -> u32 {
     let default_min_levels: u32 = 720;
     let min_levels: u32 =
         base.get_le_or(&DELAYED_INBOX_MIN_LEVELS_KEY, default_min_levels);
@@ -1052,7 +1050,7 @@ pub fn read_delayed_inbox_min_levels_or_default(
     } else {
         log!(Debug, "Using delayed inbox minimum levels: {}", min_levels);
     }
-    Ok(min_levels)
+    min_levels
 }
 
 pub fn read_tracer_input(base: &impl KeySpace) -> anyhow::Result<Option<TracerInput>> {
@@ -1408,10 +1406,7 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_eq!(super::read_delayed_inbox_timeout_or_default(&base), 3600);
-        assert_eq!(
-            super::read_delayed_inbox_min_levels_or_default(&base).unwrap(),
-            120
-        );
+        assert_eq!(super::read_delayed_inbox_min_levels_or_default(&base), 120);
         assert!(super::enable_tezos_runtime(&base));
         assert!(super::enable_michelson_gas_refund(&base));
     }
@@ -1425,10 +1420,7 @@ pub(crate) mod tests {
         let base = load_base(&mut host).unwrap();
 
         assert_eq!(super::read_delayed_inbox_timeout_or_default(&base), 43200);
-        assert_eq!(
-            super::read_delayed_inbox_min_levels_or_default(&base).unwrap(),
-            720
-        );
+        assert_eq!(super::read_delayed_inbox_min_levels_or_default(&base), 720);
         assert!(!super::enable_tezos_runtime(&base));
         assert!(!super::enable_michelson_gas_refund(&base));
     }
