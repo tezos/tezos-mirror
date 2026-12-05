@@ -106,8 +106,6 @@ pub enum ValidityError {
     OutOfGas,
     #[error("Operation not supported")]
     UnsupportedOperation,
-    #[error("Failed to serialize operation for DA fee computation.")]
-    FailedToSerializeOperation,
     #[error("Insufficient fee: the total fees for this batch do not cover DA cost.")]
     InsufficientFee,
     #[error("The public key hash {0} is inconsistent with the public key provided.")]
@@ -218,8 +216,6 @@ pub enum StatefulAccountError {
 pub enum TransferError {
     #[error(transparent)]
     BalanceTooLow(BalanceTooLow),
-    #[error("{0} is unspendable")]
-    UnspendableContract(Contract),
     /// A non-`default` entrypoint was called on an implicit account.
     #[error("No entrypoint {0} on an implicit account")]
     NoSuchEntrypoint(Entrypoint),
@@ -257,8 +253,6 @@ pub enum TransferError {
     FailedToExecuteInternalOperation(String),
     #[error("Failed to convert amount to Narith: {0}")]
     MirAmountToNarithError(String),
-    #[error("Failed to convert Narith to amount: {0}")]
-    MirNarithToAmountError(String),
     /// A transfer of 0 tez towards `0`, an implicit account.
     #[error("Transactions of 0 tez towards {0}, an implicit account, are forbidden")]
     EmptyImplicitTransfer(Contract),
@@ -787,9 +781,6 @@ impl TransferError {
                 vec![("contract", contract.to_string())],
             ),
             TransferError::OutOfGas(_) => L1Error::gas_exhausted(),
-            TransferError::UnspendableContract(_) => {
-                fallback(ErrorKind::Permanent, "transfer.unspendable_contract")
-            }
             TransferError::MichelineSerializationError(_) => fallback(
                 ErrorKind::Permanent,
                 "transfer.micheline_serialization_error",
@@ -825,9 +816,6 @@ impl TransferError {
             ),
             TransferError::MirAmountToNarithError(_) => {
                 fallback(ErrorKind::Temporary, "transfer.mir_amount_to_narith_error")
-            }
-            TransferError::MirNarithToAmountError(_) => {
-                fallback(ErrorKind::Temporary, "transfer.mir_narith_to_amount_error")
             }
             TransferError::StorageFeesConversion(_) => {
                 fallback(ErrorKind::Temporary, "transfer.storage_fees_conversion")
