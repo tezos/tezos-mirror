@@ -7,7 +7,6 @@ use alloy_primitives::{Address, U256};
 use revm_interpreter::Gas;
 use tezos_crypto_rs::{hash::ContractKt1Hash, public_key::PublicKey};
 use tezos_evm_logging::Level;
-use tezos_smart_rollup_host::path::PathError;
 use tezos_smart_rollup_keyspace::{KeyError, KeySpaceError};
 use tezosx_types::StorageReadErrorKind;
 use thiserror::Error;
@@ -20,8 +19,6 @@ use crate::{
 /// precompile call.
 #[derive(Debug, Error)]
 pub enum PrecompileStateError {
-    #[error(transparent)]
-    Path(#[from] PathError),
     /// A key of the read is not valid.
     #[error(transparent)]
     Key(#[from] KeyError),
