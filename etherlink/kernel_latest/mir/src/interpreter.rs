@@ -48,9 +48,6 @@ pub enum InterpretError {
     /// Cryptographic error.
     #[error(transparent)]
     CryptoError(#[from] CryptoError),
-    /// During a type conversion, a negative mutez was found.
-    #[error("negative mutez")]
-    NegativeMutez,
     /// Interpreter reached a `FAILWITH` instruction. Carries the type of the
     /// failed value and its binary Micheline, unparsed in optimized legacy
     /// mode. L1 unparses it in `Optimized` mode instead, so combs of 4 or
