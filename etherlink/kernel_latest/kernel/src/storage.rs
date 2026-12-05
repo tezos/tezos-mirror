@@ -306,13 +306,8 @@ pub fn store_http_traces_for_tx(
     traces: &[tezosx_journal::HttpTrace],
 ) -> Result<(), anyhow::Error> {
     let key = http_traces_key(tx_hash)?;
-    let mut stream = rlp::RlpStream::new_list(traces.len());
-    for trace in traces {
-        stream.append(trace);
-    }
-    let encoded = stream.out();
     common_world_state
-        .set(&key, encoded)
+        .store_rlp_list(&key, traces)
         .context("Failed to write the per-transaction HTTP traces.")
 }
 
