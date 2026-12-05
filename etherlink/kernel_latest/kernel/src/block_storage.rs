@@ -157,10 +157,7 @@ pub fn store_current_transactions_receipts(
     evm_world_state: &mut impl KeySpace,
     receipts: &[TransactionReceipt],
 ) -> Result<(), KeySpaceError> {
-    evm_world_state.set(
-        &CURRENT_BLOCK_TRANSACTIONS_RECEIPTS_KEY,
-        rlp::encode_list(receipts),
-    )
+    evm_world_state.store_rlp_list(&CURRENT_BLOCK_TRANSACTIONS_RECEIPTS_KEY, receipts)
 }
 
 /// Returns the current block of `evm_world_state`, or `None` when it has no
