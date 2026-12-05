@@ -56,6 +56,12 @@ pub fn read_sequencer(
     common_world_state.get_b58_public_key(&SEQUENCER_KEY_KEY)
 }
 
+/// Removes the sequencer public key from the `/common_world_state` keyspace.
+/// Does nothing when no key is stored.
+pub fn remove_sequencer(common_world_state: &mut impl KeySpace) {
+    common_world_state.delete(&SEQUENCER_KEY_KEY);
+}
+
 /// Key of the waiting governance sequencer upgrade, inside the
 /// `/common_world_state` keyspace.
 pub const GOVERNANCE_SEQUENCER_UPGRADE_KEY: Key = Key::from_static(b"/sequencer_upgrade");

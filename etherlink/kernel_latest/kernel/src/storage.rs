@@ -991,12 +991,6 @@ pub fn read_dal_publishers_whitelist(
     }
 }
 
-/// Removes the sequencer public key from the `/common_world_state` keyspace.
-/// Does nothing when no key is stored.
-pub fn remove_sequencer(common_world_state: &mut impl KeySpace) {
-    common_world_state.delete(&SEQUENCER_KEY_KEY);
-}
-
 /// Stores the base58check encoding of `public_key` in the
 /// `/common_world_state` keyspace.
 ///
@@ -1122,7 +1116,7 @@ pub(crate) mod tests {
         store_sequencer_key_change, write_sequencer_change_counter,
     };
     use revm_etherlink::storage::world_state_handler::{
-        read_sequencer, GOVERNANCE_SEQUENCER_UPGRADE_KEY,
+        read_sequencer, remove_sequencer, GOVERNANCE_SEQUENCER_UPGRADE_KEY,
     };
     use rlp::Encodable;
     use tezos_data_encoding::enc::BinWriter;
@@ -2161,7 +2155,7 @@ pub(crate) mod tests {
         assert_sequencer_state_bytes(rk.host(), "/common_world_state");
         assert_sequencer_state_reads(rk.common_world_state());
 
-        super::remove_sequencer(rk.common_world_state_mut());
+        remove_sequencer(rk.common_world_state_mut());
         assert!(rk
             .host()
             .store_has(&RefPath::assert_from(b"/common_world_state/sequencer"))
