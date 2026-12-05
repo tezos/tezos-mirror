@@ -224,8 +224,7 @@ const DELAYED_INBOX_MIN_LEVELS_KEY: Key = Key::from_static(b"/delayed_inbox_min_
 const KEEP_EVENTS_KEY: Key = Key::from_static(b"/keep_rollup_events");
 
 // Key to the DAL feature flag, inside the `/base` keyspace. If there is
-// nothing at this key, DAL is not used. Both reader (`enable_dal`) and writer
-// (`tweak_dal_activation`, migration only) go through the keyspace; the key
+// nothing at this key, DAL is not used. The installer writes it, and the key
 // resolves to the durable path `/base/feature_flags/enable_dal`.
 const ENABLE_DAL_KEY: Key = Key::from_static(b"/feature_flags/enable_dal");
 
@@ -236,9 +235,9 @@ const ENABLE_DAL_KEY: Key = Key::from_static(b"/feature_flags/enable_dal");
 const DISABLE_LEGACY_DAL_SIGNALS_KEY: Key =
     Key::from_static(b"/feature_flags/disable_legacy_dal_signals");
 
-// Key to the DAL slot indices to use, inside the `/base` keyspace. Both
-// reader (`dal_slots`) and writer (`store_dal_slots`, migration only) go
-// through the keyspace; the key resolves to the durable path `/base/dal_slots`.
+// Key to the DAL slot indices to use, inside the `/base` keyspace. The
+// installer writes it, and the key resolves to the durable path
+// `/base/dal_slots`.
 const DAL_SLOTS_KEY: Key = Key::from_static(b"/dal_slots");
 
 // Key to the whitelist of authorized DAL publishers (public key hashes).
