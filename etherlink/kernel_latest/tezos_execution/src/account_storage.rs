@@ -1175,17 +1175,6 @@ impl TezosImplicitAccount {
         }
     }
 
-    /// Does nothing, and never fails.
-    pub fn set_manager_pk_hash_internal(
-        &self,
-        _tez_accounts: &mut impl KeySpace,
-        _public_key_hash: &PublicKeyHash,
-    ) -> Result<(), KeySpaceError> {
-        // In TezosX, we do not need this function which is used in Tezlink
-        // only for backward compatibility.
-        Ok(())
-    }
-
     /// Records `public_key` as the revealed public key of the account, and creates the
     /// record of the account when it is absent.
     ///
@@ -1207,27 +1196,6 @@ impl TezosImplicitAccount {
         Ok(get_tezos_account_info_at(tez_accounts, &self.key)?.is_some())
     }
 
-    /// Does nothing, and never fails.
-    pub fn set_manager_public_key_hash(
-        &self,
-        tez_accounts: &mut impl KeySpace,
-    ) -> Result<(), KeySpaceError> {
-        self.set_manager_pk_hash_internal(tez_accounts, self.pkh())
-    }
-
-    /// This function is used to test a situation in which we have an
-    /// inconsistent manager pkh for an implicit account.
-    ///
-    /// Never fails.
-    #[cfg(test)]
-    pub fn force_set_manager_public_key_hash(
-        &self,
-        tez_accounts: &mut impl KeySpace,
-        pkh: &PublicKeyHash,
-    ) -> Result<(), KeySpaceError> {
-        self.set_manager_pk_hash_internal(tez_accounts, pkh)
-    }
-
     /// Allocate an account in the durable storage. Does nothing if account was
     /// already allocated.
     ///
@@ -1247,7 +1215,6 @@ impl TezosImplicitAccount {
         )?;
         // TODO: use a global counter instead of initializing counter at 0
         self.set_counter(tez_accounts, &0u64.into())?;
-        self.set_manager_public_key_hash(tez_accounts)?;
         Ok(false)
     }
 }
@@ -1611,7 +1578,7 @@ mod test {
     }
 
     #[test]
-    fn test_set_read_manager_public_key_hash() {
+    fn test_read_manager_of_an_unrevealed_account() {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
@@ -1622,12 +1589,12 @@ mod test {
         let contract = Contract::Implicit(pkh);
         let account = implicit_of(&contract);
 
+        account
+            .allocate(rk.tez_accounts_mut())
+            .expect("Account initialization should have succeeded");
+
         let pkh = PublicKeyHash::from_b58check(BOOTSTRAP1_PKH)
             .expect("PublicKeyHash base58 conversion should succeeded");
-
-        let () = account
-            .set_manager_public_key_hash(rk.tez_accounts_mut())
-            .expect("set_manager_public_key_hash should have succeeded");
 
         let manager = Manager::NotRevealed(pkh);
 
