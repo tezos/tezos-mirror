@@ -762,13 +762,12 @@ pub fn read_maximum_allowed_ticks(base: &impl KeySpace) -> Option<u64> {
     base.get_le(&MAXIMUM_ALLOWED_TICKS_KEY)
 }
 
-pub fn enter_stage_one(base: &mut impl KeySpace) -> Result<(), Error> {
-    base.set(&STAGE_ONE_WITNESS_KEY, b"").map_err(Error::from)
+pub fn enter_stage_one(base: &mut impl KeySpace) -> Result<(), KeySpaceError> {
+    base.set(&STAGE_ONE_WITNESS_KEY, b"")
 }
 
-pub fn leave_stage_one(base: &mut impl KeySpace) -> Result<(), Error> {
+pub fn leave_stage_one(base: &mut impl KeySpace) {
     base.delete(&STAGE_ONE_WITNESS_KEY);
-    Ok(())
 }
 
 pub fn inside_stage_one(base: &impl KeySpace) -> bool {

@@ -136,7 +136,7 @@ where
         configuration,
         chain_config.get_evm_chain_id(),
     );
-    leave_stage_one(bk.base_mut())?;
+    leave_stage_one(bk.base_mut());
     res
 }
 mod state_hash;
