@@ -31,7 +31,6 @@ use crate::ast::*;
 use crate::bls;
 use crate::context::{CtxTrait, TypecheckingCtx};
 use crate::gas::{interpret_cost, CompareError, CostOverflow, OutOfGas};
-use crate::interpreter::interpret_cost::SigCostError;
 use crate::lexer::Prim;
 use crate::serializer::DecodeError;
 use crate::stack::*;
@@ -279,15 +278,6 @@ impl From<BorrowedUnparseError> for InterpretError {
                     InterpretInvariant::UnparsedValueLacksProperty(prop),
                 )
             }
-        }
-    }
-}
-
-impl From<SigCostError> for InterpretError {
-    fn from(e: SigCostError) -> Self {
-        match e {
-            SigCostError::Crypto(err) => err.into(),
-            SigCostError::OutOfGas(err) => err.into(),
         }
     }
 }
