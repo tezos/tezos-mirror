@@ -9,12 +9,21 @@ use tezos_evm_logging::{log, Level::Info};
 use tezos_smart_rollup_keyspace::extensions::KeySpaceExtRlp;
 use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError};
 
-use crate::storage::world_state_handler::SEQUENCER_KEY_CHANGE_COUNTER_KEY;
 pub use evm_types::SequencerKeyChange;
 
 /// Key of the pending sequencer key change that the `change_sequencer_key`
 /// precompile stores, inside the `/common_world_state` keyspace.
 pub const SEQUENCER_KEY_CHANGE_KEY: Key = Key::from_static(b"/sequencer_key_change");
+
+/// Monotonic counter incremented on every sequencer key change (whether it
+/// went through the [`change_sequencer_key`] precompile or a governance
+/// upgrade). It is folded into the payload signed by the current sequencer when
+/// rotating, so a captured `(publicKey, signature)` calldata is bound to one
+/// specific counter value and cannot be replayed once the key has rotated again
+/// (e.g. after cycling back to a previously-used key). The key is inside the
+/// `/common_world_state` keyspace.
+pub const SEQUENCER_KEY_CHANGE_COUNTER_KEY: Key =
+    Key::from_static(b"/sequencer_change_counter");
 
 pub fn store_sequencer_key_change<Host>(
     common_world_state: &mut Host,

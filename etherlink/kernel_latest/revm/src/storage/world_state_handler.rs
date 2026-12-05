@@ -78,16 +78,6 @@ pub const GOVERNANCE_SEQUENCER_UPGRADE_KEY: Key = Key::from_static(b"/sequencer_
 /// Key of the sequencer public key in the `/common_world_state` keyspace.
 pub const SEQUENCER_KEY_KEY: Key = Key::from_static(b"/sequencer");
 
-/// Monotonic counter incremented on every sequencer key change (whether it
-/// went through the [`change_sequencer_key`] precompile or a governance
-/// upgrade). It is folded into the payload signed by the current sequencer when
-/// rotating, so a captured `(publicKey, signature)` calldata is bound to one
-/// specific counter value and cannot be replayed once the key has rotated again
-/// (e.g. after cycling back to a previously-used key). The key is inside the
-/// `/common_world_state` keyspace.
-pub const SEQUENCER_KEY_CHANGE_COUNTER_KEY: Key =
-    Key::from_static(b"/sequencer_change_counter");
-
 /// Path where an account nonce is stored. This should be prefixed with the path to
 /// where the account is stored for the world state or for the current transaction.
 const NONCE: Key = Key::from_static(b"/nonce");
