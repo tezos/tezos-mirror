@@ -1015,9 +1015,7 @@ pub fn store_event(base: &mut impl KeySpace, event: &Event) -> anyhow::Result<()
         .map_err(Into::into)
 }
 
-pub fn read_delayed_inbox_timeout_or_default(
-    base: &impl KeySpace,
-) -> anyhow::Result<u64> {
+pub fn read_delayed_inbox_timeout_or_default(base: &impl KeySpace) -> u64 {
     // The default timeout is 12 hours
     let default_timeout: u64 = 43200;
     let timeout: u64 = base.get_le_or(&DELAYED_INBOX_TIMEOUT_KEY, default_timeout);
@@ -1036,7 +1034,7 @@ pub fn read_delayed_inbox_timeout_or_default(
             timeout / 3600
         );
     }
-    Ok(timeout)
+    timeout
 }
 
 pub fn read_delayed_inbox_min_levels_or_default(
@@ -1409,10 +1407,7 @@ pub(crate) mod tests {
             )
             .unwrap();
 
-        assert_eq!(
-            super::read_delayed_inbox_timeout_or_default(&base).unwrap(),
-            3600
-        );
+        assert_eq!(super::read_delayed_inbox_timeout_or_default(&base), 3600);
         assert_eq!(
             super::read_delayed_inbox_min_levels_or_default(&base).unwrap(),
             120
@@ -1429,10 +1424,7 @@ pub(crate) mod tests {
         let mut host = MockKernelHost::default();
         let base = load_base(&mut host).unwrap();
 
-        assert_eq!(
-            super::read_delayed_inbox_timeout_or_default(&base).unwrap(),
-            43200
-        );
+        assert_eq!(super::read_delayed_inbox_timeout_or_default(&base), 43200);
         assert_eq!(
             super::read_delayed_inbox_min_levels_or_default(&base).unwrap(),
             720
