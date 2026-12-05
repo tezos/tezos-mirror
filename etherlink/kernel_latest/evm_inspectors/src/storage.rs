@@ -72,10 +72,8 @@ pub fn store_trace_failed(
     is_success: bool,
     hash: &Option<B256>,
 ) -> Result<(), InspectorError> {
-    common_world_state.set(
-        &trace_tx_key(hash, FAILED_SEGMENT)?,
-        [u8::from(!is_success)],
-    )?;
+    common_world_state
+        .store_le(&trace_tx_key(hash, FAILED_SEGMENT)?, &u8::from(!is_success))?;
     log!(Debug, "Store trace info: is_success {is_success}");
     Ok(())
 }
