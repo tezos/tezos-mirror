@@ -10,7 +10,7 @@ use crate::block_in_progress;
 use crate::block_storage;
 use crate::blueprint::Blueprint;
 use crate::blueprint_storage::{
-    delete_blueprint, read_blueprint, read_next_blueprint_info,
+    delete_blueprint, read_blueprint, read_next_blueprint_info_or_genesis,
     store_current_block_header, BlockHeader, ChainHeader, EVMBlockHeader,
     NextBlueprintInfo,
 };
@@ -403,7 +403,7 @@ fn drop_next_blueprint(
     bk: &mut BlueprintKeyspaces<impl KeySpace>,
     config: &mut Configuration,
 ) -> anyhow::Result<()> {
-    let next = read_next_blueprint_info(bk.common_world_state())?;
+    let next = read_next_blueprint_info_or_genesis(bk.common_world_state())?;
     drop_invalid_blueprint(bk.base_mut(), config, &next)
 }
 
@@ -533,7 +533,7 @@ where
     // in blocks is set to the pool address.
     let coinbase = sequencer_pool_address.unwrap_or_default();
 
-    let next = read_next_blueprint_info(bk.common_world_state())?;
+    let next = read_next_blueprint_info_or_genesis(bk.common_world_state())?;
 
     let registry = chain_config.init_registry();
 
@@ -1312,7 +1312,8 @@ mod tests {
         store_blueprints(&mut base, vec![blueprint(vec![])]);
         let mut config = dummy_configuration();
         let mut live = RuntimeKeyspaces::init(&mut host).unwrap();
-        let next = read_next_blueprint_info(live.common_world_state()).unwrap();
+        let next =
+            read_next_blueprint_info_or_genesis(live.common_world_state()).unwrap();
         let error = BlockScope::run(&mut live, Opening::Start, |scope| {
             let copy = scope.rk_mut();
             copy.tez_accounts_mut().set(&probe, b"block").unwrap();

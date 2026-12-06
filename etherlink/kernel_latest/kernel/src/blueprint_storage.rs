@@ -318,12 +318,12 @@ pub fn store_inbox_blueprint(
     base: &mut impl KeySpace,
     blueprint: Blueprint,
 ) -> anyhow::Result<()> {
-    let number = read_next_blueprint_number(common_world_state)?;
+    let number = read_next_blueprint_number_or_zero(common_world_state)?;
     Ok(store_inbox_blueprint_by_number(base, blueprint, number)?)
 }
 
 #[inline(always)]
-pub fn read_next_blueprint_number(
+pub fn read_next_blueprint_number_or_zero(
     common_world_state: &impl KeySpace,
 ) -> Result<U256, Error> {
     match read_current_blueprint_header(common_world_state) {
@@ -492,7 +492,7 @@ impl NextBlueprintInfo {
 }
 
 /// Reads the info of the blueprint after the current block header; genesis if there is no header.
-pub fn read_next_blueprint_info(
+pub fn read_next_blueprint_info_or_genesis(
     common_world_state: &impl KeySpace,
 ) -> Result<NextBlueprintInfo, Error> {
     match read_current_block_header::<EVMBlockHeader>(common_world_state) {
@@ -905,7 +905,7 @@ pub fn read_next_blueprint(
     bk: &mut BlueprintKeyspaces<impl KeySpace>,
     config: &mut Configuration,
 ) -> anyhow::Result<(Option<Blueprint>, usize)> {
-    let next = read_next_blueprint_info(bk.common_world_state())?;
+    let next = read_next_blueprint_info_or_genesis(bk.common_world_state())?;
     read_blueprint(bk.base_mut(), config, &next)
 }
 
@@ -1079,7 +1079,7 @@ mod tests {
         assert!(blueprint.0.is_none());
 
         // Next number should be 0, as we didn't read one
-        let number = read_next_blueprint_number(bk.common_world_state())
+        let number = read_next_blueprint_number_or_zero(bk.common_world_state())
             .expect("Should be able to read next blueprint number");
         assert!(number.is_zero());
 
@@ -1196,7 +1196,7 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert_eq!(
-            read_next_blueprint_info(rk.common_world_state()).unwrap(),
+            read_next_blueprint_info_or_genesis(rk.common_world_state()).unwrap(),
             NextBlueprintInfo::genesis()
         );
 
@@ -1217,7 +1217,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            read_next_blueprint_info(rk.common_world_state()).unwrap(),
+            read_next_blueprint_info_or_genesis(rk.common_world_state()).unwrap(),
             NextBlueprintInfo {
                 number: 8.into(),
                 previous_timestamp: Timestamp::from(10),
@@ -1228,7 +1228,7 @@ mod tests {
         rk.common_world_state_mut()
             .set(&CURRENT_BLOCK_HEADER_KEY, b"not a header")
             .unwrap();
-        assert!(read_next_blueprint_info(rk.common_world_state()).is_err());
+        assert!(read_next_blueprint_info_or_genesis(rk.common_world_state()).is_err());
     }
 
     /// The current Tezos block header resolves to

@@ -5,7 +5,9 @@
 //
 // SPDX-License-Identifier: MIT
 
-use crate::blueprint_storage::{read_next_blueprint_number, store_sequencer_blueprint};
+use crate::blueprint_storage::{
+    read_next_blueprint_number_or_zero, store_sequencer_blueprint,
+};
 use crate::bridge::Deposit;
 use crate::chains::{ExperimentalFeatures, TezosXTransaction};
 use crate::configuration::{CommonConfig, SequencerConfig, TezosContracts};
@@ -255,7 +257,7 @@ impl InputHandler for SequencerInput {
                 let slot_size = params.slot_size;
                 let page_size = params.page_size;
                 let next_blueprint_number: U256 =
-                    read_next_blueprint_number(bk.common_world_state())?;
+                    read_next_blueprint_number_or_zero(bk.common_world_state())?;
                 let base = bk.base_mut();
                 for signal in signals.0.iter() {
                     let published_level = signal.published_level;
@@ -438,7 +440,7 @@ where
     }
 
     let next_blueprint_number: U256 =
-        read_next_blueprint_number(bk.common_world_state())?;
+        read_next_blueprint_number_or_zero(bk.common_world_state())?;
     let base = bk.base_mut();
 
     log!(
@@ -688,7 +690,7 @@ where
     // during this kernel run.
     let mut inbox_is_empty = true;
     let next_blueprint_number: U256 =
-        read_next_blueprint_number(bk.common_world_state())?;
+        read_next_blueprint_number_or_zero(bk.common_world_state())?;
     let experimental_features = ExperimentalFeatures::read_from_storage(bk.base());
     let legacy_dal_signals_disabled =
         crate::storage::is_legacy_dal_signals_disabled(bk.base());

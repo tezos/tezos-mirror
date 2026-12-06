@@ -121,7 +121,7 @@ index fe802ad6f3..63a88dabb2 100644
 @@ -534,6 +534,7 @@ where
      let coinbase = sequencer_pool_address.unwrap_or_default();
 
-     let next = read_next_blueprint_info(bk.common_world_state())?;
+     let next = read_next_blueprint_info_or_genesis(bk.common_world_state())?;
 +    delete_blueprint(bk.base_mut(), next.number)?;
 
      let registry = chain_config.init_registry();

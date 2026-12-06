@@ -5,8 +5,9 @@
 
 use crate::blueprint::Blueprint;
 use crate::blueprint_storage::{
-    clear_all_blueprints, read_next_blueprint_info, read_next_blueprint_number,
-    store_inbox_blueprint_by_number, NextBlueprintInfo,
+    clear_all_blueprints, read_next_blueprint_info_or_genesis,
+    read_next_blueprint_number_or_zero, store_inbox_blueprint_by_number,
+    NextBlueprintInfo,
 };
 use crate::chains::TezosXTransaction;
 use crate::configuration::{
@@ -49,7 +50,7 @@ where
             timestamp,
         };
         // Store the blueprint.
-        let number = read_next_blueprint_number(bk.common_world_state())?;
+        let number = read_next_blueprint_number_or_zero(bk.common_world_state())?;
         store_inbox_blueprint_by_number(bk.base_mut(), blueprint, number)?;
         Ok(StageOneStatus::Reboot)
     } else {
@@ -68,7 +69,7 @@ fn fetch_delayed_transactions(
         number: base_number,
         previous_timestamp: minimal_timestamp,
         ..
-    } = read_next_blueprint_info(bk.common_world_state())?;
+    } = read_next_blueprint_info_or_genesis(bk.common_world_state())?;
     let base = bk.base_mut();
     // Accumulator of how many blueprints we fetched
     let mut offset: u32 = 0;
