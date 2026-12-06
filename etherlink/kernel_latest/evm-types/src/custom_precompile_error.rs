@@ -46,12 +46,7 @@ pub trait IntoWithRemainder {
 }
 
 impl IntoWithRemainder for RuntimeError {
-    fn into_with_remainder(self, gas: Gas) -> CustomPrecompileError {
-        match self {
-            RuntimeError::PathNotFound => {
-                CustomPrecompileError::Revert("Path not found".to_string(), gas)
-            }
-            other => CustomPrecompileError::Abort(CustomPrecompileAbort::Runtime(other)),
-        }
+    fn into_with_remainder(self, _gas: Gas) -> CustomPrecompileError {
+        CustomPrecompileError::Abort(CustomPrecompileAbort::Runtime(self))
     }
 }

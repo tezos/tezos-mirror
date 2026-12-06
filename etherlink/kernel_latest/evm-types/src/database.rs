@@ -7,7 +7,7 @@ use alloy_primitives::{Address, U256};
 use revm_interpreter::Gas;
 use tezos_crypto_rs::{hash::ContractKt1Hash, public_key::PublicKey};
 use tezos_evm_logging::Level;
-use tezos_smart_rollup_host::{path::PathError, runtime::RuntimeError};
+use tezos_smart_rollup_host::path::PathError;
 use tezos_smart_rollup_keyspace::{KeyError, KeySpaceError};
 use tezosx_types::StorageReadErrorKind;
 use thiserror::Error;
@@ -16,14 +16,16 @@ use crate::{
     CustomPrecompileError, FaDepositWithProxy, IntoWithRemainder, PrecompileStateChanges,
 };
 
+/// Failure of a precompile read of the EVM accounts. Every failure reverts the
+/// precompile call.
 #[derive(Debug, Error)]
 pub enum PrecompileStateError {
     #[error(transparent)]
-    Runtime(#[from] RuntimeError),
-    #[error(transparent)]
     Path(#[from] PathError),
+    /// A key of the read is not valid.
     #[error(transparent)]
     Key(#[from] KeyError),
+    /// The value does not decode, or it is absent where the read requires one.
     #[error(transparent)]
     KeySpace(#[from] KeySpaceError<StorageReadErrorKind>),
 }
@@ -36,10 +38,7 @@ impl From<KeySpaceError> for PrecompileStateError {
 
 impl IntoWithRemainder for PrecompileStateError {
     fn into_with_remainder(self, gas: Gas) -> CustomPrecompileError {
-        match self {
-            PrecompileStateError::Runtime(e) => e.into_with_remainder(gas),
-            other => CustomPrecompileError::Revert(other.to_string(), gas),
-        }
+        CustomPrecompileError::Revert(self.to_string(), gas)
     }
 }
 
