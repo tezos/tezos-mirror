@@ -403,7 +403,7 @@ impl Evaluation {
         let evm_chain_id = read_evm_chain_id(rk.evm_world_state())?;
         let minimum_base_fee_per_gas =
             crate::retrieve_minimum_base_fee_per_gas(rk.evm_world_state_mut());
-        let da_fee = crate::retrieve_da_fee(rk.evm_world_state_mut())?;
+        let da_fee = crate::read_or_init_da_fee(rk.evm_world_state_mut())?;
         let coinbase =
             read_sequencer_pool_address(rk.common_world_state()).unwrap_or_default();
         let experimental_features = ExperimentalFeatures::read_from_storage(base);

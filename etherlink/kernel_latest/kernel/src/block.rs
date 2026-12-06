@@ -521,7 +521,7 @@ pub fn produce<Host>(
 where
     Host: StorageV1 + HostReveal + WasmHost + WithGas + KeySpaceLoader,
 {
-    let da_fee_per_byte = crate::retrieve_da_fee(bk.evm_world_state_mut())?;
+    let da_fee_per_byte = crate::read_or_init_da_fee(bk.evm_world_state_mut())?;
 
     // Read the HTTP-trace replay flag once per block, on the live host.
     let http_trace_enabled = crate::storage::is_http_trace_enabled(bk.base());
