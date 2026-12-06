@@ -449,10 +449,8 @@ impl<H: Decodable> Decodable for BlockHeader<H> {
 pub fn store_current_block_header(
     common_world_state: &mut impl KeySpace,
     current_block_header: &BlockHeader<ChainHeader>,
-) -> Result<(), Error> {
-    common_world_state
-        .store_rlp(&CURRENT_BLOCK_HEADER_KEY, current_block_header)
-        .map_err(Error::from)
+) -> Result<(), KeySpaceError> {
+    common_world_state.store_rlp(&CURRENT_BLOCK_HEADER_KEY, current_block_header)
 }
 
 /// Reads the header of the current block from `common_world_state`.
