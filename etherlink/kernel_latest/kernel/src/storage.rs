@@ -1002,7 +1002,9 @@ pub fn store_event(base: &mut impl KeySpace, event: &Event) -> anyhow::Result<()
         .map_err(Into::into)
 }
 
-pub fn delayed_inbox_timeout(base: &impl KeySpace) -> anyhow::Result<u64> {
+pub fn read_delayed_inbox_timeout_or_default(
+    base: &impl KeySpace,
+) -> anyhow::Result<u64> {
     // The default timeout is 12 hours
     let default_timeout: u64 = 43200;
     let timeout: u64 = base.get_le_or(&DELAYED_INBOX_TIMEOUT_KEY, default_timeout);
@@ -1024,7 +1026,9 @@ pub fn delayed_inbox_timeout(base: &impl KeySpace) -> anyhow::Result<u64> {
     Ok(timeout)
 }
 
-pub fn delayed_inbox_min_levels(base: &impl KeySpace) -> anyhow::Result<u32> {
+pub fn read_delayed_inbox_min_levels_or_default(
+    base: &impl KeySpace,
+) -> anyhow::Result<u32> {
     let default_min_levels: u32 = 720;
     let min_levels: u32 =
         base.get_le_or(&DELAYED_INBOX_MIN_LEVELS_KEY, default_min_levels);
@@ -1390,8 +1394,14 @@ pub(crate) mod tests {
             )
             .unwrap();
 
-        assert_eq!(super::delayed_inbox_timeout(&base).unwrap(), 3600);
-        assert_eq!(super::delayed_inbox_min_levels(&base).unwrap(), 120);
+        assert_eq!(
+            super::read_delayed_inbox_timeout_or_default(&base).unwrap(),
+            3600
+        );
+        assert_eq!(
+            super::read_delayed_inbox_min_levels_or_default(&base).unwrap(),
+            120
+        );
         assert!(super::enable_tezos_runtime(&base));
         assert!(super::enable_michelson_gas_refund(&base));
     }
@@ -1404,8 +1414,14 @@ pub(crate) mod tests {
         let mut host = MockKernelHost::default();
         let base = load_base(&mut host).unwrap();
 
-        assert_eq!(super::delayed_inbox_timeout(&base).unwrap(), 43200);
-        assert_eq!(super::delayed_inbox_min_levels(&base).unwrap(), 720);
+        assert_eq!(
+            super::read_delayed_inbox_timeout_or_default(&base).unwrap(),
+            43200
+        );
+        assert_eq!(
+            super::read_delayed_inbox_min_levels_or_default(&base).unwrap(),
+            720
+        );
         assert!(!super::enable_tezos_runtime(&base));
         assert!(!super::enable_michelson_gas_refund(&base));
     }
