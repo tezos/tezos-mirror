@@ -113,7 +113,7 @@ using ``apt`` directly from our APT repository.
 We support the following distribution/releases:
 
 - ``debian/trixie``
-- ``ubuntu/jammy`` (up to Octez version 24 included), becoming ``ubuntu/22.04`` (starting from Octez version 25)
+- ``ubuntu/jammy`` (up to Octez version 24 included), becoming ``ubuntu/22.04`` (Octez version 25 only)
 - ``ubuntu/noble`` (up to Octez version 24 included), becoming ``ubuntu/24.04`` (starting from Octez version 25)
 - ``ubuntu/26.04`` (starting from Octez version 25)
 
@@ -184,7 +184,7 @@ If runnning Octez as services, see also how to :ref:`restart them <services_upgr
 	::
 
 	  export distribution=ubuntu
-	  export release=24.04  # or 22.04, 26.04
+	  export release=24.04  # or 26.04 (or 22.04, for Octez version 25 only)
 
 	then follow the install instructions above to refresh
 	``/etc/apt/sources.list.d/octez.list``, and finally run::

@@ -22,7 +22,7 @@ type repository_pipeline = Full | Partial | Release
 
 let supported_releases (distro : Distro.name) = function
   | Full | Release -> Distro.supported_releases distro
-  | Partial -> ( match distro with Debian -> ["trixie"] | Ubuntu -> ["22.04"])
+  | Partial -> ( match distro with Debian -> ["trixie"] | Ubuntu -> ["24.04"])
 
 let tag_amd64 = Runner.Tag.show Gcp_very_high_cpu
 

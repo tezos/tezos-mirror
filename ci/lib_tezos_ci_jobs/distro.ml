@@ -21,4 +21,4 @@ let name_for_scripts distro = String.lowercase_ascii (name_for_humans distro)
    and security scans (security_scans.ml). *)
 let supported_releases = function
   | Debian -> ["trixie"]
-  | Ubuntu -> ["22.04"; "24.04"; "26.04"]
+  | Ubuntu -> ["24.04"; "26.04"]

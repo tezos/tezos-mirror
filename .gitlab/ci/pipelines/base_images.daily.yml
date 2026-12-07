@@ -522,7 +522,6 @@ images.ubuntu:
   parallel:
     matrix:
     - RELEASE:
-      - "22.04"
       - "24.04"
       - "26.04"
 
@@ -561,7 +560,6 @@ images.ubuntu-build:
   parallel:
     matrix:
     - RELEASE:
-      - "22.04"
       - "24.04"
       - "26.04"
       TAGS:
@@ -601,6 +599,5 @@ images.ubuntu-build.merge:
   parallel:
     matrix:
     - RELEASE:
-      - "22.04"
       - "24.04"
       - "26.04"

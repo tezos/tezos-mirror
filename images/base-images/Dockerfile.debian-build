@@ -21,8 +21,6 @@ COPY --chown=tezos:tezos \
   /tmp/
 
 # we trust sw distributors
-# We install sccache as a static binary because at the moment of writing
-# the package sccache is not available on ubuntu jammy
 #
 # clang and libclang-dev are needed by bindgen, which RocksDB uses to
 # generate its FFI bindings. RocksDB is pulled in by the on-disk NDS
