@@ -533,6 +533,9 @@ images.debian-systemd:
   stage: build
   tags:
   - gcp_very_high_cpu
+  rules:
+  - if: $ENABLE_SYSTEMD_IMAGES =~ /^(?:true)$/
+    when: on_success
   needs:
   - images.debian
   dependencies: []
@@ -687,6 +690,9 @@ images.ubuntu-systemd:
   stage: build
   tags:
   - gcp_very_high_cpu
+  rules:
+  - if: $ENABLE_SYSTEMD_IMAGES =~ /^(?:true)$/
+    when: on_success
   needs:
   - images.ubuntu
   dependencies: []
