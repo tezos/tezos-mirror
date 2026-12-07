@@ -960,6 +960,110 @@ let test_rpc_getBalance_bare_hash () =
   let _ = Evm_node.extract_result resp |> JSON.as_string in
   unit
 
+(* Runtime code of a contract returning SLOTNUM:
+   SLOTNUM; PUSH1 0; MSTORE; PUSH1 32; PUSH1 0; RETURN *)
+let slotnum_returner_code = "4b60005260206000f3"
+
+(* Runtime code of a contract logging SLOTNUM as the data of a log:
+   SLOTNUM; PUSH1 0; MSTORE; PUSH1 32; PUSH1 0; LOG0; STOP *)
+let slotnum_logger_code = "4b60005260206000a000"
+
+(* Initcode copying [runtime] to memory and returning it:
+   PUSH1 len; DUP1; PUSH1 11; PUSH1 0; CODECOPY; PUSH1 0; RETURN; runtime *)
+let initcode_deploying runtime =
+  sf "0x60%02x80600b6000396000f3%s" (String.length runtime / 2) runtime
+
+(* SLOTNUM is only a valid opcode from the Amsterdam EVM version on. *)
+let test_slotnum_opcode evm_version =
+  let is_amsterdam = evm_version = Evm_version.Amsterdam in
+  register_sandbox
+    ~__FILE__
+    ~tags:
+      ["evm"; "rpc"; "amsterdam"; "slotnum"; Evm_version.to_string evm_version]
+    ~title:
+      (sf
+         "SLOTNUM opcode with the %s EVM version"
+         (Evm_version.to_string evm_version))
+    ~evm_version
+  @@ fun sequencer ->
+  let sender = Eth_account.bootstrap_accounts.(0) in
+  let deploy ~nonce runtime =
+    deploy_evm_contract
+      ~sequencer
+      ~sender
+      ~nonce
+      ~init_code:(initcode_deploying runtime)
+      ()
+  in
+  let* returner_address = deploy ~nonce:0 slotnum_returner_code in
+  let* logger_address = deploy ~nonce:1 slotnum_logger_code in
+  (* The transaction is sent raw, with an explicit gas limit: [eth-cli]
+     estimates the gas and fails on a reverted transaction. *)
+  let* raw_tx =
+    Cast.craft_tx
+      ~source_private_key:sender.private_key
+      ~chain_id:1337
+      ~nonce:2
+      ~value:Wei.zero
+      ~gas:100_000
+      ~gas_price:1_000_000_000
+      ~address:logger_address
+      ()
+  in
+  let*@ tx_hash = Rpc.send_raw_transaction ~raw_tx sequencer in
+  let*@ _ = produce_block sequencer in
+  let*@ receipt = Rpc.get_transaction_receipt ~tx_hash sequencer in
+  let receipt =
+    match receipt with
+    | Some receipt -> receipt
+    | None -> Test.fail "No receipt for the SLOTNUM transaction %s" tx_hash
+  in
+  let* () =
+    if is_amsterdam then (
+      (* SLOTNUM in a transaction is the number of the block including it. *)
+      let log_data =
+        match receipt.logs with
+        | [log] -> log.data
+        | logs ->
+            Test.fail "Expected exactly one log, got %d" (List.length logs)
+      in
+      Check.(
+        (log_data = sf "0x%064lx" receipt.blockNumber)
+          string
+          ~error_msg:"SLOTNUM in a transaction: expected %R but got %L") ;
+      unit)
+    else (
+      (* The transaction is included and fails on the invalid opcode. *)
+      Check.is_false
+        receipt.status
+        ~error_msg:"The SLOTNUM transaction should fail before Amsterdam" ;
+      (* An invalid opcode consumes the whole gas limit, unlike a revert. *)
+      Check.((receipt.gasUsed = 100_000L) int64)
+        ~error_msg:"The SLOTNUM transaction should use all its gas, got %L" ;
+      unit)
+  in
+  (* SLOTNUM in a simulation is the number of the block that would include
+     the call. *)
+  let*@ latest = Rpc.block_number sequencer in
+  let call () = Rpc.call ~to_:returner_address ~data:"0x" sequencer in
+  if is_amsterdam then (
+    let*@ output = call () in
+    Check.(
+      (output = sf "0x%064lx" (Int32.succ latest))
+        string
+        ~error_msg:"SLOTNUM in a simulation: expected %R but got %L") ;
+    let*@ _gas =
+      Rpc.estimate_gas
+        [("to", `String returner_address); ("data", `String "0x")]
+        sequencer
+    in
+    unit)
+  else
+    let*@? {message; code = _; data = _} = call () in
+    Check.(message =~ rex "NotActivated")
+      ~error_msg:"SLOTNUM should halt as not activated, got %L" ;
+    unit
+
 let test_rpc_getBlockByNumber =
   register_sequencer
     ~tags:["evm"; "rpc"; "get_block_by_number"]
@@ -6579,6 +6683,8 @@ let register_evm_node ~protocols =
   test_consistent_block_hashes protocols ;
   test_rpc_getBalance protocols ;
   test_rpc_getBalance_bare_hash () ;
+  test_slotnum_opcode Evm_version.Osaka ;
+  test_slotnum_opcode Evm_version.Amsterdam ;
   test_rpc_getCode protocols ;
   test_rpc_blockNumber protocols ;
   test_rpc_net_version protocols ;
