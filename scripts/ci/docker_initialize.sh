@@ -7,8 +7,7 @@
 #   ./scripts/ci/docker_initialize.sh --image-names  # auth + compute image names
 #
 # Without --image-names: sets up Docker daemon and registry authentication.
-# Suitable for CI image builds, base image builds, rust toolchain builds,
-# and packaging/systemd test jobs.
+# Suitable for CI image builds, base image builds and rust toolchain builds.
 #
 # With --image-names: additionally computes Octez distribution image names
 # (DOCKER_IMAGE_NAME, DOCKER_IMAGE_TAG) via docker_image_names.sh.

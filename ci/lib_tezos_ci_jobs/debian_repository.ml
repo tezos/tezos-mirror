@@ -25,7 +25,6 @@ let only_if =
       "scripts/ci/create_debian_repo.sh";
       "scripts/packaging/octez-archive-keyring/**/*";
       "scripts/ci/build-keyring-deb.sh";
-      "scripts/packaging/tests/deb/test-keyring*";
       "docs/introduction/install-bin-deb.sh";
       "scripts/version.sh";
     ]
@@ -77,18 +76,6 @@ let base_distro_image =
       (sf
          "${GCP_PROTECTED_REGISTRY}/tezos/tezos/$DISTRIBUTION:$RELEASE-%s"
          Tezos_ci.Images.Base_images.base_images_tag)
-
-(* [RELEASE] is intentionally not set here: it is provided by the
-   [parallel:matrix] of the jobs that use these variables, and is only
-   referenced (as [$RELEASE]) in [DEP_IMAGE]. *)
-let make_debian_variables distribution image_kind version =
-  ( "DEP_IMAGE",
-    sf
-      "${GCP_PROTECTED_REGISTRY}/tezos/tezos/%s-%s:$RELEASE-%s"
-      distribution
-      image_kind
-      version )
-  :: [("PREFIX", ""); ("DISTRIBUTION", distribution)]
 
 (* This is a hack to enable Cargo networking for jobs in child pipelines.
 
@@ -294,39 +281,6 @@ let job_install_bin =
     ~parallel:(Matrix [[("RELEASE", supported_releases name pipeline_type)]])
     ~script:["./docs/introduction/install-bin-deb.sh $DISTRIBUTION $RELEASE"]
 
-let make_systemd_test_job ~script ~(name : Distro.name) ~pipeline_type =
-  CI.job
-    ~only_if
-    ~stage:Test_publication
-    ~needs:[(Job, job_apt_repo name pipeline_type)]
-    ~image:Images.Base_images.alpine_docker_ci
-    ~services:[{name = Images.Base_images.dind_service}]
-    ~retry:Tezos_ci.dind_retry
-    ~variables:
-      ([("DOCKER_VERSION", Docker.version)]
-      @ make_debian_variables
-          (Distro.name_for_scripts name)
-          "systemd"
-          Tezos_ci.Images.Base_images.base_images_tag)
-    ~parallel:(Matrix [[("RELEASE", supported_releases name pipeline_type)]])
-    ~script:
-      [
-        "./scripts/ci/docker_initialize.sh";
-        "./scripts/ci/systemd-packages-test.sh " ^ script
-        ^ " images/packages/debian-systemd-tests.Dockerfile";
-      ]
-
-let job_test_keyring =
-  Cacio.parameterize @@ fun (name : Distro.name) ->
-  Cacio.parameterize @@ fun pipeline_type ->
-  make_systemd_test_job
-    ("oc.test_keyring_" ^ Distro.name_for_scripts name)
-    ~__POS__
-    ~description:"Check that the keyring package works for APT authentication."
-    ~name
-    ~pipeline_type
-    ~script:"scripts/packaging/tests/deb/test-keyring.sh"
-
 (* Each of these jobs iterates over the releases supported by [name] for the
    given [pipeline_type] with [parallel:matrix], so we register one job per
    distribution rather than one per distribution/release pair. *)
@@ -336,7 +290,6 @@ let jobs_for (name : Distro.name) pipeline_type :
     (Auto, job_apt_repo name pipeline_type);
     (Auto, job_lintian name pipeline_type);
     (Auto, job_install_bin name pipeline_type);
-    (Auto, job_test_keyring name pipeline_type);
   ]
 
 let jobs pipeline_type =

@@ -76,8 +76,7 @@
 #   GPG_PUBLIC_KEY (merged public key content, used to sign/serve the APT repo),
 #   GPG_PUBLIC_KEY_1, GPG_PUBLIC_KEY_2 (the individual public keys, kept
 #     separate so build-keyring-deb.sh can write one active-keys/*.asc entry
-#     per key; the keyring then ships both keys, which the keyring verification
-#     test scripts/packaging/tests/deb/test-keyring-ci-checks.sh checks for),
+#     per key; the keyring then ships both keys),
 #   GPG_DUAL_SIGNING ("true" or "false")
 #
 # Side effects:
