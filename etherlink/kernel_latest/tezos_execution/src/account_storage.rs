@@ -1241,7 +1241,8 @@ impl TezosImplicitAccount {
     /// Allocate an account in the durable storage. Does nothing if account was
     /// already allocated.
     ///
-    /// Fails as [`Self::allocated`] does.
+    /// Fails as [`Self::allocated`] does, and with a write error when the keyspace
+    /// refuses the record.
     pub fn allocate(
         &self,
         tez_accounts: &mut impl KeySpace,
