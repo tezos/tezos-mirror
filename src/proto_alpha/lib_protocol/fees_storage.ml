@@ -25,8 +25,6 @@
 
 type error += Cannot_pay_storage_fee (* `Temporary *)
 
-type error += Negative_storage_input (* `Temporary *)
-
 type error += Operation_quota_exceeded (* `Temporary *)
 
 type error += Storage_limit_too_high (* `Permanent *)
@@ -42,15 +40,6 @@ let () =
     Data_encoding.empty
     (function Cannot_pay_storage_fee -> Some () | _ -> None)
     (fun () -> Cannot_pay_storage_fee) ;
-  register_error_kind
-    `Temporary
-    ~id:"contract.negative_storage_input"
-    ~title:"Negative storage input"
-    ~description:"The storage amount asked for an operation is null or negative"
-    ~pp:(fun ppf () -> Format.fprintf ppf "Null or negative storage input")
-    Data_encoding.empty
-    (function Negative_storage_input -> Some () | _ -> None)
-    (fun () -> Negative_storage_input) ;
   register_error_kind
     `Temporary
     ~id:"storage_exhausted.operation"
@@ -121,15 +110,13 @@ let burn_storage_fees ?(origin = Receipt_repr.Block_application) c
 let burn_storage_increase_fees ?(origin = Receipt_repr.Block_application) c
     ~payer amount_in_bytes =
   let open Lwt_result_syntax in
-  if Compare.Z.(amount_in_bytes <= Z.zero) then tzfail Negative_storage_input
-  else
-    let cost_per_byte = Constants_storage.cost_per_byte c in
-    let*? to_burn = Tez_repr.(cost_per_byte *? Z.to_int64 amount_in_bytes) in
-    (* Burning the fees... *)
-    trace
-      Cannot_pay_storage_fee
-      (let* () = source_must_exist c payer in
-       Token.transfer ~origin c payer `Storage_fees to_burn)
+  let cost_per_byte = Constants_storage.cost_per_byte c in
+  let*? to_burn = Tez_repr.(cost_per_byte *? Z.to_int64 amount_in_bytes) in
+  (* Burning the fees... *)
+  trace
+    Cannot_pay_storage_fee
+    (let* () = source_must_exist c payer in
+     Token.transfer ~origin c payer `Storage_fees to_burn)
 
 let burn_origination_fees ?(origin = Receipt_repr.Block_application) c
     ~storage_limit ~payer =

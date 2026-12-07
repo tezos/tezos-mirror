@@ -117,7 +117,7 @@ let test_null_amount () =
   let open Lwt_result_syntax in
   let*! result = test_balances ~amount:Z.zero in
   Assert.proto_error ~loc:__LOC__ result (function
-    | Fees_storage.Negative_storage_input -> true
+    | Validate_errors.Manager.Negative_storage_increase_input -> true
     | _ -> false)
 
 (** We test the operation when the amount given is negative. *)
@@ -126,7 +126,7 @@ let test_negative_amount () =
   let amount = Z.of_int (-10) in
   let*! result = test_balances ~amount in
   Assert.proto_error ~loc:__LOC__ result (function
-    | Fees_storage.Negative_storage_input -> true
+    | Validate_errors.Manager.Negative_storage_increase_input -> true
     | _ -> false)
 
 (** We test the operation when the amount given does not fit an [int64] *)
@@ -178,7 +178,7 @@ let test_no_contract () =
   let* b, source = Context.init1 () in
   let* inc = Incremental.begin_construction b in
   let destination = Contract_helpers.fake_KT1 in
-  let* op = Op.increase_paid_storage (I inc) ~source ~destination Z.zero in
+  let* op = Op.increase_paid_storage (I inc) ~source ~destination Z.one in
   let*! inc = Incremental.add_operation inc op in
   Assert.proto_error ~loc:__LOC__ inc (function
     | Raw_context.Storage_error (Missing_key (_, Raw_context.Get)) -> true
