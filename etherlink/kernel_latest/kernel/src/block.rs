@@ -808,10 +808,9 @@ mod tests {
     use revm_etherlink::helpers::legacy::{alloy_to_u256, h160_to_alloy, u256_to_alloy};
     use revm_etherlink::storage::sequencer_key_change::{
         read_sequencer_change_counter, store_sequencer_key_change,
+        SEQUENCER_KEY_CHANGE_KEY,
     };
-    use revm_etherlink::storage::world_state_handler::{
-        StorageAccount, SEQUENCER_KEY_CHANGE_KEY,
-    };
+    use revm_etherlink::storage::world_state_handler::StorageAccount;
     use sha3::{Digest, Keccak256};
     use std::collections::VecDeque;
     use std::str::FromStr;

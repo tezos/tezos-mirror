@@ -42,10 +42,6 @@ pub fn read_ticketer(
     common_world_state.get_b58_kt1(&NATIVE_TOKEN_TICKETER_KEY)
 }
 
-/// Key of the pending sequencer key change that the `change_sequencer_key`
-/// precompile stores, inside the `/common_world_state` keyspace.
-pub const SEQUENCER_KEY_CHANGE_KEY: Key = Key::from_static(b"/sequencer_key_change");
-
 /// Reads the sequencer public key from the `/common_world_state` keyspace.
 ///
 /// Returns `None` when the key is absent. Invalid UTF-8 and invalid base58check
@@ -56,22 +52,29 @@ pub fn read_sequencer(
     common_world_state.get_b58_public_key(&SEQUENCER_KEY_KEY)
 }
 
+/// Removes the sequencer public key from the `/common_world_state` keyspace.
+/// Does nothing when no key is stored.
+pub fn remove_sequencer(common_world_state: &mut impl KeySpace) {
+    common_world_state.delete(&SEQUENCER_KEY_KEY);
+}
+
+/// Stores the base58check encoding of `public_key` in the
+/// `/common_world_state` keyspace.
+///
+/// Returns an error when the write fails.
+pub fn store_sequencer(
+    common_world_state: &mut impl KeySpace,
+    public_key: &PublicKey,
+) -> Result<(), KeySpaceError> {
+    common_world_state.store_b58_public_key(&SEQUENCER_KEY_KEY, public_key)
+}
+
 /// Key of the waiting governance sequencer upgrade, inside the
 /// `/common_world_state` keyspace.
 pub const GOVERNANCE_SEQUENCER_UPGRADE_KEY: Key = Key::from_static(b"/sequencer_upgrade");
 
 /// Key of the sequencer public key in the `/common_world_state` keyspace.
 pub const SEQUENCER_KEY_KEY: Key = Key::from_static(b"/sequencer");
-
-/// Monotonic counter incremented on every sequencer key change (whether it
-/// went through the [`change_sequencer_key`] precompile or a governance
-/// upgrade). It is folded into the payload signed by the current sequencer when
-/// rotating, so a captured `(publicKey, signature)` calldata is bound to one
-/// specific counter value and cannot be replayed once the key has rotated again
-/// (e.g. after cycling back to a previously-used key). The key is inside the
-/// `/common_world_state` keyspace.
-pub const SEQUENCER_KEY_CHANGE_COUNTER_KEY: Key =
-    Key::from_static(b"/sequencer_change_counter");
 
 /// Path where an account nonce is stored. This should be prefixed with the path to
 /// where the account is stored for the world state or for the current transaction.

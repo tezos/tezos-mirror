@@ -23,8 +23,7 @@ use crate::storage::{
     chunked_transaction_hash_exists, chunked_transaction_key,
     chunked_transaction_num_chunks, clear_events, create_chunked_transaction,
     read_l1_level, read_last_info_per_level_timestamp, remove_chunked_transaction,
-    remove_sequencer, store_l1_level, store_last_info_per_level_timestamp,
-    store_transaction_chunk,
+    store_l1_level, store_last_info_per_level_timestamp, store_transaction_chunk,
 };
 use crate::tick_model::constants::TICKS_FOR_BLUEPRINT_INTERCEPT;
 use crate::tick_model::maximum_ticks_for_sequencer_chunk;
@@ -34,6 +33,7 @@ use crate::upgrade::*;
 use crate::Error;
 use primitive_types::U256;
 use revm_etherlink::helpers::legacy::FaDeposit;
+use revm_etherlink::storage::world_state_handler::remove_sequencer;
 use sha3::{Digest, Keccak256};
 use tezos_ethereum::transaction::{TransactionHash, TRANSACTION_HASH_SIZE};
 use tezos_ethereum::tx_common::EthereumTransactionCommon;
