@@ -15,6 +15,8 @@ module Files = struct
       "poetry.lock";
     ]
 
+  let tzinit_install_script = ["docs/scripts/install-bin-tzinit-deb.sh"]
+
   (* Copied from changeset_octez_docs in common.ml,
      which will be removed once all documentation jobs are migrated to Cacio.
      In particular, the TODO was copy-pasted as-is, it does not come from this MR. *)
@@ -39,7 +41,7 @@ module Files = struct
       "grafazos/doc/**/*";
     ]
 
-  let all = rst @ python_install_script @ odoc
+  let all = rst @ python_install_script @ tzinit_install_script @ odoc
 end
 
 module CI = Cacio.Make (struct
@@ -92,6 +94,26 @@ let job_install_python =
           project
           branch;
       ]
+
+(* The Tzinit packages are published by a third party, not by this
+   repository: this job only checks that the installation documented in
+   tzinit-packages.rst still works, on the distributions it lists. *)
+let job_install_tzinit_packages =
+  Cacio.parameterize @@ fun os_distribution ->
+  let os_distribution_name, image =
+    let open Tezos_ci in
+    match os_distribution with
+    | `ubuntu_24_04 -> ("24_04", Images.Base_images.ubuntu_24_04)
+    | `debian_trixie -> ("trixie", Images.Base_images.debian_trixie)
+  in
+  CI.job
+    ("install_tzinit_packages_" ^ os_distribution_name)
+    ~__POS__
+    ~image
+    ~stage:Test
+    ~description:"Check that the Octez Tzinit packages can be installed."
+    ~only_if:(Cacio.Condition.changes Files.tzinit_install_script)
+    ~script:["./docs/scripts/install-bin-tzinit-deb.sh"]
 
 let job_odoc =
   Cacio.parameterize @@ fun mode ->
@@ -270,6 +292,8 @@ let () =
       (Auto, job_rst_check);
       (Auto, job_install_python `ubuntu_24_04 `master);
       (Auto, job_install_python `debian_trixie `master);
+      (Auto, job_install_tzinit_packages `ubuntu_24_04);
+      (Auto, job_install_tzinit_packages `debian_trixie);
       (Auto, job_build_all `lite);
       (Auto, job_linkcheck `lite);
     ] ;
