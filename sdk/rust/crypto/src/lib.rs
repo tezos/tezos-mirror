@@ -9,6 +9,7 @@ use thiserror::Error;
 
 #[macro_use]
 pub mod blake2b;
+pub mod account_hash;
 pub mod base58;
 #[cfg(feature = "bls")]
 pub mod bls;
