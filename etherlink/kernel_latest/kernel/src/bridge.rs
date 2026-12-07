@@ -1004,6 +1004,70 @@ mod tests {
     }
 
     #[test]
+    fn deposit_receiver_decoding_rejects_a_smart_contract() {
+        let kt1 =
+            ContractKt1Hash::from_base58_check("KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT")
+                .unwrap();
+        let encoded = rlp::encode(&DepositReceiver::Tezos(Contract::Originated(kt1)));
+        assert!(matches!(
+            DepositReceiver::decode(&rlp::Rlp::new(&encoded)),
+            Err(rlp::DecoderError::Custom(
+                "Deposit to smart contracts are disabled"
+            ))
+        ));
+    }
+
+    #[test]
+    fn tezosx_deposit_to_a_smart_contract_is_rejected() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let registry = &RegistryImpl::default();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let kt1 =
+            ContractKt1Hash::from_base58_check("KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT")
+                .unwrap();
+        let deposit = Deposit {
+            amount: Wei::from_u256(U256::from(ONE_MUTEZ_WEI)),
+            receiver: DepositReceiver::Tezos(Contract::Originated(kt1.clone())),
+            ..dummy_deposit()
+        };
+
+        let limits = EvmLimits::default();
+        let rejected = apply_tezosx_xtz_deposit(
+            &mut rk,
+            registry,
+            &deposit,
+            &BlockConstants::first_block(
+                U256::zero(),
+                U256::zero(),
+                BlockFees::new(
+                    limits.minimum_base_fee_per_gas,
+                    U256::zero(),
+                    U256::zero(),
+                ),
+                limits.maximum_gas_limit,
+                H160::zero(),
+                &SpecId::default(),
+            ),
+            [0; TRANSACTION_HASH_SIZE],
+            None,
+            &limits,
+        );
+        assert!(matches!(
+            rejected,
+            Err(crate::Error::BridgeError(text))
+                if text == "Invalid deposit receiver: KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT"
+        ));
+        let balance =
+            tezos_execution::account_storage::TezosOriginatedAccount::from_kt1(&kt1)
+                .unwrap()
+                .balance(rk.tez_accounts())
+                .unwrap();
+        assert_eq!(balance, Mutez::ZERO);
+    }
+
+    #[test]
     fn deposit_execution_outcome_contains_event() {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
