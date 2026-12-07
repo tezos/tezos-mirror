@@ -138,7 +138,12 @@ pub fn take_assemble_block_input(
     Ok(input)
 }
 
-pub fn read_single_tx_execution_input(
+/// Takes the [`SingleTxExecutionInput`] out of `base`: returns it and deletes
+/// it.
+///
+/// Returns `None` when `base` holds no input. Errors when the stored input
+/// does not decode, and then leaves it in place.
+pub fn take_single_tx_execution_input(
     base: &mut impl KeySpace,
 ) -> Result<Option<SingleTxExecutionInput>, KeySpaceError> {
     let input = base.read_rlp(&SINGLE_TX_EXECUTION_INPUT_KEY)?;

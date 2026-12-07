@@ -141,7 +141,7 @@ where
     let Some(mut bk) = load_keyspaces_or_log(host) else {
         return;
     };
-    let tx_input = match sub_block::read_single_tx_execution_input(bk.base_mut()) {
+    let tx_input = match sub_block::take_single_tx_execution_input(bk.base_mut()) {
         Ok(Some(input)) => input,
         Ok(None) => {
             log!(
