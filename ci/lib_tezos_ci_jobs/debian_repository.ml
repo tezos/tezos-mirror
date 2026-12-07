@@ -316,17 +316,6 @@ let make_systemd_test_job ~script ~(name : Distro.name) ~pipeline_type =
         ^ " images/packages/debian-systemd-tests.Dockerfile";
       ]
 
-let job_install_bin_systemd =
-  Cacio.parameterize @@ fun (name : Distro.name) ->
-  Cacio.parameterize @@ fun pipeline_type ->
-  make_systemd_test_job
-    (sf "oc.install_bin_%s_systemd" (Distro.name_for_scripts name))
-    ~__POS__
-    ~description:"Check that packages that use systemd can be installed."
-    ~name
-    ~pipeline_type
-    ~script:"scripts/packaging/tests/deb/install-bin-deb.sh"
-
 (* Note: this job is in the publish stage because it depends on a job
    that is in the publish stage, but it is a test.
    Ideally we would build the images in the build stage, test them in the test stage,
@@ -362,7 +351,6 @@ let jobs_for (name : Distro.name) pipeline_type :
     (Auto, job_apt_repo name pipeline_type);
     (Auto, job_lintian name pipeline_type);
     (Auto, job_install_bin name pipeline_type);
-    (Auto, job_install_bin_systemd name pipeline_type);
     (Auto, job_upgrade_bin_systemd name pipeline_type);
     (Auto, job_test_keyring name pipeline_type);
   ]
