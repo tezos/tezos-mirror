@@ -93,6 +93,28 @@ per public library and generates an ``index.html`` file in each sub-directory.
 
 The documentation is published online at :doc:`api/api-inline`.
 
+.. _doc_scripts:
+
+Documentation scripts
+---------------------
+
+The scripts used to build, check or maintain the documentation are placed as follows:
+
+- scripts included in a page (with ``literalinclude``) stay next to that page, e.g. ``docs/introduction/compile-sources.sh``;
+- scripts that can be run locally, by hand or through a target of ``docs/Makefile``, are in ``docs/scripts``, even if the CI also runs them;
+- what only the CI runs is in ``docs/ci``, which currently holds only the definitions of the documentation CI jobs.
+
+The scripts in ``docs/scripts`` are:
+
+- ``man2txt.py``: converts the man pages of some executables into the text files included in the manual pages (``make manuals``, run by the CI)
+- ``octezdoc.sh`` and ``octezdoc-excludes.txt``: build ``octezdoc.txt``, the whole documentation in a single text file, minus the excluded pages (``make _build/octezdoc.txt``, run by the CI, which publishes the file)
+- ``update_links.sh``: replaces the redirected links reported by ``make linkcheck`` (``make fixlinkcheck``)
+- ``openapi2html.sh``: renders the OpenAPI specifications as HTML pages (``make openapi``)
+- ``check_proto_xrefs.py``, ``add_labels_without_proto.py`` and ``remove_labels_without_proto.py``: check and maintain the cross-references of protocol-specific pages (``make xrefscheck`` for the first one; see :ref:`doc_rules_automation`)
+- ``extract_content``: extracts the textual content of a page built by Sphinx, formerly used to publish the glossary on docs.tezos.com (now obsolete)
+- ``test_install_scripts.sh``: runs the installation scenarios in Docker containers (``make installcheck``)
+- ``install-bin-tzinit-deb.sh``: installs the Tzinit packages and checks the installed node; run it only in a container, through ``test_install_scripts.sh``, or in the ``documentation.daily`` CI pipeline
+
 Writing documentation
 =====================
 
@@ -279,6 +301,8 @@ When a new protocol is adopted, its pages must be "linked" with the protocol-ind
 On creating a new protocol proposal version ``<proto>`` out of alpha:
 
 - rename all versioned labels AND references _alpha in its pages to version _<proto>
+
+.. _doc_rules_automation:
 
 Rules automation
 ~~~~~~~~~~~~~~~~
