@@ -135,7 +135,7 @@ let test_amount_overflow () =
   let amount = Z.succ (Z.of_int64 Int64.max_int) in
   let*! result = test_balances ~amount in
   Assert.proto_error ~loc:__LOC__ result (function
-    | Fees_storage.Storage_increase_amount_overflow _ -> true
+    | Validate_errors.Manager.Storage_increase_amount_overflow _ -> true
     | _ -> false)
 
 (** We create an implicit account with not enough tez to pay for the
