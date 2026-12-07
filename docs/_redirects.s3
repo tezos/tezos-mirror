@@ -30,6 +30,7 @@
 /rio/* /active/:splat 301
 /seoul/* /active/:splat 301
 /tallinn/* /active/:splat 301
+/ushuaia/* /active/:splat 301
 /api/cli-commands.html /shell/cli-commands.html 301
 /api/rpc.html /shell/rpc.html 301
 /developer/protocol_environment.html /shell/protocol_environment.html 301
