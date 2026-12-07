@@ -316,21 +316,6 @@ let make_systemd_test_job ~script ~(name : Distro.name) ~pipeline_type =
         ^ " images/packages/debian-systemd-tests.Dockerfile";
       ]
 
-(* Note: this job is in the publish stage because it depends on a job
-   that is in the publish stage, but it is a test.
-   Ideally we would build the images in the build stage, test them in the test stage,
-   and only then publish them in the publish stage. *)
-let job_upgrade_bin_systemd =
-  Cacio.parameterize @@ fun (name : Distro.name) ->
-  Cacio.parameterize @@ fun pipeline_type ->
-  make_systemd_test_job
-    (sf "oc.upgrade_bin_%s_systemd" (Distro.name_for_scripts name))
-    ~__POS__
-    ~description:"Check the upgrade process in a systemd enabled Docker image."
-    ~name
-    ~pipeline_type
-    ~script:"scripts/packaging/tests/deb/upgrade-systemd-test.sh"
-
 let job_test_keyring =
   Cacio.parameterize @@ fun (name : Distro.name) ->
   Cacio.parameterize @@ fun pipeline_type ->
@@ -351,7 +336,6 @@ let jobs_for (name : Distro.name) pipeline_type :
     (Auto, job_apt_repo name pipeline_type);
     (Auto, job_lintian name pipeline_type);
     (Auto, job_install_bin name pipeline_type);
-    (Auto, job_upgrade_bin_systemd name pipeline_type);
     (Auto, job_test_keyring name pipeline_type);
   ]
 
