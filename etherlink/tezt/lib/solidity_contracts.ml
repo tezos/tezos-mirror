@@ -671,6 +671,14 @@ let selfdestruct_to =
     ~label:"selfdestruct_to"
     ~contract:"SelfdestructTo"
 
+(** The info for the "selfdestruct_to_self_in_creation.sol" contract: creates
+    a funded child that selfdestructs to itself in its creation transaction. *)
+let selfdestruct_to_self_in_creation =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/selfdestruct_to_self_in_creation.sol")
+    ~label:"selfdestruct_to_self_in_creation"
+    ~contract:"SelfdestructToSelfInCreation"
+
 module Precompile = struct
   let xtz_bridge = "0xff00000000000000000000000000000000000001"
 

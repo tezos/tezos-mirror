@@ -415,13 +415,13 @@ fn cfg_env(
 /// switched back on by the issue named next to it.
 ///
 /// The opcode-level counterpart is [`install_osaka_instruction_set`].
+///
+/// The exception is the treatment of selfdestructed accounts: those still
+/// holding a balance at the end of the transaction keep it.
 fn disable_amsterdam_cfg_features(cfg: &mut CfgEnv) {
     // TODO: L2-2404
     // Enable the EIP-7708 transfer logs.
     cfg.amsterdam_eip7708_disabled = true;
-    // TODO: L2-2401
-    // Enable the EIP-8246 delayed clearing of selfdestructed accounts.
-    cfg.amsterdam_eip8246_delayed_clear_disabled = true;
     // TODO: L2-2405
     // Decide the Amsterdam contract size limits (EIP-7954).
     cfg.limit_contract_code_size = Some(OSAKA_MAX_CODE_SIZE);
@@ -8364,6 +8364,27 @@ mod test {
         call_data: Vec<u8>,
         value: U256,
     ) -> ExecutionOutcome {
+        run_under_spec_and_inspect(
+            spec_id,
+            contracts,
+            destination,
+            call_data,
+            value,
+            |_| (),
+        )
+        .0
+    }
+
+    /// Like [`run_under_spec`], also returning what `inspect` reads from the
+    /// committed state.
+    fn run_under_spec_and_inspect<T>(
+        spec_id: SpecId,
+        contracts: &[(Address, Vec<u8>, U256)],
+        destination: Option<Address>,
+        call_data: Vec<u8>,
+        value: U256,
+        inspect: impl FnOnce(&RuntimeKeyspaces<'_, MockKernelHost>) -> T,
+    ) -> (ExecutionOutcome, T) {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut block_constants = BlockConstants::test_block_with_no_fees();
@@ -8398,7 +8419,7 @@ mod test {
 
         let registry = Registry::new();
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        run_transaction(
+        let outcome = run_transaction(
             &mut rk,
             &registry,
             &mut journal,
@@ -8415,7 +8436,9 @@ mod test {
                 access_list: AccessList::default(),
             },
         )
-        .unwrap()
+        .unwrap();
+        let inspected = inspect(&rk);
+        (outcome, inspected)
     }
 
     /// Runs the same transaction under Osaka and Amsterdam, asserts the
@@ -8561,20 +8584,384 @@ mod test {
         assert!(outcome.result.logs().is_empty());
     }
 
+    /// Balance, nonce, code hash and a storage slot of `address`.
+    fn account_summary(
+        rk: &RuntimeKeyspaces<'_, MockKernelHost>,
+        address: &Address,
+        slot: &U256,
+    ) -> (U256, u64, revm::primitives::B256, U256) {
+        let account = StorageAccount::from_address(address).unwrap();
+        let info = account
+            .info_without_migration(rk.eth_accounts())
+            .unwrap()
+            .unwrap_or_default();
+        let storage = account.get_storage(rk.eth_accounts(), slot).unwrap();
+        (info.balance, info.nonce, info.code_hash, storage)
+    }
+
+    /// Creation transaction of `initcode` carrying `value`, returning the
+    /// summary of the created account under `spec_id`.
+    fn selfdestruct_in_creation(
+        spec_id: SpecId,
+        initcode: Vec<u8>,
+        value: U256,
+    ) -> (U256, u64, revm::primitives::B256, U256) {
+        let caller = Address::from_slice(&[0x11; 20]);
+        let created = caller.create(0);
+        let (outcome, summary) =
+            run_under_spec_and_inspect(spec_id, &[], None, initcode, value, |rk| {
+                account_summary(rk, &created, &U256::from(1))
+            });
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+        summary
+    }
+
+    // SSTORE(1, 1); SELFDESTRUCT(ADDRESS)
+    const SELFDESTRUCT_TO_SELF_INITCODE: [u8; 7] =
+        [0x60, 0x01, 0x60, 0x01, 0x55, 0x30, 0xff];
+
     #[test]
-    fn amsterdam_selfdestruct_to_self_burns_like_osaka() {
-        // The runtime creates a child that selfdestructs to itself, then
-        // returns the child's balance: Osaka burns it, Amsterdam keeps it.
-        let code = vec![
-            // MSTORE(0, 0x30ff): the child initcode, ADDRESS SELFDESTRUCT
-            0x61, 0x30, 0xff, 0x60, 0x00, 0x52, //
-            // CREATE(value = 5, offset = 30, size = 2)
-            0x60, 0x02, 0x60, 0x1e, 0x60, 0x05, 0xf0, //
-            // BALANCE, then RETURN it as a word
-            0x31, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3,
+    fn amsterdam_creation_selfdestruct_to_self_keeps_balance() {
+        let (balance, nonce, code_hash, storage) = selfdestruct_in_creation(
+            SpecId::AMSTERDAM,
+            SELFDESTRUCT_TO_SELF_INITCODE.to_vec(),
+            U256::from(500),
+        );
+        assert_eq!(balance, U256::from(500));
+        assert_eq!(nonce, 0);
+        assert_eq!(code_hash, revm::primitives::KECCAK_EMPTY);
+        assert_eq!(storage, U256::ZERO);
+    }
+
+    #[test]
+    fn osaka_creation_selfdestruct_to_self_burns_balance() {
+        let (balance, nonce, _, storage) = selfdestruct_in_creation(
+            SpecId::OSAKA,
+            SELFDESTRUCT_TO_SELF_INITCODE.to_vec(),
+            U256::from(500),
+        );
+        assert_eq!(balance, U256::ZERO);
+        assert_eq!(nonce, 0);
+        assert_eq!(storage, U256::ZERO);
+    }
+
+    /// Factory that creates a child selfdestructing to another account, then
+    /// sends 7 wei to the child in the same transaction.
+    fn factory_funding_selfdestructed_child() -> Vec<u8> {
+        // PUSH22 <PUSH20 beneficiary; SELFDESTRUCT>; PUSH1 0; MSTORE
+        let mut code = vec![0x75, 0x73];
+        code.extend_from_slice(&[0x55; 20]);
+        code.push(0xff);
+        // MSTORE(0, ..); CREATE(0, 10, 22)
+        code.extend_from_slice(&[
+            0x60, 0x00, 0x52, 0x60, 0x16, 0x60, 0x0a, 0x60, 0x00, 0xf0,
+        ]);
+        // CALL(GAS, child, 7, 0, 0, 0, 0); STOP
+        code.extend_from_slice(&[
+            0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x07, 0x85, 0x5a, 0xf1,
+            0x00,
+        ]);
+        code
+    }
+
+    #[test]
+    fn amsterdam_eth_received_after_selfdestruct_is_kept() {
+        let factory = contract_address();
+        let child = factory.create(0);
+        let run = |spec_id| {
+            let (outcome, summary) = run_under_spec_and_inspect(
+                spec_id,
+                &[(
+                    factory,
+                    factory_funding_selfdestructed_child(),
+                    U256::from(1000),
+                )],
+                Some(factory),
+                vec![],
+                U256::ZERO,
+                |rk| account_summary(rk, &child, &U256::ZERO),
+            );
+            assert!(outcome.result.is_success());
+            summary
+        };
+        let (balance, nonce, code_hash, _) = run(SpecId::AMSTERDAM);
+        assert_eq!(balance, U256::from(7));
+        assert_eq!(nonce, 0);
+        assert_eq!(code_hash, revm::primitives::KECCAK_EMPTY);
+        let (balance, ..) = run(SpecId::OSAKA);
+        assert_eq!(balance, U256::ZERO);
+    }
+
+    // ADDRESS; SELFDESTRUCT
+    const SELFDESTRUCT_TO_SELF: [u8; 2] = [0x30, 0xff];
+
+    /// Code that CREATEs one child per `(value, initcode)` entry and drops
+    /// the resulting addresses. Each initcode is at most 32 bytes.
+    fn create_children_code(children: &[(u16, Vec<u8>)]) -> Vec<u8> {
+        let mut code = Vec::new();
+        for (value, initcode) in children {
+            let size = u8::try_from(initcode.len()).unwrap();
+            assert!(size <= 32);
+            // PUSH<size> initcode; PUSH1 0; MSTORE
+            code.push(0x5f + size);
+            code.extend_from_slice(initcode);
+            code.extend_from_slice(&[0x60, 0x00, 0x52]);
+            // PUSH1 size; PUSH1 offset; PUSH2 value; CREATE; POP
+            code.extend_from_slice(&[0x60, size, 0x60, 32 - size, 0x61]);
+            code.extend_from_slice(&value.to_be_bytes());
+            code.extend_from_slice(&[0xf0, 0x50]);
+        }
+        code
+    }
+
+    // PUSH1 0; PUSH1 0; REVERT
+    const REVERT: [u8; 5] = [0x60, 0x00, 0x60, 0x00, 0xfd];
+
+    /// Code that creates `children`, then calls itself with some calldata;
+    /// in that nested call it calls `child` (so the child selfdestructs)
+    /// and reverts.
+    fn create_then_selfdestruct_in_reverted_call_code(
+        children: &[(u16, Vec<u8>)],
+        child: Address,
+    ) -> Vec<u8> {
+        let mut create_mode = create_children_code(children);
+        // CALL(GAS, ADDRESS, 0, 0, 1, 0, 0); POP; STOP
+        create_mode.extend_from_slice(&[
+            0x60, 0x00, 0x60, 0x00, 0x60, 0x01, 0x60, 0x00, 0x60, 0x00, 0x30, 0x5a, 0xf1,
+            0x50, 0x00,
+        ]);
+        // JUMPDEST; CALL(GAS, child, 0, 0, 0, 0, 0); POP; REVERT
+        let mut nested_mode = vec![
+            0x5b, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73,
         ];
-        let outcome = call_contract_on_osaka_and_amsterdam(code);
-        assert_eq!(outcome.result.output().unwrap().as_ref(), &[0u8; 32][..]);
+        nested_mode.extend_from_slice(child.as_slice());
+        nested_mode.extend_from_slice(&[0x5a, 0xf1, 0x50]);
+        nested_mode.extend_from_slice(&REVERT);
+        // CALLDATASIZE; PUSH2 nested_mode; JUMPI
+        let nested_offset = u16::try_from(5 + create_mode.len()).unwrap();
+        let mut code = vec![0x36, 0x61];
+        code.extend_from_slice(&nested_offset.to_be_bytes());
+        code.push(0x57);
+        code.extend_from_slice(&create_mode);
+        code.extend_from_slice(&nested_mode);
+        code
+    }
+
+    /// Runs `factory_code` at [`contract_address`] under `spec_id` and
+    /// returns the outcome and the summaries of its children created with
+    /// nonces `0..children`.
+    fn run_factory(
+        spec_id: SpecId,
+        factory_code: Vec<u8>,
+        children: u64,
+    ) -> (
+        ExecutionOutcome,
+        Vec<(U256, u64, revm::primitives::B256, U256)>,
+    ) {
+        let factory = contract_address();
+        run_under_spec_and_inspect(
+            spec_id,
+            &[(factory, factory_code, U256::from(1000))],
+            Some(factory),
+            vec![],
+            U256::ZERO,
+            |rk| {
+                (0..children)
+                    .map(|nonce| account_summary(rk, &factory.create(nonce), &U256::ZERO))
+                    .collect()
+            },
+        )
+    }
+
+    #[test]
+    fn selfdestruct_in_reverted_call_leaves_account_intact() {
+        let child = contract_address().create(0);
+        let initcode = initcode_deploying(&SELFDESTRUCT_TO_SELF);
+        let code =
+            create_then_selfdestruct_in_reverted_call_code(&[(500, initcode)], child);
+        for spec_id in [SpecId::OSAKA, SpecId::AMSTERDAM] {
+            let (outcome, summaries) = run_factory(spec_id, code.clone(), 1);
+            assert!(outcome.result.is_success());
+            let (balance, nonce, code_hash, _) = summaries[0];
+            assert_eq!(balance, U256::from(500), "{spec_id:?}");
+            assert_eq!(nonce, 1, "{spec_id:?}");
+            assert_eq!(code_hash, bytes_hash(&SELFDESTRUCT_TO_SELF), "{spec_id:?}");
+        }
+    }
+
+    #[test]
+    fn selfdestruct_in_reverted_transaction_leaves_no_account() {
+        let mut code = create_children_code(&[(500, SELFDESTRUCT_TO_SELF.to_vec())]);
+        code.extend_from_slice(&REVERT);
+        for spec_id in [SpecId::OSAKA, SpecId::AMSTERDAM] {
+            let (outcome, summaries) = run_factory(spec_id, code.clone(), 1);
+            assert!(
+                matches!(outcome.result, ExecutionResult::Revert { .. }),
+                "{spec_id:?}: {:?}",
+                outcome.result
+            );
+            let (balance, nonce, code_hash, _) = summaries[0];
+            assert_eq!(balance, U256::ZERO, "{spec_id:?}");
+            assert_eq!(nonce, 0, "{spec_id:?}");
+            assert_eq!(code_hash, revm::primitives::KECCAK_EMPTY, "{spec_id:?}");
+        }
+    }
+
+    #[test]
+    fn creation_selfdestruct_to_other_moves_balance_without_log() {
+        // SSTORE(1, 1); SELFDESTRUCT(beneficiary)
+        let beneficiary = Address::from_slice(&[0x55; 20]);
+        let mut initcode = vec![0x60, 0x01, 0x60, 0x01, 0x55, 0x73];
+        initcode.extend_from_slice(beneficiary.as_slice());
+        initcode.push(0xff);
+        let created = Address::from_slice(&[0x11; 20]).create(0);
+        for spec_id in [SpecId::OSAKA, SpecId::AMSTERDAM] {
+            let (outcome, (moved, kept)) = run_under_spec_and_inspect(
+                spec_id,
+                &[],
+                None,
+                initcode.clone(),
+                U256::from(500),
+                |rk| {
+                    (
+                        account_summary(rk, &beneficiary, &U256::ZERO).0,
+                        account_summary(rk, &created, &U256::from(1)),
+                    )
+                },
+            );
+            assert!(outcome.result.is_success());
+            assert!(outcome.result.logs().is_empty(), "{spec_id:?}");
+            assert_eq!(moved, U256::from(500), "{spec_id:?}");
+            assert_eq!(kept.0, U256::ZERO, "{spec_id:?}");
+            assert_eq!(kept.1, 0, "{spec_id:?}");
+            assert_eq!(kept.3, U256::ZERO, "{spec_id:?}");
+        }
+    }
+
+    #[test]
+    fn amsterdam_clears_each_selfdestructed_account_on_its_own_balance() {
+        let code = create_children_code(&[
+            (500, SELFDESTRUCT_TO_SELF.to_vec()),
+            (0, SELFDESTRUCT_TO_SELF.to_vec()),
+        ]);
+        let (outcome, summaries) = run_factory(SpecId::AMSTERDAM, code, 2);
+        assert!(outcome.result.is_success());
+        for (index, (balance, nonce, code_hash, _)) in summaries.into_iter().enumerate() {
+            let expected = if index == 0 { 500 } else { 0 };
+            assert_eq!(balance, U256::from(expected), "child {index}");
+            assert_eq!(nonce, 0, "child {index}");
+            assert_eq!(code_hash, revm::primitives::KECCAK_EMPTY, "child {index}");
+        }
+    }
+
+    /// Runs, as `legs` cross-runtime legs of an operation started elsewhere,
+    /// a factory that creates a child with 500 wei which selfdestructs to
+    /// itself, then commits the EVM journal from outside once. Returns each
+    /// child's balance, nonce and code hash.
+    fn crac_legs_creating_selfdestructing_children(
+        spec_id: SpecId,
+        legs: u64,
+    ) -> Vec<(U256, u64, revm::primitives::B256)> {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut block_constants = BlockConstants::test_block_with_no_fees();
+        block_constants.spec_id = spec_id;
+
+        let caller = Address::from_slice(&[0x11; 20]);
+        let factory = contract_address();
+        StorageAccount::from_address(&caller)
+            .unwrap()
+            .set_info_without_code(
+                rk.eth_accounts_mut(),
+                AccountInfo {
+                    balance: U256::from(10).pow(U256::from(30)),
+                    ..AccountInfo::default()
+                },
+            )
+            .unwrap();
+        // MSTORE(0, 0x30ff) (ADDRESS; SELFDESTRUCT); CREATE(500, 30, 2); STOP
+        let code = vec![
+            0x61, 0x30, 0xff, 0x60, 0x00, 0x52, 0x60, 0x02, 0x60, 0x1e, 0x61, 0x01, 0xf4,
+            0xf0, 0x00,
+        ];
+        let bytecode = Bytecode::new_raw(Bytes::from(code));
+        StorageAccount::from_address(&factory)
+            .unwrap()
+            .set_info(
+                rk.eth_accounts_mut(),
+                AccountInfo {
+                    balance: U256::from(1000),
+                    nonce: 0,
+                    code_hash: bytes_hash(bytecode.original_byte_slice()),
+                    origin: AccountOrigin::Unclassified,
+                    code: Some(bytecode),
+                },
+            )
+            .unwrap();
+
+        let registry = Registry::new();
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        for _ in 0..legs {
+            let outcome = run_transaction(
+                &mut rk,
+                &registry,
+                &mut journal,
+                &block_constants,
+                None,
+                caller,
+                Some(factory),
+                Bytes::new(),
+                GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+                U256::ZERO,
+                None,
+                false,
+                TransactionOrigin::CrossRuntime { credit: None },
+            )
+            .unwrap();
+            assert!(outcome.result.is_success());
+        }
+        crate::journal::commit_evm_journal_from_external(
+            &mut rk,
+            &registry,
+            &block_constants,
+            &mut journal,
+            None,
+        )
+        .unwrap();
+        (0..legs)
+            .map(|nonce| {
+                let child = factory.create(nonce);
+                let (balance, nonce, code_hash, _) =
+                    account_summary(&rk, &child, &U256::ZERO);
+                (balance, nonce, code_hash)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn amsterdam_crac_leg_selfdestruct_to_self_keeps_balance() {
+        let children = crac_legs_creating_selfdestructing_children(SpecId::AMSTERDAM, 1);
+        let (balance, nonce, code_hash) = children[0];
+        assert_eq!(balance, U256::from(500));
+        assert_eq!(nonce, 0);
+        assert_eq!(code_hash, revm::primitives::KECCAK_EMPTY);
+    }
+
+    #[test]
+    fn amsterdam_crac_legs_selfdestruct_cleared_at_the_single_commit() {
+        let children = crac_legs_creating_selfdestructing_children(SpecId::AMSTERDAM, 2);
+        for (balance, nonce, code_hash) in children {
+            assert_eq!(balance, U256::from(500));
+            assert_eq!(nonce, 0);
+            assert_eq!(code_hash, revm::primitives::KECCAK_EMPTY);
+        }
+    }
+
+    #[test]
+    fn osaka_crac_leg_selfdestruct_to_self_burns_balance() {
+        let children = crac_legs_creating_selfdestructing_children(SpecId::OSAKA, 1);
+        assert_eq!(children[0].0, U256::ZERO);
     }
 
     #[test]

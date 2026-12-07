@@ -86,8 +86,9 @@ fn skip_dir(dir_name: &OsStr) -> bool {
         // TODO: L2-2404
         // ETH transfer logs.
         "eip7708_eth_transfer_logs" |
-        // TODO: L2-2401
-        // SELFDESTRUCT no longer burns.
+        // TODO: L2-2411
+        // SELFDESTRUCT no longer burns; the cases only fail on the gas
+        // table.
         "eip8246_selfdestruct_no_burn" |
         // TODO: L2-2411
         // DUPN/SWAPN/EXCHANGE opcodes, deterministic factory contract

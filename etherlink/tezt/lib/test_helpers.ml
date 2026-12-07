@@ -846,7 +846,7 @@ let register_sandbox ~__FILE__ ?(uses_client = false) ?kernel
     ?da_fee_per_byte ?minimum_base_fee_per_gas ?sequencer_pool_address ~tags
     ?patch_config ?websockets ?sequencer_keys ?(regression = false)
     ?with_runtimes ?chain_id ?enable_michelson_gas_refund
-    ?enable_debug_precompiles ?time_between_blocks body =
+    ?enable_debug_precompiles ?time_between_blocks ?evm_version body =
   let register =
     if regression then Regression.register ?file:None
     else Test.register ?seed:None
@@ -873,6 +873,7 @@ let register_sandbox ~__FILE__ ?(uses_client = false) ?kernel
   let* sequencer =
     init_sequencer_sandbox
       ?kernel
+      ?evm_version
       ?tx_queue_tx_per_addr_limit
       ?set_account_code
       ?da_fee_per_byte
