@@ -220,7 +220,7 @@ module CLST_contract = struct
       (redeemer : finalize_redeem) (storage : Clst_contract_storage.t) :
       entrypoint_execution_result tzresult Lwt.t =
     let open Lwt_result_syntax in
-    (* FIXME-PA needs tzx in Michelson *)
+    (* FIXME-PA needs tza in Michelson *)
     let redeemer = Implicit_account_repr.Forbidden.of_pkh redeemer in
     let account = Contract.Implicit redeemer in
     let typed_account = Typed_implicit redeemer in
