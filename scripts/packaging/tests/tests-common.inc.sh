@@ -16,22 +16,6 @@ apt_get_analysis_errors() {
   esac
 }
 
-dnf_analysis_errors() {
-  output="$1"
-
-  case "$output" in
-  *"Downloading successful, but checksum doesn't match."*)
-    return 1 # Retry
-    ;;
-  *"All mirrors were tried"*)
-    return 1 # Retry
-    ;;
-  *)
-    return 0 # No retry
-    ;;
-  esac
-}
-
 run_package_manager_with_retries() {
   package_manager="$1"
   shift
@@ -103,13 +87,6 @@ apt_get_with_retries() {
 # apt-get directly. Uses a function (not an alias) so that it works in
 # non-interactive shells (bash/sh scripts).
 apt_get() { apt_get_with_retries "$@"; }
-
-dnf_with_retries() {
-  run_package_manager_with_retries /usr/bin/dnf dnf_analysis_errors "" "$@"
-}
-
-# Wrapper function for dnf with retry logic.
-dnf_retry() { dnf_with_retries "$@"; }
 
 # Mirror a package repository published for an unprotected ref from
 # the GCS bucket into a local directory, so that apt can install from
