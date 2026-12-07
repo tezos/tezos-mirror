@@ -31,16 +31,6 @@ pub const COST_PER_BYTES: u64 = 1;
 pub const ORIGINATION_SIZE: u64 = 257;
 pub const HARD_STORAGE_LIMIT_PER_OPERATION: u64 = 60_000;
 
-/// A storage fee in mutez.
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StorageFee(Mutez);
-
-impl From<StorageFee> for Mutez {
-    fn from(val: StorageFee) -> Self {
-        val.0
-    }
-}
-
 /// Mutez cost of `bytes` bytes: `bytes × COST_PER_BYTES`, checked.
 /// `bytes` is a byte count, not a mutez amount — the multiplication
 /// happens in `u64` and only the resulting product is narrowed into
@@ -109,13 +99,14 @@ impl StorageBudget {
 }
 
 /// Burns the cost of `nb_consumed_bytes` bytes from the payer and
-/// returns the cost. Consumes `nb_consumed_bytes` from `budget`.
+/// returns the balance updates of the burn. Consumes
+/// `nb_consumed_bytes` from `budget`.
 fn burn_storage_fee(
     tez_accounts: &mut impl KeySpace,
     payer: &impl TezosAccount,
     budget: &mut StorageBudget,
     nb_consumed_bytes: &Zarith,
-) -> Result<StorageFee, ApplyOperationError> {
+) -> Result<Vec<BalanceUpdate>, ApplyOperationError> {
     let nb_consumed_bytes = BigUint::try_from(&nb_consumed_bytes.0).map_err(
         |e: num_bigint::TryFromBigIntError<()>| {
             ApplyOperationError::Transfer(TransferError::StorageFeesConversion(
@@ -129,7 +120,7 @@ fn burn_storage_fee(
     let to_burn = mutez_cost_for_bytes(&nb_consumed_bytes)
         .map_err(ApplyOperationError::Transfer)?;
     if to_burn == Mutez::ZERO {
-        return Ok(StorageFee::default());
+        return Ok(vec![]);
     }
     burn_tez(tez_accounts, payer, to_burn).map_err(|err| match err {
         TransferError::BalanceTooLow(btl) => {
@@ -137,7 +128,7 @@ fn burn_storage_fee(
         }
         other => ApplyOperationError::Transfer(other),
     })?;
-    Ok(StorageFee(to_burn))
+    Ok(compute_storage_balance_updates(payer, to_burn))
 }
 
 /// Builds the two balance updates that record a storage fee of `fee`
@@ -178,7 +169,7 @@ fn storage_fee_for_bytes(nb_consumed_bytes: &Zarith) -> Result<Mutez, TransferEr
 }
 
 /// Charge `mutez_cost`, a part of the operation's delegated storage
-/// cost, against the payer.
+/// cost, against the payer, and return the balance updates of the burn.
 ///
 /// - Consumes the bytes of the part from `budget`; overshoot raises
 ///   `OperationQuotaExceeded`.
@@ -191,9 +182,9 @@ pub fn burn_storage_cost(
     payer: &impl TezosAccount,
     budget: &mut StorageBudget,
     mutez_cost: Mutez,
-) -> Result<(), ApplyOperationError> {
+) -> Result<Vec<BalanceUpdate>, ApplyOperationError> {
     if mutez_cost == Mutez::ZERO {
-        return Ok(());
+        return Ok(vec![]);
     }
 
     budget.consume_delegated(mutez_cost)?;
@@ -204,7 +195,7 @@ pub fn burn_storage_cost(
         }
         other => ApplyOperationError::Transfer(other),
     })?;
-    Ok(())
+    Ok(compute_storage_balance_updates(payer, mutez_cost))
 }
 
 /// Charge the payer for the storage that `content` allocated, then for
@@ -250,14 +241,13 @@ fn charge_content_storage_fees<M: OperationStorageFees>(
     let storage_fees = M::map_storage_fees(success, |bytes| {
         burn_storage_fee(tez_accounts, payer, budget, bytes)
     })?;
-    let mut updates = M::render_balance_updates(success, storage_fees, |fee| {
-        Ok::<_, ApplyOperationError>(compute_storage_balance_updates(payer, fee.into()))
-    })?;
-    burn_storage_cost(tez_accounts, payer, budget, delegated_storage_cost)?;
-    updates.extend(compute_storage_balance_updates(
+    let mut updates = M::render_balance_updates(success, storage_fees);
+    updates.extend(burn_storage_cost(
+        tez_accounts,
         payer,
+        budget,
         delegated_storage_cost,
-    ));
+    )?);
     Ok(Some(updates))
 }
 
@@ -361,19 +351,16 @@ pub trait OperationStorageFees: OperationKind {
     where
         F: FnMut(&Zarith) -> Result<T, E>;
 
-    /// Render `storage_fees` as the `balance_updates` that `success`
-    /// carries once charged. Each [`StorageFee`] is turned into
-    /// balance updates via `fee_to_updates`, and the success's
-    /// pre-existing `balance_updates` are spliced at the
-    /// kind-specific position. `success` is not written. Empty for
-    /// kinds whose success has no `balance_updates` field.
-    fn render_balance_updates<F, E>(
+    /// Render `storage_fees`, each component given as its balance
+    /// updates, as the `balance_updates` that `success` carries once
+    /// charged: the success's pre-existing `balance_updates` are
+    /// spliced at the kind-specific position. `success` is not
+    /// written. Empty for kinds whose success has no `balance_updates`
+    /// field.
+    fn render_balance_updates(
         success: &Self::Success,
-        storage_fees: Self::PerStorageFee<StorageFee>,
-        fee_to_updates: F,
-    ) -> Result<Vec<BalanceUpdate>, E>
-    where
-        F: Fn(StorageFee) -> Result<Vec<BalanceUpdate>, E>;
+        storage_fees: Self::PerStorageFee<Vec<BalanceUpdate>>,
+    ) -> Vec<BalanceUpdate>;
 
     /// Replace `success.balance_updates` with `updates`, the result of
     /// [`Self::render_balance_updates`]. No-op for kinds whose success
@@ -408,21 +395,15 @@ impl OperationStorageFees for TransferContent {
         Ok(TransferPerStorageFee { content, slot })
     }
 
-    fn render_balance_updates<F, E>(
+    fn render_balance_updates(
         success: &TransferTarget,
-        storage_fees: TransferPerStorageFee<StorageFee>,
-        fee_to_updates: F,
-    ) -> Result<Vec<BalanceUpdate>, E>
-    where
-        F: Fn(StorageFee) -> Result<Vec<BalanceUpdate>, E>,
-    {
+        storage_fees: TransferPerStorageFee<Vec<BalanceUpdate>>,
+    ) -> Vec<BalanceUpdate> {
         let TransferTarget::ToContract(success) = success;
-        let mut updates = fee_to_updates(storage_fees.content)?;
-        updates.extend(success.balance_updates.iter().cloned());
-        if let Some(slot) = storage_fees.slot {
-            updates.extend(fee_to_updates(slot)?);
-        }
-        Ok(updates)
+        let TransferPerStorageFee { mut content, slot } = storage_fees;
+        content.extend(success.balance_updates.iter().cloned());
+        content.extend(slot.into_iter().flatten());
+        content
     }
 
     fn set_balance_updates(success: &mut TransferTarget, updates: Vec<BalanceUpdate>) {
@@ -450,18 +431,14 @@ impl OperationStorageFees for OriginationContent {
         Ok(OriginationPerStorageFee { content, slot })
     }
 
-    fn render_balance_updates<F, E>(
+    fn render_balance_updates(
         success: &OriginationSuccess,
-        storage_fees: OriginationPerStorageFee<StorageFee>,
-        fee_to_updates: F,
-    ) -> Result<Vec<BalanceUpdate>, E>
-    where
-        F: Fn(StorageFee) -> Result<Vec<BalanceUpdate>, E>,
-    {
-        let mut updates = fee_to_updates(storage_fees.content)?;
-        updates.extend(fee_to_updates(storage_fees.slot)?);
-        updates.extend(success.balance_updates.iter().cloned());
-        Ok(updates)
+        storage_fees: OriginationPerStorageFee<Vec<BalanceUpdate>>,
+    ) -> Vec<BalanceUpdate> {
+        let OriginationPerStorageFee { mut content, slot } = storage_fees;
+        content.extend(slot);
+        content.extend(success.balance_updates.iter().cloned());
+        content
     }
 
     fn set_balance_updates(
@@ -491,15 +468,8 @@ impl<M: NoStorageFees> OperationStorageFees for M {
         Ok(())
     }
 
-    fn render_balance_updates<F, E>(
-        _: &M::Success,
-        _: (),
-        _: F,
-    ) -> Result<Vec<BalanceUpdate>, E>
-    where
-        F: Fn(StorageFee) -> Result<Vec<BalanceUpdate>, E>,
-    {
-        Ok(vec![])
+    fn render_balance_updates(_: &M::Success, _: ()) -> Vec<BalanceUpdate> {
+        vec![]
     }
 
     fn set_balance_updates(_: &mut M::Success, _: Vec<BalanceUpdate>) {}
@@ -574,20 +544,6 @@ mod tests {
     ) -> Result<(), ApplyOperationError> {
         let mut budget = StorageBudget::new(BigUint::from(storage_limit));
         burn_content_storage_fees(tez_accounts, payer, &mut budget, content, Mutez::ZERO)
-    }
-
-    /// Test wrapper that exercises the byte-level primitive
-    /// [`burn_bytes`] and converts the resulting [`StorageFee`] into
-    /// the legacy `Vec<BalanceUpdate>` shape these tests assert on.
-    fn burn_storage_fee<KS: KeySpace>(
-        tez_accounts: &mut KS,
-        payer: &impl TezosAccount,
-        budget: &mut StorageBudget,
-        nb_consumed_bytes: &Zarith,
-    ) -> Result<Vec<BalanceUpdate>, ApplyOperationError> {
-        let fee =
-            super::burn_storage_fee(tez_accounts, payer, budget, nb_consumed_bytes)?;
-        Ok(compute_storage_balance_updates(payer, fee.into()))
     }
 
     /// Test wrapper around [`charge_internal_op_storage_fees`] that
