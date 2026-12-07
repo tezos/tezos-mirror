@@ -845,7 +845,7 @@ let scenario_with_layer1_and_dal_nodes ~__FILE__ ?regression ?(tags = [])
     ?regression
     ~__FILE__
     ~tags
-    ~uses:(fun protocol -> Constant.octez_dal_node :: uses protocol)
+    ~uses:(fun protocol -> Dal_node.used_binary :: uses protocol)
     (Printf.sprintf "%s (%s)" description variant)
     (fun protocol ->
       let l1_history_mode =
@@ -910,7 +910,7 @@ let test_l1_migration_scenario ~__FILE__ ?(tags = []) ?(uses = []) ~migrate_from
   Test.register
     ~__FILE__
     ~tags
-    ~uses:(Constant.octez_dal_node :: uses)
+    ~uses:(Dal_node.used_binary :: uses)
     ~title:
       (sf
          "%s->%s: %s"
@@ -979,8 +979,7 @@ let scenario_with_all_nodes ~__FILE__ ?custom_constants ?node_arguments
     ~__FILE__
     ~tags
     ~uses:(fun protocol ->
-      Constant.octez_smart_rollup_node :: Constant.octez_dal_node
-      :: uses protocol)
+      Constant.octez_smart_rollup_node :: Dal_node.used_binary :: uses protocol)
     (Printf.sprintf "%s (%s)" description variant)
     (fun protocol ->
       let l1_history_mode =

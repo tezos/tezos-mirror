@@ -613,7 +613,7 @@ let test_migration_with_rollup ~__FILE__ ~migrate_from ~migrate_to =
     ~uses:
       [
         Constant.octez_agnostic_baker;
-        Constant.octez_dal_node;
+        Dal_node.used_binary;
         Constant.octez_smart_rollup_node;
         Constant.WASM.echo_dal_reveal_pages_with_external_message;
       ]
@@ -1161,7 +1161,7 @@ let test_refutation_with_dal_page_import_across_migration ~__FILE__
       ~description
       ~uses:
         [
-          Constant.octez_dal_node;
+          Dal_node.used_binary;
           Constant.octez_smart_rollup_node;
           Constant.WASM.echo_dal_reveal_pages;
         ]
@@ -1570,7 +1570,7 @@ let test_start_dal_node_around_migration ~__FILE__ ~migrate_from ~migrate_to
         "migration";
         "plugin";
       ]
-    ~uses:[Constant.octez_dal_node]
+    ~uses:[Dal_node.used_binary]
     ~title:
       (sf
          "%s->%s: start the DAL node with offset of %d levels wrt to the \

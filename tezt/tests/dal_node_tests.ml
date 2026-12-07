@@ -1349,7 +1349,7 @@ let test_dal_node_startup ~__FILE__ =
     ~__FILE__
     ~title:"dal node startup"
     ~tags:[Tag.tezos2; "dal"]
-    ~uses:(fun _protocol -> [Constant.octez_dal_node])
+    ~uses:(fun _protocol -> [Dal_node.used_binary])
     ~supports:Has_predecessor
   @@ fun protocol ->
   let run_dal = Dal_node.run ~wait_ready:false in
@@ -1397,7 +1397,7 @@ let test_dal_node_invalid_config ~__FILE__ () =
     ~__FILE__
     ~title:"dal node invalid config"
     ~tags:[Tag.tezos2; "dal"; "config"]
-    ~uses:[Constant.octez_dal_node]
+    ~uses:[Dal_node.used_binary]
     ~uses_client:false
     ~uses_admin_client:false
     ~uses_node:false
@@ -3896,7 +3896,7 @@ let register ~__FILE__ ~protocols =
      check is not satisfied. *)
   test
     ~__FILE__
-    ~uses:(fun _protocol -> [Constant.octez_dal_node])
+    ~uses:(fun _protocol -> [Dal_node.used_binary])
     ~tags:["history_mode"]
     "DAL node ignore L1 history check"
     (fun protocol ->
@@ -3912,13 +3912,13 @@ let register ~__FILE__ ~protocols =
     protocols ;
   scenario_with_layer1_node
     ~__FILE__
-    ~uses:(fun _ -> [Constant.octez_dal_node])
+    ~uses:(fun _ -> [Dal_node.used_binary])
     "DAL node RPC ACL: public bind blocks mutations, loopback allows all"
     test_rpc_acl
     protocols ;
   scenario_with_layer1_node
     ~__FILE__
-    ~uses:(fun _ -> [Constant.octez_dal_node])
+    ~uses:(fun _ -> [Dal_node.used_binary])
     "DAL node RPC ACL: config override replaces default policy"
     test_rpc_acl_override
     protocols

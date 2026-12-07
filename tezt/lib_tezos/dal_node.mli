@@ -149,6 +149,12 @@ val path : t -> string
     [TZ_SCHEDULE_KIND] environment variable, evaluated at compile time. *)
 val use_baker_to_start_dal_node : bool
 
+(** The binary used to start a DAL node under the current schedule:
+    [Constant.octez_agnostic_baker] when [use_baker_to_start_dal_node] is set,
+    [Constant.octez_dal_node] otherwise. A test that starts a DAL node through
+    this module should declare it in its [~uses]. *)
+val used_binary : Uses.t
+
 (** Send SIGTERM and wait for the process to terminate.
 
     Default [timeout] is 30 seconds, after which SIGKILL is sent. *)

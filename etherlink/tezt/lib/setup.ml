@@ -711,7 +711,7 @@ let register_test ~__FILE__ ?max_delayed_inbox_blueprint_length
   let tags = kernel_tag :: tags in
   let additional_uses =
     [kernel_use]
-    @ (if enable_dal then [Constant.octez_dal_node] else [])
+    @ (if enable_dal then [Dal_node.used_binary] else [])
     @ additional_uses
   in
   let rpc_server =

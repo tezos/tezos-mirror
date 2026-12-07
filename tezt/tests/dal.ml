@@ -308,7 +308,7 @@ let scenario_tutorial_dal_baker =
     ~__FILE__
     ~tags:[team; "tutorial"; "dal"; "baker"]
     ~uses:(fun _protocol ->
-      [Constant.octez_agnostic_baker; Constant.octez_dal_node])
+      [Constant.octez_agnostic_baker; Dal_node.used_binary])
     (Printf.sprintf "%s" description)
     (fun protocol ->
       (* Note: Step 1 consists in setting up docker which we don't use
@@ -921,7 +921,7 @@ let () =
     ~__FILE__
     ~title:"DAL Node: debug print store schemas"
     ~tags:["dal"; "store"; "schemas"]
-    ~uses:[Constant.octez_dal_node]
+    ~uses:[Dal_node.used_binary]
     ~uses_node:false
     ~uses_client:false
     ~uses_admin_client:false

@@ -589,7 +589,7 @@ let test_gc_slot_rolling ~__FILE__ ~protocols =
   Protocol.register_test
     ~__FILE__
     ~tags
-    ~uses:(fun _protocol -> [Constant.octez_dal_node])
+    ~uses:(fun _protocol -> [Dal_node.used_binary])
     ~title
     ~supports:(Protocol.From_protocol 19)
     (fun protocol ->
@@ -717,7 +717,7 @@ let test_gc_skip_list_cells ~__FILE__ ~protocols =
   Protocol.register_test
     ~__FILE__
     ~tags
-    ~uses:(fun _protocol -> [Constant.octez_dal_node])
+    ~uses:(fun _protocol -> [Dal_node.used_binary])
     ~title
     ~supports:(Protocol.From_protocol 19)
     (fun protocol ->
