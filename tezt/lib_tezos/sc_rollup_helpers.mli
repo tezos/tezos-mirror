@@ -425,6 +425,14 @@ val test_refutation_scenario_aux :
 
 val inputs_for : int -> string list list
 
+(** Number of ticks of a kernel run of the WASM PVM. *)
+val ticks_per_snapshot : int
+
+(** [wasm_kernel_run_loser_mode ~level tick] is the loser mode that fails at
+    [tick] of the first kernel run of [level]. The level must have the
+    messages of {!inputs_for}. *)
+val wasm_kernel_run_loser_mode : level:int -> int -> string
+
 val wait_for_injecting_event :
   ?tags:string list -> ?count:int -> Sc_rollup_node.t -> int Lwt.t
 
@@ -451,5 +459,3 @@ val serve_files :
   root:string ->
   (unit -> 'a Lwt.t) ->
   'a Lwt.t
-
-val ticks_per_snapshot : int

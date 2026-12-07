@@ -143,16 +143,16 @@
 
 {
   "opponent": "tz1gjaF81ZRRvdzjobyfVNsAeSC6PScjfQwN",
-  "start_tick": "243",
-  "end_tick": "244",
+  "start_tick": "245",
+  "end_tick": "246",
   "dissection": [
     {
-      "state": "srs11pZwAag5f2fQLx99SqjwqN7172c44C2ToUadFEHh4hzhkrA8gF",
-      "tick": "243"
+      "state": "srs12X1tnBRbe3d6J7jyWDwJneLRD3mR47PycD3i33tj8JxgXvWV9A",
+      "tick": "245"
     },
     {
-      "state": "srs12W4hj2ixtk9mM9Etb1AuYizhvkft1RPsaZvfnTdUt56BHYtrHP",
-      "tick": "244"
+      "state": "srs12rtVg8tn2gLYYMiW6bHEh15sfyGy2RGMBeqRRzuRtor59yKe26",
+      "tick": "246"
     }
   ]
 }

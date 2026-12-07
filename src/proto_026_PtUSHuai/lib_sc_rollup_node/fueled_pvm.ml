@@ -211,9 +211,18 @@ module Make_fueled (F : Fuel.S) : FUELED_PVM with type fuel = F.t = struct
                dal_parameters)
     in
 
-    let eval_tick_consume_fuel fuel failing_ticks state =
-      let normal_eval state fuel =
-        let max_steps = F.max_ticks fuel in
+    let failure_insertion_eval state tick =
+      let*! () =
+        Interpreter_event.intended_failure
+          ~level
+          ~message_index
+          ~message_tick:tick
+          ~internal:true
+      in
+      PVM_mut_state.Internal_for_tests.insert_failure state
+    in
+    let eval_tick_consume_fuel fuel current_tick failing_ticks state =
+      let normal_eval ?(max_steps = F.max_ticks fuel) state fuel =
         Lwt.catch
           (fun () ->
             (* This call to the PVM implementation of [eval_many] should never return running more
@@ -238,48 +247,46 @@ module Make_fueled (F : Fuel.S) : FUELED_PVM with type fuel = F.t = struct
                        {max_given = max_steps; executed = executed_ticks}
               | Some remaining_fuel -> Lwt_result.return remaining_fuel
             in
-            return (executed_ticks, failing_ticks, remaining_fuel))
+            return (executed_ticks, remaining_fuel))
           (function
             | Error_wrapper error -> Lwt.return (Error error)
             | exn -> Lwt.reraise exn)
       in
-      let normal_eval_wrapper state fuel one_step_eval =
-        let* xticks, fticks, remaining_fuel = normal_eval state fuel in
-        return (xticks, fticks, remaining_fuel, one_step_eval)
-      in
-      let failure_insertion_eval state tick =
-        let*! () =
-          Interpreter_event.intended_failure
-            ~level
-            ~message_index
-            ~message_tick:tick
-            ~internal:true
-        in
-        PVM_mut_state.Internal_for_tests.insert_failure state
+      let normal_eval_wrapper ?max_steps state fuel =
+        let* xticks, remaining_fuel = normal_eval ?max_steps state fuel in
+        return (xticks, failing_ticks, remaining_fuel, None)
       in
       match failing_ticks with
       | xtick :: failing_ticks' ->
           let one_step_eval state = failure_insertion_eval state xtick in
-          let jump = Int64.(max 0L (pred xtick)) in
-          if Compare.Int64.(jump = 0L) then
-            (* Insert the failure in the first tick. *)
-            return (xtick, failing_ticks', fuel, Some one_step_eval)
+          let jump = Int64.sub xtick current_tick in
+          if Compare.Int64.(jump <= 0L) then
+            (* Insert the failure in the current tick. *)
+            return (0L, failing_ticks', fuel, Some one_step_eval)
           else
-            (* Jump just before the tick where we'll insert a failure.
-               Nevertheless, we don't execute more than [fuel] steps. *)
-            normal_eval_wrapper state fuel (Some one_step_eval)
-      | _ -> normal_eval_wrapper state fuel None
+            (* Stop before the failing tick. The next call inserts the failure. *)
+            let max_steps = Int64.min jump (F.max_ticks fuel) in
+            normal_eval_wrapper ~max_steps state fuel
+      | [] -> normal_eval_wrapper state fuel
     in
     let abort fuel current_tick = return (Aborted {fuel; current_tick}) in
     let rec go (fuel : fuel) current_tick failing_ticks state =
       let*! input_request =
         PVM_mut_state.is_input_state ~is_reveal_enabled state
       in
-      match input_request with
-      | No_input_required when F.is_empty fuel -> abort fuel current_tick
-      | No_input_required -> (
+      match (input_request, failing_ticks) with
+      | Needs_reveal _, xtick :: failing_ticks'
+        when Compare.Int64.(xtick <= current_tick) -> (
+          (* The failure takes this tick. The reveal takes the next tick. *)
+          match F.consume F.one_tick_consumption fuel with
+          | None -> abort fuel current_tick
+          | Some fuel ->
+              let*! () = failure_insertion_eval state xtick in
+              go fuel (Int64.succ current_tick) failing_ticks' state)
+      | No_input_required, _ when F.is_empty fuel -> abort fuel current_tick
+      | No_input_required, _ -> (
           let* executed_ticks, failing_ticks, fuel, one_step_advancement =
-            eval_tick_consume_fuel fuel failing_ticks state
+            eval_tick_consume_fuel fuel current_tick failing_ticks state
           in
           let tick_after_eval_consume = Int64.add current_tick executed_ticks in
           match one_step_advancement with
@@ -294,7 +301,7 @@ module Make_fueled (F : Fuel.S) : FUELED_PVM with type fuel = F.t = struct
                     (Int64.succ tick_after_eval_consume)
                     failing_ticks
                     state))
-      | Needs_reveal (Reveal_raw_data hash) -> (
+      | Needs_reveal (Reveal_raw_data hash), _ -> (
           match F.consume F.one_tick_consumption fuel with
           | None -> abort fuel current_tick
           | Some fuel ->
@@ -310,7 +317,7 @@ module Make_fueled (F : Fuel.S) : FUELED_PVM with type fuel = F.t = struct
                 PVM_mut_state.set_input (Reveal (Raw_data data)) state
               in
               go fuel (Int64.succ current_tick) failing_ticks state)
-      | Needs_reveal Reveal_metadata -> (
+      | Needs_reveal Reveal_metadata, _ -> (
           match F.consume F.one_tick_consumption fuel with
           | None -> abort fuel current_tick
           | Some fuel ->
@@ -318,8 +325,9 @@ module Make_fueled (F : Fuel.S) : FUELED_PVM with type fuel = F.t = struct
                 PVM_mut_state.set_input (Reveal (Metadata metadata)) state
               in
               go fuel (Int64.succ current_tick) failing_ticks state)
-      | Needs_reveal
-          ((Request_dal_page _ | Request_adal_page _) as xdal_request) -> (
+      | ( Needs_reveal
+            ((Request_dal_page _ | Request_adal_page _) as xdal_request),
+          _ ) -> (
           let page_id =
             match xdal_request with
             | Request_dal_page page_id -> page_id
@@ -344,7 +352,7 @@ module Make_fueled (F : Fuel.S) : FUELED_PVM with type fuel = F.t = struct
                 PVM_mut_state.set_input (Reveal (Dal_page content_opt)) state
               in
               go fuel (Int64.succ current_tick) failing_ticks state)
-      | Needs_reveal Reveal_dal_parameters -> (
+      | Needs_reveal Reveal_dal_parameters, _ -> (
           (* TODO: https://gitlab.com/tezos/tezos/-/issues/6562
              Consider supporting revealing of historical DAL parameters. *)
           match F.consume F.one_tick_consumption fuel with
@@ -356,7 +364,7 @@ module Make_fueled (F : Fuel.S) : FUELED_PVM with type fuel = F.t = struct
                   state
               in
               go fuel (Int64.succ current_tick) failing_ticks state)
-      | Initial | First_after _ ->
+      | (Initial | First_after _), _ ->
           return @@ Completed {fuel; current_tick; failing_ticks}
     in
     go fuel start_tick failing_ticks state
@@ -426,14 +434,24 @@ module Make_fueled (F : Fuel.S) : FUELED_PVM with type fuel = F.t = struct
                 level
                 message_index
                 ~fuel
-                tick
+                (Int64.succ tick)
                 failing_ticks
                 state
             in
             match res with
             | Aborted {fuel; _} ->
                 return (Feed_input_aborted {fuel; fed_input = true})
-            | Completed {fuel; _} -> return (Feed_input_completed fuel)))
+            | Completed {fuel; failing_ticks; _} ->
+                let*! () =
+                  List.iter_s
+                    (fun message_tick ->
+                      Interpreter_event.unreached_failure
+                        ~level
+                        ~message_index
+                        ~message_tick)
+                    failing_ticks
+                in
+                return (Feed_input_completed fuel)))
 
   let eval_messages ~reveal_map ~fuel (type mut_state)
       ((module PVM_mut_state) : mut_state mut_pvm_impl) node_ctxt

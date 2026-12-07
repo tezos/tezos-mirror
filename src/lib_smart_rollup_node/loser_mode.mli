@@ -78,7 +78,10 @@ val make : string -> t option
    where a failure is supposed to happen at the point
    of the rollup node processing of a given inbox [level], a given
    [message_index] and for all [message_ticks]. Ticks are sorted by
-   increasing order. *)
+   increasing order. A message tick is the index of a tick in the processing
+   of the message. The input of the message is tick 0, unless the PVM
+   evaluates before it reads this input. A tick after the end of the
+   processing of the message gives no failure. *)
 val is_failure : t -> level:int -> message_index:int -> int64 list
 
 val is_invalid_dal_parameters : t -> dal_parameters option

@@ -998,7 +998,7 @@ let test_refutation_migration ~migrate_from ~migrate_to =
         7,
         true,
         refutation_scenario_parameters
-          ~loser_modes:["7 7 22_000_002_000"]
+          ~loser_modes:[wasm_kernel_run_loser_mode ~level:7 3_172]
           (inputs_for 10)
           ~final_level:80
           ~allow_degraded:true
