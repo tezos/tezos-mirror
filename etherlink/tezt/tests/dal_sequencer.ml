@@ -239,16 +239,32 @@ let test_publish_blueprints_on_dal_with_whitelist ~dal_slot
    messages in the inbox, which is for now of 4096 bytes. We build
    transactions that are far bigger so that we can be sure they will
    be added to a blueprint that will be chunked. *)
-let build_transaction_with_large_data
-    ?(source_private_key = Eth_account.bootstrap_accounts.(0).private_key)
-    ?(to_public_key = Eth_account.bootstrap_accounts.(0).address) sequencer =
-  let data = String.make 100_000 '0' in
-  Eth_cli.transaction_send
-    ~source_private_key
-    ~to_public_key
+let craft_transaction_with_large_data
+    ?(source : Eth_account.t = Eth_account.bootstrap_accounts.(0))
+    ?(receiver = Eth_account.bootstrap_accounts.(0).address) sequencer =
+  let data = "0x" ^ String.make 100_000 '0' in
+  let*@ chain_id = Rpc.get_chain_id sequencer in
+  let* gas_price = Rpc.get_gas_price sequencer in
+  let*@ gas =
+    Rpc.estimate_gas
+      [
+        ("from", `String source.address);
+        ("to", `String receiver);
+        ("data", `String data);
+      ]
+      sequencer
+  in
+  let*@ nonce = Rpc.get_transaction_count ~address:source.address sequencer in
+  Cast.craft_tx
+    ~source_private_key:source.private_key
+    ~chain_id
+    ~nonce:(Int64.to_int nonce)
     ~value:Wei.zero
-    ~data
-    ~endpoint:(Evm_node.endpoint sequencer)
+    ~gas:(Int64.to_int gas)
+    ~gas_price:(Int32.to_int gas_price)
+    ~address:receiver
+    ~signature:data
+    ()
 
 let test_chunked_blueprints_on_dal =
   register_test
@@ -263,13 +279,13 @@ let test_chunked_blueprints_on_dal =
     count_blueprint_sent_on_inbox sequencer number_of_blueprints_sent_to_inbox
   in
 
-  let* _tx_hash =
-    send_transaction_to_sequencer
-      (build_transaction_with_large_data sequencer)
-      sequencer
+  let* raw_tx = craft_transaction_with_large_data sequencer in
+  let* n, _hashes =
+    send_raw_transactions_to_sequencer ~raw_txs:[raw_tx] sequencer
   and* _level, nb_chunks =
     Evm_node.wait_for_blueprint_injected_on_dal sequencer
   in
+  Check.((n = 1) int) ~error_msg:"Expected %R transaction in the block, got %L" ;
   Check.(
     (nb_chunks >= 2)
       int
@@ -299,14 +315,15 @@ let test_more_than_one_slot_per_l1_level =
     count_blueprint_sent_on_inbox sequencer number_of_blueprints_sent_to_inbox
   in
   let nb_transac = 8 in
-  let sends =
-    List.init nb_transac (fun i () ->
-        build_transaction_with_large_data
-          ~source_private_key:Eth_account.bootstrap_accounts.(i).private_key
-          sequencer
-          ())
+  let* raw_txs =
+    Lwt_list.map_s
+      (fun i ->
+        craft_transaction_with_large_data
+          ~source:Eth_account.bootstrap_accounts.(i)
+          sequencer)
+      (List.init nb_transac Fun.id)
   in
-  let* n, _txs = send_transactions_to_sequencer ~sends sequencer in
+  let* n, _hashes = send_raw_transactions_to_sequencer ~raw_txs sequencer in
   Check.((n = nb_transac) int)
     ~error_msg:
       (Format.sprintf "Expected %d transactions in the block" nb_transac) ;
