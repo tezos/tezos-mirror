@@ -124,7 +124,11 @@ impl Decodable for AssembleBlockInput {
     }
 }
 
-pub fn read_assemble_block_input(
+/// Takes the [`AssembleBlockInput`] out of `base`: returns it and deletes it.
+///
+/// Returns `None` when `base` holds no input. Errors when the stored input
+/// does not decode, and then leaves it in place.
+pub fn take_assemble_block_input(
     base: &mut impl KeySpace,
 ) -> Result<Option<AssembleBlockInput>, KeySpaceError> {
     let input = base.read_rlp(&ASSEMBLE_BLOCK_INPUT_KEY)?;

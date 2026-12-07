@@ -188,7 +188,7 @@ where
     let Some(mut bk) = load_keyspaces_or_log(host) else {
         return;
     };
-    let assemble_block_input = match sub_block::read_assemble_block_input(bk.base_mut()) {
+    let assemble_block_input = match sub_block::take_assemble_block_input(bk.base_mut()) {
         Ok(Some(input)) => input,
         Ok(None) => {
             log!(Error, "No assemble block input found in storage");
