@@ -247,7 +247,7 @@ fn charge_content_storage_fees<M: OperationStorageFees>(
     let ContentResult::Applied(success) = content else {
         return Ok(None);
     };
-    let storage_fees = M::build_storage_fees(success, |bytes| {
+    let storage_fees = M::map_storage_fees(success, |bytes| {
         burn_storage_fee(tez_accounts, payer, budget, bytes)
     })?;
     let mut updates = M::render_balance_updates(success, storage_fees, |fee| {
@@ -296,12 +296,12 @@ pub fn compute_storage_fees<M: OperationStorageFees>(
     success: &M::Success,
 ) -> Result<Mutez, TransferError> {
     let mut total = Mutez::ZERO;
-    let _: M::StorageFees = M::build_storage_fees(success, |bytes| {
+    let _: M::PerStorageFee<()> = M::map_storage_fees(success, |bytes| {
         let fee = storage_fee_for_bytes(bytes)?;
         total = total
             .checked_add(fee)
             .map_err(|e| TransferError::StorageFeesConversion(e.to_string()))?;
-        Ok::<StorageFee, TransferError>(StorageFee(fee))
+        Ok::<(), TransferError>(())
     })?;
     Ok(total)
 }
@@ -346,21 +346,20 @@ pub fn compute_internal_op_storage_fees(
 /// [`ContentResult`] is `Applied`; non-Applied content results are
 /// skipped at the dispatch layer, so implementations never see them.
 pub trait OperationStorageFees: OperationKind {
-    /// The kind-specific structured costs.
-    type StorageFees;
+    /// One `T` per storage-fee component of the kind.
+    type PerStorageFee<T>;
 
     /// Enumerate the per-kind storage-fee components of `success`,
-    /// in a kind-specific order. For each component, call
-    /// `build_storage_fee` with its byte count to obtain a
-    /// [`StorageFee`], then pack the assembled fees into
-    /// [`Self::StorageFees`] and return it. The first error from
-    /// `build_storage_fee` short-circuits the walk.
-    fn build_storage_fees<F, E>(
+    /// in a kind-specific order. For each component, call `f` with
+    /// its byte count, then pack the results into
+    /// [`Self::PerStorageFee`] and return it. The first error from
+    /// `f` short-circuits the walk.
+    fn map_storage_fees<T, F, E>(
         success: &Self::Success,
-        build_storage_fee: F,
-    ) -> Result<Self::StorageFees, E>
+        f: F,
+    ) -> Result<Self::PerStorageFee<T>, E>
     where
-        F: FnMut(&Zarith) -> Result<StorageFee, E>;
+        F: FnMut(&Zarith) -> Result<T, E>;
 
     /// Render `storage_fees` as the `balance_updates` that `success`
     /// carries once charged. Each [`StorageFee`] is turned into
@@ -370,7 +369,7 @@ pub trait OperationStorageFees: OperationKind {
     /// kinds whose success has no `balance_updates` field.
     fn render_balance_updates<F, E>(
         success: &Self::Success,
-        storage_fees: Self::StorageFees,
+        storage_fees: Self::PerStorageFee<StorageFee>,
         fee_to_updates: F,
     ) -> Result<Vec<BalanceUpdate>, E>
     where
@@ -382,36 +381,36 @@ pub trait OperationStorageFees: OperationKind {
     fn set_balance_updates(success: &mut Self::Success, updates: Vec<BalanceUpdate>);
 }
 
-pub struct TransferStorageFees {
-    pub content: StorageFee,
+pub struct TransferPerStorageFee<T> {
+    pub content: T,
     /// `None` iff the transfer did not freshly allocate its
     /// destination contract.
-    pub slot: Option<StorageFee>,
+    pub slot: Option<T>,
 }
 
 impl OperationStorageFees for TransferContent {
-    type StorageFees = TransferStorageFees;
+    type PerStorageFee<T> = TransferPerStorageFee<T>;
 
-    fn build_storage_fees<F, E>(
+    fn map_storage_fees<T, F, E>(
         success: &TransferTarget,
-        mut build_storage_fee: F,
-    ) -> Result<TransferStorageFees, E>
+        mut f: F,
+    ) -> Result<TransferPerStorageFee<T>, E>
     where
-        F: FnMut(&Zarith) -> Result<StorageFee, E>,
+        F: FnMut(&Zarith) -> Result<T, E>,
     {
         let TransferTarget::ToContract(success) = success;
-        let content = build_storage_fee(&success.paid_storage_size_diff)?;
+        let content = f(&success.paid_storage_size_diff)?;
         let slot = if success.allocated_destination_contract {
-            Some(build_storage_fee(&ORIGINATION_SIZE.into())?)
+            Some(f(&ORIGINATION_SIZE.into())?)
         } else {
             None
         };
-        Ok(TransferStorageFees { content, slot })
+        Ok(TransferPerStorageFee { content, slot })
     }
 
     fn render_balance_updates<F, E>(
         success: &TransferTarget,
-        storage_fees: TransferStorageFees,
+        storage_fees: TransferPerStorageFee<StorageFee>,
         fee_to_updates: F,
     ) -> Result<Vec<BalanceUpdate>, E>
     where
@@ -431,29 +430,29 @@ impl OperationStorageFees for TransferContent {
     }
 }
 
-pub struct OriginationStorageFees {
-    pub content: StorageFee,
-    pub slot: StorageFee,
+pub struct OriginationPerStorageFee<T> {
+    pub content: T,
+    pub slot: T,
 }
 
 impl OperationStorageFees for OriginationContent {
-    type StorageFees = OriginationStorageFees;
+    type PerStorageFee<T> = OriginationPerStorageFee<T>;
 
-    fn build_storage_fees<F, E>(
+    fn map_storage_fees<T, F, E>(
         success: &OriginationSuccess,
-        mut build_storage_fee: F,
-    ) -> Result<OriginationStorageFees, E>
+        mut f: F,
+    ) -> Result<OriginationPerStorageFee<T>, E>
     where
-        F: FnMut(&Zarith) -> Result<StorageFee, E>,
+        F: FnMut(&Zarith) -> Result<T, E>,
     {
-        let content = build_storage_fee(&success.paid_storage_size_diff)?;
-        let slot = build_storage_fee(&ORIGINATION_SIZE.into())?;
-        Ok(OriginationStorageFees { content, slot })
+        let content = f(&success.paid_storage_size_diff)?;
+        let slot = f(&ORIGINATION_SIZE.into())?;
+        Ok(OriginationPerStorageFee { content, slot })
     }
 
     fn render_balance_updates<F, E>(
         success: &OriginationSuccess,
-        storage_fees: OriginationStorageFees,
+        storage_fees: OriginationPerStorageFee<StorageFee>,
         fee_to_updates: F,
     ) -> Result<Vec<BalanceUpdate>, E>
     where
@@ -483,11 +482,11 @@ impl NoStorageFees for RevealContent {}
 impl NoStorageFees for EventContent {}
 
 impl<M: NoStorageFees> OperationStorageFees for M {
-    type StorageFees = ();
+    type PerStorageFee<T> = ();
 
-    fn build_storage_fees<F, E>(_: &M::Success, _: F) -> Result<(), E>
+    fn map_storage_fees<T, F, E>(_: &M::Success, _: F) -> Result<(), E>
     where
-        F: FnMut(&Zarith) -> Result<StorageFee, E>,
+        F: FnMut(&Zarith) -> Result<T, E>,
     {
         Ok(())
     }
