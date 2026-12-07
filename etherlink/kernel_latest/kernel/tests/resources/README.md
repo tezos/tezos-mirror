@@ -115,16 +115,17 @@ The patch to apply is quite simple.
 
 ```patch
 diff --git a/etherlink/kernel_latest/kernel/src/block.rs b/etherlink/kernel_latest/kernel/src/block.rs
-index 5c5086b640e..941b593fb29 100644
+index fe802ad6f3..63a88dabb2 100644
 --- a/etherlink/kernel_latest/kernel/src/block.rs
 +++ b/etherlink/kernel_latest/kernel/src/block.rs
-@@ -578,5 +578,6 @@ where
+@@ -534,6 +534,7 @@ where
      let coinbase = sequencer_pool_address.unwrap_or_default();
 
      let next = read_next_blueprint_info(bk.common_world_state())?;
 +    delete_blueprint(bk.base_mut(), next.number)?;
 
-     let outbox_queue = OutboxQueue::new(&WITHDRAWAL_OUTBOX_QUEUE, u32::MAX)?;
+     let registry = chain_config.init_registry();
+
 ```
 
 Then, similarly to `failed_migration.wasm`
