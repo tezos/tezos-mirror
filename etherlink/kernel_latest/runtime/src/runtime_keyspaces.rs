@@ -118,6 +118,11 @@ const BIG_MAPS_ROOT: &str = "/tez/big_maps";
 /// The durable path of `/tez/big_maps`, under which each big map has its keyspace.
 pub const BIG_MAPS_ROOT_PATH: RefPath = RefPath::assert_from(BIG_MAPS_ROOT.as_bytes());
 
+/// Whether the big maps are stored in the durable tree under
+/// [`BIG_MAPS_ROOT_PATH`], so that its durable hash covers them: only with the
+/// `irmin-compat` feature.
+pub const BIG_MAPS_IN_DURABLE_TREE: bool = cfg!(feature = "irmin-compat");
+
 /// The id of a big map, which names its keyspace `/tez/big_maps/{id}`, in
 /// decimal: negative for a temporary map.
 ///
@@ -236,7 +241,7 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
         host: &mut RawHost<&mut Host>,
         id: &BigMapKeyspaceId,
     ) -> Result<&mut BigMap<Host::KeySpace>, BigMapError> {
-        if !cfg!(feature = "irmin-compat") && host.prefix.is_some() {
+        if !BIG_MAPS_IN_DURABLE_TREE && host.prefix.is_some() {
             return Err(BigMapError::UnsupportedInSafeCopy);
         }
         match self.loaded.entry(*id) {
@@ -355,7 +360,7 @@ impl<Host: KeySpaceLoader + StorageV1> BigMaps<Host> {
         host: &mut RawHost<&mut Host>,
         to: &OwnedPath,
     ) -> Result<(), RuntimeError> {
-        if !cfg!(feature = "irmin-compat") {
+        if !BIG_MAPS_IN_DURABLE_TREE {
             return Ok(());
         }
         let from = big_maps_root(host.prefix.as_ref())?;
@@ -405,7 +410,7 @@ impl<Host: KeySpaceLoader + StorageV1> BigMaps<Host> {
         host: &mut RawHost<&mut Host>,
         from: &OwnedPath,
     ) -> Result<(), RuntimeError> {
-        if !cfg!(feature = "irmin-compat") {
+        if !BIG_MAPS_IN_DURABLE_TREE {
             return Ok(());
         }
         let from = big_maps_root(Some(from))?;
@@ -721,6 +726,9 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     /// loads a map on first access, as stored under its prefix. Without the
     /// `irmin-compat` feature, no big map is copied, and the copy refuses
     /// every access to a big map, see [`Self::big_map`].
+    ///
+    /// With `irmin-compat`, the `/tez/big_maps` of the copy hashes as the one
+    /// of `self` once the copy is promoted.
     ///
     /// The copy must be closed by [`Self::into_keyspaces`] and
     /// [`Self::promote_from`], once its savepoints are released through the
@@ -1069,6 +1077,8 @@ impl<KS: KeySpace> BlueprintKeyspaces<KS> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "irmin-compat")]
+    use tezos_smart_rollup_core::STORE_HASH_SIZE;
     use tezos_smart_rollup_keyspace::Key;
 
     const PROBE: Key = Key::from_static(b"/probe");
@@ -2585,5 +2595,88 @@ mod tests {
         copy.michelson_rollback().unwrap();
         assert_eq!(map_probe(&mut copy, 1), None);
         assert_eq!(map_probe(&mut copy, 0), Some(b"zero".to_vec()));
+    }
+
+    /// The hash of `/tez/big_maps` through `host`, if it exists.
+    #[cfg(feature = "irmin-compat")]
+    fn big_maps_hash(host: &impl StorageV1) -> Option<[u8; STORE_HASH_SIZE]> {
+        host.store_has(&BIG_MAPS_ROOT_PATH)
+            .unwrap()
+            .map(|_| host.store_get_hash(&BIG_MAPS_ROOT_PATH).unwrap())
+    }
+
+    #[cfg(feature = "irmin-compat")]
+    #[test]
+    fn the_big_maps_of_a_copy_hash_as_the_promoted_ones() {
+        let mut host = host_with_map();
+        RuntimeKeyspaces::init(&mut host)
+            .unwrap()
+            .big_map_mut(&map(1))
+            .unwrap()
+            .set(&PROBE, b"one")
+            .unwrap();
+        let in_copy = {
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let mut copy = rk.start_safe().unwrap();
+            // Before any write, the copy hashes as `self`.
+            assert_eq!(
+                big_maps_hash(copy.host()),
+                big_maps_hash(&*copy.host().host)
+            );
+            copy.big_map_mut(&map(0))
+                .unwrap()
+                .set(&PROBE, b"after")
+                .unwrap();
+            copy.big_map_mut(&map(1)).unwrap().clear();
+            copy.big_map_mut(&map(2))
+                .unwrap()
+                .set(&PROBE, b"two")
+                .unwrap();
+            let in_copy = big_maps_hash(copy.host());
+            assert_ne!(in_copy, big_maps_hash(&*copy.host().host));
+            let keyspaces = copy.into_keyspaces().unwrap();
+            rk.promote_from(keyspaces).unwrap();
+            in_copy
+        };
+        assert!(in_copy.is_some());
+        assert_eq!(in_copy, big_maps_hash(&host));
+        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
+    }
+
+    #[cfg(feature = "irmin-compat")]
+    #[test]
+    fn the_big_maps_of_a_copy_of_a_copy_hash_as_the_promoted_ones() {
+        let mut host = host_with_map();
+        let in_inner = {
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let mut outer = rk.start_safe().unwrap();
+            set_map_probe(&mut outer, 1, b"outer");
+            let in_inner = {
+                let mut inner = outer.start_safe().unwrap();
+                set_map_probe(&mut inner, 2, b"inner");
+                let in_inner = big_maps_hash(inner.host());
+                let keyspaces = inner.into_keyspaces().unwrap();
+                outer.promote_from(keyspaces).unwrap();
+                in_inner
+            };
+            assert_eq!(in_inner, big_maps_hash(outer.host()));
+            let keyspaces = outer.into_keyspaces().unwrap();
+            rk.promote_from(keyspaces).unwrap();
+            in_inner
+        };
+        assert!(in_inner.is_some());
+        assert_eq!(in_inner, big_maps_hash(&host));
+    }
+
+    #[cfg(feature = "irmin-compat")]
+    #[test]
+    fn a_copy_has_no_big_maps_without_big_maps() {
+        let mut host = seeded_host();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut copy = rk.start_safe().unwrap();
+        assert_eq!(big_maps_hash(copy.host()), None);
+        // A map loaded empty creates nothing.
+        copy.big_map(&map(0)).unwrap();
+        assert_eq!(big_maps_hash(copy.host()), None);
     }
 }

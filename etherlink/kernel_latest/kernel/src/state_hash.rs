@@ -18,8 +18,14 @@
 //!  || timestamp_le_bytes
 //! )
 //! evm_state_hash          = keccak256(h_keyspace(/evm/eth_accounts) || blueprint_hash)
-//! tez_accounts_state_hash = keccak256(h_keyspace(/tez/tez_accounts) || blueprint_hash)
+//! tez_accounts_state_hash = keccak256(h_keyspace(/tez/tez_accounts)
+//!                                     || h(/tez/big_maps)
+//!                                     || blueprint_hash)
 //! ```
+//!
+//! `h(/tez/big_maps)` is the durable hash of `/tez/big_maps`, or 32 zero
+//! bytes while it does not exist. It is part of the formula only if
+//! [`BIG_MAPS_IN_DURABLE_TREE`].
 //!
 //! The `u32`-length prefixes on each tx list disambiguate the boundary
 //! between `valid_txs` and `delayed_txs`, both of which are sequences of
@@ -46,8 +52,13 @@
 
 use sha3::{Digest, Keccak256};
 use tezos_ethereum::transaction::TransactionHash;
+use tezos_evm_runtime::runtime_keyspaces::{
+    RuntimeKeyspaces, BIG_MAPS_IN_DURABLE_TREE, BIG_MAPS_ROOT_PATH,
+};
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
-use tezos_smart_rollup_keyspace::KeySpace;
+use tezos_smart_rollup_host::runtime::RuntimeError;
+use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezos_tezlink::block::AppliedOperation;
 
 /// Keccak256 over Michelson op hashes in execution order.
@@ -100,25 +111,49 @@ pub fn evm_state_hash(
     runtime_state_hash(&eth_accounts.hash(), blueprint_hash)
 }
 
+/// The hash of `/tez/big_maps` while it does not exist.
+const NO_BIG_MAPS_HASH: [u8; 32] = [0; 32];
+
+/// The durable hash of `/tez/big_maps` in `rk`, or [`NO_BIG_MAPS_HASH`] if
+/// it does not exist.
+fn big_maps_hash<Host: KeySpaceLoader + StorageV1>(
+    rk: &RuntimeKeyspaces<'_, Host>,
+) -> Result<[u8; 32], RuntimeError> {
+    let host = rk.host();
+    match host.store_has(&BIG_MAPS_ROOT_PATH)? {
+        None => Ok(NO_BIG_MAPS_HASH),
+        Some(_) => host.store_get_hash(&BIG_MAPS_ROOT_PATH),
+    }
+}
+
 /// Computes the [`TezBlock::state_root`] of a block, always 32 bytes long.
 ///
-/// The value is `keccak256(tez_accounts.hash() || blueprint_hash)`.
-/// `tez_accounts` is the keyspace rooted at `/tez/tez_accounts`, and
-/// `blueprint_hash` is the result of [`blueprint_hash()`] for the same block.
+/// The value is `keccak256(h(/tez/tez_accounts) || h(/tez/big_maps) ||
+/// blueprint_hash)`, with both hashes read in `rk`, and `blueprint_hash` the
+/// result of [`blueprint_hash()`] for the same block. `h(/tez/big_maps)` is
+/// left out unless [`BIG_MAPS_IN_DURABLE_TREE`].
+///
+/// Errors if the host cannot hash `/tez/big_maps`.
 ///
 /// [`TezBlock::state_root`]: tezos_tezlink::block::TezBlock::state_root
-pub fn tez_accounts_state_hash(
-    tez_accounts: &impl KeySpace,
+pub fn tez_accounts_state_hash<Host: KeySpaceLoader + StorageV1>(
+    rk: &RuntimeKeyspaces<'_, Host>,
     blueprint_hash: &[u8; 32],
-) -> Vec<u8> {
-    runtime_state_hash(&tez_accounts.hash(), blueprint_hash)
+) -> Result<Vec<u8>, RuntimeError> {
+    let mut hashes = rk.tez_accounts().hash();
+    if BIG_MAPS_IN_DURABLE_TREE {
+        hashes.extend(big_maps_hash(rk)?);
+    }
+    Ok(runtime_state_hash(&hashes, blueprint_hash))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_evm_runtime::runtime_keyspaces::MockRuntimeKeyspaces;
+    use tezos_evm_runtime::runtime_keyspaces::{
+        BigMapKeyspaceId, MockRuntimeKeyspaces, RuntimeKeyspaces,
+    };
     use tezos_smart_rollup_host::path::RefPath;
     use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_smart_rollup_keyspace::Key;
@@ -131,6 +166,9 @@ mod tests {
     /// Durable root of the Tez accounts keyspace, spelled out for the same
     /// reason as [`EVM_ACCOUNTS_PATH`].
     const TEZ_ACCOUNTS_PATH: RefPath = RefPath::assert_from(b"/tez/tez_accounts");
+    /// Durable root of the big-map keyspaces, spelled out for the same reason
+    /// as [`EVM_ACCOUNTS_PATH`].
+    const BIG_MAPS_PATH: RefPath = RefPath::assert_from(b"/tez/big_maps");
 
     fn fixture_inputs() -> (
         [TransactionHash; 2],
@@ -203,7 +241,7 @@ mod tests {
 
         let bh = blueprint_hash(&valid, &delayed, &michelson, ts);
         let evm = evm_state_hash(rk.eth_accounts(), &bh);
-        let tez = tez_accounts_state_hash(rk.tez_accounts(), &bh);
+        let tez = tez_accounts_state_hash(&rk, &bh).unwrap();
 
         assert_ne!(evm, tez);
     }
@@ -228,37 +266,72 @@ mod tests {
         assert_eq!(through_keyspace, through_host);
     }
 
-    /// Makes sure that the Tez keyspace hash equals the raw host hash in a
-    /// safe copy.
-    ///
-    /// Both sides hash the copy, with the big-map writes that go through the
-    /// raw host. After the promotion, the live root keeps that hash. The
-    /// block computes `state_root` before the promotion, so a difference on
-    /// either side changes the `state_root`.
+    /// Makes sure that the Tez hash computed in a safe copy equals the hash
+    /// of the live roots once the copy is promoted, big maps the copy did not
+    /// load included.
     #[test]
-    fn tez_hash_matches_the_durable_root_hash_in_a_safe_copy() {
+    fn tez_hash_in_the_block_copy_matches_the_durable_roots_once_promoted() {
         let (valid, delayed, michelson, ts) = fixture_inputs();
         let bh = blueprint_hash(&valid, &delayed, &michelson, ts);
         let mut host = MockKernelHost::default();
-        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        host.store_write_all(&TEZ_ACCOUNTS_PATH, b"tez").unwrap();
+        // A big map the copy does not load.
+        host.store_write_all(&RefPath::assert_from(b"/tez/big_maps/1/key"), b"one")
+            .unwrap();
 
-        let through_copy = {
+        let in_the_copy = {
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
             let mut copy = rk.start_safe().unwrap();
             copy.tez_accounts_mut()
                 .set(&Key::from_static(b"/contracts/index/kt1"), b"contract")
                 .unwrap();
-            let big_map = RefPath::assert_from(b"/tez/tez_accounts/big_map/0/key");
-            copy.host_mut().store_write_all(&big_map, b"value").unwrap();
-
-            let through_keyspace = tez_accounts_state_hash(copy.tez_accounts(), &bh);
-            let raw = copy.host().store_get_hash(&TEZ_ACCOUNTS_PATH).unwrap();
-            assert_eq!(through_keyspace, runtime_state_hash(&raw, &bh));
+            let id = BigMapKeyspaceId(0);
+            copy.big_map_mut(&id)
+                .unwrap()
+                .set(&Key::from_static(b"/key"), b"value")
+                .unwrap();
+            let in_the_copy = tez_accounts_state_hash(&copy, &bh).unwrap();
             let keyspaces = copy.into_keyspaces().unwrap();
             rk.promote_from(keyspaces).unwrap();
-            through_keyspace
+            in_the_copy
         };
 
-        let live = rk.host().store_get_hash(&TEZ_ACCOUNTS_PATH).unwrap();
-        assert_eq!(through_copy, runtime_state_hash(&live, &bh));
+        // The hashes of the live roots.
+        let mut live = host.store_get_hash(&TEZ_ACCOUNTS_PATH).unwrap().to_vec();
+        if BIG_MAPS_IN_DURABLE_TREE {
+            live.extend(host.store_get_hash(&BIG_MAPS_PATH).unwrap());
+        }
+        assert_eq!(in_the_copy, runtime_state_hash(&live, &bh));
+    }
+
+    /// Makes sure that a change in a big map changes the state hash, and that
+    /// the hash of an absent `/tez/big_maps` is the zero one.
+    #[test]
+    fn tez_hash_covers_the_big_maps() {
+        if !BIG_MAPS_IN_DURABLE_TREE {
+            // The state hash leaves the big maps out.
+            return;
+        }
+        let (valid, delayed, michelson, ts) = fixture_inputs();
+        let bh = blueprint_hash(&valid, &delayed, &michelson, ts);
+        let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let accounts = rk.tez_accounts().hash();
+        let no_big_map = tez_accounts_state_hash(&rk, &bh).unwrap();
+        assert_eq!(
+            no_big_map,
+            runtime_state_hash(&[accounts.as_slice(), &[0; 32]].concat(), &bh)
+        );
+
+        let id = BigMapKeyspaceId(3);
+        let key = Key::from_static(b"/key");
+        rk.big_map_mut(&id).unwrap().set(&key, b"one").unwrap();
+        let one = tez_accounts_state_hash(&rk, &bh).unwrap();
+        rk.big_map_mut(&id).unwrap().set(&key, b"two").unwrap();
+        let two = tez_accounts_state_hash(&rk, &bh).unwrap();
+        assert_ne!(no_big_map, one);
+        assert_ne!(one, two);
+        // The accounts did not change: only the big map moved the hash.
+        assert_eq!(rk.tez_accounts().hash(), accounts);
     }
 }
