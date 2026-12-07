@@ -356,7 +356,12 @@ let job_rust_based_images_merge =
 
 (* debian_base is included so that a change to debian files triggers a
    rebuild of this derived image even when the debian job itself is not
-   explicitly in scope. *)
+   explicitly in scope.
+
+   This image is only used by the Homebrew jobs, which no longer run and
+   will be removed. The job is thus not registered in merge request
+   pipelines, and is disabled in scheduled pipelines unless
+   [ENABLE_DEBIAN_HOMEBREW_IMAGE] is set to [true]. *)
 let job_debian_homebrew_based_images =
   base_image_job
     ~image_name:"debian-homebrew"
@@ -366,7 +371,10 @@ let job_debian_homebrew_based_images =
     "images/base-images/Dockerfile.debian-homebrew"
     ~__POS__
     ~description:"Build debian-homebrew base images"
-    ~only_if:(Cacio.Condition.changes Files.(debian_homebrew @ debian_base))
+    ~only_if:
+      Cacio.Condition.(
+        changes Files.(debian_homebrew @ debian_base)
+        && variable_matches "ENABLE_DEBIAN_HOMEBREW_IMAGE" "true")
     ~needs:[(Job, job_debian_based_images)]
     "images.debian-homebrew"
 
@@ -598,7 +606,6 @@ let () =
     [
       (Auto, job_ci_release_based_images);
       (Auto, job_docker_ci_based_images);
-      (Auto, job_debian_homebrew_based_images);
       (Auto, job_jsonnet_based_images);
       (Auto, job_rust_sdk_bindings_based_images);
       (Auto, job_debian_systemd_based_images);
@@ -617,7 +624,10 @@ let () =
     ]
   in
   Tezos_ci_pipelines.register_merge_request_jobs jobs ;
-  Cacio.register_jobs Tezos_ci_pipelines.base_images_daily jobs ;
+  (* The debian-homebrew job is disabled in scheduled pipelines
+     (see [job_debian_homebrew_based_images]). *)
+  let scheduled_jobs = (Cacio.Auto, job_debian_homebrew_based_images) :: jobs in
+  Cacio.register_jobs Tezos_ci_pipelines.base_images_daily scheduled_jobs ;
   (* Same jobs as the daily pipeline; the [base_images.refresh] pipeline only
      runs on the [master-ci-images] branch (see [Rules.base_images_refresh]). *)
-  Cacio.register_jobs Tezos_ci_pipelines.base_images_refresh jobs
+  Cacio.register_jobs Tezos_ci_pipelines.base_images_refresh scheduled_jobs

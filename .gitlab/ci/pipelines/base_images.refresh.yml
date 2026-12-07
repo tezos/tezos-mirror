@@ -347,6 +347,9 @@ images.debian-homebrew:
   stage: build
   tags:
   - gcp_very_high_cpu
+  rules:
+  - if: $ENABLE_DEBIAN_HOMEBREW_IMAGE =~ /^(?:true)$/
+    when: on_success
   needs:
   - images.debian
   dependencies: []
