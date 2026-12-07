@@ -98,9 +98,6 @@ val schedule_extended_test : Cacio.global_pipeline
 (** Daily pipeline containing all Debian jobs (build and extended tests). *)
 val debian_daily : Cacio.global_pipeline
 
-(** Daily pipeline containing all Homebrew jobs (build and extended tests). *)
-val homebrew_daily : Cacio.global_pipeline
-
 (** Refresh pipeline: rebuild the base images from scratch.
 
     TODO: https://gitlab.com/tezos/tezos/-/work_items/8367 *)
