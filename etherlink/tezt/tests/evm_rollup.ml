@@ -1064,6 +1064,122 @@ let test_slotnum_opcode evm_version =
       ~error_msg:"SLOTNUM should halt as not activated, got %L" ;
     unit
 
+let amsterdam_block_fields =
+  ["slotNumber"; "blockAccessListHash"; "requestsHash"]
+
+(* [block] is the JSON of a block returned by [eth_getBlockBy*]. It has the
+   Amsterdam header fields if and only if [amsterdam]. *)
+let check_amsterdam_block_fields ~__LOC__ ~amsterdam block =
+  if amsterdam then (
+    Check.(
+      (JSON.(block |-> "slotNumber" |> as_string)
+      = JSON.(block |-> "number" |> as_string))
+        string
+        ~__LOC__
+        ~error_msg:"slotNumber: expected %R but got %L") ;
+    Check.(
+      (JSON.(block |-> "blockAccessListHash" |> as_string)
+      = "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347")
+        string
+        ~__LOC__
+        ~error_msg:"blockAccessListHash: expected %R but got %L") ;
+    Check.(
+      (JSON.(block |-> "requestsHash" |> as_string)
+      = "0xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        string
+        ~__LOC__
+        ~error_msg:"requestsHash: expected %R but got %L"))
+  else
+    List.iter
+      (fun field ->
+        if not (JSON.is_null JSON.(block |-> field)) then
+          Test.fail ~__LOC__ "Block unexpectedly has the field %s" field)
+      amsterdam_block_fields
+
+let get_block_by_number_json sequencer block =
+  let* response =
+    Evm_node.(
+      jsonrpc
+        sequencer
+        {
+          method_ = "eth_getBlockByNumber";
+          parameters = `A [`String block; `Bool false];
+        })
+  in
+  return (Evm_node.extract_result response)
+
+(* Only the blocks of the Amsterdam EVM version have the Amsterdam header
+   fields. *)
+let test_amsterdam_block_fields evm_version =
+  register_sandbox
+    ~__FILE__
+    ~tags:["evm"; "rpc"; "amsterdam"; Evm_version.to_string evm_version]
+    ~title:
+      (sf
+         "Amsterdam block fields with the %s EVM version"
+         (Evm_version.to_string evm_version))
+    ~evm_version
+  @@ fun sequencer ->
+  let*@ _ = produce_block sequencer in
+  let* block = get_block_by_number_json sequencer "latest" in
+  check_amsterdam_block_fields
+    ~__LOC__
+    ~amsterdam:(evm_version = Evm_version.Amsterdam)
+    block ;
+  unit
+
+(* The block version follows the EVM version a block is executed with: when
+   the EVM version of a running chain switches from Osaka to Amsterdam, the
+   blocks produced before the switch keep having no Amsterdam header fields,
+   and the ones produced after have them. *)
+let test_amsterdam_block_fields_across_evm_version_switch () =
+  register_sandbox
+    ~__FILE__
+    ~tags:["evm"; "rpc"; "amsterdam"; "evm_version"]
+    ~title:"Amsterdam block fields across a switch from Osaka to Amsterdam"
+    ~evm_version:Evm_version.Osaka
+  @@ fun sequencer ->
+  let*@ _ = produce_block sequencer in
+  let*@ osaka_level = Rpc.block_number sequencer in
+  let* () = Evm_node.terminate sequencer in
+  (* On restart, the sandbox installs again the kernel it was started with,
+     and the installer applies its configuration: replacing it with an
+     installer configured for Amsterdam switches the EVM version. *)
+  let* () =
+    match Evm_node.initial_kernel sequencer with
+    | None -> Test.fail "The sandbox has no kernel"
+    | Some installer ->
+        let config = Temp.file "amsterdam_config.yaml" in
+        let*! () =
+          Evm_node.make_kernel_installer_config
+            (Evm_node.make_kernel_setup
+               ?kernel_compat:(Kernel.name_of Kernel.Latest)
+               ~evm_version:Evm_version.Amsterdam
+               ())
+            ~output:config
+            ()
+        in
+        let _tag, uses = Kernel.to_uses_and_tags Kernel.Latest in
+        let* _ =
+          Sc_rollup_helpers.prepare_installer_kernel
+            ~output:installer
+            ~preimages_dir:(Temp.dir "amsterdam_preimages")
+            ~config:(`Path config)
+            uses
+        in
+        unit
+  in
+  let* () = Evm_node.run sequencer in
+  let*@ _ = produce_block sequencer in
+  let*@ amsterdam_level = Rpc.block_number sequencer in
+  let check ~__LOC__ ~amsterdam level =
+    let* block = get_block_by_number_json sequencer (sf "0x%lx" level) in
+    check_amsterdam_block_fields ~__LOC__ ~amsterdam block ;
+    unit
+  in
+  let* () = check ~__LOC__ ~amsterdam:false osaka_level in
+  check ~__LOC__ ~amsterdam:true amsterdam_level
+
 let test_rpc_getBlockByNumber =
   register_sequencer
     ~tags:["evm"; "rpc"; "get_block_by_number"]
@@ -6705,6 +6821,9 @@ let register_evm_node ~protocols =
   test_rpc_getBalance_bare_hash () ;
   test_slotnum_opcode Evm_version.Osaka ;
   test_slotnum_opcode Evm_version.Amsterdam ;
+  test_amsterdam_block_fields Evm_version.Osaka ;
+  test_amsterdam_block_fields Evm_version.Amsterdam ;
+  test_amsterdam_block_fields_across_evm_version_switch () ;
   test_rpc_getCode protocols ;
   test_rpc_blockNumber protocols ;
   test_rpc_net_version protocols ;
