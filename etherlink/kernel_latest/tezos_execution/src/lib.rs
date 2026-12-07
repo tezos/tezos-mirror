@@ -323,9 +323,9 @@ fn finalize_statuses<M: OperationKind>(
 ///
 /// The internals are all charged before any of their receipts is
 /// written, so a per-entry burn failure returns the pre-burn
-/// internals: no stray balance_updates survive. Host-side debits
-/// applied by `burn_tez` are rolled back out-of-band by the
-/// revert of the caller's safe copy.
+/// internals: no stray balance_updates survive. The debits of the
+/// burns are rolled back out-of-band by the revert of the caller's
+/// safe copy.
 fn burn_pass<M, A>(
     tez_accounts: &mut impl KeySpace,
     payer: &A,
@@ -655,26 +655,6 @@ fn credit_destination_without_debiting_sender(
         allocated_destination_contract: false,
         address_registry_diff: vec![],
     })
-}
-
-fn burn_tez(
-    tez_accounts: &mut impl KeySpace,
-    account: &impl TezosAccount,
-    amount: Mutez,
-) -> Result<Mutez, TransferError> {
-    let balance = account.balance(tez_accounts)?;
-    let new_balance = balance.checked_sub(amount).map_err(|_| {
-        TransferError::BalanceTooLow(BalanceTooLow {
-            contract: account.contract(),
-            balance,
-            amount,
-        })
-    })?;
-    // TODO: https://linear.app/tezos/issue/ENG-18
-    //   Burn the storage fee through the token module.
-    #[allow(clippy::disallowed_methods)]
-    account.set_balance(tez_accounts, &new_balance)?;
-    Ok(new_balance)
 }
 
 /// How a queued internal operation should be turned into a receipt.

@@ -14,14 +14,16 @@ use tezos_data_encoding::types::Zarith;
 use tezos_smart_rollup_keyspace::KeySpace;
 use tezos_tezlink::operation::{OriginationContent, RevealContent, TransferContent};
 use tezos_tezlink::operation_result::{
-    ApplyOperationError, Balance, BalanceUpdate, ContentResult, EventContent,
+    ApplyOperationError, BalanceUpdate, ContentResult, EventContent,
     InternalContentWithMetadata, InternalOperationSum, OperationKind, OriginationSuccess,
-    TransferError, TransferTarget, UpdateOrigin,
+    TransferError, TransferTarget,
 };
+use tezosx_token::{Giver, Receiver, Sink, TezosHolder, Token};
 use tezosx_types::Mutez;
 
 use crate::account_storage::TezosAccount;
-use crate::burn_tez;
+use crate::ledger::{tezos_receipt, AccountsLedger};
+use crate::transfer_error;
 
 // Do NOT simply change this value. To change it, we will need (1) to bump the storage version, and
 // (2) to make the constants returned by the node dependent on the current storage version.
@@ -98,6 +100,33 @@ impl StorageBudget {
     }
 }
 
+/// Burns `amount` from `payer` as storage fees, and returns the balance
+/// updates of the burn: none for a zero amount. A payer that cannot pay
+/// raises `CannotPayStorageFee`.
+fn burn(
+    tez_accounts: &mut impl KeySpace,
+    payer: &impl TezosAccount,
+    amount: Mutez,
+) -> Result<Vec<BalanceUpdate>, ApplyOperationError> {
+    let updates = Token::transfer_mutez(
+        &mut AccountsLedger::new(tez_accounts),
+        Giver::Holder(TezosHolder::Account(payer.contract())),
+        Receiver::Burn(Sink::StorageFees),
+        amount,
+    )
+    .map_err(|error| match transfer_error(error) {
+        TransferError::BalanceTooLow(btl) => {
+            ApplyOperationError::CannotPayStorageFee(btl)
+        }
+        other => ApplyOperationError::Transfer(other),
+    })?;
+    tezos_receipt(updates).map_err(|account| {
+        ApplyOperationError::Transfer(TransferError::UnexpectedTokenFailure(format!(
+            "no Tezos balance for {account:?}"
+        )))
+    })
+}
+
 /// Burns the cost of `nb_consumed_bytes` bytes from the payer and
 /// returns the balance updates of the burn. Consumes
 /// `nb_consumed_bytes` from `budget`.
@@ -119,42 +148,7 @@ fn burn_storage_fee(
 
     let to_burn = mutez_cost_for_bytes(&nb_consumed_bytes)
         .map_err(ApplyOperationError::Transfer)?;
-    if to_burn == Mutez::ZERO {
-        return Ok(vec![]);
-    }
-    burn_tez(tez_accounts, payer, to_burn).map_err(|err| match err {
-        TransferError::BalanceTooLow(btl) => {
-            ApplyOperationError::CannotPayStorageFee(btl)
-        }
-        other => ApplyOperationError::Transfer(other),
-    })?;
-    Ok(compute_storage_balance_updates(payer, to_burn))
-}
-
-/// Builds the two balance updates that record a storage fee of `fee`
-/// mutez in a Tezos receipt: a debit of `payer` and a credit of
-/// `StorageFees`.
-///
-/// Returns an empty vector when `fee` is zero.
-fn compute_storage_balance_updates(
-    payer: &impl TezosAccount,
-    fee: Mutez,
-) -> Vec<BalanceUpdate> {
-    if fee == Mutez::ZERO {
-        return vec![];
-    }
-    let changes: i64 = fee.into();
-    let source_update = BalanceUpdate {
-        balance: Balance::Account(payer.contract()),
-        changes: -changes,
-        update_origin: UpdateOrigin::BlockApplication,
-    };
-    let block_fees = BalanceUpdate {
-        balance: Balance::StorageFees,
-        changes,
-        update_origin: UpdateOrigin::BlockApplication,
-    };
-    vec![source_update, block_fees]
+    burn(tez_accounts, payer, to_burn)
 }
 
 /// Returns the mutez cost of allocating `nb_consumed_bytes`:
@@ -189,13 +183,7 @@ pub fn burn_storage_cost(
 
     budget.consume_delegated(mutez_cost)?;
 
-    burn_tez(tez_accounts, payer, mutez_cost).map_err(|err| match err {
-        TransferError::BalanceTooLow(btl) => {
-            ApplyOperationError::CannotPayStorageFee(btl)
-        }
-        other => ApplyOperationError::Transfer(other),
-    })?;
-    Ok(compute_storage_balance_updates(payer, mutez_cost))
+    burn(tez_accounts, payer, mutez_cost)
 }
 
 /// Charge the payer for the storage that `content` allocated, then for
