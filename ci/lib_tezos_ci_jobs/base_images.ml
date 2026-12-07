@@ -89,18 +89,6 @@ module Files = struct
     ]
     @ build_script
 
-  let debian_systemd =
-    [
-      "images/base-images/Dockerfile.debian-systemd";
-      (* scripts in Dockerfile *)
-      "scripts/ci/systemd-entrypoint.service";
-      "scripts/ci/systemd-entrypoint.sh";
-      "scripts/ci/octez-packages-version.sh";
-      "scripts/packaging/tests/tests-common.inc.sh";
-      "script-inputs/active_protocol_versions_without_number";
-    ]
-    @ build_script
-
   let debian_jsonnet =
     ["images/base-images/Dockerfile.debian-jsonnet"] @ build_script
 
@@ -406,49 +394,6 @@ let job_ubuntu_build_based_images_merge =
     ~needs:[(Job, job_ubuntu_build_based_images)]
     "images.ubuntu-build.merge"
 
-(* ── Systemd images ──────────────────────────────────────────────────────── *)
-
-(* ── Cacio: debian-systemd ───────────────────────────────────────────────── *)
-
-(* The systemd images are only used by the systemd package tests of the
-   [debian.daily] pipeline, which will be removed together with the
-   Debian/Ubuntu packaging code. The debian-systemd and ubuntu-systemd jobs
-   are thus not registered in merge request pipelines, and are disabled in
-   scheduled pipelines unless [ENABLE_SYSTEMD_IMAGES] is set to [true]. *)
-let job_debian_systemd_based_images =
-  base_image_job
-    ~image_name:"debian-systemd"
-    ~base_name:(Pipeline_dep "debian")
-    ~matrix:(release_matrix Debian)
-    ~compilation:Amd64_only
-    "images/base-images/Dockerfile.debian-systemd"
-    ~__POS__
-    ~description:"Build debian-systemd base images"
-    ~only_if:
-      Cacio.Condition.(
-        changes Files.(debian_systemd @ debian_base)
-        && variable_matches "ENABLE_SYSTEMD_IMAGES" "true")
-    ~needs:[(Job, job_debian_based_images)]
-    "images.debian-systemd"
-
-(* ── Cacio: ubuntu-systemd ───────────────────────────────────────────────── *)
-
-let job_ubuntu_systemd_based_images =
-  base_image_job
-    ~image_name:"ubuntu-systemd"
-    ~base_name:(Pipeline_dep "ubuntu")
-    ~matrix:(release_matrix Ubuntu)
-    ~compilation:Amd64_only
-    "images/base-images/Dockerfile.debian-systemd"
-    ~__POS__
-    ~description:"Build ubuntu-systemd base images"
-    ~only_if:
-      Cacio.Condition.(
-        changes Files.(debian_systemd @ debian_base)
-        && variable_matches "ENABLE_SYSTEMD_IMAGES" "true")
-    ~needs:[(Job, job_ubuntu_based_images)]
-    "images.ubuntu-systemd"
-
 (* ── debian-jsonnet ──────────────────────────────────────────────────────── *)
 
 (* ── Cacio: debian-jsonnet ───────────────────────────────────────────────── *)
@@ -597,14 +542,7 @@ let () =
     ]
   in
   Tezos_ci_pipelines.register_merge_request_jobs jobs ;
-  (* The systemd jobs are disabled in scheduled pipelines
-     (see [job_debian_systemd_based_images]). *)
-  let scheduled_jobs =
-    (Cacio.Auto, job_debian_systemd_based_images)
-    :: (Cacio.Auto, job_ubuntu_systemd_based_images)
-    :: jobs
-  in
-  Cacio.register_jobs Tezos_ci_pipelines.base_images_daily scheduled_jobs ;
+  Cacio.register_jobs Tezos_ci_pipelines.base_images_daily jobs ;
   (* Same jobs as the daily pipeline; the [base_images.refresh] pipeline only
      runs on the [master-ci-images] branch (see [Rules.base_images_refresh]). *)
-  Cacio.register_jobs Tezos_ci_pipelines.base_images_refresh scheduled_jobs
+  Cacio.register_jobs Tezos_ci_pipelines.base_images_refresh jobs
