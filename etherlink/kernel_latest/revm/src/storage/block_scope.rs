@@ -245,7 +245,7 @@ where
                 update_burned_fees(self.0.evm_world_state_mut(), amount)
                     .map_err(|e| TokenError::Backend(e.to_string()))
             }
-            Sink::FailedDeposit => Err(TokenError::Backend(format!(
+            Sink::FailedDeposit | Sink::StorageFees => Err(TokenError::Backend(format!(
                 "{sink:?} is not recorded in the block's scope"
             ))),
         }
