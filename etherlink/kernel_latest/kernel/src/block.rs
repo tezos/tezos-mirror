@@ -10,8 +10,9 @@ use crate::block_in_progress;
 use crate::block_storage;
 use crate::blueprint::Blueprint;
 use crate::blueprint_storage::{
-    drop_blueprint, read_blueprint, read_next_blueprint_info, store_current_block_header,
-    BlockHeader, ChainHeader, EVMBlockHeader, NextBlueprintInfo,
+    delete_blueprint, read_blueprint, read_next_blueprint_info,
+    store_current_block_header, BlockHeader, ChainHeader, EVMBlockHeader,
+    NextBlueprintInfo,
 };
 use crate::chains::{
     EvmLimits, TezosXBlockConstants, TezosXChainConfig, TezosXTransaction,
@@ -250,9 +251,7 @@ where
                 }
             }
             let tezos_parent_hash =
-                block_storage::read_current_hash(bk.tez_world_state()).unwrap_or_else(
-                    || H256(*tezos_tezlink::block::TezBlock::genesis_block_hash()),
-                );
+                block_storage::read_tez_current_hash_or_genesis(bk.tez_world_state());
             let bip: BlockInProgress = bip_from_blueprint(
                 bk.common_world_state(),
                 chain_config,
@@ -420,7 +419,7 @@ fn drop_invalid_blueprint(
     next: &NextBlueprintInfo,
 ) -> anyhow::Result<()> {
     if let (Some(blueprint), _) = read_blueprint(base, config, next)? {
-        drop_blueprint(base, next.number)?;
+        delete_blueprint(base, next.number)?;
 
         if blueprint.transactions.len() != 1 {
             return Ok(());
@@ -482,7 +481,7 @@ pub fn record_applied_block<Host>(
 where
     Host: KeySpaceLoader + WasmHost,
 {
-    drop_blueprint(base, block_header.blueprint_header.number)?;
+    delete_blueprint(base, block_header.blueprint_header.number)?;
 
     let event = Event::blueprint_applied(block_header);
 

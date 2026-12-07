@@ -335,19 +335,6 @@ pub fn read_next_blueprint_number(
     }
 }
 
-// Used to store a blueprint made out of forced delayed transactions.
-pub fn store_forced_blueprint(
-    base: &mut impl KeySpace,
-    blueprint: Blueprint,
-    number: U256,
-) -> Result<(), Error> {
-    store_blueprint_nb_chunks(base, number, 1)?;
-    let current_generation = read_current_generation_or_default(base, U256::zero())?;
-    store_blueprint_generation(base, number, &current_generation)?;
-    let store_blueprint = StoreBlueprint::InboxBlueprint(blueprint);
-    store_blueprint_chunk(base, number, 0, &store_blueprint)
-}
-
 impl Encodable for EVMBlockHeader {
     fn rlp_append(&self, stream: &mut rlp::RlpStream) {
         let Self {
@@ -920,10 +907,6 @@ pub fn read_next_blueprint(
 ) -> anyhow::Result<(Option<Blueprint>, usize)> {
     let next = read_next_blueprint_info(bk.common_world_state())?;
     read_blueprint(bk.base_mut(), config, &next)
-}
-
-pub fn drop_blueprint(base: &mut impl KeySpace, number: U256) -> Result<(), Error> {
-    delete_blueprint(base, number)
 }
 
 pub fn delete_blueprint(base: &mut impl KeySpace, number: U256) -> Result<(), Error> {

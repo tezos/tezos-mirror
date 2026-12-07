@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::account_storage::{
-    Code, MeteredReadError, TezosAccount, TezosImplicitAccount, TezosOriginatedAccount,
+    read_all_metered, Code, MeteredReadError, TezosAccount, TezosImplicitAccount,
+    TezosOriginatedAccount,
 };
 use crate::context::{address_registry, big_maps::*};
 use crate::get_contract_entrypoint_metered;
@@ -1195,11 +1196,7 @@ fn read_big_map_value_metered(
     key: &Key,
 ) -> Result<Option<Vec<u8>>, LazyStorageError> {
     consume_storage_read_milligas(operation_gas, 1, 0)?; // mem
-    let Some(size) = tez_accounts.value_length(key) else {
-        return Ok(None);
-    };
-    consume_storage_read_milligas(operation_gas, 1, size as u64)?; // get
-    Ok(tez_accounts.get(key))
+    Ok(read_all_metered(tez_accounts, operation_gas, key)?) // get
 }
 
 /// Computes the hash of a big_map key (TypedValue), used for storage path

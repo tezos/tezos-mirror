@@ -6,7 +6,7 @@
 use crate::blueprint::Blueprint;
 use crate::blueprint_storage::{
     clear_all_blueprints, read_next_blueprint_info, read_next_blueprint_number,
-    store_forced_blueprint, store_inbox_blueprint_by_number, NextBlueprintInfo,
+    store_inbox_blueprint_by_number, NextBlueprintInfo,
 };
 use crate::chains::TezosXTransaction;
 use crate::configuration::{
@@ -103,8 +103,8 @@ fn fetch_delayed_transactions(
             transactions: timed_out.into_iter().map(TezosXTransaction::from).collect(),
             timestamp,
         };
-        // Store the blueprint.
-        store_forced_blueprint(base, blueprint, level)?;
+        // Store the forced blueprint like an inbox one.
+        store_inbox_blueprint_by_number(base, blueprint, level)?;
         offset += 1;
     }
 

@@ -279,14 +279,9 @@ where
                     cumulative_tx_objects: Vec::new(),
                     cumulative_tezos_operation_receipts: OperationsWithReceipts::default(
                     ),
-                    tezos_parent_hash: match block_storage::read_current_hash(
+                    tezos_parent_hash: block_storage::read_tez_current_hash_or_genesis(
                         bk.tez_world_state(),
-                    ) {
-                        Some(hash) => hash,
-                        None => {
-                            H256(*tezos_tezlink::block::TezBlock::genesis_block_hash())
-                        }
-                    },
+                    ),
                 },
             ),
         };

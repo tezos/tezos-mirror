@@ -5,7 +5,7 @@
 
 use crate::error::EvmDbError;
 use crate::storage::{
-    block::{block_index_key, BLOCKS_STORED},
+    block::{block_index_key, get_block_hash, BLOCKS_STORED},
     code::CodeStorage,
     sequencer_key_change::{
         read_sequencer_change_counter, store_sequencer_key_change,
@@ -33,7 +33,6 @@ use revm::{
 };
 use tezos_crypto_rs::{hash::ContractKt1Hash, public_key::PublicKey};
 use tezos_ethereum::block::BlockConstants;
-use tezos_ethereum::keyspace::KeySpaceExtHash;
 use tezos_evm_logging::{log, tracing::instrument, Level};
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup_host::storage::StorageV1;
@@ -156,13 +155,7 @@ where
     ) -> Result<AccountOrigin, EvmDbError> {
         match self.original_account_infos.get(address) {
             Some(info) => Ok(info.origin.clone()),
-            None => {
-                let storage_account = StorageAccount::from_address(address)?;
-                Ok(storage_account
-                    .info_without_migration(self.rk.eth_accounts())?
-                    .map(|info| info.origin)
-                    .unwrap_or_default())
-            }
+            None => StorageAccount::from_address(address)?.origin(self.rk.eth_accounts()),
         }
     }
 
@@ -439,16 +432,14 @@ where
                 if block_diff <= BLOCKS_STORED.into() && !block_diff.is_zero() =>
             {
                 let evm_world_state = self.rk.evm_world_state();
-                let key = block_index_key(number);
-                match evm_world_state.get_b256(&key) {
-                    Some(hash) => Ok(hash),
-                    None => Err(KeySpaceError::read(
+                get_block_hash(evm_world_state, number).ok_or_else(|| {
+                    KeySpaceError::read(
                         evm_world_state.name(),
-                        &key,
+                        &block_index_key(number),
                         ReadKind::Ext(StorageReadErrorKind::NotFound),
                     )
-                    .into()),
-                }
+                    .into()
+                })
             }
             _ => Ok(B256::ZERO),
         }
