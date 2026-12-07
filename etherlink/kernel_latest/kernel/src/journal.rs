@@ -84,10 +84,10 @@ where
         released.map_err(|err| EvmKernelError::Snapshot(err).into()),
         // Temporary big maps are scoped to the transaction.
         tezos_execution::mir_ctx::clear_temporary_big_maps(
-            rk.host_mut(),
+            rk,
             &journal.michelson.temporary_big_map_id_allocator(),
         )
-        .map_err(|err| EvmKernelError::TemporaryBigMapCleanup(err.to_string()).into()),
+        .map_err(|err| EvmKernelError::TemporaryBigMapCleanup(err).into()),
         // Reject a Michelson journal with frames still open.
         {
             let open_frames = journal.michelson.open_frame_count();

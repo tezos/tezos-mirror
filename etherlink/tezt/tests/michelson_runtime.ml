@@ -5792,6 +5792,245 @@ let test_upgrade_kernel_auto_sync =
 
   unit
 
+(** Storage version 80 moves the big maps from
+    [/tez/tez_accounts/big_map/<id>] to [/tez/big_maps/<id>], one keyspace
+    per map, and keeps the next-ID counter at
+    [/tez/tez_accounts/big_map/next_id]. Creates and fills a big map on a
+    kernel older than V80, upgrades, reads the map through the node on both
+    sides of the migration level, then updates it on the upgraded kernel. *)
+let test_big_map_migrated_to_keyspace =
+  let genesis_timestamp =
+    Client.(At (Time.of_notation_exn "2020-01-01T00:00:00Z"))
+  in
+  let before_activation = "2020-01-01T00:00:05Z" in
+  let activation_timestamp = "2020-01-01T00:00:10Z" in
+  let after_activation = "2020-01-01T00:00:15Z" in
+  register_tezosx_upgrade_test
+    ~kernels:[Kernel.Previewnet]
+    ~genesis_timestamp
+    ~tags:["upgrade"; "migration"; "big_map"; "storage"]
+    ~title:"Big map created before V80 is readable and writable after migration"
+  @@
+  fun from
+      to_
+      {sc_rollup_node; l1_contracts; sc_rollup_address; client; sequencer; _}
+      _protocol
+    ->
+  let endpoint = tezlink_endpoint sequencer in
+  let produce timestamp =
+    let*@ _ = produce_block ~timestamp sequencer in
+    unit
+  in
+  (* Durable storage layout of the big maps, hardcoded on purpose: the test
+     checks where the migration put the data, not what the node believes. *)
+  let legacy_root = "/tez/tez_accounts/big_map" in
+  let keyspaces_root = "/tez/big_maps" in
+  let next_id_path = legacy_root ^ "/next_id" in
+  let raw_key_hash key =
+    let* {raw_script_expr_hash; _} =
+      Client.hash_data ~data:(sf "%S" key) ~typ:"string" client
+    in
+    return (Durable_storage_path.normalize raw_script_expr_hash)
+  in
+  let entry_path ~root ~id key =
+    let* key_hex = raw_key_hash key in
+    return (sf "%s/%d/%s" root id key_hex)
+  in
+  let state_value ?block path =
+    let*@ value =
+      Rpc.state_value sequencer ?block:(Option.map string_of_int block) path
+    in
+    return value
+  in
+  let check_state_value ?block path expected =
+    let* actual = state_value ?block path in
+    Check.((actual = expected) (option string))
+      ~error_msg:
+        (sf
+           "Durable value at %s (block %s): expected %%R, got %%L"
+           path
+           (Option.fold ~none:"head" ~some:string_of_int block)) ;
+    unit
+  in
+  let storage_version_at level =
+    let* value =
+      state_value ~block:level (Durable_storage_path.storage_version from)
+    in
+    match value with
+    | Some hex -> return Bytes.(get_int64_le (Hex.to_bytes (`Hex hex)) 0)
+    | None -> Test.fail ~__LOC__ "No storage version at level %d" level
+  in
+  (* Checks the Michelson string that the node's big map RPC serves for
+     [key] of the big map [id]; [None] stands for a 404. *)
+  let check_entry ?block ~id key expected =
+    let* key_hash =
+      let* {script_expr_hash; _} =
+        Client.hash_data ~data:(sf "%S" key) ~typ:"string" client
+      in
+      return script_expr_hash
+    in
+    let* response =
+      RPC_core.call_raw (tezlink_foreign_endpoint sequencer)
+      @@ RPC.get_chain_block_context_big_map
+           ?block:(Option.map string_of_int block)
+           ~id:(string_of_int id)
+           ~key_hash
+           ()
+    in
+    let* json = parse_rpc_response ~origin:"big_map_get" response in
+    let actual =
+      Option.map JSON.(fun json -> json |-> "string" |> as_string) json
+    in
+    Check.((actual = expected) (option string))
+      ~error_msg:
+        (sf
+           "Big map %d, key %S (block %s): expected %%R, got %%L"
+           id
+           key
+           (Option.fold ~none:"head" ~some:string_of_int block)) ;
+    unit
+  in
+  let call_contract ~timestamp contract arg =
+    let* () =
+      Client.transfer
+        ~endpoint
+        ~amount:Tez.zero
+        ~giver:Constant.bootstrap1.public_key_hash
+        ~receiver:contract
+        ~arg
+        ~burn_cap:Tez.one
+        client
+    in
+    produce timestamp
+  in
+  (* Binary Micheline of the string [s], as the kernel stores big map
+     values. *)
+  let micheline_string s =
+    let (`Hex hex) = Hex.of_string s in
+    sf "01%08x%s" (String.length s) hex
+  in
+
+  (* 1. On the pre-V80 kernel, originate a big map with one entry and add a
+        second one. *)
+  let* () = produce before_activation in
+  let* contract =
+    Client.originate_contract
+      ~endpoint
+      ~amount:Tez.zero
+      ~alias:"update_big_map"
+      ~src:Constant.bootstrap1.public_key_hash
+      ~init:{|Pair { Elt "a" "A1" } Unit|}
+      ~prg:
+        Michelson_script.(
+          find
+            ["opcodes"; "update_big_map"]
+            Michelson_contracts.tezlink_protocol
+          |> path)
+      ~burn_cap:Tez.one
+      client
+  in
+  let* () = produce before_activation in
+  let* () =
+    call_contract
+      ~timestamp:before_activation
+      contract
+      {|{ Elt "b" (Some "B1") }|}
+  in
+  let* id =
+    let* storage =
+      RPC_core.call (tezlink_foreign_endpoint sequencer)
+      @@ RPC.get_chain_block_context_contract_storage ~id:contract ()
+    in
+    return JSON.(storage |-> "args" |=> 0 |-> "int" |> as_int)
+  in
+  let* () = check_entry ~id "a" (Some "A1") in
+  let* () = check_entry ~id "b" (Some "B1") in
+  (* The pre-V80 kernel keeps the map under [/tez/tez_accounts/big_map]. *)
+  let* legacy_a = entry_path ~root:legacy_root ~id "a" in
+  let* keyspace_a = entry_path ~root:keyspaces_root ~id "a" in
+  let value_a = micheline_string "A1" in
+  let* () = check_state_value legacy_a (Some value_a) in
+  let* () = check_state_value keyspace_a None in
+  let* next_id =
+    let* value = state_value next_id_path in
+    match value with
+    | Some value -> return value
+    | None -> Test.fail ~__LOC__ "No big map next ID at %s" next_id_path
+  in
+
+  (* 2. Upgrade to the V80 kernel, which migrates the big maps. *)
+  let* _root_hash =
+    upgrade
+      ~sc_rollup_node
+      ~sc_rollup_address
+      ~admin:Constant.bootstrap2.public_key_hash
+      ~admin_contract:l1_contracts.admin
+      ~client
+      ~upgrade_to:(Kernel.to_uses to_)
+      ~activation_timestamp
+  in
+  let* () = produce before_activation in
+  let* () = bake_until_sync ~sc_rollup_node ~client ~sequencer () in
+  let* (), (_root_hash, upgrade_level) =
+    let* () = produce after_activation
+    and* upgrade = Evm_node.wait_for_successful_upgrade sequencer in
+    return ((), upgrade)
+  in
+  let* () = produce after_activation in
+  let pre_migration_level = upgrade_level - 1 in
+  let* version_before = storage_version_at pre_migration_level in
+  let* version_after = storage_version_at upgrade_level in
+  Check.(
+    (version_before = Int64.of_int (Kernel.storage_version from))
+      int64
+      ~error_msg:"Storage version before the migration: expected %R, got %L") ;
+  Check.(
+    (version_after = Int64.of_int (Kernel.storage_version to_))
+      int64
+      ~error_msg:"Storage version after the migration: expected %R, got %L") ;
+
+  (* 3. The node reads the map at the legacy path before the migration level,
+        and in its keyspace from the migration level on. *)
+  let* () =
+    Lwt_list.iter_s
+      (fun block ->
+        let* () = check_entry ?block ~id "a" (Some "A1") in
+        check_entry ?block ~id "b" (Some "B1"))
+      [Some pre_migration_level; Some upgrade_level; None]
+  in
+  let* () =
+    check_state_value ~block:pre_migration_level legacy_a (Some value_a)
+  in
+  let* () = check_state_value ~block:pre_migration_level keyspace_a None in
+  let* () = check_state_value keyspace_a (Some value_a) in
+  let* () = check_state_value legacy_a None in
+  (* Only the next-ID counter is left at the legacy root. *)
+  let* () = check_state_value next_id_path (Some next_id) in
+  let* () = check_state_value (keyspaces_root ^ "/next_id") None in
+  let*@ legacy_subkeys = Rpc.state_subkeys sequencer legacy_root in
+  Check.((legacy_subkeys = Some ["next_id"]) (option (list string)))
+    ~error_msg:"Subkeys of the legacy big map root: expected %R, got %L" ;
+
+  (* 4. The upgraded kernel updates the migrated map: modify [a], remove
+        [b], add [c]. *)
+  let* () =
+    call_contract
+      ~timestamp:after_activation
+      contract
+      {|{ Elt "a" (Some "A2") ; Elt "b" None ; Elt "c" (Some "C1") }|}
+  in
+  let* () = check_entry ~id "a" (Some "A2") in
+  let* () = check_entry ~id "b" None in
+  let* () = check_entry ~id "c" (Some "C1") in
+  let* legacy_c = entry_path ~root:legacy_root ~id "c" in
+  let* keyspace_c = entry_path ~root:keyspaces_root ~id "c" in
+  let* () = check_state_value keyspace_a (Some (micheline_string "A2")) in
+  let* () = check_state_value keyspace_c (Some (micheline_string "C1")) in
+  let* () = check_state_value legacy_c None in
+  (* The history before the migration is unchanged. *)
+  let* () = check_entry ~block:pre_migration_level ~id "a" (Some "A1") in
+  check_entry ~block:pre_migration_level ~id "c" None
+
 (** Query the /entrypoints RPC for [address] via the Tezlink endpoint. *)
 let get_entrypoints ?normalize_types tezlink_endpoint address =
   RPC_core.call tezlink_endpoint
@@ -7460,6 +7699,7 @@ let () =
   test_big_map_transfer [Alpha] ;
   test_big_map_moved_out () ;
   test_upgrade_kernel_auto_sync [Alpha] ;
+  test_big_map_migrated_to_keyspace [Alpha] ;
   test_entrypoints_originated [Alpha] ;
   test_entrypoints_normalize_types [Alpha] ;
   test_deep_pair_param [Alpha] ;
