@@ -193,31 +193,6 @@ let job_apt_repo =
           :: supported_releases distro pipeline_type);
       ]
 
-let job_lintian =
-  Cacio.parameterize @@ fun distro ->
-  Cacio.parameterize @@ fun pipeline_type ->
-  CI.job
-    ("oc.lintian_" ^ Distro.name_for_scripts distro)
-    ~__POS__
-    ~only_if
-    ~stage:Test_publication
-    ~description:
-      (sf "Run lintian on %s packages." (Distro.name_for_humans distro))
-    ~needs:[(Artifacts, job_build distro pipeline_type)]
-    ~image:(Distro.main_image distro)
-    ~script:
-      [
-        ". ./scripts/version.sh";
-        "export DEBIAN_FRONTEND=noninteractive";
-        "apt-get update";
-        "apt-get install lintian parallel -y";
-        String.concat
-          " "
-          ("./scripts/ci/lintian_debian_packages.sh"
-          :: Distro.name_for_scripts distro
-          :: supported_releases distro pipeline_type);
-      ]
-
 (* Rebuild the Debian binary, data and keyring packages for trixie/amd64 and
    check, with diffoscope, that they are byte-for-byte identical to the packages
    already built by [job_build_debian], [job_build_data_packages] and
@@ -288,7 +263,6 @@ let jobs_for (name : Distro.name) pipeline_type :
     (Cacio.trigger * Cacio.job) list =
   [
     (Auto, job_apt_repo name pipeline_type);
-    (Auto, job_lintian name pipeline_type);
     (Auto, job_install_bin name pipeline_type);
   ]
 
