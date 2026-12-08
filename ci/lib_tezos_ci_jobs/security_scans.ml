@@ -34,31 +34,29 @@ let build_images : docker_image list =
       })
     ["latest"; "octez-evm-node-latest"; "master"]
 
+(* The [debian] and [ubuntu] base images, for each release that
+   base_images.ml builds. *)
 let base_images : docker_image list =
-  List.map
-    (fun release ->
-      {
-        name = "${GCP_PROTECTED_REGISTRY}/tezos/tezos/debian";
-        tag =
-          Images.Base_images.(Format.asprintf "%s-%s" release base_images_tag);
-        dockerfile = "images/base-images/Dockerfile.debian";
-        job_name =
-          Images.Base_images.(
-            Format.asprintf "tezos-debian-%s-%s" release base_images_tag);
-      })
-    (Distro.supported_releases Debian)
-  @ List.map
+  let images distribution releases =
+    List.map
       (fun release ->
         {
-          name = "${GCP_PROTECTED_REGISTRY}/tezos/tezos/ubuntu";
+          name = "${GCP_PROTECTED_REGISTRY}/tezos/tezos/" ^ distribution;
           tag =
             Images.Base_images.(Format.asprintf "%s-%s" release base_images_tag);
-          dockerfile = "images/base-images/Dockerfile.debian";
+          dockerfile = Base_images.debian_dockerfile;
           job_name =
             Images.Base_images.(
-              Format.asprintf "tezos-ubuntu-%s-%s" release base_images_tag);
+              Format.asprintf
+                "tezos-%s-%s-%s"
+                distribution
+                release
+                base_images_tag);
         })
-      (Distro.supported_releases Ubuntu)
+      releases
+  in
+  images "debian" Base_images.debian_releases
+  @ images "ubuntu" Base_images.ubuntu_releases
 
 (* Scans [docker_image:docker_tag] image. A scanning report artifact is produced.
    The source image is pulled, pushed to GCP Artifact Registry at
