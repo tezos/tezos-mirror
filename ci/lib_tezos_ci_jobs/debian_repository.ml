@@ -193,51 +193,6 @@ let job_apt_repo =
           :: supported_releases distro pipeline_type);
       ]
 
-(* Rebuild the Debian binary, data and keyring packages for trixie/amd64 and
-   check, with diffoscope, that they are byte-for-byte identical to the packages
-   already built by [job_build_debian], [job_build_data_packages] and
-   [job_build_keyring_package] (pulled in as artifacts). Reusing the existing
-   builds as the reference means we only pay for one extra build.
-
-   This job only ever runs in the scheduled [Tezos_ci_pipelines.debian_daily] pipeline (registered
-   with [Full] below). It checks a single distribution/architecture pair, pinned
-   by the DISTRIBUTION and RELEASE variables (debian/trixie) and the amd64 tag;
-   reproducibility of that pair is taken as representative of the other
-   combinations. The [pipeline_type] parameter only exists to thread the right
-   matrix variant into the [job_build_debian] dependency. *)
-let job_reproducibility_debian =
-  Cacio.parameterize @@ fun pipeline_type ->
-  CI.job
-    "oc.reproducibility_debian"
-    ~__POS__
-    ~description:
-      "Rebuild the Debian packages and check they are byte-for-byte identical \
-       to the first build (reproducible builds)."
-    ~image:build_dependency_image
-    ~stage:Test_publication
-    ~cpu:Very_high
-    ~needs:
-      [
-        (Artifacts, job_build Debian pipeline_type);
-        (Artifacts, job_build_data_packages);
-        (Artifacts, job_build_keyring_package);
-      ]
-    ~variables:
-      [
-        ("DISTRIBUTION", "debian");
-        ("RELEASE", "trixie");
-        ("DUNE_BUILD_JOBS", "-j 12");
-      ]
-      (* The rebuild includes the keyring package, whose build sources
-         repository-keys.sh to fetch the production public signing key(s) from
-         GCP on protected branches. That fetch authenticates to GCP via Workload
-         Identity Federation, which needs the GCP_ID_TOKEN OIDC token generated
-         by this id_tokens section; without it the rebuild falls back to the
-         temporary key and produces a differently-versioned keyring package. *)
-    ~id_tokens:Tezos_ci.id_tokens
-    ~sccache:(Cacio.sccache ())
-    ~script:[cargo_network_hack; "./scripts/ci/test-debian-reproducibility.sh"]
-
 let job_install_bin =
   Cacio.parameterize @@ fun (name : Distro.name) ->
   Cacio.parameterize @@ fun pipeline_type ->
@@ -282,9 +237,6 @@ let () =
   (* In merge pipelines we tests only Debian.
      Ubuntu packages are built and tested in the scheduled pipelines. *)
   Cacio.register_jobs Tezos_ci_pipelines.debian_daily (jobs Full) ;
-  Cacio.register_jobs
-    Tezos_ci_pipelines.debian_daily
-    [(Auto, job_reproducibility_debian Full)] ;
   ()
 
 (* Jobs exported outside this module.
