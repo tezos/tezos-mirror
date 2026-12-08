@@ -21,8 +21,6 @@ pub enum TransferError {
 #[derive(Error, Debug, Eq, PartialEq)]
 pub enum StorageError {
     #[error(transparent)]
-    Runtime(RuntimeError),
-    #[error(transparent)]
     KeySpace(#[from] KeySpaceError<StorageReadErrorKind>),
     #[error(transparent)]
     Key(#[from] KeyError),
@@ -78,6 +76,9 @@ pub enum Error {
     Transfer(TransferError),
     #[error(transparent)]
     Storage(StorageError),
+    /// The host fails to read the next message of the inbox.
+    #[error("Failed to read the next inbox message: {0}")]
+    ReadInput(RuntimeError),
     #[error("Invalid conversion")]
     InvalidConversion,
     #[error("Failed to decode: {0}")]
@@ -126,12 +127,6 @@ impl From<revm_etherlink::EvmDbError> for Error {
 impl From<revm_etherlink::EvmRunError> for Error {
     fn from(err: revm_etherlink::EvmRunError) -> Self {
         Error::Simulation(err)
-    }
-}
-
-impl From<RuntimeError> for Error {
-    fn from(e: RuntimeError) -> Self {
-        Self::Storage(StorageError::Runtime(e))
     }
 }
 

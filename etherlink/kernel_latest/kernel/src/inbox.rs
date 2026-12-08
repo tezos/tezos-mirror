@@ -63,7 +63,7 @@ pub fn read_input<Host, Mode: Parsable>(
 where
     Host: WasmHost,
 {
-    let input = host.read_input()?;
+    let input = host.read_input().map_err(Error::ReadInput)?;
 
     match input {
         Some(input) => {

@@ -697,7 +697,7 @@ fn read_chunks(host: &mut impl WasmHost, num_chunks: u16) -> Result<Message, Err
 }
 
 fn read_input(host: &mut impl WasmHost) -> Result<Input, Error> {
-    match host.read_input()? {
+    match host.read_input().map_err(Error::ReadInput)? {
         Some(input) => Ok(Input::parse(input.as_ref())),
         None => Ok(Input::Unparsable),
     }
