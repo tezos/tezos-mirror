@@ -11,9 +11,6 @@
     - [Full]: we run the complete test matrix *)
 type repository_pipeline = Full | Partial | Release
 
-(** Job [oc.build-data_packages]. *)
-val job_build_data_packages : Cacio.job
-
 (** Job [oc.build-debian]. *)
 val job_build_debian : repository_pipeline -> Cacio.job
 

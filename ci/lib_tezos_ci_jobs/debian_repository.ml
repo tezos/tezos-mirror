@@ -61,15 +61,6 @@ let make_package_build_job ?tag ~target =
     ~script:
       [cargo_network_hack; "./scripts/ci/build-debian-packages.sh " ^ target]
 
-(* data packages. we build them once *)
-let job_build_data_packages =
-  make_package_build_job
-    "oc.build-data_packages"
-    ~__POS__
-    ~description:"Build the Debian packages that contain Tezos data."
-    ~variables:[("DISTRIBUTION", "debian"); ("RELEASE", "trixie")]
-    ~target:"zcash"
-
 (* These jobs build the packages in a matrix using the
    build dependencies images *)
 let job_build =
@@ -110,11 +101,7 @@ let () =
      breakage while v25-release is maintained. See #8406. *)
   Cacio.register_jobs
     Tezos_ci_pipelines.debian_daily
-    [
-      (Auto, job_build Debian Full);
-      (Auto, job_build Ubuntu Full);
-      (Auto, job_build_data_packages);
-    ] ;
+    [(Auto, job_build Debian Full); (Auto, job_build Ubuntu Full)] ;
   ()
 
 (* Jobs exported outside this module.
