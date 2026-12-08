@@ -958,35 +958,34 @@ pub fn dal_slots(base: &impl KeySpace) -> Option<Vec<u8>> {
     base.get(&DAL_SLOTS_KEY)
 }
 
-/// Read the whitelist of authorized DAL publishers from storage.
-/// Returns an empty vector if no whitelist is configured.
-/// The whitelist is stored as an RLP-encoded list of binary-encoded public key hashes.
+/// The whitelist of the DAL publishers, an rlp list of binary-encoded public
+/// key hashes.
+struct DalPublishersWhitelist(Vec<PublicKeyHash>);
+
+impl Decodable for DalPublishersWhitelist {
+    fn decode(rlp: &Rlp) -> Result<Self, DecoderError> {
+        rlp.iter()
+            .map(|item| {
+                let pkh_bytes: Vec<u8> = item.as_val()?;
+                PublicKeyHash::nom_read_exact(&pkh_bytes)
+                    .map_err(|_| DecoderError::Custom("invalid public key hash"))
+            })
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+}
+
+/// Reads the whitelist of the authorized DAL publishers from `base`.
 ///
-/// NOTE: An empty whitelist means NO publishers are authorized
-/// The kernel will reject all DAL slots if the whitelist is empty.
+/// Returns `None` when it is absent. Errors when an item of the list is not a
+/// byte string that holds exactly one binary-encoded public key hash. An empty
+/// whitelist authorizes no publisher.
 pub fn read_dal_publishers_whitelist(
     base: &impl KeySpace,
-) -> anyhow::Result<Vec<tezos_smart_rollup_encoding::public_key_hash::PublicKeyHash>> {
-    if let Some(rlp_bytes) = base.get(&DAL_PUBLISHERS_WHITELIST_KEY) {
-        let rlp = rlp::Rlp::new(&rlp_bytes);
-
-        let mut whitelist = Vec::new();
-        for item in rlp.iter() {
-            let pkh_bytes = item.as_val::<Vec<u8>>()?;
-            let (remaining, pkh) = PublicKeyHash::nom_read(&pkh_bytes).map_err(|e| {
-                anyhow::anyhow!("Failed to decode public key hash: {:?}", e)
-            })?;
-            if !remaining.is_empty() {
-                return Err(anyhow::anyhow!(
-                    "Unexpected trailing bytes after public key hash"
-                ));
-            }
-            whitelist.push(pkh);
-        }
-        Ok(whitelist)
-    } else {
-        Ok(Vec::new())
-    }
+) -> Result<Option<Vec<PublicKeyHash>>, KeySpaceError> {
+    Ok(base
+        .read_rlp(&DAL_PUBLISHERS_WHITELIST_KEY)?
+        .map(|DalPublishersWhitelist(pkhs)| pkhs))
 }
 
 pub fn clear_events(base: &mut impl KeySpace) -> anyhow::Result<()> {
@@ -1168,6 +1167,20 @@ pub(crate) mod tests {
         stream.out().to_vec()
     }
 
+    /// Makes sure that a whitelist item that is not a public key hash is an
+    /// error, not a shorter whitelist.
+    #[test]
+    fn invalid_dal_publishers_whitelist_is_an_error() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let mut stream = rlp::RlpStream::new_list(1);
+        stream.append(&vec![0xffu8; 3]);
+        base.set(&super::DAL_PUBLISHERS_WHITELIST_KEY, stream.out())
+            .unwrap();
+
+        assert!(super::read_dal_publishers_whitelist(&base).is_err());
+    }
+
     // Byte-compat check for the values migrated to the `/base` keyspace:
     // each value written through the raw host at its historical absolute
     // path must be read back through the keyspace reader, proving the
@@ -1261,13 +1274,13 @@ pub(crate) mod tests {
         assert_eq!(super::dal_slots(&base), Some(vec![3u8, 7u8]));
         assert_eq!(
             super::read_dal_publishers_whitelist(&base).unwrap(),
-            vec![pkh]
+            Some(vec![pkh])
         );
     }
 
     // Sibling of `base_keyspace_readers_resolve_to_absolute_paths`: on a fresh
     // `/base` keyspace every migrated reader must report its absent value
-    // (`None` / error / `false` / empty whitelist). A reader resolving to a
+    // (`None` / error / `false`). A reader resolving to a
     // wrong-but-present key, or defaulting to a "present" value when the key is
     // missing, would slip past the positive test but is caught here.
     #[test]
@@ -1282,11 +1295,7 @@ pub(crate) mod tests {
         assert!(!super::enable_dal(&base, false));
         assert!(!super::is_legacy_dal_signals_disabled(&base));
         assert_eq!(super::dal_slots(&base), None);
-        // An absent whitelist decodes to the empty list, which the kernel
-        // treats as "reject all publishers".
-        assert!(super::read_dal_publishers_whitelist(&base)
-            .unwrap()
-            .is_empty());
+        assert_eq!(super::read_dal_publishers_whitelist(&base).unwrap(), None);
     }
 
     // The steady-state scalars now go through the `/base` keyspace on both

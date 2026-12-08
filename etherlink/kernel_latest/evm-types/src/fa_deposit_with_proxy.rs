@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 use primitive_types::{H160, H256, U256 as PU256};
-use rlp::{Decodable, DecoderError, Rlp, RlpDecodable, RlpEncodable};
+use rlp::{RlpDecodable, RlpEncodable};
 
 // DEV: This struct uses deprecated types and encoding
 // It is only here for backwards compatibility
@@ -19,10 +19,4 @@ pub struct FaDepositWithProxy {
     pub ticket_hash: H256,
     pub inbox_level: u32,
     pub inbox_msg_id: u32,
-}
-
-impl FaDepositWithProxy {
-    pub fn from_raw(raw_deposit: Vec<u8>) -> Result<Self, DecoderError> {
-        FaDepositWithProxy::decode(&Rlp::new(&raw_deposit))
-    }
 }

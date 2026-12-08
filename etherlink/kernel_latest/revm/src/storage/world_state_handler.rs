@@ -8,14 +8,14 @@ use revm::{
     primitives::{Address, Bytes, B256, KECCAK_EMPTY, U256},
     state::{AccountInfo as RevmAccountInfo, Bytecode},
 };
-use rlp::{Decodable, Encodable, Rlp};
+use rlp::{Decodable, Rlp};
 use tezos_crypto_rs::hash::ContractKt1Hash;
 use tezos_crypto_rs::public_key::PublicKey;
 use tezos_data_encoding::{enc::BinWriter, nom::NomReader};
 use tezos_ethereum::keyspace::{KeySpaceExtHash, KeySpaceExtU256};
 use tezos_smart_rollup_host::runtime::RuntimeError;
-use tezos_smart_rollup_keyspace::extensions::KeySpaceExtNum;
-use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceError};
+use tezos_smart_rollup_keyspace::extensions::{KeySpaceExtNum, KeySpaceExtRlp};
+use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceError, ReadKind};
 use tezos_storage::keyspace::KeySpaceExtB58;
 use tezosx_interfaces::{AliasInfo, Origin};
 use tezosx_types::StorageReadErrorKind;
@@ -428,9 +428,8 @@ impl StorageAccount {
         &self,
         eth_accounts: &mut impl KeySpace,
     ) -> Result<AccountInfo, EvmDbError> {
-        if let Some(bytes) = eth_accounts.get(&self.segment_key(&INFO)?) {
-            return Ok(AccountInfo::decode(&Rlp::new(&bytes))
-                .map_err(|_| RuntimeError::DecodingError)?);
+        if let Some(info) = self.info_without_migration(eth_accounts)? {
+            return Ok(info);
         }
 
         // Without an `INFO` record it's either :
@@ -489,13 +488,7 @@ impl StorageAccount {
         &self,
         eth_accounts: &impl KeySpace,
     ) -> Result<Option<AccountInfo>, EvmDbError> {
-        match eth_accounts.get(&self.segment_key(&INFO)?) {
-            Some(bytes) => Ok(Some(
-                AccountInfo::decode(&Rlp::new(&bytes))
-                    .map_err(|_| RuntimeError::DecodingError)?,
-            )),
-            None => Ok(None),
-        }
+        Ok(eth_accounts.read_rlp(&self.segment_key(&INFO)?)?)
     }
 
     /// Returns the origin of this account, [`AccountOrigin::default`] when the
@@ -736,7 +729,7 @@ impl StorageAccount {
         deposit: &FaDepositWithProxy,
     ) -> Result<(), EvmDbError> {
         let deposit_key = self.deposit_key(deposit_id)?;
-        Ok(eth_accounts.set(&deposit_key, deposit.rlp_bytes())?)
+        Ok(eth_accounts.store_rlp(&deposit_key, deposit)?)
     }
 
     pub(crate) fn read_deposit_from_queue(
@@ -745,10 +738,14 @@ impl StorageAccount {
         deposit_id: &U256,
     ) -> Result<FaDepositWithProxy, PrecompileStateError> {
         let deposit_key = self.deposit_key(deposit_id)?;
-        let bytes = eth_accounts
-            .get(&deposit_key)
-            .ok_or(RuntimeError::PathNotFound)?;
-        Ok(FaDepositWithProxy::from_raw(bytes)?)
+        eth_accounts.read_rlp(&deposit_key)?.ok_or_else(|| {
+            KeySpaceError::read(
+                eth_accounts.name(),
+                &deposit_key,
+                ReadKind::Ext(StorageReadErrorKind::NotFound),
+            )
+            .into()
+        })
     }
 
     pub(crate) fn remove_deposit_from_queue(
@@ -1291,5 +1288,27 @@ mod test {
         assert_eq!(read_back.balance, balance);
         assert_eq!(read_back.code_hash, code_hash);
         check_account_code_info_fetching(eth_accounts, code, code_hash);
+    }
+
+    /// Makes sure that a deposit that the queue does not hold is a keyspace
+    /// not-found error.
+    #[test]
+    fn missing_deposit_is_not_found() {
+        let mut host = MockKernelHost::default();
+        let rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let system = StorageAccount::from_address(&Address::ZERO).unwrap();
+
+        let error = system
+            .read_deposit_from_queue(rk.eth_accounts(), &U256::from(1))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            PrecompileStateError::KeySpace(ref e) if matches!(
+                e.kind(),
+                tezos_smart_rollup_keyspace::ErrorKind::Read(ReadKind::Ext(
+                    StorageReadErrorKind::NotFound
+                ))
+            )
+        ));
     }
 }

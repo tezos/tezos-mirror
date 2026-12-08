@@ -24,8 +24,14 @@ pub enum PrecompileStateError {
     Path(#[from] PathError),
     #[error(transparent)]
     Key(#[from] KeyError),
-    #[error("RLP decode: {0}")]
-    Rlp(#[from] rlp::DecoderError),
+    #[error(transparent)]
+    KeySpace(#[from] KeySpaceError<StorageReadErrorKind>),
+}
+
+impl From<KeySpaceError> for PrecompileStateError {
+    fn from(e: KeySpaceError) -> Self {
+        Self::KeySpace(e.into())
+    }
 }
 
 impl IntoWithRemainder for PrecompileStateError {

@@ -26,18 +26,14 @@ use mir::gas::Gas;
 use mir::parser::Parser;
 use primitive_types::{H160, H256, U256};
 use revm_etherlink::storage::block_scope::{BlockScope, Close, Opening};
-use rlp::{Rlp, RlpStream};
+use rlp::Rlp;
 use std::collections::HashMap;
 use tezos_crypto_rs::hash::OperationHash;
 use tezos_crypto_rs::public_key_hash::PublicKeyHash;
 use tezos_data_encoding::enc::BinWriter;
 use tezos_data_encoding::nom::NomReader;
-use tezos_ethereum::{
-    rlp_helpers::{
-        append_option_canonical, decode_field, decode_field_bool, decode_tx_hash, next,
-        FromRlpBytes,
-    },
-    transaction::TransactionHash,
+use tezos_ethereum::rlp_helpers::{
+    append_option_canonical, decode_field, decode_field_bool, next,
 };
 use tezos_evm_logging::{log, Level::*};
 use tezos_evm_runtime::extensions::WithGas;
@@ -49,6 +45,7 @@ use tezos_execution::{RunCodeError, RunCodeOutput, RunCodeParams};
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup_host::storage::{CoreStorage, StorageV1};
 use tezos_smart_rollup_host::wasm::WasmHost;
+use tezos_smart_rollup_keyspace::extensions::{KeySpaceExtBin, KeySpaceExtRlp};
 use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceLoader};
 use tezosx_interfaces::{AliasInfo, Registry};
 use tezosx_types::{canonicalize_native_address, Mutez, RuntimeId};
@@ -94,8 +91,12 @@ where
     let Some(mut bk) = load_keyspaces_or_log(&mut kernel_host) else {
         return;
     };
-    let payload = bk.base().get(&DELAYED_INPUT_KEY).unwrap();
-    let transaction = Transaction::from_rlp_bytes(&payload).unwrap().into();
+    let transaction = bk
+        .base()
+        .read_rlp::<Transaction>(&DELAYED_INPUT_KEY)
+        .unwrap()
+        .unwrap()
+        .into();
     let mut delayed_inbox = DelayedInbox::from_base(bk.base()).unwrap();
     let common = fetch_common_config(&bk);
     delayed_inbox
@@ -119,12 +120,9 @@ where
     let Some(mut base) = load_base_or_log(&mut kernel_host) else {
         return;
     };
-    let payload = base.get(&DELAYED_INPUT_KEY).unwrap();
-    let transaction_hash: TransactionHash = decode_tx_hash(Rlp::new(&payload)).unwrap();
+    let transaction_hash = base.read_rlp(&DELAYED_INPUT_KEY).unwrap().unwrap();
     let mut delayed_inbox = DelayedInbox::from_base(&base).unwrap();
-    delayed_inbox
-        .delete(&mut base, crate::delayed_inbox::Hash(transaction_hash))
-        .unwrap();
+    delayed_inbox.delete(&mut base, transaction_hash).unwrap();
 }
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]
@@ -143,7 +141,7 @@ where
     let Some(mut bk) = load_keyspaces_or_log(host) else {
         return;
     };
-    let tx_input = match sub_block::read_single_tx_execution_input(bk.base_mut()) {
+    let tx_input = match sub_block::take_single_tx_execution_input(bk.base_mut()) {
         Ok(Some(input)) => input,
         Ok(None) => {
             log!(
@@ -190,7 +188,7 @@ where
     let Some(mut bk) = load_keyspaces_or_log(host) else {
         return;
     };
-    let assemble_block_input = match sub_block::read_assemble_block_input(bk.base_mut()) {
+    let assemble_block_input = match sub_block::take_assemble_block_input(bk.base_mut()) {
         Ok(Some(input)) => input,
         Ok(None) => {
             log!(Error, "No assemble block input found in storage");
@@ -547,9 +545,7 @@ where
         }
     };
     // Result is RLP-encoded as a value containing the serialized operation.
-    let mut stream = RlpStream::new();
-    stream.append(&op_bytes);
-    if let Err(err) = base.set(&TEZOSX_SIMULATION_RESULT_KEY, stream.out()) {
+    if let Err(err) = base.store_rlp(&TEZOSX_SIMULATION_RESULT_KEY, &op_bytes) {
         log!(Error, "Error writing Tezos X simulation result: {:?}", err);
     }
 }
@@ -713,16 +709,7 @@ where
             run_code_from_input(&mut kernel_host, &chain_config, &payload).into()
         }
     };
-    let mut bytes = Vec::new();
-    if let Err(err) = result.bin_write(&mut bytes) {
-        log!(
-            Error,
-            "Error encoding the Tezos X run_code result: {:?}",
-            err
-        );
-        return;
-    }
-    if let Err(err) = base.set(&TEZOSX_RUN_CODE_RESULT_KEY, bytes) {
+    if let Err(err) = base.store_bin(&TEZOSX_RUN_CODE_RESULT_KEY, &result) {
         log!(
             Error,
             "Error writing the Tezos X run_code result: {:?}",
@@ -1086,16 +1073,10 @@ where
             )),
         },
     };
-    let mut bytes = Vec::new();
-    if let Err(err) = result.bin_write(&mut bytes) {
-        log!(
-            Error,
-            "Error encoding the Tezos X compute_alias result: {:?}",
-            err
-        );
-        return;
-    }
-    if let Err(err) = bk.base_mut().set(&TEZOSX_COMPUTE_ALIAS_RESULT_KEY, bytes) {
+    if let Err(err) = bk
+        .base_mut()
+        .store_bin(&TEZOSX_COMPUTE_ALIAS_RESULT_KEY, &result)
+    {
         log!(
             Error,
             "Error writing the Tezos X compute_alias result: {:?}",

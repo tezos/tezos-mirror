@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 use revm::primitives::hardfork::SpecId;
+use tezos_smart_rollup_keyspace::extensions::KeySpaceExtNum;
 use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError};
 
 const EVM_VERSION_KEY: Key = Key::from_static(b"/evm_version");
@@ -55,7 +56,7 @@ pub fn store_evm_version(
     evm_world_state: &mut impl KeySpace,
     evm_version: EVMVersion,
 ) -> Result<(), KeySpaceError> {
-    evm_world_state.set(&EVM_VERSION_KEY, evm_version.to_le_bytes())
+    evm_world_state.store_le(&EVM_VERSION_KEY, &(evm_version as u32))
 }
 
 /// Returns the EVM version stored in `evm_world_state`.

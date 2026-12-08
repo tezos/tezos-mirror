@@ -33,7 +33,6 @@ use tezos_ethereum::{
     block::{BlockConstants, BlockFees},
     rlp_helpers::{
         append_timestamp, decode_field, decode_field_u256_le, decode_timestamp, next,
-        FromRlpBytes,
     },
 };
 use tezos_evm_logging::__trace_kernel_add_attrs;
@@ -42,7 +41,8 @@ use tezos_evm_runtime::runtime_keyspaces::{BlueprintKeyspaces, RuntimeKeyspaces}
 use tezos_smart_rollup::types::Timestamp;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
-use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceLoader};
+use tezos_smart_rollup_keyspace::extensions::KeySpaceExtRlp;
+use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError, KeySpaceLoader};
 use tezos_tezlink::block::OperationsWithReceipts;
 use tezos_tracing::trace_kernel;
 use tezosx_types::Wei;
@@ -124,30 +124,33 @@ impl Decodable for AssembleBlockInput {
     }
 }
 
-pub fn read_assemble_block_input(
+/// Takes the [`AssembleBlockInput`] out of `base`: returns it and deletes it.
+///
+/// Returns `None` when `base` holds no input. Errors when the stored input
+/// does not decode, and then leaves it in place.
+pub fn take_assemble_block_input(
     base: &mut impl KeySpace,
-) -> Result<Option<AssembleBlockInput>, Error> {
-    match base.get(&ASSEMBLE_BLOCK_INPUT_KEY) {
-        Some(bytes) => {
-            let input = AssembleBlockInput::from_rlp_bytes(&bytes)?;
-            base.delete(&ASSEMBLE_BLOCK_INPUT_KEY);
-            Ok(Some(input))
-        }
-        None => Ok(None),
+) -> Result<Option<AssembleBlockInput>, KeySpaceError> {
+    let input = base.read_rlp(&ASSEMBLE_BLOCK_INPUT_KEY)?;
+    if input.is_some() {
+        base.delete(&ASSEMBLE_BLOCK_INPUT_KEY);
     }
+    Ok(input)
 }
 
-pub fn read_single_tx_execution_input(
+/// Takes the [`SingleTxExecutionInput`] out of `base`: returns it and deletes
+/// it.
+///
+/// Returns `None` when `base` holds no input. Errors when the stored input
+/// does not decode, and then leaves it in place.
+pub fn take_single_tx_execution_input(
     base: &mut impl KeySpace,
-) -> Result<Option<SingleTxExecutionInput>, Error> {
-    match base.get(&SINGLE_TX_EXECUTION_INPUT_KEY) {
-        Some(bytes) => {
-            let input = SingleTxExecutionInput::from_rlp_bytes(&bytes)?;
-            base.delete(&SINGLE_TX_EXECUTION_INPUT_KEY);
-            Ok(Some(input))
-        }
-        None => Ok(None),
+) -> Result<Option<SingleTxExecutionInput>, KeySpaceError> {
+    let input = base.read_rlp(&SINGLE_TX_EXECUTION_INPUT_KEY)?;
+    if input.is_some() {
+        base.delete(&SINGLE_TX_EXECUTION_INPUT_KEY);
     }
+    Ok(input)
 }
 
 fn block_constants(
