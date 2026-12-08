@@ -5970,6 +5970,142 @@ let test_selfdestruct_to_self_in_creation ~evm_version =
       unit
   | Shanghai | Cancun | Prague | Osaka -> unit
 
+(* The gas of the transactions that earn refunds counts without the refunds
+   in the base fee backlog on Amsterdam, and with them before. The
+   transactions burn a total gas that is above the backlog tolerance, but
+   falls below it once refunded. *)
+let test_base_fee_with_refunds ~evm_version =
+  let minimum_base_fee_per_gas = Wei.of_string "1000000000" in
+  (* The backlog tolerance of the kernel: ten seconds of the target gas. *)
+  let backlog_tolerance = 135_000_000L in
+  let minimum = Z.to_int64 (Wei.of_wei_z minimum_base_fee_per_gas) in
+  let transactions = 7 in
+  register_sequencer
+    ~return_sequencer:true
+    ~kernels:[Kernel.Latest]
+    ~evm_version
+    ~time_between_blocks:Nothing
+    ~minimum_base_fee_per_gas
+    ~tags:["evm"; "gas_price"; "refund"; Evm_version.to_string evm_version]
+    ~title:
+      (sf
+         "Check the base fee with refunds (%s)"
+         (Evm_version.to_string evm_version))
+  @@ fun ~protocol:_ ~evm_setup:({evm_node; _} as evm_setup) ->
+  let* contract = Solidity_contracts.storage_refunder evm_version in
+  let sender = Eth_account.bootstrap_accounts.(0) in
+  let* address, _tx = deploy ~contract ~sender evm_setup in
+  (* All the blocks have the same timestamp, so that the backlog does not
+     decrease between them. *)
+  let*@ latest = Rpc.get_block_by_number ~block:"latest" evm_node in
+  let timestamp =
+    Tezos_base.Time.Protocol.(to_notation (add latest.timestamp 1L))
+  in
+  let*@ nonce = Rpc.get_transaction_count ~address:sender.address evm_node in
+  let* gas_price = Rpc.get_gas_price evm_node in
+  let gas_price = 10 * Int32.to_int gas_price in
+  let burn nonce =
+    let* raw_tx =
+      Cast.craft_tx
+        ~source_private_key:sender.private_key
+        ~chain_id:1337
+        ~nonce:(Int64.to_int nonce)
+        ~value:Wei.zero
+        ~gas:25_000_000
+        ~gas_price
+        ~address
+        ~signature:"burn(uint256)"
+        ~arguments:["1000"]
+        ()
+    in
+    let*@ tx_hash =
+      send_transaction_to_sequencer
+        ~timestamp
+        (fun () -> Rpc.send_raw_transaction ~raw_tx evm_node)
+        evm_node
+    in
+    let*@! receipt = Rpc.get_transaction_receipt ~tx_hash evm_node in
+    let*@ block =
+      Rpc.get_block_by_number
+        ~block:(Int32.to_string receipt.blockNumber)
+        evm_node
+    in
+    Check.is_true
+      receipt.status
+      ~error_msg:"The transaction burning gas should succeed" ;
+    (* The receipts count the gas after refunds, the block counts it before
+       refunds on Amsterdam. *)
+    Check.(
+      (receipt.cumulativeGasUsed = receipt.gasUsed)
+        int64
+        ~error_msg:
+          "The receipt has cumulative gas %L, expected the gas %R as the \
+           transaction is alone in its block") ;
+    (match evm_version with
+    | Evm_version.Amsterdam ->
+        Check.(
+          (block.gasUsed > receipt.cumulativeGasUsed)
+            int64
+            ~error_msg:
+              "The block uses %L gas, expected more than the cumulative gas %R \
+               of the receipt") ;
+        Check.(
+          (block.gasUsed > receipt.gasUsed)
+            int64
+            ~error_msg:
+              "The block uses %L gas, expected more than the gas %R of the \
+               receipt")
+    | Shanghai | Cancun | Prague | Osaka ->
+        Check.(
+          (block.gasUsed = receipt.cumulativeGasUsed)
+            int64
+            ~error_msg:
+              "The block uses %L gas, expected the cumulative gas %R of the \
+               receipt")) ;
+    return (block.gasUsed, receipt.gasUsed)
+  in
+  let* gas =
+    Lwt_list.map_s
+      (fun i -> burn (Int64.add nonce (Int64.of_int i)))
+      (List.init transactions Fun.id)
+  in
+  let sum = List.fold_left Int64.add 0L in
+  let block_gas = sum (List.map fst gas) in
+  let receipt_gas = sum (List.map snd gas) in
+  (* The test only discriminates if the tolerance sits between the two. The
+     margins assume the current gas table. *)
+  Check.(
+    (receipt_gas < backlog_tolerance)
+      int64
+      ~error_msg:"The gas of the receipts is %L, expected below %R") ;
+  Check.(
+    (receipt_gas > Int64.div (Int64.mul backlog_tolerance 3L) 4L)
+      int64
+      ~error_msg:"The gas of the receipts is %L, expected above %R") ;
+  let*@ _ = Rpc.produce_block ~timestamp evm_node in
+  let*@ last = Rpc.get_block_by_number ~block:"latest" evm_node in
+  match evm_version with
+  | Evm_version.Amsterdam ->
+      Check.(
+        (block_gas > backlog_tolerance)
+          int64
+          ~error_msg:"The blocks use %L gas, expected more than %R") ;
+      Check.(
+        (last.baseFeePerGas > minimum)
+          int64
+          ~error_msg:"The base fee is %L, expected above the minimum %R") ;
+      unit
+  | Shanghai | Cancun | Prague | Osaka ->
+      Check.(
+        (block_gas = receipt_gas)
+          int64
+          ~error_msg:"The blocks use %L gas, expected the receipts' %R") ;
+      Check.(
+        (last.baseFeePerGas = minimum)
+          int64
+          ~error_msg:"The base fee is %L, expected the minimum %R") ;
+      unit
+
 let test_mcopy_opcode =
   register_sequencer
     ~tags:["evm"; "mcopy"; "cancun"]
@@ -6908,6 +7044,8 @@ let register_evm_node ~protocols =
   test_selfdestruct_to_self_in_creation
     ~evm_version:Evm_version.Amsterdam
     protocols ;
+  test_base_fee_with_refunds ~evm_version:Evm_version.Osaka protocols ;
+  test_base_fee_with_refunds ~evm_version:Evm_version.Amsterdam protocols ;
   test_transient_storage protocols ;
   test_call_recursive_contract_estimate_gas protocols ;
   test_check_estimateGas_enforces_limits protocols ;

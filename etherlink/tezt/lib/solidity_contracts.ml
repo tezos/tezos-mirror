@@ -671,6 +671,14 @@ let selfdestruct_to =
     ~label:"selfdestruct_to"
     ~contract:"SelfdestructTo"
 
+(** The info for the "storage_refunder.sol" contract: burns gas on storage
+    writes that it clears, to earn the largest refund. *)
+let storage_refunder =
+  compile_contract
+    ~source:(solidity_contracts_path ^ "/storage_refunder.sol")
+    ~label:"storage_refunder"
+    ~contract:"StorageRefunder"
+
 (** The info for the "selfdestruct_to_self_in_creation.sol" contract: creates
     a funded child that selfdestructs to itself in its creation transaction. *)
 let selfdestruct_to_self_in_creation =
