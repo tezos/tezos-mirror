@@ -432,15 +432,6 @@ fmt-ocaml:
 fmt-python:
 	@$(MAKE) -C docs fmt
 
-.PHONY: dpkg
-dpkg: all
-	export TIMESTAMP=$$(date '+%Y%m%d%H%M') ; \
-	export CI_COMMIT_SHORT_SHA=$$(git rev-parse --short HEAD) ; \
-	export CI_COMMIT_REF_NAME=$$(git rev-parse --abbrev-ref HEAD) ; \
-	export CI_COMMIT_TAG=$$(git describe --exact-match --tags 2> /dev/null || git rev-parse --short HEAD) ; \
-	./scripts/dpkg/make_dpkg.sh scripts/dpkg/B && \
-	./scripts/dpkg/make_dpkg.sh scripts/dpkg/A
-
 .PHONY: build-deps
 build-deps:
 	@./scripts/install_build_deps.sh
@@ -528,16 +519,8 @@ uninstall:
 coverage-clean:
 	@-rm -Rf ${COVERAGE_OUTPUT}/*.coverage ${COVERAGE_REPORT}
 
-.PHONY: pkg-common-clean
-pkg-common-clean:
-	@-rm -rf scripts/pkg-common/{baker,client,smartrollup}-binaries
-
-.PHONY: dpkg-clean
-dpkg-clean: pkg-common-clean
-	@-rm -rf _dpkgstage *.deb
-
 .PHONY: clean
-clean: coverage-clean clean-old-names dpkg-clean
+clean: coverage-clean clean-old-names
 	@-dune clean
 	@-rm -f ${ALL_EXECUTABLES}
 	@-${MAKE} -C docs clean
