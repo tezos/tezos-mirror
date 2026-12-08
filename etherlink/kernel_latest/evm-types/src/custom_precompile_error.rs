@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 use revm_interpreter::Gas;
+use tezos_data_encoding::enc::BinError;
 use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_keyspace::KeySpaceError;
 use tezosx_types::StorageReadErrorKind;
@@ -24,6 +25,9 @@ pub enum CustomPrecompileAbort {
     /// A keyspace read failed.
     #[error(transparent)]
     KeySpaceRead(#[from] KeySpaceError<StorageReadErrorKind>),
+    /// An account origin cannot encode.
+    #[error("account origin cannot encode: {0}")]
+    InvalidOrigin(#[from] BinError),
     #[error("cross-runtime call block abort: {0}")]
     Crac(String),
 }

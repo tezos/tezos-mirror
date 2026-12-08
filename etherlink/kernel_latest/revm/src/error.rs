@@ -15,6 +15,7 @@ use revm::{
     interpreter::Gas,
     primitives::B256,
 };
+use tezos_data_encoding::enc::BinError;
 use tezos_evm_runtime::runtime_keyspaces::BigMapError;
 use tezos_evm_runtime::snapshot::SnapshotError;
 use tezos_indexable_storage::IndexableStorageError;
@@ -50,6 +51,9 @@ pub enum EvmDbError {
     },
     #[error("Bytes from storage had length {actual}, expected {expected}")]
     UnexpectedBytesLength { expected: usize, actual: usize },
+    /// The origin of an account info record does not encode.
+    #[error("Account origin does not encode: {0}")]
+    OriginEncoding(BinError),
     #[error("Account balance overflow: balance={current}, amount={amount}")]
     BalanceOverflow { current: Wei, amount: Wei },
     #[error("Account balance underflow: balance={current}, amount={amount}")]
@@ -82,6 +86,11 @@ impl IntoWithRemainder for EvmDbError {
             }
             EvmDbError::InvalidLegacyBytecode { hash, source } => {
                 CustomPrecompileAbort::InvalidBytecode { hash, source }.into()
+            }
+            // An origin that cannot encode is a fault of the stored state,
+            // not a fault of the precompile call.
+            EvmDbError::OriginEncoding(source) => {
+                CustomPrecompileAbort::InvalidOrigin(source).into()
             }
             other => CustomPrecompileError::Revert(other.to_string(), gas),
         }
@@ -301,6 +310,17 @@ mod tests {
         assert!(matches!(
             error.into_with_remainder(Gas::new(0)),
             CustomPrecompileError::Revert(_, _)
+        ));
+    }
+
+    /// Makes sure that an origin encoding error aborts the precompile call.
+    #[test]
+    fn origin_encoding_error_aborts() {
+        let origin =
+            EvmDbError::OriginEncoding(BinError::custom("invalid origin".to_string()));
+        assert!(matches!(
+            origin.into_with_remainder(Gas::new(0)),
+            CustomPrecompileError::Abort(CustomPrecompileAbort::InvalidOrigin(_))
         ));
     }
 }

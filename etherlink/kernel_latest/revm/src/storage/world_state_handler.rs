@@ -11,9 +11,11 @@ use revm::{
 use rlp::{Decodable, Rlp};
 use tezos_crypto_rs::hash::ContractKt1Hash;
 use tezos_crypto_rs::public_key::PublicKey;
-use tezos_data_encoding::{enc::BinWriter, nom::NomReader};
+use tezos_data_encoding::{
+    enc::{BinError, BinWriter},
+    nom::NomReader,
+};
 use tezos_ethereum::keyspace::{KeySpaceExtHash, KeySpaceExtU256};
-use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_keyspace::extensions::{KeySpaceExtNum, KeySpaceExtRlp};
 use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceError, ReadKind};
 use tezos_storage::keyspace::KeySpaceExtB58;
@@ -163,15 +165,15 @@ impl AccountOrigin {
     /// Byte representation used as the fourth field of the info
     /// record: the tag, followed by the binary [`AliasInfo`] payload
     /// for the `Alias` arm.
-    fn to_bytes(&self) -> Result<Vec<u8>, rlp::DecoderError> {
+    ///
+    /// Errors with the [`BinError`] of the payload when it does not encode.
+    fn to_bytes(&self) -> Result<Vec<u8>, BinError> {
         match self {
             AccountOrigin::Unclassified => Ok(vec![Self::UNCLASSIFIED_TAG]),
             AccountOrigin::Native => Ok(vec![Self::NATIVE_TAG]),
             AccountOrigin::Alias(alias_info) => {
                 let mut bytes = vec![Self::ALIAS_TAG];
-                alias_info.bin_write(&mut bytes).map_err(|_| {
-                    rlp::DecoderError::Custom("Alias payload failed to encode")
-                })?;
+                alias_info.bin_write(&mut bytes)?;
                 Ok(bytes)
             }
         }
@@ -273,10 +275,7 @@ impl AccountInfo {
     }
 
     fn rlp_bytes_checked(&self) -> Result<Vec<u8>, EvmDbError> {
-        let origin_bytes = self
-            .origin
-            .to_bytes()
-            .map_err(|_| RuntimeError::DecodingError)?;
+        let origin_bytes = self.origin.to_bytes().map_err(EvmDbError::OriginEncoding)?;
         let mut s = rlp::RlpStream::new();
         s.begin_list(4);
         s.append(&self.balance.to_le_bytes::<32>().as_slice());
