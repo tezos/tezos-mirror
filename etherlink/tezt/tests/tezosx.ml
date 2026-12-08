@@ -457,30 +457,6 @@ let craft_and_send_evm_transaction ~sequencer ~sender ~nonce ~value ~address
       return r
   | None -> Test.fail "No receipt for EVM transaction to %s" address
 
-(** [deploy_evm_contract ~sequencer ~sender ~nonce ~init_code ()] deploys an
-    EVM contract from [init_code], produces a block, and returns the deployed
-    contract address.  Fails if the deployment transaction reverts or yields no
-    contract address. *)
-let deploy_evm_contract ~sequencer ~sender ~nonce ~init_code () =
-  let* raw_tx =
-    Cast.craft_deploy_tx
-      ~source_private_key:sender.Eth_account.private_key
-      ~chain_id:1337
-      ~nonce
-      ~gas:2_000_000
-      ~gas_price:1_000_000_000
-      ~data:init_code
-      ()
-  in
-  let*@ tx_hash = Rpc.send_raw_transaction ~raw_tx sequencer in
-  let*@ _block_number = Rpc.produce_block sequencer in
-  let*@ receipt = Rpc.get_transaction_receipt ~tx_hash sequencer in
-  match receipt with
-  | Some {contractAddress = Some addr; status = true; _} -> return addr
-  | Some {status = false; _} ->
-      Test.fail "Contract deployment transaction failed"
-  | _ -> Test.fail "No receipt or no contract address for deployment tx"
-
 (** [call_evm_gateway ~sequencer ~sender ~nonce ~value ~destination ()]
     calls the cross-runtime gateway precompile to reach [destination] (a Tezos
     address), through the generic [call] entrypoint as an HTTP POST with an

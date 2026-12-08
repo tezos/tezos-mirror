@@ -1071,3 +1071,28 @@ module Protocol_no_direct_register = struct
       protocols
   [@@warning "-unused-value-declaration"]
 end
+
+(** [deploy_evm_contract ~sequencer ~sender ~nonce ~init_code ()] deploys an
+    EVM contract from [init_code], produces a block, and returns the deployed
+    contract address.  Fails if the deployment transaction reverts or yields no
+    contract address. *)
+let deploy_evm_contract ~sequencer ~sender ~nonce ~init_code () =
+  let open Rpc.Syntax in
+  let* raw_tx =
+    Cast.craft_deploy_tx
+      ~source_private_key:sender.Eth_account.private_key
+      ~chain_id:1337
+      ~nonce
+      ~gas:2_000_000
+      ~gas_price:1_000_000_000
+      ~data:init_code
+      ()
+  in
+  let*@ tx_hash = Rpc.send_raw_transaction ~raw_tx sequencer in
+  let*@ _block_number = Rpc.produce_block sequencer in
+  let*@ receipt = Rpc.get_transaction_receipt ~tx_hash sequencer in
+  match receipt with
+  | Some {contractAddress = Some addr; status = true; _} -> return addr
+  | Some {status = false; _} ->
+      Test.fail "Contract deployment transaction failed"
+  | _ -> Test.fail "No receipt or no contract address for deployment tx"

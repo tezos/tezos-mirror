@@ -510,3 +510,15 @@ val trace_frame_has_logs_field : JSON.t -> bool
 module Protocol_no_direct_register : sig
   include module type of Protocol
 end
+
+(** [deploy_evm_contract ~sequencer ~sender ~nonce ~init_code ()] deploys an
+    EVM contract from [init_code], produces a block, and returns the deployed
+    contract address.  Fails if the deployment transaction reverts or yields no
+    contract address. *)
+val deploy_evm_contract :
+  sequencer:Evm_node.t ->
+  sender:Eth_account.t ->
+  nonce:int ->
+  init_code:string ->
+  unit ->
+  string Lwt.t
