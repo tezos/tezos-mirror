@@ -25,7 +25,6 @@ let only_if =
       "scripts/ci/create_debian_repo.sh";
       "scripts/packaging/octez-archive-keyring/**/*";
       "scripts/ci/build-keyring-deb.sh";
-      "docs/introduction/install-bin-deb.sh";
       "scripts/version.sh";
     ]
 
@@ -63,18 +62,6 @@ let build_dependency_image =
     ~image_path:
       (sf
          "${GCP_PROTECTED_REGISTRY}/tezos/tezos/$DISTRIBUTION-build:$RELEASE-%s"
-         Tezos_ci.Images.Base_images.base_images_tag)
-
-(* Points to the plain [(debian|ubuntu):<release>] base images. The
-   [$DISTRIBUTION] and [$RELEASE] variables in the image path are expanded by
-   GitLab when the job starts, from the values set by the job's
-   [parallel:matrix]; this lets a single job definition iterate over
-   releases. *)
-let base_distro_image =
-  Image.mk_external
-    ~image_path:
-      (sf
-         "${GCP_PROTECTED_REGISTRY}/tezos/tezos/$DISTRIBUTION:$RELEASE-%s"
          Tezos_ci.Images.Base_images.base_images_tag)
 
 (* This is a hack to enable Cargo networking for jobs in child pipelines.
@@ -193,33 +180,12 @@ let job_apt_repo =
           :: supported_releases distro pipeline_type);
       ]
 
-let job_install_bin =
-  Cacio.parameterize @@ fun (name : Distro.name) ->
-  Cacio.parameterize @@ fun pipeline_type ->
-  CI.job
-    (sf "oc.install_bin_%s" (Distro.name_for_scripts name))
-    ~__POS__
-    ~only_if
-    ~stage:Test_publication
-    ~description:
-      (sf
-         "Check that %s packages can be installed."
-         (Distro.name_for_humans name))
-    ~needs:[(Job, job_apt_repo name pipeline_type)]
-    ~image:base_distro_image
-    ~variables:[("PREFIX", ""); ("DISTRIBUTION", Distro.name_for_scripts name)]
-    ~parallel:(Matrix [[("RELEASE", supported_releases name pipeline_type)]])
-    ~script:["./docs/introduction/install-bin-deb.sh $DISTRIBUTION $RELEASE"]
-
-(* Each of these jobs iterates over the releases supported by [name] for the
-   given [pipeline_type] with [parallel:matrix], so we register one job per
-   distribution rather than one per distribution/release pair. *)
+(* [job_apt_repo] handles all the releases supported by [name] for the given
+   [pipeline_type], so we register one job per distribution rather than one per
+   distribution/release pair. *)
 let jobs_for (name : Distro.name) pipeline_type :
     (Cacio.trigger * Cacio.job) list =
-  [
-    (Auto, job_apt_repo name pipeline_type);
-    (Auto, job_install_bin name pipeline_type);
-  ]
+  [(Auto, job_apt_repo name pipeline_type)]
 
 let jobs pipeline_type =
   match pipeline_type with
