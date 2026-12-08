@@ -14,8 +14,8 @@
                   ([Durable_storage_path.Trace] and [Http_trace]) and of
                   the gas backlog path, of the sequencer state and pool
                   address paths, of the installer path of the ticketer,
-                  and the current block header and sequencer key
-                  locations. *)
+                  of the Michelson big maps, and the current block
+                  header and sequencer key locations. *)
 
 open Evm_node_lib_dev
 
@@ -209,6 +209,38 @@ let test_evm_version_path () =
       (72, "/evm/world_state/evm_version");
     ]
 
+let test_big_map_paths () =
+  let open Evm_node_lib_dev_tezlink.Tezlink_imports in
+  let id = Imported_context.Big_map.Id.parse_z (Z.of_int 42) in
+  let key_hash = Imported_protocol.Script_expr_hash.hash_string ["key"] in
+  let (`Hex key_hex) =
+    Hex.of_bytes (Imported_protocol.Script_expr_hash.to_bytes key_hash)
+  in
+  let check_big_map_paths path suffix =
+    check_versioned_paths
+      path
+      [
+        (79, "/tez/tez_accounts/big_map/42/" ^ suffix);
+        (80, "/tez/big_maps/42/" ^ suffix);
+      ]
+  in
+  check_big_map_paths
+    (fun ~storage_version ->
+      Durable_storage_path.tezos_big_map_key_type ~storage_version id)
+    "key_type" ;
+  check_big_map_paths
+    (fun ~storage_version ->
+      Durable_storage_path.tezos_big_map_value_type ~storage_version id)
+    "value_type" ;
+  check_big_map_paths
+    (fun ~storage_version ->
+      Durable_storage_path.tezos_big_map_total_bytes ~storage_version id)
+    "total_bytes" ;
+  check_big_map_paths
+    (fun ~storage_version ->
+      Durable_storage_path.tezos_big_map_value ~storage_version id key_hash)
+    key_hex
+
 let tests =
   [
     ( "durable_storage_path",
@@ -227,6 +259,7 @@ let tests =
         ("sequencer pool address", `Quick, test_sequencer_pool_address);
         ("installer path of the ticketer", `Quick, test_installer_ticketer);
         ("evm version", `Quick, test_evm_version_path);
+        ("Michelson big maps", `Quick, test_big_map_paths);
       ] );
   ]
 

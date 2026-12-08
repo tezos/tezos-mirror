@@ -551,12 +551,11 @@ impl BlockInProgress {
                     "failed to assign block-wide internal-operation nonces: {e}"
                 )
             })?;
-            let tez_state_root = crate::state_hash::tez_accounts_state_hash(
-                rk.tez_accounts(),
-                &blueprint_hash,
-            )
-            .try_into()
-            .expect("tez_accounts_state_hash must be 32 bytes");
+            let tez_state_root =
+                crate::state_hash::tez_accounts_state_hash(rk, &blueprint_hash)
+                    .context("Failed to hash the Michelson runtime storage")?
+                    .try_into()
+                    .expect("tez_accounts_state_hash must be 32 bytes");
             let tez_block = TezBlock::new(
                 protocol,
                 TARGET_TEZOS_PROTOCOL,

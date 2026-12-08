@@ -123,3 +123,6 @@ let sequencer_pool_address_moved_to_common_world_state ~storage_version =
 (* V77: ticketer in [/common_world_state]. *)
 let ticketer_moved_to_common_world_state ~storage_version =
   storage_version >= 77
+
+(* V80: each big map in its own keyspace, [/tez/big_maps/<id>]. *)
+let big_maps_in_keyspaces ~storage_version = storage_version >= 80

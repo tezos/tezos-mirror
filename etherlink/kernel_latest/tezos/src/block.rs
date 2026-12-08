@@ -61,10 +61,11 @@ pub struct TezBlock {
     pub protocol: Protocol,
     pub next_protocol: Protocol,
     pub operations: OperationsWithReceipts,
-    /// `keccak256(h(/tez/tez_accounts) || blueprint_hash)`. Commits to the
-    /// Michelson account state and to the blueprint inputs (EVM txs,
-    /// delayed txs, Michelson ops, timestamp) of the producing blueprint
-    /// -- see `kernel/src/state_hash.rs` and `adr_tzx_state_hash.md`.
+    /// `keccak256(h(/tez/tez_accounts) || h(/tez/big_maps) ||
+    /// blueprint_hash)`. Commits to the Michelson account state, to the big
+    /// maps and to the blueprint inputs (EVM txs, delayed txs, Michelson ops,
+    /// timestamp) of the producing blueprint -- see
+    /// `kernel/src/state_hash.rs` and `adr_tzx_state_hash.md`.
     pub state_root: [u8; 32],
 }
 

@@ -269,18 +269,15 @@ impl<'s, Host: KeySpaceLoader> OperationScope<'s, '_, Host> {
 mod tests {
     use super::*;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_evm_runtime::runtime_keyspaces::{
-        MockRuntimeKeyspaces, TEZ_ACCOUNTS_ROOT_PATH, TMP_PATH,
-    };
-    use tezos_smart_rollup_host::path::{concat, OwnedPath, RefPath};
+    use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, TMP_PATH};
+    use tezos_smart_rollup_host::path::RefPath;
     use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_smart_rollup_keyspace::{Key, KeySpace};
     use tezosx_interfaces::RuntimeId;
 
     /// A key under the snapshotted subtree.
-    fn probe() -> OwnedPath {
-        concat(&TEZ_ACCOUNTS_ROOT_PATH, &RefPath::assert_from(b"/probe"))
-            .expect("the probe path is built")
+    fn probe() -> RefPath<'static> {
+        RefPath::assert_from(b"/tez/tez_accounts/probe")
     }
 
     #[test]

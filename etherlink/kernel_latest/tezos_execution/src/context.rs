@@ -8,10 +8,8 @@
 
 use crate::account_storage::{TezosImplicitAccount, TezosOriginatedAccount};
 use mir::ast::{big_map::BigMapId, AddressHash};
-use tezos_evm_runtime::runtime_keyspaces::TEZ_ACCOUNTS_ROOT_PATH;
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::PublicKeyHash;
-use tezos_smart_rollup_host::path::{concat, OwnedPath, PathError, RefPath};
 use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace};
 use tezos_tezlink::operation_result::{
     ContextError, ImplicitToOriginated, OriginatedToImplicit,
@@ -105,86 +103,47 @@ pub mod contracts {
 }
 
 pub mod big_maps {
+    use mir::ast::big_map::LazyStorageError;
     use tezos_crypto_rs::hash::ScriptExprHash;
+    use tezos_evm_runtime::runtime_keyspaces::{BigMapError, BigMapKeyspaceId};
 
     use super::*;
-
-    const BIG_MAP_PATH: RefPath = RefPath::assert_from(b"/big_map");
-
-    const KEY_TYPE: Key = Key::from_static(b"/key_type");
-
-    const VALUE_TYPE: Key = Key::from_static(b"/value_type");
-
-    const TOTAL_BYTES: Key = Key::from_static(b"/total_bytes");
-
-    /// The prefix of every big-map key in the accounts keyspace. It must name
-    /// the same segment as [`BIG_MAP_PATH`].
-    const BIG_MAP_KEY: Key = Key::from_static(b"/big_map");
-
-    fn root() -> Result<OwnedPath, PathError> {
-        concat(&TEZ_ACCOUNTS_ROOT_PATH, &BIG_MAP_PATH)
-    }
 
     /// The key, in the accounts keyspace, of the counter that holds the next
     /// permanent big-map ID.
     pub const NEXT_ID_KEY: Key = Key::from_static(b"/big_map/next_id");
 
-    /// Returns the durable path that holds the whole storage of big map `id`.
+    /// The key of a big map's key type, in its keyspace.
+    pub const KEY_TYPE_KEY: Key = Key::from_static(b"/key_type");
+
+    /// The key of a big map's value type, in its keyspace.
+    pub const VALUE_TYPE_KEY: Key = Key::from_static(b"/value_type");
+
+    /// The key of a big map's `total_bytes` counter, in its keyspace.
+    pub const TOTAL_BYTES_KEY: Key = Key::from_static(b"/total_bytes");
+
+    /// The id of the keyspace of big map `id`, `/tez/big_maps/{id}`.
     ///
-    /// Every key that [`key_type_key`], [`value_type_key`], [`total_bytes_key`]
-    /// and [`value_key`] return for `id` resolves under this path. Fails with
-    /// [`PathError::PathTooLong`] when the path is longer than the maximum
-    /// length of a durable path.
-    pub fn big_map_path(id: &BigMapId) -> Result<OwnedPath, PathError> {
-        concat(&root()?, &OwnedPath::try_from(format!("/{id}"))?)
+    /// Errors with [`LazyStorageError::BigMapNotFound`] if `id` does not fit
+    /// in an `i64`.
+    pub fn keyspace_id(id: &BigMapId) -> Result<BigMapKeyspaceId, LazyStorageError> {
+        i64::try_from(&id.value.0)
+            .map(BigMapKeyspaceId)
+            .map_err(|_| LazyStorageError::BigMapNotFound(id.clone()))
     }
 
-    /// Returns the prefix of every key of big map `id`, relative to the
-    /// accounts keyspace.
-    ///
-    /// Fails with [`KeyError::KeyTooLarge`] when `id` has too many digits for
-    /// a key.
-    fn big_map_key(id: &BigMapId) -> Result<Key, KeyError> {
-        BIG_MAP_KEY.concat(format!("/{id}"))
+    /// The error of an access to the keyspace of a big map.
+    pub fn big_map_error(err: BigMapError) -> LazyStorageError {
+        match err {
+            BigMapError::Loader(err) => LazyStorageError::KeySpaceLoader(err),
+            BigMapError::UnsupportedInSafeCopy => LazyStorageError::BigMapsUnsupported,
+        }
     }
 
-    /// Returns the key of big map `id`'s key type, relative to the accounts
-    /// keyspace.
-    ///
-    /// Fails with [`KeyError::KeyTooLarge`] when `id` has too many digits for
-    /// a key.
-    pub fn key_type_key(id: &BigMapId) -> Result<Key, KeyError> {
-        big_map_key(id)?.concat(&KEY_TYPE)
-    }
-
-    /// Returns the key of big map `id`'s value type, relative to the accounts
-    /// keyspace.
-    ///
-    /// Fails with [`KeyError::KeyTooLarge`] when `id` has too many digits for
-    /// a key.
-    pub fn value_type_key(id: &BigMapId) -> Result<Key, KeyError> {
-        big_map_key(id)?.concat(&VALUE_TYPE)
-    }
-
-    /// Returns the key of big map `id`'s `total_bytes` counter, relative to the
-    /// accounts keyspace.
-    ///
-    /// Fails with [`KeyError::KeyTooLarge`] when `id` has too many digits for
-    /// a key.
-    pub fn total_bytes_key(id: &BigMapId) -> Result<Key, KeyError> {
-        big_map_key(id)?.concat(&TOTAL_BYTES)
-    }
-
-    /// Returns the key of the entry of big map `id` whose packed Michelson key
-    /// hashes to `key_hashed`, relative to the accounts keyspace.
-    ///
-    /// Fails with [`KeyError::KeyTooLarge`] when `id` has too many digits for
-    /// a key.
-    pub fn value_key(
-        id: &BigMapId,
-        key_hashed: &ScriptExprHash,
-    ) -> Result<Key, KeyError> {
-        big_map_key(id)?.concat(format!("/{}", hex::encode(key_hashed)))
+    /// Returns the key of the entry whose packed Michelson key hashes to
+    /// `key_hashed`, in the keyspace of its big map. Never fails for a hash.
+    pub fn value_key(key_hashed: &ScriptExprHash) -> Result<Key, KeyError> {
+        Key::from_bytes(format!("/{}", hex::encode(key_hashed)).as_bytes())
     }
 }
 
@@ -232,13 +191,16 @@ pub mod code {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mir::ast::big_map::LazyStorageError;
     use mir::ast::{BinWriter, ByteReprTrait};
+    use num_bigint::BigInt;
     use tezos_crypto_rs::blake2b;
     use tezos_crypto_rs::hash::ContractKt1Hash;
     use tezos_crypto_rs::hash::ScriptExprHash;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-    use tezos_smart_rollup_host::path::Path;
+    use tezos_evm_runtime::runtime_keyspaces::{BigMapKeyspaceId, RuntimeKeyspaces};
+    use tezos_smart_rollup_host::path::RefPath;
+    use tezos_smart_rollup_host::storage::StorageV1;
 
     /// Returns the durable path that `key` resolves to in the accounts
     /// keyspace, which prepends its name to every key. This function writes
@@ -278,57 +240,53 @@ mod tests {
         );
     }
 
-    /// Makes sure that [`big_maps::big_map_path`] returns
-    /// `/tez/tez_accounts/big_map/<id>`, the parent path of every key of the big
-    /// map. The copy and the removal of a whole big map use this path.
+    /// Makes sure that the keys of a big map are stored at their durable
+    /// paths under `/tez/big_maps/<id>`, spelled out in full.
     #[test]
-    fn big_map_path_keeps_its_durable_path() {
-        let path = big_maps::big_map_path(&BigMapId::from(7)).unwrap();
-        assert_eq!(path.as_bytes(), b"/tez/tez_accounts/big_map/7");
-    }
-
-    /// Makes sure that the key of a big map's key type resolves to its durable
-    /// path. The test writes the path in full, so it fails if the key changes.
-    #[test]
-    fn big_map_key_type_key_keeps_its_durable_path() {
-        assert_eq!(
-            durable(&big_maps::key_type_key(&BigMapId::from(7)).unwrap()),
-            b"/tez/tez_accounts/big_map/7/key_type"
-        );
-    }
-
-    /// Makes sure that the key of a big map's value type resolves to its
-    /// durable path. The test writes the path in full, so it fails if the key
-    /// changes.
-    #[test]
-    fn big_map_value_type_key_keeps_its_durable_path() {
-        assert_eq!(
-            durable(&big_maps::value_type_key(&BigMapId::from(7)).unwrap()),
-            b"/tez/tez_accounts/big_map/7/value_type"
-        );
-    }
-
-    /// Makes sure that the key of a big map's `total_bytes` counter resolves to
-    /// its durable path. The test writes the path in full, so it fails if the
-    /// key changes.
-    #[test]
-    fn big_map_total_bytes_key_keeps_its_durable_path() {
-        assert_eq!(
-            durable(&big_maps::total_bytes_key(&BigMapId::from(7)).unwrap()),
-            b"/tez/tez_accounts/big_map/7/total_bytes"
-        );
-    }
-
-    /// Makes sure that the key of a big-map entry resolves to its durable path,
-    /// `/tez/tez_accounts/big_map/<id>/<hex of the key hash>`.
-    #[test]
-    fn big_map_value_key_keeps_its_durable_path() {
+    fn big_map_keys_keep_their_durable_paths() {
         let key_hashed = ScriptExprHash::from([0u8; 32]);
-        assert_eq!(
-            durable(&big_maps::value_key(&BigMapId::from(7), &key_hashed).unwrap()),
-            format!("/tez/tez_accounts/big_map/7/{}", hex::encode([0u8; 32]))
-                .into_bytes()
-        );
+        let value_path = format!("/tez/big_maps/7/{}", hex::encode([0u8; 32]));
+        let keys = [
+            (big_maps::KEY_TYPE_KEY, "/tez/big_maps/7/key_type"),
+            (big_maps::VALUE_TYPE_KEY, "/tez/big_maps/7/value_type"),
+            (big_maps::TOTAL_BYTES_KEY, "/tez/big_maps/7/total_bytes"),
+            (
+                big_maps::value_key(&key_hashed).unwrap(),
+                value_path.as_str(),
+            ),
+        ];
+        let mut host = MockKernelHost::default();
+        {
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let id = big_maps::keyspace_id(&BigMapId::from(7)).unwrap();
+            let map = rk.big_map_mut(&id).unwrap();
+            for (key, _) in &keys {
+                map.set(key, key.as_bytes()).unwrap();
+            }
+        }
+        for (key, path) in &keys {
+            let path = RefPath::assert_from(path.as_bytes());
+            assert_eq!(host.store_read_all(&path).unwrap(), key.as_bytes());
+        }
+    }
+
+    /// Makes sure that a big-map id names a keyspace if, and only if, it fits
+    /// in an `i64`.
+    #[test]
+    fn big_map_ids_name_a_keyspace_within_i64() {
+        for id in [i64::MIN, -1, 0, i64::MAX] {
+            assert_eq!(
+                big_maps::keyspace_id(&BigMapId::from(id)),
+                Ok(BigMapKeyspaceId(id))
+            );
+        }
+        for id in [BigInt::from(i64::MIN) - 1, BigInt::from(i64::MAX) + 1] {
+            let id = BigMapId::from(id);
+            assert_eq!(
+                big_maps::keyspace_id(&id),
+                Err(LazyStorageError::BigMapNotFound(id))
+            );
+        }
     }
 
     /// Makes sure that the key of a contract resolves to

@@ -186,6 +186,22 @@ where
             ))?;
             Ok(MigrationStatus::Done)
         }
+        StorageVersion::V80 => {
+            // Move the big maps to `/tez/big_maps`, one keyspace per map. The
+            // next-ID counter is set aside during the move, so that it stays
+            // in `/tez/tez_accounts`. Run again, the step moves nothing.
+            const BIG_MAP_V79: RefPath =
+                RefPath::assert_from(b"/tez/tez_accounts/big_map");
+            const NEXT_ID_V79: RefPath =
+                RefPath::assert_from(b"/tez/tez_accounts/big_map/next_id");
+            const NEXT_ID_ASIDE_V80: RefPath =
+                RefPath::assert_from(b"/tez/big_map_next_id_v80");
+            const BIG_MAPS_V80: RefPath = RefPath::assert_from(b"/tez/big_maps");
+            allow_path_not_found(host.store_move(&NEXT_ID_V79, &NEXT_ID_ASIDE_V80))?;
+            allow_path_not_found(host.store_move(&BIG_MAP_V79, &BIG_MAPS_V80))?;
+            allow_path_not_found(host.store_move(&NEXT_ID_ASIDE_V80, &NEXT_ID_V79))?;
+            Ok(MigrationStatus::Done)
+        }
     }
 }
 
@@ -765,5 +781,113 @@ mod tests {
         ] {
             assert!(host.store_has(path).unwrap().is_none());
         }
+    }
+
+    /// V80 moves each big map to its own keyspace under `/tez/big_maps`,
+    /// bytes unchanged, and keeps the next-ID counter in `/tez/tez_accounts`.
+    #[test]
+    fn v80_migration_moves_the_big_maps_to_their_keyspaces() {
+        let mut host = MockKernelHost::default();
+        let next_id = RefPath::assert_from(b"/tez/tez_accounts/big_map/next_id");
+        let entries: [(&str, &[u8]); 6] = [
+            ("/0/key_type", b"\x03\x5b"),
+            ("/0/value_type", b"\x03\x68"),
+            ("/0/total_bytes", b"\x2a"),
+            ("/0/0011aabb", b"value"),
+            ("/1/key_type", b"\x03\x5b"),
+            ("/-1/key_type", b"\x03\x5b"),
+        ];
+        let at = |root: &str, suffix: &str| {
+            OwnedPath::try_from(format!("{root}{suffix}")).unwrap()
+        };
+        host.store_write_all(&next_id, &[2]).unwrap();
+        for (suffix, bytes) in entries {
+            host.store_write_all(&at("/tez/tez_accounts/big_map", suffix), bytes)
+                .unwrap();
+        }
+
+        let status = run_step(&mut host, StorageVersion::V80).unwrap();
+        assert!(matches!(status, MigrationStatus::Done));
+        for (suffix, bytes) in entries {
+            assert_eq!(
+                host.store_read_all(&at("/tez/big_maps", suffix)).unwrap(),
+                bytes
+            );
+            assert!(host
+                .store_has(&at("/tez/tez_accounts/big_map", suffix))
+                .unwrap()
+                .is_none());
+        }
+        assert_eq!(host.store_read_all(&next_id).unwrap(), [2]);
+        assert!(host
+            .store_has(&RefPath::assert_from(b"/tez/big_maps/next_id"))
+            .unwrap()
+            .is_none());
+
+        // Run again, it finds nothing left to move.
+        let status = run_step(&mut host, StorageVersion::V80).unwrap();
+        assert!(matches!(status, MigrationStatus::Done));
+        assert_eq!(host.store_read_all(&next_id).unwrap(), [2]);
+        for (suffix, bytes) in entries {
+            assert_eq!(
+                host.store_read_all(&at("/tez/big_maps", suffix)).unwrap(),
+                bytes
+            );
+        }
+    }
+
+    /// V80 keeps the counter on a chain whose big maps were all removed.
+    #[test]
+    fn v80_migration_keeps_the_counter_without_big_maps() {
+        let mut host = MockKernelHost::default();
+        let next_id = RefPath::assert_from(b"/tez/tez_accounts/big_map/next_id");
+        host.store_write_all(&next_id, &[5]).unwrap();
+
+        let status = run_step(&mut host, StorageVersion::V80).unwrap();
+        assert!(matches!(status, MigrationStatus::Done));
+        assert_eq!(host.store_read_all(&next_id).unwrap(), [5]);
+        assert!(host
+            .store_has(&RefPath::assert_from(b"/tez/big_maps"))
+            .unwrap()
+            .is_none());
+        assert!(host
+            .store_has(&RefPath::assert_from(b"/tez/big_map_next_id_v80"))
+            .unwrap()
+            .is_none());
+    }
+
+    /// V80 is a no-op on a chain that never created a big map.
+    #[test]
+    fn v80_migration_is_safe_when_absent() {
+        let mut host = MockKernelHost::default();
+
+        let status = run_step(&mut host, StorageVersion::V80).unwrap();
+        assert!(matches!(status, MigrationStatus::Done));
+        assert!(host
+            .store_has(&RefPath::assert_from(b"/tez/big_maps"))
+            .unwrap()
+            .is_none());
+    }
+
+    /// After V80, the runtime reads the moved maps through their keyspaces.
+    #[test]
+    fn v80_migration_leaves_the_big_maps_readable_through_their_keyspaces() {
+        use tezos_evm_runtime::runtime_keyspaces::{BigMapKeyspaceId, RuntimeKeyspaces};
+        use tezos_smart_rollup_keyspace::{Key, KeySpace};
+
+        let mut host = MockKernelHost::default();
+        host.store_write_all(
+            &RefPath::assert_from(b"/tez/tez_accounts/big_map/7/total_bytes"),
+            b"total",
+        )
+        .unwrap();
+        run_step(&mut host, StorageVersion::V80).unwrap();
+
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let map = rk.big_map(&BigMapKeyspaceId(7)).unwrap();
+        assert_eq!(
+            map.get(&Key::from_static(b"/total_bytes")).as_deref(),
+            Some(&b"total"[..])
+        );
     }
 }

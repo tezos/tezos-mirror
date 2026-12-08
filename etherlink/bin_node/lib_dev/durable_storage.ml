@@ -915,38 +915,45 @@ let resolve : type a cap. (a, cap) path -> (a, cap) resolution = function
           decode = safe_binary_decode michelson_contract_info_encoding;
         }
   | Tezos_big_map_value (id, key_hash) ->
-      static_ro
-        {
-          path = Durable_storage_path.tezos_big_map_value id key_hash;
-          decode =
-            safe_binary_decode
-              Tezlink_imports.Imported_context.Script.expr_encoding;
-        }
+      versioned_ro (fun ~storage_version ->
+          {
+            path =
+              Durable_storage_path.tezos_big_map_value
+                ~storage_version
+                id
+                key_hash;
+            decode =
+              safe_binary_decode
+                Tezlink_imports.Imported_context.Script.expr_encoding;
+          })
   | Tezos_big_map_key_type id ->
-      static_ro
-        {
-          path = Durable_storage_path.tezos_big_map_key_type id;
-          decode =
-            safe_binary_decode
-              Tezlink_imports.Imported_context.Script.expr_encoding;
-        }
+      versioned_ro (fun ~storage_version ->
+          {
+            path =
+              Durable_storage_path.tezos_big_map_key_type ~storage_version id;
+            decode =
+              safe_binary_decode
+                Tezlink_imports.Imported_context.Script.expr_encoding;
+          })
   | Tezos_big_map_value_type id ->
-      static_ro
-        {
-          path = Durable_storage_path.tezos_big_map_value_type id;
-          decode =
-            safe_binary_decode
-              Tezlink_imports.Imported_context.Script.expr_encoding;
-        }
+      versioned_ro (fun ~storage_version ->
+          {
+            path =
+              Durable_storage_path.tezos_big_map_value_type ~storage_version id;
+            decode =
+              safe_binary_decode
+                Tezlink_imports.Imported_context.Script.expr_encoding;
+          })
   | Tezos_big_map_total_bytes id ->
       (* The Michelson runtime kernel persists this counter as a [Zarith]
          ([Encoding::Z]), the binary counterpart of [Data_encoding.z] — not a
          little-endian scalar, so [qty_le_ro_codec] would mis-decode it. *)
-      static_ro
-        {
-          path = Durable_storage_path.tezos_big_map_total_bytes id;
-          decode = safe_binary_decode Data_encoding.z;
-        }
+      versioned_ro (fun ~storage_version ->
+          {
+            path =
+              Durable_storage_path.tezos_big_map_total_bytes ~storage_version id;
+            decode = safe_binary_decode Data_encoding.z;
+          })
   | Tezlink_balance (Originated _ as c) ->
       static_ro
         {

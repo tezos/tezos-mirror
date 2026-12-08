@@ -15,6 +15,7 @@ use revm::{
     interpreter::Gas,
     primitives::B256,
 };
+use tezos_evm_runtime::runtime_keyspaces::BigMapError;
 use tezos_evm_runtime::snapshot::SnapshotError;
 use tezos_indexable_storage::IndexableStorageError;
 use tezos_smart_rollup_host::runtime::RuntimeError;
@@ -108,7 +109,7 @@ pub enum EvmKernelError {
     #[error("Snapshot error: {0}")]
     Snapshot(#[from] SnapshotError),
     #[error("Failed to clear temporary big maps: {0}")]
-    TemporaryBigMapCleanup(String),
+    TemporaryBigMapCleanup(BigMapError),
     #[error("Michelson journal closed with {open_frames} frame(s) still open")]
     UnbalancedMichelsonJournal { open_frames: usize },
     #[error("Native-token move failed: {0}")]

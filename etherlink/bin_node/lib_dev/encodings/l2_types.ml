@@ -185,9 +185,11 @@ module Tezos_block = struct
              the protocol. *)
       operations : bytes;
           (* Fixed 32 bytes:
-             keccak256(h(/tez/tez_accounts) || blueprint_hash). A block
-             with an all-zero state_root pre-dates the feature (V0/V1
-             upgrades fill zeros). *)
+             keccak256(h(/tez/tez_accounts) || h(/tez/big_maps)
+             || blueprint_hash), with 32 zero bytes for h(/tez/big_maps)
+             while it does not exist. Blocks before storage version 80
+             omit h(/tez/big_maps). A block with an all-zero state_root
+             pre-dates the feature (V0/V1 upgrades fill zeros). *)
       state_root : bytes;
     }
 

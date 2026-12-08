@@ -47,6 +47,8 @@ end
 module TEZ = struct
   let root = "/tez"
 
+  let make s = root ^ s
+
   module World_state = struct
     let make s = root ^ world_state ^ s
   end
@@ -118,10 +120,13 @@ let etherlink_safe_root = "/tmp" ^ etherlink_root
 
 let michelson_contracts_index = TEZ.Tez_accounts.make "/contracts/index"
 
-(** [/tez/tez_accounts/big_map] — root of the Michelson big_map subtree
-    that the kernel ([etherlink/kernel_latest/tezos_execution/src/context.rs])
-    writes under the Tezlink context root. *)
-let tezos_big_map_root = TEZ.Tez_accounts.make "/big_map"
+(** [/tez/tez_accounts/big_map] — root of the big maps before storage
+    version 80. *)
+let tezos_big_map_legacy_root = TEZ.Tez_accounts.make "/big_map"
+
+(** [/tez/big_maps] — root of the big maps from storage version 80, one
+    keyspace per big map. *)
+let tezos_big_maps_root = TEZ.make "/big_maps"
 
 (** [/kernel/boot.wasm] — path of the kernel's WASM blob, the entry
     point [Pvm.Kernel] runs. Writable by the EVM node only for
@@ -154,22 +159,30 @@ let michelson_contract_balance contract =
 
 let michelson_contract_info contract = michelson_contract_dir contract ^ "/info"
 
-let tezos_big_map_dir id =
-  tezos_big_map_root ^ "/"
+let tezos_big_map_dir ~storage_version id =
+  let root =
+    if Storage_version.big_maps_in_keyspaces ~storage_version then
+      tezos_big_maps_root
+    else tezos_big_map_legacy_root
+  in
+  root ^ "/"
   ^ Z.to_string (Tezlink_imports.Imported_context.Big_map.Id.unparse_to_z id)
 
-let tezos_big_map_value id key_hash =
+let tezos_big_map_value ~storage_version id key_hash =
   let raw_hash =
     Tezlink_imports.Imported_protocol.Script_expr_hash.to_bytes key_hash
   in
   let (`Hex key_hex) = Hex.of_bytes raw_hash in
-  tezos_big_map_dir id ^ "/" ^ key_hex
+  tezos_big_map_dir ~storage_version id ^ "/" ^ key_hex
 
-let tezos_big_map_key_type id = tezos_big_map_dir id ^ "/key_type"
+let tezos_big_map_key_type ~storage_version id =
+  tezos_big_map_dir ~storage_version id ^ "/key_type"
 
-let tezos_big_map_value_type id = tezos_big_map_dir id ^ "/value_type"
+let tezos_big_map_value_type ~storage_version id =
+  tezos_big_map_dir ~storage_version id ^ "/value_type"
 
-let tezos_big_map_total_bytes id = tezos_big_map_dir id ^ "/total_bytes"
+let tezos_big_map_total_bytes ~storage_version id =
+  tezos_big_map_dir ~storage_version id ^ "/total_bytes"
 
 (** [/tez/tez_accounts/address_registry] — root of the address-registry
     subtree the kernel maintains for the [INDEX_ADDRESS] opcode (module

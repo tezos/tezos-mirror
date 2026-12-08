@@ -15,8 +15,7 @@ use std::{
 use tezos_data_encoding::enc::BinWriter;
 use tezos_data_encoding::nom::NomReader;
 use tezos_data_encoding::types::Zarith;
-use tezos_smart_rollup_host::{path::PathError, runtime::RuntimeError};
-use tezos_smart_rollup_keyspace::{KeyError, KeySpaceError};
+use tezos_smart_rollup_keyspace::{KeyError, KeySpaceError, KeySpaceLoaderError};
 use typed_arena::Arena;
 
 use super::{
@@ -272,18 +271,15 @@ pub enum LazyStorageError {
     /// A read or a write of the key space failed.
     #[error(transparent)]
     KeySpace(#[from] KeySpaceError),
+    /// The keyspace of a big map cannot be loaded.
+    #[error(transparent)]
+    KeySpaceLoader(#[from] KeySpaceLoaderError),
     /// The key of a lazy storage value is not a valid key.
     #[error(transparent)]
     Key(#[from] KeyError),
-    /// Error when computing path in storage
-    #[error("Error generating path: {0}")]
-    PathError(#[from] PathError),
     /// Error when decoding value from storage
     #[error("Error decoding stored value: {0}")]
     DecodeError(#[from] DecodeError),
-    /// Runtime error while manipulating storage
-    #[error("Runtime error: {0}")]
-    RuntimeError(#[from] RuntimeError),
     /// Typecheck error when returning value from storage
     #[error("Error typechecking stored value: {0}")]
     TcError(#[from] TcError),
@@ -304,6 +300,10 @@ pub enum LazyStorageError {
     /// A big_map is lacking a total_bytes field, should not happen with recent kernels.
     #[error("big map is missing its total bytes counter")]
     MissingTotalBytes(BigMapId),
+    /// The storage cannot hold big maps, e.g. a safe copy that does not copy
+    /// them.
+    #[error("big maps are not supported by this storage")]
+    BigMapsUnsupported,
 }
 
 impl LazyStorageError {
