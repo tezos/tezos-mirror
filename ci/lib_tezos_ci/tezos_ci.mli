@@ -398,8 +398,6 @@ module Images : sig
 
     val ubuntu_24_04 : Image.t
 
-    val ubuntu_26_04 : Image.t
-
     val debian_build_trixie : Image.t
 
     val ubuntu_build_24_04 : Image.t
