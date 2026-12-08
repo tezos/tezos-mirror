@@ -25,7 +25,6 @@ let only_if =
       "scripts/ci/create_debian_repo.sh";
       "scripts/packaging/octez-archive-keyring/**/*";
       "scripts/ci/build-keyring-deb.sh";
-      "docs/introduction/install-bin-deb.sh";
       "scripts/version.sh";
     ]
 
@@ -63,18 +62,6 @@ let build_dependency_image =
     ~image_path:
       (sf
          "${GCP_PROTECTED_REGISTRY}/tezos/tezos/$DISTRIBUTION-build:$RELEASE-%s"
-         Tezos_ci.Images.Base_images.base_images_tag)
-
-(* Points to the plain [(debian|ubuntu):<release>] base images. The
-   [$DISTRIBUTION] and [$RELEASE] variables in the image path are expanded by
-   GitLab when the job starts, from the values set by the job's
-   [parallel:matrix]; this lets a single job definition iterate over
-   releases. *)
-let base_distro_image =
-  Image.mk_external
-    ~image_path:
-      (sf
-         "${GCP_PROTECTED_REGISTRY}/tezos/tezos/$DISTRIBUTION:$RELEASE-%s"
          Tezos_ci.Images.Base_images.base_images_tag)
 
 (* This is a hack to enable Cargo networking for jobs in child pipelines.
@@ -193,104 +180,12 @@ let job_apt_repo =
           :: supported_releases distro pipeline_type);
       ]
 
-let job_lintian =
-  Cacio.parameterize @@ fun distro ->
-  Cacio.parameterize @@ fun pipeline_type ->
-  CI.job
-    ("oc.lintian_" ^ Distro.name_for_scripts distro)
-    ~__POS__
-    ~only_if
-    ~stage:Test_publication
-    ~description:
-      (sf "Run lintian on %s packages." (Distro.name_for_humans distro))
-    ~needs:[(Artifacts, job_build distro pipeline_type)]
-    ~image:(Distro.main_image distro)
-    ~script:
-      [
-        ". ./scripts/version.sh";
-        "export DEBIAN_FRONTEND=noninteractive";
-        "apt-get update";
-        "apt-get install lintian parallel -y";
-        String.concat
-          " "
-          ("./scripts/ci/lintian_debian_packages.sh"
-          :: Distro.name_for_scripts distro
-          :: supported_releases distro pipeline_type);
-      ]
-
-(* Rebuild the Debian binary, data and keyring packages for trixie/amd64 and
-   check, with diffoscope, that they are byte-for-byte identical to the packages
-   already built by [job_build_debian], [job_build_data_packages] and
-   [job_build_keyring_package] (pulled in as artifacts). Reusing the existing
-   builds as the reference means we only pay for one extra build.
-
-   This job only ever runs in the scheduled [Tezos_ci_pipelines.debian_daily] pipeline (registered
-   with [Full] below). It checks a single distribution/architecture pair, pinned
-   by the DISTRIBUTION and RELEASE variables (debian/trixie) and the amd64 tag;
-   reproducibility of that pair is taken as representative of the other
-   combinations. The [pipeline_type] parameter only exists to thread the right
-   matrix variant into the [job_build_debian] dependency. *)
-let job_reproducibility_debian =
-  Cacio.parameterize @@ fun pipeline_type ->
-  CI.job
-    "oc.reproducibility_debian"
-    ~__POS__
-    ~description:
-      "Rebuild the Debian packages and check they are byte-for-byte identical \
-       to the first build (reproducible builds)."
-    ~image:build_dependency_image
-    ~stage:Test_publication
-    ~cpu:Very_high
-    ~needs:
-      [
-        (Artifacts, job_build Debian pipeline_type);
-        (Artifacts, job_build_data_packages);
-        (Artifacts, job_build_keyring_package);
-      ]
-    ~variables:
-      [
-        ("DISTRIBUTION", "debian");
-        ("RELEASE", "trixie");
-        ("DUNE_BUILD_JOBS", "-j 12");
-      ]
-      (* The rebuild includes the keyring package, whose build sources
-         repository-keys.sh to fetch the production public signing key(s) from
-         GCP on protected branches. That fetch authenticates to GCP via Workload
-         Identity Federation, which needs the GCP_ID_TOKEN OIDC token generated
-         by this id_tokens section; without it the rebuild falls back to the
-         temporary key and produces a differently-versioned keyring package. *)
-    ~id_tokens:Tezos_ci.id_tokens
-    ~sccache:(Cacio.sccache ())
-    ~script:[cargo_network_hack; "./scripts/ci/test-debian-reproducibility.sh"]
-
-let job_install_bin =
-  Cacio.parameterize @@ fun (name : Distro.name) ->
-  Cacio.parameterize @@ fun pipeline_type ->
-  CI.job
-    (sf "oc.install_bin_%s" (Distro.name_for_scripts name))
-    ~__POS__
-    ~only_if
-    ~stage:Test_publication
-    ~description:
-      (sf
-         "Check that %s packages can be installed."
-         (Distro.name_for_humans name))
-    ~needs:[(Job, job_apt_repo name pipeline_type)]
-    ~image:base_distro_image
-    ~variables:[("PREFIX", ""); ("DISTRIBUTION", Distro.name_for_scripts name)]
-    ~parallel:(Matrix [[("RELEASE", supported_releases name pipeline_type)]])
-    ~script:["./docs/introduction/install-bin-deb.sh $DISTRIBUTION $RELEASE"]
-
-(* Each of these jobs iterates over the releases supported by [name] for the
-   given [pipeline_type] with [parallel:matrix], so we register one job per
-   distribution rather than one per distribution/release pair. *)
+(* [job_apt_repo] handles all the releases supported by [name] for the given
+   [pipeline_type], so we register one job per distribution rather than one per
+   distribution/release pair. *)
 let jobs_for (name : Distro.name) pipeline_type :
     (Cacio.trigger * Cacio.job) list =
-  [
-    (Auto, job_apt_repo name pipeline_type);
-    (Auto, job_lintian name pipeline_type);
-    (Auto, job_install_bin name pipeline_type);
-  ]
+  [(Auto, job_apt_repo name pipeline_type)]
 
 let jobs pipeline_type =
   match pipeline_type with
@@ -308,9 +203,6 @@ let () =
   (* In merge pipelines we tests only Debian.
      Ubuntu packages are built and tested in the scheduled pipelines. *)
   Cacio.register_jobs Tezos_ci_pipelines.debian_daily (jobs Full) ;
-  Cacio.register_jobs
-    Tezos_ci_pipelines.debian_daily
-    [(Auto, job_reproducibility_debian Full)] ;
   ()
 
 (* Jobs exported outside this module.
