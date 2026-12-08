@@ -52,7 +52,7 @@ pub struct BlockInProgress {
     /// list of transactions executed without issue
     pub valid_txs: Vec<TransactionHash>,
     pub delayed_txs: Vec<TransactionHash>,
-    /// gas accumulator
+    /// Gas accumulator of the block, which is the gas used by the block.
     pub cumulative_gas: U256,
     /// index for next transaction
     pub index: u32,
@@ -368,12 +368,23 @@ impl BlockInProgress {
         )
     }
 
-    fn add_gas(&mut self, gas: U256) -> Result<(), Error> {
+    /// Sum of the gas used by the receipts registered so far.
+    fn cumulative_receipt_gas(&self) -> U256 {
+        self.cumulative_receipts
+            .last()
+            .map_or_else(U256::zero, |receipt| receipt.cumulative_gas_used)
+    }
+
+    /// Adds the gas of a transaction to the gas used by the block, and returns
+    /// the cumulative gas used of its receipt, which is not registered yet.
+    fn add_gas(&mut self, block_gas: U256, receipt_gas: U256) -> Result<U256, Error> {
         self.cumulative_gas = self
             .cumulative_gas
-            .checked_add(gas)
+            .checked_add(block_gas)
             .ok_or(Error::Transfer(CumulativeGasUsedOverflow))?;
-        Ok(())
+        self.cumulative_receipt_gas()
+            .checked_add(receipt_gas)
+            .ok_or(Error::Transfer(CumulativeGasUsedOverflow))
     }
 
     pub fn register_delayed_transaction(&mut self, hash: TransactionHash) {
@@ -412,7 +423,10 @@ impl BlockInProgress {
                     receipt_info.execution_outcome.result.tx_gas_used();
                 // account for gas
                 rk.host_mut().add_execution_gas(execution_gas_used);
-                self.add_gas(receipt_info.block_gas_used)?;
+                let cumulative_receipt_gas = self.add_gas(
+                    receipt_info.block_gas_used,
+                    receipt_info.overall_gas_used,
+                )?;
                 // keep track of execution gas used
                 self.cumulative_execution_gas +=
                     receipt_info.block_execution_gas_used.into();
@@ -422,7 +436,7 @@ impl BlockInProgress {
                 self.index += 1;
 
                 // make receipt
-                let receipt = self.make_receipt(receipt_info);
+                let receipt = self.make_receipt(receipt_info, cumulative_receipt_gas);
                 let receipt_bloom_size: u64 =
                     tick_model::bloom_size(&receipt.logs).try_into()?;
                 log!(Benchmarking, "bloom size: {}", receipt_bloom_size);
@@ -608,6 +622,7 @@ impl BlockInProgress {
     pub fn make_receipt(
         &mut self,
         receipt_info: TransactionReceiptInfo,
+        cumulative_receipt_gas: U256,
     ) -> TransactionReceipt {
         let TransactionReceiptInfo {
             tx_hash: hash,
@@ -622,7 +637,6 @@ impl BlockInProgress {
 
         let &mut Self {
             number: block_number,
-            cumulative_gas,
             logs_offset,
             ..
         } = self;
@@ -647,7 +661,7 @@ impl BlockInProgress {
             block_number,
             from,
             to,
-            cumulative_gas_used: cumulative_gas,
+            cumulative_gas_used: cumulative_receipt_gas,
             effective_gas_price,
             gas_used: receipt_info.overall_gas_used,
             contract_address,
@@ -702,10 +716,10 @@ impl BlockInProgress {
         self.logs_bloom.accrue_bloom(&logs_bloom);
 
         // Account for the CRAC's gas *before* building the receipt so that
-        // `cumulative_gas_used` reflects the post-transaction block total, as
-        // required by EIP-658 / the Yellow Paper. This matches the ordering in
+        // `cumulative_gas_used` is the running sum of the receipt gas up to
+        // and including this transaction. This matches the ordering in
         // `register_valid_transaction`.
-        self.add_gas(gas_used)?;
+        let cumulative_receipt_gas = self.add_gas(gas_used, gas_used)?;
 
         let receipt = TransactionReceipt {
             hash: hash_bytes,
@@ -713,7 +727,7 @@ impl BlockInProgress {
             block_number,
             from,
             to,
-            cumulative_gas_used: self.cumulative_gas,
+            cumulative_gas_used: cumulative_receipt_gas,
             effective_gas_price: U256::zero(),
             gas_used,
             contract_address: None,
@@ -922,6 +936,113 @@ mod tests {
         assert_eq!(decoded, bip);
     }
 
+    fn amsterdam_receipt_info(
+        i: u8,
+        total: u64,
+        refunded: u64,
+        overall_gas_used: u64,
+        block_gas_used: u64,
+    ) -> (
+        crate::apply::TransactionReceiptInfo,
+        tezos_ethereum::transaction::TransactionObject,
+    ) {
+        use revm::context::result::{ExecutionResult, Output, ResultGas, SuccessReason};
+        let result = ExecutionResult::Success {
+            reason: SuccessReason::Stop,
+            gas: ResultGas::default()
+                .with_total_gas_spent(total)
+                .with_refunded(refunded),
+            logs: vec![],
+            output: Output::Call(revm::primitives::Bytes::new()),
+        };
+        let hash = [i; TRANSACTION_HASH_SIZE];
+        let info = crate::apply::TransactionReceiptInfo {
+            tx_hash: hash,
+            index: u32::from(i),
+            execution_outcome: revm_etherlink::ExecutionOutcome {
+                result,
+                withdrawals: vec![],
+            },
+            caller: H160::zero(),
+            to: None,
+            effective_gas_price: U256::one(),
+            type_: TransactionType::Legacy,
+            overall_gas_used: U256::from(overall_gas_used),
+            block_gas_used: U256::from(block_gas_used),
+            block_execution_gas_used: total,
+        };
+        let object = tezos_ethereum::transaction::TransactionObject {
+            block_number: U256::one(),
+            from: H160::zero(),
+            gas: U256::zero(),
+            gas_price: U256::one(),
+            hash,
+            input: Vec::new(),
+            nonce: 0,
+            to: None,
+            index: u32::from(i),
+            value: U256::zero(),
+            signature: None,
+        };
+        (info, object)
+    }
+
+    /// With refunds, the block counts the gas before refunds while the
+    /// receipts, the host budget and their running sum count the gas the user
+    /// is charged for.
+    #[test]
+    fn test_register_valid_transaction_gas_accumulators() {
+        use tezos_evm_runtime::extensions::WithGas;
+        use tezos_evm_runtime::runtime::MockKernelHost;
+        use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut bip =
+            BlockInProgress::new(U256::from(1), Default::default(), U256::one());
+
+        // 100_000 gas spent, 40_000 refunded: 60_000 charged, plus a DA fee
+        // of 10_000 in the receipt and the block.
+        let (info, object) = amsterdam_receipt_info(1, 100_000, 40_000, 70_000, 110_000);
+        let execution = crate::apply::RuntimeExecutionInfo::Ethereum(
+            crate::apply::EthereumExecutionInfo {
+                receipt_info: info,
+                tx_object: object,
+                pending_crac_receipts: vec![],
+            },
+        );
+        bip.register_valid_transaction(execution, &mut rk, 1)
+            .unwrap();
+
+        assert_eq!(bip.cumulative_gas, U256::from(110_000u64));
+        assert_eq!(bip.cumulative_execution_gas, U256::from(100_000u64));
+        assert_eq!(rk.host_mut().executed_gas(), 60_000);
+        let r0 = bip.cumulative_receipts[0].clone();
+        assert_eq!(r0.gas_used, U256::from(70_000u64));
+        assert_eq!(r0.cumulative_gas_used, U256::from(70_000u64));
+
+        // 50_000 spent, 10_000 refunded: 40_000 charged, DA fee of 5_000.
+        let (info, object) = amsterdam_receipt_info(2, 50_000, 10_000, 45_000, 55_000);
+        let execution = crate::apply::RuntimeExecutionInfo::Ethereum(
+            crate::apply::EthereumExecutionInfo {
+                receipt_info: info,
+                tx_object: object,
+                pending_crac_receipts: vec![],
+            },
+        );
+        bip.register_valid_transaction(execution, &mut rk, 1)
+            .unwrap();
+
+        assert_eq!(bip.cumulative_gas, U256::from(165_000u64));
+        assert_eq!(bip.cumulative_execution_gas, U256::from(150_000u64));
+        assert_eq!(rk.host_mut().executed_gas(), 100_000);
+        let r1 = &bip.cumulative_receipts[1];
+        assert_eq!(r1.gas_used, U256::from(45_000u64));
+        assert_eq!(r1.cumulative_gas_used, U256::from(115_000u64));
+        // The receipts' cumulative gas is the sum of their gas used.
+        assert_eq!(r1.cumulative_gas_used - r0.cumulative_gas_used, r1.gas_used);
+    }
+
     fn dummy_crac_effect(gas_used: u64) -> crate::apply::EvmCracEffect {
         crate::apply::EvmCracEffect {
             tx_hash: [0u8; TRANSACTION_HASH_SIZE],
@@ -931,9 +1052,9 @@ mod tests {
         }
     }
 
-    /// A CRAC synthetic receipt must report the *post-transaction* block gas
-    /// accumulator in `cumulative_gas_used`, as required by EIP-658 / the
-    /// Yellow Paper. This is a regression test for the bug where the
+    /// A CRAC synthetic receipt must report the *post-transaction* receipt gas
+    /// accumulator in `cumulative_gas_used`: the running sum of the receipt
+    /// gas, its own included. This is a regression test for the bug where the
     /// accumulator was stamped into the receipt *before* the CRAC's own gas
     /// was added (L2-1478).
     #[test]
@@ -941,13 +1062,21 @@ mod tests {
         let mut bip =
             BlockInProgress::new(U256::from(1), Default::default(), U256::one());
 
-        // Pre-existing block gas (as if a prior transaction had run).
-        bip.cumulative_gas = U256::from(100u64);
+        // Pre-existing block gas, apart from the receipts' gas.
+        bip.cumulative_gas = U256::from(20u64);
         // Pre-existing execution gas, including the gas of the Michelson
         // operation these CRACs belong to: the Michelson arm of
         // `register_valid_transaction` accounts for it before dispatching the
         // effects.
         bip.cumulative_execution_gas = U256::from(50u64);
+
+        // A prior receipt, as if a prior transaction had run.
+        bip.register_crac_evm_transaction(
+            dummy_crac_effect(80),
+            super::TransactionStatus::Success,
+        )
+        .expect("CRAC registration should succeed");
+        assert_eq!(bip.cumulative_gas, U256::from(100u64));
 
         bip.register_crac_evm_transaction(
             dummy_crac_effect(7),
@@ -956,8 +1085,8 @@ mod tests {
         .expect("CRAC registration should succeed");
 
         assert_eq!(
-            bip.cumulative_receipts[0].cumulative_gas_used,
-            U256::from(107u64),
+            bip.cumulative_receipts[1].cumulative_gas_used,
+            U256::from(87u64),
             "CRAC receipt must include its own gas in cumulative_gas_used"
         );
 
@@ -969,8 +1098,8 @@ mod tests {
         .expect("CRAC registration should succeed");
 
         assert_eq!(
-            bip.cumulative_receipts[1].cumulative_gas_used,
-            U256::from(120u64),
+            bip.cumulative_receipts[2].cumulative_gas_used,
+            U256::from(100u64),
             "consecutive CRAC receipts must accumulate gas monotonically"
         );
 
