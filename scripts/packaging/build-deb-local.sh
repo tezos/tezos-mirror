@@ -58,24 +58,8 @@ zcash() {
 
 }
 
-keyring() {
-  # gnupg is needed by the Makefile to build .gpg keyrings from .asc files
-  apt-get update -qq && apt-get install -y -qq gnupg
-  # On the CI, source repository-keys.sh so that GPG_PUBLIC_KEY_1/_2 are set to
-  # the repository signing key(s): production keys fetched from GCP on protected
-  # branches, the in-repo test keys otherwise. Locally (no CI) we skip this and
-  # build-keyring-deb.sh falls back to the in-repo test keys.
-  if [ -n "${CI:-}" ]; then
-    # shellcheck source=scripts/ci/repository-keys.sh
-    . ./scripts/ci/repository-keys.sh
-  fi
-  # Delegate to the CI build script which handles both production (GCP)
-  # and test key injection, changelog update, and dpkg-buildpackage.
-  ./scripts/ci/build-keyring-deb.sh
-}
-
 usage() {
-  echo "Usage: $0 (binaries|zcash|keyring) [--dev]"
+  echo "Usage: $0 (binaries|zcash) [--dev]"
   exit 2
 }
 
@@ -203,10 +187,6 @@ while [ $# -gt 0 ]; do
     TARGET=zcash
     shift
     ;;
-  "keyring")
-    TARGET=keyring
-    shift
-    ;;
   "--dev")
     DEVEL=1
     shift
@@ -231,15 +211,10 @@ case ${TARGET} in
   echo "Building data packages only"
   zcash
   ;;
-"keyring")
-  echo "Building keyring package only"
-  keyring
-  ;;
 "all")
-  echo "Building binary, data and keyring packages"
+  echo "Building binary and data packages"
   packages
   zcash
-  keyring
   ;;
 esac
 
