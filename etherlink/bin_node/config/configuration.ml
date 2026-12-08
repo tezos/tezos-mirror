@@ -255,6 +255,15 @@ type telemetry_config = {
   trace_host_functions : bool;
 }
 
+type gc_config = {
+  time_of_day : int option;
+      (* Time of day, in seconds since UTC midnight (0..86399), at which the
+         daily history garbage collection should be performed. When [None], the
+         GC drifts relative to the previous split. *)
+  max_levels_per_block : int;
+  max_transactions_per_block : int;
+}
+
 type t = {
   data_dir : string;
   public_rpc : rpc;
@@ -273,10 +282,7 @@ type t = {
   fee_history : fee_history;
   finalized_view : bool;
   history_mode : history_mode option;
-  gc_time_of_day : int option;
-      (* Time of day, in seconds since UTC midnight (0..86399), at which the
-         daily history garbage collection should be performed. When [None], the
-         GC drifts relative to the previous split. *)
+  gc : gc_config;
   db : db;
   opentelemetry : telemetry_config;
   tx_queue : tx_queue;
@@ -300,7 +306,14 @@ let default_enable_send_raw_transaction = true
 
 let default_history_mode = Archive
 
-let default_gc_time_of_day = None
+(* On mainnet, 100 levels hold at most around 600 transactions today, so
+   the transaction limit only matters on busier chains. *)
+let default_gc_config =
+  {
+    time_of_day = None;
+    max_levels_per_block = 100;
+    max_transactions_per_block = 1000;
+  }
 
 let gc_param_from_retention_period ~days =
   {split_frequency_in_seconds = 86_400; number_of_chunks = days}
@@ -1173,6 +1186,39 @@ let sqlite_compression_config_encoding =
         (fun c -> Some c);
     ]
 
+let gc_config_encoding =
+  let open Data_encoding in
+  conv
+    (fun {time_of_day; max_levels_per_block; max_transactions_per_block} ->
+      (time_of_day, max_levels_per_block, max_transactions_per_block))
+    (fun (time_of_day, max_levels_per_block, max_transactions_per_block) ->
+      {time_of_day; max_levels_per_block; max_transactions_per_block})
+    (obj3
+       (opt
+          ~description:
+            "Time of day (HH:MM, or HH:MM:SS, in UTC) at which the daily \
+             history garbage collection is performed. Only relevant for \
+             full/rolling/seed history modes. When unset, the GC drifts \
+             relative to the previous garbage collection."
+          "time_of_day"
+          gc_time_of_day_encoding)
+       (dft
+          ~description:
+            "Maximum number of levels below the retention bound removed per \
+             block by the progressive pruning of the history. Only relevant \
+             for rolling/seed history modes."
+          "max_levels_per_block"
+          strictly_positive_encoding
+          default_gc_config.max_levels_per_block)
+       (dft
+          ~description:
+            "Number of transactions after which a block stops pruning the \
+             history: the level holding this transaction is the last one the \
+             block removes. Only relevant for rolling/seed history modes."
+          "max_transactions_per_block"
+          strictly_positive_encoding
+          default_gc_config.max_transactions_per_block))
+
 let experimental_features_encoding =
   let open Data_encoding in
   conv
@@ -1819,7 +1865,7 @@ let encoding ?network () : t Data_encoding.t =
            kernel_execution;
            finalized_view;
            history_mode;
-           gc_time_of_day;
+           gc;
            db;
            opentelemetry;
            tx_queue;
@@ -1844,7 +1890,7 @@ let encoding ?network () : t Data_encoding.t =
               opentelemetry,
               tx_queue,
               performance_profile ),
-            gc_time_of_day ) ) ))
+            (None, gc) ) ) ))
     (fun ( ( data_dir,
              log_filter,
              sequencer,
@@ -1869,7 +1915,7 @@ let encoding ?network () : t Data_encoding.t =
                  opentelemetry,
                  tx_queue,
                  performance_profile ),
-               gc_time_of_day ) ) )
+               (_gc_time_of_day, gc) ) ) )
        ->
       {
         data_dir;
@@ -1889,7 +1935,7 @@ let encoding ?network () : t Data_encoding.t =
         kernel_execution;
         finalized_view;
         history_mode;
-        gc_time_of_day;
+        gc;
         db;
         opentelemetry;
         tx_queue;
@@ -2005,16 +2051,22 @@ let encoding ?network () : t Data_encoding.t =
                    ~description:"Performance profile for EVM node GC"
                    performance_profile_encoding
                    default_performance_profile))
-             (obj1
+             (obj2
                 (opt
                    "gc_time_of_day"
                    ~description:
                      "Time of day (HH:MM, or HH:MM:SS, in UTC) at which the \
-                      daily history garbage collection is performed. Only \
-                      relevant for full/rolling/seed history modes. When \
-                      unset, the GC drifts relative to the previous garbage \
-                      collection."
-                   gc_time_of_day_encoding)))))
+                      daily history garbage collection is performed. \
+                      DEPRECATED: You should use \"gc.time_of_day\" instead."
+                   gc_time_of_day_encoding)
+                (dft
+                   "gc"
+                   ~description:
+                     "Configuration of the history garbage collection and \
+                      pruning. Only relevant for full/rolling/seed history \
+                      modes."
+                   gc_config_encoding
+                   default_gc_config)))))
 
 let pp_print_json fmt config =
   let json =
@@ -2156,6 +2208,32 @@ let merge_tx_pool_values json =
         "tx_pool_tx_per_addr_limit and tx_pool.tx_per_addr_limit both are \
          defined. Only define one of them"
 
+(* [gc_time_of_day] is deprecated in favor of [gc.time_of_day]. It is still
+   honoured, unless [gc.time_of_day] is set too. [warn] is monomorphic (its
+   format takes exactly one string), hence the [%s]. *)
+let merge_gc_time_of_day json =
+  let open Json_syntax in
+  match (json |-> ["gc_time_of_day"], json |-> ["gc"; "time_of_day"]) with
+  | None, _ -> json
+  | Some gc_time_of_day, None ->
+      warn
+        "Deprecated configuration field %s, you should use gc.time_of_day \
+         instead"
+        "gc_time_of_day" ;
+      (* [Ezjsonm.update] does not create missing intermediate objects. *)
+      let gc =
+        match json |-> ["gc"] with None | Some `Null -> `O [] | Some gc -> gc
+      in
+      Ezjsonm.update
+        json
+        ["gc"]
+        (Some (Ezjsonm.update gc ["time_of_day"] (Some gc_time_of_day)))
+  | Some _, Some _ ->
+      warn
+        "Deprecated configuration field %s is overwritten by gc.time_of_day"
+        "gc_time_of_day" ;
+      json
+
 let migrate_stabilized_experimental_features json =
   let open Json_syntax in
   json
@@ -2188,7 +2266,7 @@ let migrate_stabilized_experimental_features json =
        ["websocket_rate_limit"]
        ~new_path:["websockets"; "rate_limit"]
   |> migrate_experimental_feature ["tx_queue"] ~new_path:["tx_pool"]
-  |> merge_tx_pool_values
+  |> merge_tx_pool_values |> merge_gc_time_of_day
 
 let load_file ?network path =
   let open Lwt_result_syntax in
@@ -2247,7 +2325,7 @@ module Cli = struct
       fee_history = default_fee_history;
       finalized_view = default_finalized_view;
       history_mode = None;
-      gc_time_of_day = default_gc_time_of_day;
+      gc = default_gc_config;
       db = default_db;
       opentelemetry = default_telemetry_config;
       tx_queue = default_tx_queue;
@@ -2499,7 +2577,12 @@ module Cli = struct
       fee_history = configuration.fee_history;
       finalized_view = finalized_view || configuration.finalized_view;
       history_mode = Option.either history_mode configuration.history_mode;
-      gc_time_of_day = Option.either gc_time_of_day configuration.gc_time_of_day;
+      gc =
+        {
+          configuration.gc with
+          time_of_day =
+            Option.either gc_time_of_day configuration.gc.time_of_day;
+        };
       db = configuration.db;
       opentelemetry;
       tx_queue;

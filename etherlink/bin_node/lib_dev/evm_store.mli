@@ -456,10 +456,30 @@ end
 val reset_after :
   conn -> l2_level:Ethereum_types.quantity -> unit tzresult Lwt.t
 
-(** [reset_before conn ~l2_level] clear the table that has information related to l2
-    level before [l2_level], if [history_mode] is set to [Full] keep block-related information and clear the rest *)
+(** [reset_before conn ~l2_level] clears the bookkeeping tables (context
+    hashes, L1/L2 levels relationships, Irmin chunks) below [l2_level], which
+    becomes the retention bound. The large tables are pruned progressively
+    below this bound by {!prune_step}. *)
 val reset_before :
+  conn -> l2_level:Ethereum_types.quantity -> unit tzresult Lwt.t
+
+(** [prune_step conn ~history_mode ~max_levels ~max_rows] removes one step of
+    the data that [history_mode] does not retain below the retention bound (the
+    level of the earliest context hash, see {!reset_before}):
+    - the blocks, transactions and, in rolling mode, blueprints of at most the
+      [max_levels] oldest levels below the bound, ending at the level holding
+      the [max_rows]-th transaction, so it removes fewer than [max_rows]
+      transactions plus those of one level;
+    - in rolling mode, all the delayed transactions and kernel and sequencer
+      upgrades below the bound.
+
+    It removes nothing if nothing is left below the bound, if there is no
+    bound, or if [history_mode] is archive or full. It is meant to be called
+    once per block, so that pruning a whole retention chunk never delays a
+    block by more than one bounded step. *)
+val prune_step :
   conn ->
-  l2_level:Ethereum_types.quantity ->
   history_mode:Configuration.history_mode ->
+  max_levels:int ->
+  max_rows:int ->
   unit tzresult Lwt.t
