@@ -2755,9 +2755,8 @@ mod test {
 
             let registry = Registry::new();
             let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-            journal
-                .evm
-                .set_tracer(Tracer::StructLogger(StructLogger::new(
+            journal.evm.set_tracer(Tracer::StructLogger(
+                StructLogger::new(
                     StructLoggerConfig {
                         enable_memory: false,
                         enable_return_data: false,
@@ -2765,7 +2764,9 @@ mod test {
                         disable_storage: true,
                     },
                     None,
-                )));
+                )
+                .unwrap(),
+            ));
 
             run_transaction(
                 &mut rk,

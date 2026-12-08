@@ -12,7 +12,7 @@ use tezos_ethereum::block::BlockConstants;
 use tezos_evm_logging::{log, Level::Debug};
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup::host::StorageV1;
-use tezos_smart_rollup_keyspace::KeySpaceLoader;
+use tezos_smart_rollup_keyspace::{KeyError, KeySpaceLoader};
 use tezos_tezlink::operation::ManagerOperationField;
 use tezosx_interfaces::{canonicalize_native_address, AliasInfo, Registry, RuntimeId};
 use tezosx_journal::{CracId, TezosXJournal};
@@ -26,6 +26,9 @@ pub use tezosx_journal::TezosXHashes;
 
 /// Build the [`TezosXJournal`] for one transaction application. Every
 /// journal built here must eventually reach [`close_tezosx_journal`].
+///
+/// Errors when the keys of the tracer exceed the maximum key size. No journal
+/// is built then.
 #[allow(clippy::too_many_arguments)]
 fn prepare_tezosx_journal(
     crac_id: CracId,
@@ -35,7 +38,10 @@ fn prepare_tezosx_journal(
     debug_features: &DebugFeatures,
     internal_operations_base: u128,
     tracer_input: Option<TracerInput>,
-) -> TezosXJournal {
+) -> Result<TezosXJournal, KeyError> {
+    let tracer = get_tracer_configuration(operation_hashes.evm, tracer_input)
+        .map(|input| input.tracer())
+        .transpose()?;
     let mut journal =
         TezosXJournal::new(crac_id, operation_hashes.clone(), block_constants.clone());
     // Fold the block's prior internal ops into this op's cap (anti-DoS).
@@ -47,13 +53,11 @@ fn prepare_tezosx_journal(
         journal.enable_debug_precompiles();
     }
 
-    let tracer_input = get_tracer_configuration(operation_hashes.evm, tracer_input);
-
-    if let Some(input) = tracer_input {
-        journal.evm.set_tracer(input.tracer());
+    if let Some(tracer) = tracer {
+        journal.evm.set_tracer(tracer);
     }
 
-    journal
+    Ok(journal)
 }
 
 /// Close the journal at the end of a transaction application, performing
@@ -160,7 +164,9 @@ impl<T: HasExecutionResult, U> HasExecutionResult for (T, U) {
 ///
 /// The continuation supplies the EVM result used to finalize the tracer, or
 /// `None` for invalid operations. Errors close without finalizing the tracer.
-/// The continuation's error takes precedence over a close error.
+/// The continuation's error takes precedence over a close error. Errors
+/// without running the continuation when the keys of the tracer exceed the
+/// maximum key size.
 /// Panics do not run the close step.
 #[allow(clippy::too_many_arguments)]
 pub fn with_tezosx_journal<'host, Host: StorageV1 + KeySpaceLoader, T, E>(
@@ -186,7 +192,8 @@ where
         debug_features,
         internal_operations_base,
         tracer_input,
-    );
+    )
+    .map_err(|err| EvmRunError::from(EvmKernelError::Key(err)))?;
     let outcome = apply(rk, &mut journal);
     let close_outcome = close_tezosx_journal(rk, journal, outcome.result());
 

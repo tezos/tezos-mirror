@@ -23,11 +23,13 @@ use revm::{
 use rlp::{Decodable, DecoderError, Encodable, Rlp, RlpStream};
 use tezos_ethereum::rlp_helpers::{check_list, decode_field, decode_option, next};
 use tezos_evm_logging::{log, tracing::instrument, Level::Debug};
-use tezos_smart_rollup_keyspace::KeySpace;
+use tezos_indexable_storage::KeyspaceIndexableStorage;
+use tezos_smart_rollup_keyspace::{KeyError, KeySpace};
 
 use super::{
     storage::{
         store_return_value, store_struct_log, store_trace_failed, store_trace_gas,
+        struct_logs_storage,
     },
     HasCommonWorldState,
 };
@@ -137,11 +139,14 @@ impl StructLog {
         }
     }
 
-    pub fn store<KS>(&self, common_world_state: &mut KS, transaction_hash: &Option<B256>)
-    where
+    pub fn store<KS>(
+        &self,
+        common_world_state: &mut KS,
+        struct_logs: &KeyspaceIndexableStorage,
+    ) where
         KS: KeySpace,
     {
-        store_struct_log(common_world_state, self, transaction_hash)
+        store_struct_log(common_world_state, self, struct_logs)
             .inspect_err(|err| log!(Debug, "Storing call trace failed with: {err:?}"))
             .ok();
     }
@@ -172,6 +177,8 @@ impl Encodable for StructLog {
 pub struct StructLogger {
     config: StructLoggerConfig,
     pub transaction_hash: Option<B256>,
+    /// Storage of the struct logs of `transaction_hash`.
+    struct_logs: KeyspaceIndexableStorage,
     struct_log: Option<StructLog>,
     execution_address: Address,
     gas_inspector: GasInspector,
@@ -181,15 +188,23 @@ pub struct StructLogger {
 }
 
 impl StructLogger {
-    pub fn new(config: StructLoggerConfig, transaction_hash: Option<B256>) -> Self {
-        Self {
+    /// Returns the struct logger of `transaction_hash`.
+    ///
+    /// Errors when the keys of its struct logs exceed the maximum key size.
+    pub fn new(
+        config: StructLoggerConfig,
+        transaction_hash: Option<B256>,
+    ) -> Result<Self, KeyError> {
+        let struct_logs = struct_logs_storage(&transaction_hash)?;
+        Ok(Self {
             config,
             transaction_hash,
+            struct_logs,
             struct_log: None,
             execution_address: Address::ZERO,
             gas_inspector: GasInspector::new(),
             depth: 0,
-        }
+        })
     }
 
     #[instrument(skip_all)]
@@ -330,10 +345,8 @@ where
 
             let struct_log =
                 struct_log.complete(depth, self.gas_inspector.last_gas_cost(), error);
-            struct_log.store(
-                context.db_mut().common_world_state_mut(),
-                &self.transaction_hash,
-            );
+            struct_log
+                .store(context.db_mut().common_world_state_mut(), &self.struct_logs);
         }
     }
 
