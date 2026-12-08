@@ -2256,7 +2256,7 @@ images.debian-build.merge:
   - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
   variables:
     DOCKER_VERSION: 28.5.1
-    IMAGE_NAME: ${GCP_REGISTRY}/tezos/tezos/debian-build
+    IMAGE_NAME: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian-build
   retry:
     max: 2
     when:
@@ -2450,7 +2450,7 @@ images.debian-rust.merge:
   - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
   variables:
     DOCKER_VERSION: 28.5.1
-    IMAGE_NAME: ${GCP_REGISTRY}/tezos/tezos/debian-rust
+    IMAGE_NAME: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/debian-rust
     RELEASE: trixie
   retry:
     max: 2
@@ -2625,7 +2625,7 @@ images.ubuntu-build.merge:
   - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
   variables:
     DOCKER_VERSION: 28.5.1
-    IMAGE_NAME: ${GCP_REGISTRY}/tezos/tezos/ubuntu-build
+    IMAGE_NAME: ${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos/ubuntu-build
   retry:
     max: 2
     when:

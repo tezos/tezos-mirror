@@ -9,12 +9,16 @@ open Gitlab_ci.Types
 open Tezos_ci
 module CI = Cacio.Shared
 
+(* Registry path of the base images built in a pipeline. It follows the
+   project namespace, as [scripts/ci/build-base-images.sh] does when pushing
+   them, so that it also works in forks. *)
+let pipeline_registry = "${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos"
+
 (* Helper function to standardise the path of a base image built in the same
    pipeline. Used to build more complex base images and avoid code duplications *)
 let base_dep_img_name image =
-  let prefix = "${GCP_REGISTRY}/$CI_PROJECT_NAMESPACE/tezos" in
   let tag = "${RELEASE}-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}" in
-  Format.sprintf "%s/%s:%s" prefix image tag
+  Format.sprintf "%s/%s:%s" pipeline_registry image tag
 
 type compilation =
   | Amd64_only (* Built on amd64 runner *)
@@ -318,8 +322,7 @@ let job_rust_based_images_merge =
   docker_job
     ~extra_variables:
       [
-        ("RELEASE", "trixie");
-        ("IMAGE_NAME", "${GCP_REGISTRY}/tezos/tezos/debian-rust");
+        ("RELEASE", "trixie"); ("IMAGE_NAME", pipeline_registry ^ "/debian-rust");
       ]
     ~script:["scripts/ci/docker-merge-base-images.sh"]
     ~__POS__
@@ -351,8 +354,7 @@ let job_debian_build_based_images =
 
 let job_debian_build_based_images_merge =
   docker_job
-    ~extra_variables:
-      [("IMAGE_NAME", "${GCP_REGISTRY}/tezos/tezos/debian-build")]
+    ~extra_variables:[("IMAGE_NAME", pipeline_registry ^ "/debian-build")]
     ~script:["scripts/ci/docker-merge-base-images.sh"]
     ~__POS__
     ~description:"Merge debian-build base image manifests"
@@ -382,8 +384,7 @@ let job_ubuntu_build_based_images =
 
 let job_ubuntu_build_based_images_merge =
   docker_job
-    ~extra_variables:
-      [("IMAGE_NAME", "${GCP_REGISTRY}/tezos/tezos/ubuntu-build")]
+    ~extra_variables:[("IMAGE_NAME", pipeline_registry ^ "/ubuntu-build")]
     ~script:["scripts/ci/docker-merge-base-images.sh"]
     ~__POS__
     ~description:"Merge ubuntu-build base image manifests"
