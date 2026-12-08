@@ -11,23 +11,6 @@
    This pipeline builds the old and old Debian (and Ubuntu)
    packages. *)
 
-let only_if =
-  Cacio.Condition.changes
-    [
-      "scripts/packaging/build-deb-local.sh";
-      "images/ci/zcash-params/*";
-      "script-inputs/sapling-params.md5";
-      "scripts/packaging/Release.conf";
-      "scripts/packaging/octez/debian/*";
-      "scripts/ci/build-debian-packages_current.sh";
-      "scripts/ci/build-debian-packages.sh";
-      "scripts/ci/prepare-apt-repo.sh";
-      "scripts/ci/create_debian_repo.sh";
-      "scripts/packaging/octez-archive-keyring/**/*";
-      "scripts/ci/build-keyring-deb.sh";
-      "scripts/version.sh";
-    ]
-
 open Tezos_ci
 module CI = Cacio.Shared
 
@@ -40,17 +23,6 @@ type repository_pipeline = Full | Partial | Release
 let supported_releases (distro : Distro.name) = function
   | Full | Release -> Distro.supported_releases distro
   | Partial -> ( match distro with Debian -> ["trixie"] | Ubuntu -> ["22.04"])
-
-(** Return a tuple (ARCHITECTURES, <archs>) based on the type
-    of repository pipeline. *)
-let archs_variables pipeline =
-  let archs : Runner.Arch.t list =
-    match pipeline with Partial -> [Amd64] | Full | Release -> [Amd64; Arm64]
-  in
-  [
-    ( "ARCHITECTURES",
-      String.concat " " (List.map Runner.Arch.show_uniform archs) );
-  ]
 
 let tag_amd64 = Runner.Tag.show Gcp_very_high_cpu
 
@@ -145,64 +117,19 @@ let job_build =
     ~target:"binaries"
     ~tag:Dynamic
 
-let job_apt_repo =
-  Cacio.parameterize @@ fun (distro : Distro.name) ->
-  Cacio.parameterize @@ fun pipeline_type ->
-  CI.job
-    ("apt_repo_" ^ Distro.name_for_scripts distro)
-    ~__POS__
-    ~only_if
-    ~description:
-      (sf
-         "Create the apt repository for %s packages and sign it."
-         (Distro.name_for_humans distro))
-    ~stage:Publish
-    ~needs:
-      [
-        (Artifacts, job_build_data_packages);
-        (Artifacts, job_build_keyring_package);
-        (Artifacts, job_build distro pipeline_type);
-      ]
-    ~image:(Distro.main_image distro)
-    ~variables:
-      (archs_variables pipeline_type
-      @ [("GNUPGHOME", "$CI_PROJECT_DIR/.gnupg"); ("PREFIX", "")])
-    ~retry:Tezos_ci.no_retry
-    ~id_tokens:Tezos_ci.id_tokens
-    ~script:
-      [
-        ". ./scripts/version.sh";
-        "apt-get install -y --update apt-utils debsigs";
-        String.concat
-          " "
-          ("./scripts/ci/create_debian_repo.sh"
-          :: Distro.name_for_scripts distro
-          :: supported_releases distro pipeline_type);
-      ]
-
-(* [job_apt_repo] handles all the releases supported by [name] for the given
-   [pipeline_type], so we register one job per distribution rather than one per
-   distribution/release pair. *)
-let jobs_for (name : Distro.name) pipeline_type :
-    (Cacio.trigger * Cacio.job) list =
-  [(Auto, job_apt_repo name pipeline_type)]
-
-let jobs pipeline_type =
-  match pipeline_type with
-  | Partial -> jobs_for Distro.Debian Partial
-  | Full | Release ->
-      List.concat_map
-        (fun name -> jobs_for name pipeline_type)
-        [Distro.Debian; Ubuntu]
-
 let () =
   (* No merge-request registration: the packages are deprecated and will not
      ship in v26, so paying for them on every merge request and on the merge
      train buys little. debian.daily, below, is what catches packaging
      breakage while v25-release is maintained. See #8406. *)
-  (* In merge pipelines we tests only Debian.
-     Ubuntu packages are built and tested in the scheduled pipelines. *)
-  Cacio.register_jobs Tezos_ci_pipelines.debian_daily (jobs Full) ;
+  Cacio.register_jobs
+    Tezos_ci_pipelines.debian_daily
+    [
+      (Auto, job_build Debian Full);
+      (Auto, job_build Ubuntu Full);
+      (Auto, job_build_data_packages);
+      (Auto, job_build_keyring_package);
+    ] ;
   ()
 
 (* Jobs exported outside this module.
@@ -212,7 +139,3 @@ let () =
 let job_build_debian = job_build Debian
 
 let job_build_ubuntu = job_build Ubuntu
-
-let job_apt_repo_debian = job_apt_repo Debian
-
-let job_apt_repo_ubuntu = job_apt_repo Ubuntu

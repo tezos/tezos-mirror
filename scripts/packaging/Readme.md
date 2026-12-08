@@ -50,9 +50,3 @@ Ex.
 
     curl "<apt-repository>/octez.asc" \
     | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/octez.gpg
-
-
-### gutils
-
-We use the gutils suite to upload the apt repository to the
-google cloud storage.

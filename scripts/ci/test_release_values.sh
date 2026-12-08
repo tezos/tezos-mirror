@@ -1,7 +1,6 @@
 #!/bin/bash
 
 # This script tests the value defined in scripts/ci/octez-packages-version.sh
-# and used in ex: scripts/ci/create_debian_repo.sh
 
 CI_COMMIT_SHORT_SHA="test"
 
