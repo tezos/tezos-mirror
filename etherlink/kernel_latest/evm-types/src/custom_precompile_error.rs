@@ -15,6 +15,12 @@ use thiserror::Error;
 pub enum CustomPrecompileAbort {
     #[error("Runtime error: {0}")]
     Runtime(RuntimeError),
+    /// Bytecode in a legacy account failed validation during migration.
+    #[error("Bytecode at {hash} failed validation: {source}")]
+    InvalidBytecode {
+        hash: alloy_primitives::B256,
+        source: revm_interpreter::bytecode::BytecodeDecodeError,
+    },
     /// A keyspace read failed.
     #[error(transparent)]
     KeySpaceRead(#[from] KeySpaceError<StorageReadErrorKind>),

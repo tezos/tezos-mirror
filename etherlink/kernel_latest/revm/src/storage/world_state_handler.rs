@@ -466,7 +466,10 @@ impl StorageAccount {
             CodeStorage::add(
                 eth_accounts,
                 Bytecode::new_raw_checked(Bytes::from(bytes))
-                    .map_err(|_| RuntimeError::DecodingError)?
+                    .map_err(|source| EvmDbError::InvalidLegacyBytecode {
+                        hash: info.code_hash,
+                        source,
+                    })?
                     .original_byte_slice(),
                 Some(info.code_hash),
             )?;
@@ -1017,6 +1020,32 @@ mod test {
             let read_back = account.info(eth_accounts).unwrap().origin;
             assert_eq!(read_back, origin);
         }
+    }
+
+    #[test]
+    fn invalid_legacy_bytecode_aborts_the_precompile() {
+        use crate::storage::world_state_handler::{StorageAccount, CODE};
+        use evm_types::{
+            CustomPrecompileAbort, CustomPrecompileError, IntoWithRemainder,
+        };
+        use revm::interpreter::Gas;
+        use revm::primitives::Address;
+
+        let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let eth_accounts = rk.eth_accounts_mut();
+        let account = StorageAccount::from_address(&Address::ZERO).unwrap();
+        // The EIP-7702 prefix without the delegate address that must follow it.
+        eth_accounts
+            .set(&account.segment_key(&CODE).unwrap(), [0xef, 0x01, 0x00])
+            .unwrap();
+
+        let err = account.info(eth_accounts).unwrap_err();
+        assert!(matches!(
+            err.into_with_remainder(Gas::new(0)),
+            CustomPrecompileError::Abort(CustomPrecompileAbort::InvalidBytecode { hash, .. })
+                if hash == KECCAK_EMPTY
+        ));
     }
 
     // In-place upgrades follow the production transitions, which only

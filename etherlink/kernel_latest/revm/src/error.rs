@@ -39,6 +39,15 @@ pub enum EvmDbError {
         hash: B256,
         source: BytecodeDecodeError,
     },
+    /// The code of a legacy account does not validate during the migration of
+    /// the account.
+    #[error("Legacy bytecode at {hash} failed validation: {source}")]
+    InvalidLegacyBytecode {
+        /// The code hash of the account.
+        hash: B256,
+        /// Why the code does not validate.
+        source: BytecodeDecodeError,
+    },
     #[error("Bytes from storage had length {actual}, expected {expected}")]
     UnexpectedBytesLength { expected: usize, actual: usize },
     #[error("Account balance overflow: balance={current}, amount={amount}")]
@@ -70,6 +79,9 @@ impl IntoWithRemainder for EvmDbError {
                 ) =>
             {
                 CustomPrecompileAbort::KeySpaceRead(e).into()
+            }
+            EvmDbError::InvalidLegacyBytecode { hash, source } => {
+                CustomPrecompileAbort::InvalidBytecode { hash, source }.into()
             }
             other => CustomPrecompileError::Revert(other.to_string(), gas),
         }
@@ -248,6 +260,23 @@ mod tests {
             &Key::from_static(b"/info"),
             kind,
         ))
+    }
+
+    #[test]
+    fn invalid_bytecode_outside_migration_reverts() {
+        use revm::{bytecode::Bytecode, primitives::Bytes};
+
+        let source =
+            Bytecode::new_raw_checked(Bytes::from_static(&[0xef, 1, 0])).unwrap_err();
+        let error = EvmDbError::InvalidBytecode {
+            hash: B256::ZERO,
+            source,
+        };
+        let gas = Gas::new(73);
+        assert!(matches!(
+            error.into_with_remainder(gas),
+            CustomPrecompileError::Revert(_, remaining) if remaining == gas
+        ));
     }
 
     /// Makes sure that a stored value that does not decode aborts the
