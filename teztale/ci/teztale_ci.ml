@@ -101,10 +101,6 @@ let job_deploy_release_page_assets =
 let () =
   Tezos_ci_pipelines.register_merge_request_jobs
     [(Auto, job_build `test Amd64); (Auto, job_build `test Arm64)] ;
-  CI.register_scheduled_pipeline
-    "daily"
-    ~description:"Daily tests to run for Teztale."
-    [(Auto, job_build `test Amd64); (Auto, job_build `test Arm64)] ;
   Tezos_ci_pipelines.register_release_jobs
     [(Manual, job_deploy_release_page_assets `real)] ;
   Tezos_ci_pipelines.register_test_release_jobs
