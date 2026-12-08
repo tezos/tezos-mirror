@@ -164,7 +164,9 @@ where
     storage_migration(host, bk)
 }
 
-fn set_kernel_version(base: &mut impl KeySpace) -> Result<(), Error> {
+/// Writes [`KERNEL_VERSION`] in `base` unless `base` already holds it. Fails
+/// when the write fails.
+fn store_kernel_version_if_changed(base: &mut impl KeySpace) -> Result<(), Error> {
     match read_kernel_version(base) {
         Ok(kernel_version) => {
             if kernel_version != KERNEL_VERSION {
@@ -298,7 +300,7 @@ where
             // at every kernel run.
             // The alternative is to enforce every new kernels use the
             // installer configuration to initialize this value.
-            set_kernel_version(bk.base_mut())?;
+            store_kernel_version_if_changed(bk.base_mut())?;
         }
         // If the migration is still in progress or was finished, we abort the
         // current kernel run.
@@ -308,7 +310,7 @@ where
         Ok(MigrationStatus::Done) => {
             // If a migration was finished, we update the kernel version
             // in the storage.
-            set_kernel_version(bk.base_mut())?;
+            store_kernel_version_if_changed(bk.base_mut())?;
             let configuration = fetch_configuration(&bk);
             log!(Info, "Configuration after migration: {}", configuration);
             return Ok(SingleRunStatus::Reboot);
