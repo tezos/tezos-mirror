@@ -95,9 +95,6 @@ val register_test_release_jobs : (Cacio.trigger * Cacio.job) list -> unit
 (** Scheduled, full version of 'before_merging', daily on 'master'. *)
 val schedule_extended_test : Cacio.global_pipeline
 
-(** Daily pipeline containing all Debian jobs (build and extended tests). *)
-val debian_daily : Cacio.global_pipeline
-
 (** Refresh pipeline: rebuild the base images from scratch.
 
     TODO: https://gitlab.com/tezos/tezos/-/work_items/8367 *)
