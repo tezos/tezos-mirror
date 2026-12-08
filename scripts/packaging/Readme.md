@@ -55,6 +55,4 @@ Ex.
 ### gutils
 
 We use the gutils suite to upload the apt repository to the
-google cloud storage. The key used to install those packages
-is committed in the repository and can be refreshed from this url
-`https://packages.cloud.google.com/apt/doc/apt-key.gpg`
+google cloud storage.
