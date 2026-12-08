@@ -1733,7 +1733,6 @@ where
             TezosXRuntimeError::OutOfGas => mir::interpreter::InterpretError::OutOfGas,
             TezosXRuntimeError::RuntimeNotFound(_)
             | TezosXRuntimeError::ConversionError(_)
-            | TezosXRuntimeError::Runtime(_)
             | TezosXRuntimeError::Storage(_)
             | TezosXRuntimeError::Custom(_)
             | TezosXRuntimeError::BadRequest(_)

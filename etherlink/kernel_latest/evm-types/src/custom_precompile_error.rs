@@ -5,7 +5,6 @@
 
 use revm_interpreter::Gas;
 use tezos_data_encoding::enc::BinError;
-use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_keyspace::KeySpaceError;
 use tezosx_types::StorageReadErrorKind;
 use thiserror::Error;
@@ -14,8 +13,6 @@ use thiserror::Error;
 /// never caught by the provider.
 #[derive(Debug, Error)]
 pub enum CustomPrecompileAbort {
-    #[error("Runtime error: {0}")]
-    Runtime(RuntimeError),
     /// Bytecode in a legacy account failed validation during migration.
     #[error("Bytecode at {hash} failed validation: {source}")]
     InvalidBytecode {
@@ -53,10 +50,4 @@ impl From<CustomPrecompileAbort> for CustomPrecompileError {
 /// attaching the remaining `gas` to revert outcomes.
 pub trait IntoWithRemainder {
     fn into_with_remainder(self, gas: Gas) -> CustomPrecompileError;
-}
-
-impl IntoWithRemainder for RuntimeError {
-    fn into_with_remainder(self, _gas: Gas) -> CustomPrecompileError {
-        CustomPrecompileError::Abort(CustomPrecompileAbort::Runtime(self))
-    }
 }

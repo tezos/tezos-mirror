@@ -19,7 +19,6 @@ use tezos_data_encoding::enc::BinError;
 use tezos_evm_runtime::runtime_keyspaces::BigMapError;
 use tezos_evm_runtime::snapshot::SnapshotError;
 use tezos_indexable_storage::IndexableStorageError;
-use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_keyspace::{ErrorKind, KeyError, KeySpaceError, ReadKind};
 use tezosx_interfaces::{KernelStorageError, TezosXRuntimeError};
 use tezosx_token::TokenError;
@@ -29,8 +28,6 @@ use thiserror::Error;
 /// Failures from the EVM database when reading or writing storage
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum EvmDbError {
-    #[error("Runtime error: {0}")]
-    Runtime(#[from] RuntimeError),
     #[error(transparent)]
     Key(#[from] KeyError),
     #[error(transparent)]
@@ -73,7 +70,6 @@ impl DBErrorMarker for EvmDbError {}
 impl IntoWithRemainder for EvmDbError {
     fn into_with_remainder(self, gas: Gas) -> CustomPrecompileError {
         match self {
-            EvmDbError::Runtime(e) => e.into_with_remainder(gas),
             // A stored value that does not decode is a fault of the state,
             // not of the call.
             EvmDbError::KeySpace(e)
@@ -217,7 +213,6 @@ impl From<EvmDbError> for KernelStorageError {
 impl From<EvmDbError> for TezosXRuntimeError {
     fn from(value: EvmDbError) -> Self {
         match value {
-            EvmDbError::Runtime(err) => TezosXRuntimeError::Runtime(err),
             EvmDbError::Key(err) => TezosXRuntimeError::Key(err),
             EvmDbError::KeySpace(err) => TezosXRuntimeError::KeySpace(err),
             other => TezosXRuntimeError::Storage(other.into()),

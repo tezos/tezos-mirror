@@ -33,7 +33,6 @@ use primitive_types::U256;
 use std::string::FromUtf8Error;
 use tezos_crypto_rs::base58::FromBase58CheckError;
 use tezos_data_encoding::{enc::BinWriter, encoding::HasEncoding, nom::NomReader};
-use tezos_smart_rollup_host::runtime::RuntimeError;
 use thiserror::Error;
 
 pub const X_TEZOS_SENDER: &str = "X-Tezos-Sender";
@@ -164,8 +163,6 @@ pub enum TezosXRuntimeError {
     RuntimeNotFound(RuntimeId),
     #[error("Conversion error: {0}")]
     ConversionError(String),
-    #[error("Runtime error: {0}")]
-    Runtime(#[from] RuntimeError),
     #[error("Storage error: {0}")]
     Storage(KernelStorageError),
     #[error(transparent)]
