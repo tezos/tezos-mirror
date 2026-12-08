@@ -419,17 +419,16 @@ impl BlockInProgress {
                 tx_object,
                 pending_crac_receipts,
             }) => {
-                let execution_gas_used =
-                    receipt_info.execution_outcome.result.tx_gas_used();
-                // account for gas
+                // account for the execution gas, which feeds both the host
+                // budget and the base fee backlog
+                let execution_gas_used = receipt_info.block_execution_gas_used;
                 rk.host_mut().add_execution_gas(execution_gas_used);
                 let cumulative_receipt_gas = self.add_gas(
                     receipt_info.block_gas_used,
                     receipt_info.overall_gas_used,
                 )?;
                 // keep track of execution gas used
-                self.cumulative_execution_gas +=
-                    receipt_info.block_execution_gas_used.into();
+                self.cumulative_execution_gas += execution_gas_used.into();
 
                 // register transaction as done
                 self.valid_txs.push(receipt_info.tx_hash);
@@ -987,9 +986,39 @@ mod tests {
         (info, object)
     }
 
-    /// With refunds, the block counts the gas before refunds while the
-    /// receipts, the host budget and their running sum count the gas the user
-    /// is charged for.
+    /// Below Amsterdam, the execution gas is the gas after refunds, so the host
+    /// budget and the backlog input are unchanged by the refunds accounting.
+    #[test]
+    fn test_register_valid_transaction_execution_gas_without_amsterdam() {
+        use tezos_evm_runtime::extensions::WithGas;
+        use tezos_evm_runtime::runtime::MockKernelHost;
+        use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut bip =
+            BlockInProgress::new(U256::from(1), Default::default(), U256::one());
+
+        let (mut info, object) =
+            amsterdam_receipt_info(1, 100_000, 40_000, 60_000, 60_000);
+        info.block_execution_gas_used = 60_000;
+        let execution = crate::apply::RuntimeExecutionInfo::Ethereum(
+            crate::apply::EthereumExecutionInfo {
+                receipt_info: info,
+                tx_object: object,
+                pending_crac_receipts: vec![],
+            },
+        );
+        bip.register_valid_transaction(execution, &mut rk, 1)
+            .unwrap();
+
+        assert_eq!(bip.cumulative_execution_gas, U256::from(60_000u64));
+        assert_eq!(rk.host_mut().executed_gas(), 60_000);
+    }
+
+    /// With refunds, the block, the host budget and the base fee backlog count
+    /// the execution gas before refunds while the receipts count the gas the
+    /// user is charged for.
     #[test]
     fn test_register_valid_transaction_gas_accumulators() {
         use tezos_evm_runtime::extensions::WithGas;
@@ -1016,7 +1045,7 @@ mod tests {
 
         assert_eq!(bip.cumulative_gas, U256::from(110_000u64));
         assert_eq!(bip.cumulative_execution_gas, U256::from(100_000u64));
-        assert_eq!(rk.host_mut().executed_gas(), 60_000);
+        assert_eq!(rk.host_mut().executed_gas(), 100_000);
         let r0 = bip.cumulative_receipts[0].clone();
         assert_eq!(r0.gas_used, U256::from(70_000u64));
         assert_eq!(r0.cumulative_gas_used, U256::from(70_000u64));
@@ -1035,7 +1064,7 @@ mod tests {
 
         assert_eq!(bip.cumulative_gas, U256::from(165_000u64));
         assert_eq!(bip.cumulative_execution_gas, U256::from(150_000u64));
-        assert_eq!(rk.host_mut().executed_gas(), 100_000);
+        assert_eq!(rk.host_mut().executed_gas(), 150_000);
         let r1 = &bip.cumulative_receipts[1];
         assert_eq!(r1.gas_used, U256::from(45_000u64));
         assert_eq!(r1.cumulative_gas_used, U256::from(115_000u64));
