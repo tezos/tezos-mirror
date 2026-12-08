@@ -412,9 +412,10 @@ impl BlockInProgress {
                     receipt_info.execution_outcome.result.tx_gas_used();
                 // account for gas
                 rk.host_mut().add_execution_gas(execution_gas_used);
-                self.add_gas(receipt_info.overall_gas_used)?;
+                self.add_gas(receipt_info.block_gas_used)?;
                 // keep track of execution gas used
-                self.cumulative_execution_gas += execution_gas_used.into();
+                self.cumulative_execution_gas +=
+                    receipt_info.block_execution_gas_used.into();
 
                 // register transaction as done
                 self.valid_txs.push(receipt_info.tx_hash);

@@ -66,7 +66,13 @@ pub struct TransactionReceiptInfo {
     pub to: Option<H160>,
     pub effective_gas_price: U256,
     pub type_: TransactionType,
+    /// The gas reported in the receipt of the transaction.
     pub overall_gas_used: U256,
+    /// The gas the transaction adds to the gas used by its block, DA fee
+    /// included.
+    pub block_gas_used: U256,
+    /// The execution gas the transaction adds to the base fee backlog.
+    pub block_execution_gas_used: u64,
 }
 
 #[inline(always)]
@@ -80,6 +86,8 @@ fn make_receipt_info(
     effective_gas_price: U256,
     type_: TransactionType,
     overall_gas_used: U256,
+    block_gas_used: U256,
+    block_execution_gas_used: u64,
 ) -> TransactionReceiptInfo {
     TransactionReceiptInfo {
         tx_hash,
@@ -90,6 +98,8 @@ fn make_receipt_info(
         effective_gas_price,
         type_,
         overall_gas_used,
+        block_gas_used,
+        block_execution_gas_used,
     }
 }
 
@@ -1237,6 +1247,8 @@ where
                 fee_updates.overall_gas_price,
                 tx_type,
                 fee_updates.overall_gas_used,
+                fee_updates.overall_gas_used,
+                gas_used,
             );
 
             Ok(RuntimeExecutionInfo::Ethereum(EthereumExecutionInfo {
