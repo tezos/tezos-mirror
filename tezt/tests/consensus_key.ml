@@ -951,7 +951,8 @@ let test_update_consensus_key_with_external_pop =
    [drain_delegate_max_protocol] must reject it, both as the JSON kind
    ["drain_delegate"] and as the binary tag 9 of the operation contents
    encoding. That tag is deliberately left unused (see [Operation_repr])
-   and must not be reused: if it is, the second check below fails. *)
+   and must not be reused: the unit test "the tag of Drain_delegate is
+   unused" of [test_operation_repr.ml] checks that no case takes it. *)
 let test_drain_delegate_is_rejected =
   Protocol.register_test
     ~__FILE__
