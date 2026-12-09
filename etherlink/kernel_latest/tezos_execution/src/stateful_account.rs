@@ -11,9 +11,9 @@
 //! The keyring holds keys of any scheme of [`PublicKey`]: BLS keys exist
 //! only with the `bls` feature.
 //!
-//! The keyring is stored as L1 stores it: the binary Micheline of a sequence
-//! of `Pair <name> <key bytes>` (see
-//! [`TezosImplicitAccount::keyring`](crate::account_storage::TezosImplicitAccount::keyring)).
+//! The keyring is encoded as L1 encodes it: the binary Micheline of a
+//! sequence of `Pair <name> <key bytes>`. The account stores it after the
+//! bytes it paid for (see [`crate::account_storage::KeyringRecord`]).
 
 use std::collections::VecDeque;
 

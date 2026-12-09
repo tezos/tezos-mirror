@@ -24,6 +24,7 @@ disallowed-methods = [
     { path = "tezos_execution_latest::account_storage::TezosOriginatedAccount::code", reason = "unmetered durable read; use `code_metered` under an operation" },
     { path = "tezos_execution_latest::account_storage::TezosOriginatedAccount::storage", reason = "unmetered durable read; use `storage_metered` under an operation" },
     { path = "tezos_execution_latest::account_storage::TezosImplicitAccount::keyring", reason = "unmetered durable read; charge the read under an operation" },
+    { path = "tezos_execution_latest::account_storage::TezosImplicitAccount::keyring_record", reason = "unmetered durable read; charge the read under an operation" },
 
     # Journal balance writers: only sanctioned sites, each saying why, may
     # call them.
