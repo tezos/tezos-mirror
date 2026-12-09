@@ -149,13 +149,14 @@ fi
 # (see [find_params] in src/lib_sapling/rustzcash.ml). They are committed in
 # this repository, in images/ci/zcash-params.
 #
-# Two Docker builds copy this script without that directory. Neither needs the
-# parameters in the switch, so the [else] branch only reports and continues:
+# Two Docker builds copy this script without that directory, so the [else]
+# branch only reports and continues:
 # - build.Dockerfile: the executables it produces run in the alpine runtime
 #   image, which has the parameters in /usr/share/zcash-params (see
 #   images/ci/Dockerfile.runtime), the last directory [find_params] tries;
-# - images/base-images/Dockerfile.debian-build: the Debian packaging takes the
-#   parameters from the repository (see scripts/packaging/build-deb-local.sh).
+# - images/base-images/Dockerfile.debian-build: the jobs that use the image
+#   (docs/introduction/compile-sources.sh) clone the repository and run
+#   [make build-deps] again, which installs the parameters.
 zcash_params_src="$src_dir/images/ci/zcash-params"
 if [ -d "$zcash_params_src" ]; then
   mkdir -p "$OPAM_SWITCH_PREFIX/share/zcash-params"
