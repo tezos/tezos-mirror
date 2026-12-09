@@ -58,8 +58,6 @@ pub enum CryptoError {
     InvalidSignature,
     #[error("Failed to construct message")]
     InvalidMessage,
-    #[error("Unsupported algorithm `{0}`")]
-    Unsupported(&'static str),
     #[error("Algorithm error: `{0}`")]
     AlgorithmError(String),
     #[error("Ed25519 error: {0:?}")]

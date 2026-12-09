@@ -57,5 +57,6 @@ mir = { workspace = true, features = ["text-parser"] }
 rpds = { git = "https://github.com/trilitech/rpds", rev = "c5d2c8b68c6125c2a43bdf803e3aaa627ae997f6" }
 
 [features]
-# Keyrings accept BLS keys, whose signatures the SDK then verifies.
-bls = ["tezos_crypto_rs/bls"]
+# BLS keys and signatures: without it, the SDK and the Michelson runtime have
+# none.
+bls = ["mir/bls", "tezos_crypto_rs/bls"]

@@ -212,8 +212,6 @@ pub enum StatefulAccountError {
     UnknownKeyName { name: String, known: Vec<String> },
     #[error("A keyring must keep at least one key.")]
     LastKey,
-    #[error("The key {0:?} has a scheme which keyrings do not accept yet.")]
-    UnsupportedKeyScheme(String),
 }
 
 #[derive(Error, PartialEq, Eq)]

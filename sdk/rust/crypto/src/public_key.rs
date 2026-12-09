@@ -6,8 +6,10 @@
 //! Public Key of Layer1.
 
 use crate::base58::{FromBase58Check, FromBase58CheckError};
+#[cfg(feature = "bls")]
+use crate::hash::PublicKeyBls;
 use crate::hash::{HashTrait, HashType};
-use crate::hash::{PublicKeyBls, PublicKeyEd25519, PublicKeyP256, PublicKeySecp256k1};
+use crate::hash::{PublicKeyEd25519, PublicKeyP256, PublicKeySecp256k1};
 use crate::signature::Signature;
 use crate::{CryptoError, PublicKeySignatureVerifier};
 use std::fmt::Display;
@@ -24,6 +26,7 @@ pub enum PublicKey {
     Secp256k1(PublicKeySecp256k1),
     /// Tz3 - public key
     P256(PublicKeyP256),
+    #[cfg(feature = "bls")]
     /// Tz4 - public key
     Bls(PublicKeyBls),
 }
@@ -34,6 +37,7 @@ impl Display for PublicKey {
             Self::Ed25519(tz1) => write!(f, "{tz1}"),
             Self::Secp256k1(tz2) => write!(f, "{tz2}"),
             Self::P256(tz3) => write!(f, "{tz3}"),
+            #[cfg(feature = "bls")]
             Self::Bls(tz4) => write!(f, "{tz4}"),
         }
     }
@@ -43,14 +47,16 @@ impl PublicKey {
     /// Conversion from base58-encoding string (with prefix).
     pub fn from_b58check(data: &str) -> Result<Self, FromBase58CheckError> {
         let bytes = data.from_base58check()?;
+        #[cfg(feature = "bls")]
+        if bytes.starts_with(HashType::PublicKeyBls.base58check_prefix()) {
+            return Ok(PublicKey::Bls(PublicKeyBls::from_b58check(data)?));
+        }
         let public_key = if bytes.starts_with(HashType::PublicKeyEd25519.base58check_prefix()) {
             PublicKey::Ed25519(PublicKeyEd25519::from_b58check(data)?)
         } else if bytes.starts_with(HashType::PublicKeySecp256k1.base58check_prefix()) {
             PublicKey::Secp256k1(PublicKeySecp256k1::from_b58check(data)?)
         } else if bytes.starts_with(HashType::PublicKeyP256.base58check_prefix()) {
             PublicKey::P256(PublicKeyP256::from_b58check(data)?)
-        } else if bytes.starts_with(HashType::PublicKeyBls.base58check_prefix()) {
-            PublicKey::Bls(PublicKeyBls::from_b58check(data)?)
         } else {
             return Err(FromBase58CheckError::InvalidBase58);
         };
@@ -63,6 +69,7 @@ impl PublicKey {
             Self::Ed25519(tz1) => tz1.to_b58check(),
             Self::Secp256k1(tz2) => tz2.to_b58check(),
             Self::P256(tz3) => tz3.to_b58check(),
+            #[cfg(feature = "bls")]
             Self::Bls(tz4) => tz4.to_b58check(),
         }
     }
@@ -91,12 +98,6 @@ impl PublicKey {
             PublicKey::Bls(pk) => blst::min_pk::PublicKey::key_validate(&pk.0)
                 .map(|_| ())
                 .map_err(|_| CryptoError::InvalidPublicKey),
-            // Without blst the subgroup check is unavailable, so tz4 keys are
-            // rejected — consistent with BLS being forbidden in tezlink.
-            #[cfg(not(feature = "bls"))]
-            PublicKey::Bls(_) => Err(CryptoError::Unsupported(
-                "bls feature disabled, tz4 public key validation not supported",
-            )),
         }
     }
 }
@@ -107,6 +108,7 @@ impl From<PublicKey> for Vec<u8> {
             PublicKey::Ed25519(tz1) => tz1.into(),
             PublicKey::Secp256k1(tz2) => tz2.into(),
             PublicKey::P256(tz3) => tz3.into(),
+            #[cfg(feature = "bls")]
             PublicKey::Bls(tz4) => tz4.into(),
         }
     }
@@ -140,10 +142,6 @@ impl PublicKeySignatureVerifier for PublicKey {
             PublicKey::P256(p256) => p256.verify_signature(&signature.try_into()?, msg),
             #[cfg(feature = "bls")]
             PublicKey::Bls(bls) => bls.verify_signature(&signature.try_into()?, msg),
-            #[cfg(not(feature = "bls"))]
-            PublicKey::Bls(_) => Err(CryptoError::Unsupported(
-                "bls feature disabled, tz4 signature verification not supported",
-            )),
         }
     }
 }
@@ -156,6 +154,7 @@ impl crate::PublicKeyWithHash for PublicKey {
             Self::Ed25519(pk) => Self::Hash::Ed25519(pk.pk_hash()),
             Self::Secp256k1(pk) => Self::Hash::Secp256k1(pk.pk_hash()),
             Self::P256(pk) => Self::Hash::P256(pk.pk_hash()),
+            #[cfg(feature = "bls")]
             Self::Bls(pk) => Self::Hash::Bls(pk.pk_hash()),
         }
     }
@@ -205,6 +204,7 @@ mod test {
         assert_eq!(tz3, &tz3_from_pk);
     }
 
+    #[cfg(feature = "bls")]
     #[test]
     fn tz4_b58check() {
         let tz4 = "BLpk1yE462s3cPX5t2HhvGPg3HSEUgqLi9q9Knwx7mbN4VuhEsvBYFvEz5Eu9shR7vZRY1k5PCtV";
@@ -216,6 +216,27 @@ mod test {
         let tz4_from_pk = public_key.unwrap().to_b58check();
 
         assert_eq!(tz4, &tz4_from_pk);
+    }
+
+    #[cfg(not(feature = "bls"))]
+    #[test]
+    fn tz4_not_decoded_without_bls() {
+        use tezos_data_encoding::nom::error::DecodeError;
+
+        let tz4 = "BLpk1yE462s3cPX5t2HhvGPg3HSEUgqLi9q9Knwx7mbN4VuhEsvBYFvEz5Eu9shR7vZRY1k5PCtV";
+        assert_eq!(
+            PublicKey::from_b58check(tz4),
+            Err(FromBase58CheckError::InvalidBase58)
+        );
+
+        let bin = hex::decode("03b46a862ef09f7f994c3d3570464dd8ab39305161e27b144ef900fc57e92c9429878b81af9678478d63f2eb36b01b2418").unwrap();
+        assert_eq!(
+            PublicKey::nom_read(&bin),
+            Err(nom::Err::Error(DecodeError::invalid_tag(
+                &bin[1..],
+                "0x3".to_string()
+            )))
+        );
     }
 
     #[test]
@@ -278,6 +299,7 @@ mod test {
         assert_eq!(public_key, deserde_pk);
     }
 
+    #[cfg(feature = "bls")]
     #[test]
     fn tz4_encoding() {
         let tz4 = "BLpk1yE462s3cPX5t2HhvGPg3HSEUgqLi9q9Knwx7mbN4VuhEsvBYFvEz5Eu9shR7vZRY1k5PCtV";
@@ -442,6 +464,7 @@ mod test {
             "p2pk65p7HKSGvkMdeK5yckM2nmi59oGNw4ksqdcvwxxF3AV3hopkfGS",
             "tz3SYfXSu1mJnKx37BcJvhHyRXM4gbHy8o8i",
         );
+        #[cfg(feature = "bls")]
         test_hash(
             "BLpk1yE462s3cPX5t2HhvGPg3HSEUgqLi9q9Knwx7mbN4VuhEsvBYFvEz5Eu9shR7vZRY1k5PCtV",
             "tz4DWZXsrP3bdPaZ5B3M3iLVoRMAyxw9oKLH",

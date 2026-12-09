@@ -10,9 +10,11 @@
 // SPDX-License-Identifier: MIT
 
 use crate::base58::FromBase58CheckError;
+#[cfg(feature = "bls")]
+use crate::hash::BlsSignature;
 use crate::hash::{
-    BlsSignature, Ed25519Signature, FromBytesError, HashTrait, HashType, P256Signature,
-    Secp256k1Signature, UnknownSignature,
+    Ed25519Signature, FromBytesError, HashTrait, HashType, P256Signature, Secp256k1Signature,
+    UnknownSignature,
 };
 use nom::Err;
 use serde::{Deserialize, Serialize};
@@ -29,6 +31,7 @@ pub enum Signature {
     Ed25519(Ed25519Signature),
     Secp256k1(Secp256k1Signature),
     P256(P256Signature),
+    #[cfg(feature = "bls")]
     Bls(BlsSignature),
     Unknown(UnknownSignature),
 }
@@ -59,6 +62,10 @@ impl std::hash::Hash for Signature {
 
 impl Signature {
     pub fn from_base58_check(data: &str) -> Result<Self, FromBase58CheckError> {
+        #[cfg(feature = "bls")]
+        if data.starts_with("BLsig") {
+            return Ok(Signature::Bls(BlsSignature::from_b58check(data)?));
+        }
         if data.starts_with("edsig") {
             Ok(Signature::Ed25519(Ed25519Signature::from_b58check(data)?))
         } else if data.starts_with("spsig1") {
@@ -67,8 +74,6 @@ impl Signature {
             )?))
         } else if data.starts_with("p2sig") {
             Ok(Signature::P256(P256Signature::from_b58check(data)?))
-        } else if data.starts_with("BLsig") {
-            Ok(Signature::Bls(BlsSignature::from_b58check(data)?))
         } else {
             Ok(Signature::Unknown(UnknownSignature::from_b58check(data)?))
         }
@@ -79,6 +84,7 @@ impl Signature {
             Self::Ed25519(s) => s.to_b58check(),
             Self::Secp256k1(s) => s.to_b58check(),
             Self::P256(s) => s.to_b58check(),
+            #[cfg(feature = "bls")]
             Self::Bls(s) => s.to_b58check(),
             Self::Unknown(s) => s.to_b58check(),
         }
@@ -97,6 +103,7 @@ impl Signature {
             Self::Ed25519(_) => HashType::Ed25519Signature,
             Self::Secp256k1(_) => HashType::Secp256k1Signature,
             Self::P256(_) => HashType::P256Signature,
+            #[cfg(feature = "bls")]
             Self::Bls(_) => HashType::BlsSignature,
             Self::Unknown(_) => HashType::UnknownSignature,
         }
@@ -110,10 +117,6 @@ impl Signature {
             #[cfg(feature = "bls")]
             Self::Bls(s) => blst::min_pk::Signature::try_from(s).map(|_| ()),
             Self::Ed25519(_) | Self::P256(_) | Self::Unknown(_) => Ok(()),
-            #[cfg(not(feature = "bls"))]
-            Self::Bls(_) => Err(crate::CryptoError::Unsupported(
-                "bls feature disabled, BLS signature validation not supported",
-            )),
         }
     }
 }
@@ -124,6 +127,7 @@ impl AsRef<[u8]> for Signature {
             Self::Ed25519(s) => s.as_ref(),
             Self::Secp256k1(s) => s.as_ref(),
             Self::P256(s) => s.as_ref(),
+            #[cfg(feature = "bls")]
             Self::Bls(s) => s.as_ref(),
             Self::Unknown(s) => s.as_ref(),
         }
@@ -136,6 +140,7 @@ impl From<Signature> for Vec<u8> {
             Signature::Ed25519(s) => s.into(),
             Signature::Secp256k1(s) => s.into(),
             Signature::P256(s) => s.into(),
+            #[cfg(feature = "bls")]
             Signature::Bls(s) => s.into(),
             Signature::Unknown(s) => s.into(),
         }
@@ -146,11 +151,11 @@ impl TryFrom<Vec<u8>> for Signature {
     type Error = FromBytesError;
 
     fn try_from(hash: Vec<u8>) -> Result<Self, Self::Error> {
+        #[cfg(feature = "bls")]
         if hash.len() == BlsSignature::SIZE {
-            Ok(Signature::Bls(BlsSignature::try_from(hash)?))
-        } else {
-            Ok(Signature::Unknown(UnknownSignature::try_from(hash)?))
+            return Ok(Signature::Bls(BlsSignature::try_from(hash)?));
         }
+        Ok(Signature::Unknown(UnknownSignature::try_from(hash)?))
     }
 }
 
@@ -158,11 +163,11 @@ impl TryFrom<&[u8]> for Signature {
     type Error = FromBytesError;
 
     fn try_from(hash: &[u8]) -> Result<Self, Self::Error> {
+        #[cfg(feature = "bls")]
         if let Ok(s) = BlsSignature::try_from(hash) {
-            Ok(Signature::Bls(s))
-        } else {
-            Ok(Signature::Unknown(UnknownSignature::try_from(hash)?))
+            return Ok(Signature::Bls(s));
         }
+        Ok(Signature::Unknown(UnknownSignature::try_from(hash)?))
     }
 }
 
@@ -201,6 +206,7 @@ macro_rules! from_s_for_sig {
 from_s_for_sig!(Ed25519Signature, Ed25519);
 from_s_for_sig!(Secp256k1Signature, Secp256k1);
 from_s_for_sig!(P256Signature, P256);
+#[cfg(feature = "bls")]
 from_s_for_sig!(BlsSignature, Bls);
 from_s_for_sig!(UnknownSignature, Unknown);
 
@@ -229,6 +235,7 @@ from_sig_for_s!(Ed25519Signature, Ed25519);
 from_sig_for_s!(Secp256k1Signature, Secp256k1);
 from_sig_for_s!(P256Signature, P256);
 
+#[cfg(feature = "bls")]
 impl TryFrom<Signature> for BlsSignature {
     type Error = TryFromSignatureError;
 
@@ -249,7 +256,8 @@ impl TryFrom<Signature> for UnknownSignature {
             Signature::Secp256k1(s) => Ok(s.into()),
             Signature::P256(s) => Ok(s.into()),
             Signature::Unknown(s) => Ok(s),
-            s => Err(Self::Error::InvalidKind(s.hash_type())),
+            #[cfg(feature = "bls")]
+            Signature::Bls(_) => Err(Self::Error::InvalidKind(BlsSignature::hash_type())),
         }
     }
 }
@@ -317,5 +325,27 @@ mod test {
         set.insert(ed);
         set.insert(unknown);
         assert_eq!(set.len(), 1);
+    }
+
+    #[cfg(not(feature = "bls"))]
+    #[test]
+    fn bls_signature_not_decoded_without_bls() {
+        use tezos_data_encoding::nom::error::{BoundedEncodingKind, DecodeError};
+
+        let bls = "BLsigAmLKnuw12tethjMmotFPaQ6u4XCKrVk6c15dkRXKkjDDjHywbhS3nd4rBT31yrCvvQrS2HntWhDRu7sX8Vvek53zBUwQHqfcHRiVKVj1ehq8CBYs1Z7XW2rkL2XkVNHua4cnvxY7F";
+        assert_eq!(
+            Signature::from_base58_check(bls),
+            Err(FromBase58CheckError::IncorrectBase58Prefix)
+        );
+
+        let bytes = HashType::BlsSignature.b58check_to_hash(bls).unwrap();
+        let bin = [&(bytes.len() as u32).to_be_bytes()[..], &bytes].concat();
+        assert_eq!(
+            Signature::nom_read(&bin),
+            Err(nom::Err::Error(DecodeError::limit(
+                &bin,
+                BoundedEncodingKind::Signature
+            )))
+        );
     }
 }
