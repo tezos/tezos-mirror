@@ -18,7 +18,7 @@ private_intra_doc_links = "allow"
 zeroize = "1.8"
 
 [dependencies.libcrux-ml-dsa]
-version = "0.0.5"
+version = "0.0.12"
 default-features = false
 features = ["mldsa44"]
 
