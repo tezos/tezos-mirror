@@ -125,6 +125,35 @@ impl Keyring {
     pub fn default_key(&self) -> Option<&PublicKey> {
         self.find(DEFAULT_KEY_NAME)
     }
+
+    /// `%add_key`: adds `key`, named `name`, first, as L1. The other keys
+    /// are not moved, and the keyring reallocates only when out of room.
+    ///
+    /// # Errors
+    ///
+    /// In the order of L1: [`StatefulAccountError::TooManyKeys`] when the
+    /// keyring is full, [`StatefulAccountError::InvalidKeyName`], then the
+    /// rules on the set of [`Self::new`]
+    /// ([`StatefulAccountError::DuplicateKeyName`] when the keyring has a key
+    /// named `name`, [`StatefulAccountError::UnsupportedKeyScheme`]). The
+    /// keyring is unchanged on error.
+    pub fn add_key(
+        &mut self,
+        name: &str,
+        key: PublicKey,
+    ) -> Result<(), StatefulAccountError> {
+        if self.keys.len() >= MAX_KEYS {
+            return Err(StatefulAccountError::TooManyKeys);
+        }
+        let name = KeyName::try_from(name)?;
+        // The other keys already follow the rules on the set.
+        if self.find(name.as_str()).is_some() {
+            return Err(StatefulAccountError::DuplicateKeyName(name.to_string()));
+        }
+        check_scheme(&name, &key)?;
+        self.keys.push_front((name, key));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -287,6 +316,86 @@ mod tests {
                 vec![("default", &key1()), ("k2", &bls_key())]
             );
         }
+    }
+
+    #[test]
+    fn add_key_puts_the_key_first() {
+        let mut keyring = Keyring::of_default_key(key1()).unwrap();
+        keyring.add_key("k2", key2()).unwrap();
+        assert_eq!(
+            entries(&keyring),
+            vec![("k2", &key2()), ("default", &key1())]
+        );
+        keyring.add_key("k3", key3()).unwrap();
+        assert_eq!(
+            entries(&keyring),
+            vec![("k3", &key3()), ("k2", &key2()), ("default", &key1())]
+        );
+    }
+
+    #[test]
+    fn add_key_keeps_the_rules_of_keyrings() {
+        let mut full = Keyring::new(keys_of_len(MAX_KEYS)).unwrap();
+        assert_eq!(
+            full.add_key("k10", key2()),
+            Err(StatefulAccountError::TooManyKeys)
+        );
+        assert_eq!(full, Keyring::new(keys_of_len(MAX_KEYS)).unwrap());
+        let mut keyring = Keyring::of_default_key(key1()).unwrap();
+        for (name, key, error) in [
+            (
+                "a.b",
+                key2(),
+                StatefulAccountError::InvalidKeyName {
+                    name: "a.b".into(),
+                    reason: InvalidKeyNameReason::ForbiddenCharacter,
+                },
+            ),
+            (
+                "default",
+                key2(),
+                StatefulAccountError::DuplicateKeyName("default".into()),
+            ),
+        ] {
+            assert_eq!(keyring.add_key(name, key), Err(error));
+            assert_eq!(entries(&keyring), vec![("default", &key1())]);
+        }
+    }
+
+    #[test]
+    fn add_key_adds_bls_keys_only_with_the_bls_feature() {
+        let mut keyring = Keyring::of_default_key(key1()).unwrap();
+        #[cfg(not(feature = "bls"))]
+        {
+            assert_eq!(
+                keyring.add_key("k2", bls_key()),
+                Err(StatefulAccountError::UnsupportedKeyScheme("k2".into()))
+            );
+            assert_eq!(entries(&keyring), vec![("default", &key1())]);
+        }
+        #[cfg(feature = "bls")]
+        {
+            keyring.add_key("k2", bls_key()).unwrap();
+            assert_eq!(
+                entries(&keyring),
+                vec![("k2", &bls_key()), ("default", &key1())]
+            );
+        }
+    }
+
+    // As L1's `%add_key`: the number of keys, the name, then the set.
+    #[test]
+    fn add_key_checks_in_the_order_of_l1() {
+        let mut full = Keyring::new(keys_of_len(MAX_KEYS)).unwrap();
+        assert_eq!(
+            full.add_key("a.b", key2()),
+            Err(StatefulAccountError::TooManyKeys)
+        );
+        let mut keyring = Keyring::of_default_key(key1()).unwrap();
+        assert_eq!(
+            keyring.add_key("default", bls_key()),
+            Err(StatefulAccountError::DuplicateKeyName("default".into()))
+        );
     }
 
     // The rules are checked in the order of L1's `%set_keys`.
