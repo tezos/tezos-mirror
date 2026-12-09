@@ -208,6 +208,10 @@ pub enum StatefulAccountError {
     DuplicateKeyName(String),
     #[error("A keyring must have a key named {}.", DEFAULT_KEY_NAME)]
     MissingDefaultKey,
+    #[error("The keyring has no key named {name:?}; its keys are {known:?}.")]
+    UnknownKeyName { name: String, known: Vec<String> },
+    #[error("A keyring must keep at least one key.")]
+    LastKey,
     #[error("The key {0:?} has a scheme which keyrings do not accept yet.")]
     UnsupportedKeyScheme(String),
 }

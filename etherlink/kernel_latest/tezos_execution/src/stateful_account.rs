@@ -25,8 +25,10 @@ pub const MAX_KEYS: usize = 10;
 /// A keyring: 1 to [`MAX_KEYS`] keys with distinct [`KeyName`]s, one of
 /// them [`DEFAULT_KEY_NAME`], and no BLS key without the `bls` feature.
 ///
-/// [`Keyring::new`] checks these rules, as L1 checks its inputs
-/// (`%set_keys`, the initial storage of an `Init_account`).
+/// [`Keyring::new`] and the changes of a keyring check these rules.
+/// They are enforced whenever a keyring checks its inputs
+/// (`%set_keys`, `%add_key`, `%remove_key`, the initial
+/// storage of an `Init_account`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keyring {
     // A deque: L1 adds keys first, which `push_front` does without moving
@@ -152,6 +154,36 @@ impl Keyring {
         }
         check_scheme(&name, &key)?;
         self.keys.push_front((name, key));
+        Ok(())
+    }
+
+    /// `%remove_key`: removes the key named `name`, keeping the order of the
+    /// others.
+    ///
+    /// # Errors
+    ///
+    /// In the order of L1:
+    /// [`StatefulAccountError::InvalidKeyName`],
+    /// [`StatefulAccountError::UnknownKeyName`] when the keyring has no key
+    /// named `name`, [`StatefulAccountError::LastKey`] when it is the only
+    /// key, then the rules on the set of [`Self::new`]
+    /// ([`StatefulAccountError::MissingDefaultKey`] when `name` is
+    /// [`DEFAULT_KEY_NAME`]). The keyring is unchanged on error.
+    pub fn remove_key(&mut self, name: &str) -> Result<(), StatefulAccountError> {
+        let name = KeyName::try_from(name)?;
+        let Some(index) = self.keys.iter().position(|(n, _)| *n == name) else {
+            return Err(StatefulAccountError::UnknownKeyName {
+                name: name.to_string(),
+                known: self.keys.iter().map(|(n, _)| n.to_string()).collect(),
+            });
+        };
+        if self.keys.len() == 1 {
+            return Err(StatefulAccountError::LastKey);
+        }
+        if name == DEFAULT_KEY_NAME {
+            return Err(StatefulAccountError::MissingDefaultKey);
+        }
+        self.keys.remove(index);
         Ok(())
     }
 }
@@ -395,6 +427,66 @@ mod tests {
         assert_eq!(
             keyring.add_key("default", bls_key()),
             Err(StatefulAccountError::DuplicateKeyName("default".into()))
+        );
+    }
+
+    #[test]
+    fn remove_key_removes_the_key_named() {
+        let mut keyring = Keyring::of_default_key(key1()).unwrap();
+        keyring.add_key("k2", key2()).unwrap();
+        keyring.add_key("k3", key3()).unwrap();
+        keyring.remove_key("k2").unwrap();
+        assert_eq!(
+            entries(&keyring),
+            vec![("k3", &key3()), ("default", &key1())]
+        );
+        keyring.remove_key("k3").unwrap();
+        assert_eq!(keyring, Keyring::of_default_key(key1()).unwrap());
+    }
+
+    #[test]
+    fn remove_key_keeps_the_rules_of_keyrings() {
+        let mut two = Keyring::of_default_key(key1()).unwrap();
+        two.add_key("k2", key2()).unwrap();
+        let before = two.clone();
+        for (name, error) in [
+            (
+                "a.b",
+                StatefulAccountError::InvalidKeyName {
+                    name: "a.b".into(),
+                    reason: InvalidKeyNameReason::ForbiddenCharacter,
+                },
+            ),
+            (
+                "k3",
+                StatefulAccountError::UnknownKeyName {
+                    name: "k3".into(),
+                    known: vec!["k2".into(), "default".into()],
+                },
+            ),
+            ("default", StatefulAccountError::MissingDefaultKey),
+        ] {
+            assert_eq!(two.remove_key(name), Err(error));
+            assert_eq!(two, before);
+        }
+        let mut one = Keyring::of_default_key(key1()).unwrap();
+        assert_eq!(
+            one.remove_key("default"),
+            Err(StatefulAccountError::LastKey)
+        );
+        assert_eq!(one, Keyring::of_default_key(key1()).unwrap());
+    }
+
+    // As L1: the name, its presence, the last key, then the set.
+    #[test]
+    fn remove_key_checks_in_the_order_of_l1() {
+        let mut keyring = Keyring::of_default_key(key1()).unwrap();
+        assert_eq!(
+            keyring.remove_key("k2"),
+            Err(StatefulAccountError::UnknownKeyName {
+                name: "k2".into(),
+                known: vec!["default".into()],
+            })
         );
     }
 
