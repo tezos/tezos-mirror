@@ -4,7 +4,7 @@
 
 //! Tezos operations
 
-use crate::key_name::InvalidKeyNameReason;
+use crate::key_name::{InvalidKeyNameReason, DEFAULT_KEY_NAME};
 use crate::lazy_storage_diff::LazyStorageDiffList;
 use crate::operation::{
     ManagerOperation, ManagerOperationContent, ManagerOperationContentConv,
@@ -200,6 +200,16 @@ pub enum StatefulAccountError {
         name: String,
         reason: InvalidKeyNameReason,
     },
+    #[error("A keyring must have at least one key.")]
+    EmptyKeyList,
+    #[error("The keyring has too many keys.")]
+    TooManyKeys,
+    #[error("The name {0:?} is given to several keys.")]
+    DuplicateKeyName(String),
+    #[error("A keyring must have a key named {}.", DEFAULT_KEY_NAME)]
+    MissingDefaultKey,
+    #[error("The key {0:?} has a scheme which keyrings do not accept yet.")]
+    UnsupportedKeyScheme(String),
 }
 
 #[derive(Error, PartialEq, Eq)]

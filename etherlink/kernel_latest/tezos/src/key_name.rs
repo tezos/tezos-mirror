@@ -12,6 +12,9 @@ use crate::operation_result::StatefulAccountError;
 /// The maximal length of a key name, in bytes.
 pub const MAX_KEY_NAME_BYTES: usize = 31;
 
+/// The name of the key which signs the plain signatures of the account.
+pub const DEFAULT_KEY_NAME: &str = "default";
+
 /// Why a string is not a key name. Its message is the reason that L1 gives.
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 pub enum InvalidKeyNameReason {
