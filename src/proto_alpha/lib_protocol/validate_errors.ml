@@ -2024,7 +2024,7 @@ module Manager = struct
 
   let () =
     register_error_kind
-      `Temporary
+      `Permanent
       ~id:"validate.operation.negative_storage_input"
       ~title:"Negative storage input"
       ~description:

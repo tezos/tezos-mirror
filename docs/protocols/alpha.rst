@@ -79,6 +79,10 @@ Errors
   ``operation.invalid_drain.insufficient_funds_for_burn_or_fees`` and
   ``validate.operation.conflicting_drain``. (MR :gl:`!349`)
 
+- The error ``validate.operation.negative_storage_input``, for an
+  ``Increase_paid_storage`` operation with a null or negative amount, is now
+  permanent instead of temporary, so the mempool refuses such operations.
+
 
 Protocol parameters
 -------------------
