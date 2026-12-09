@@ -152,7 +152,7 @@ a thorough review.
    - **If the needed pipeline hasn't run, trigger it and link the successful run.**
      Use the gitlab-pipelines MCP (`trigger_merge_request_pipeline` for the
      `before_merging` set; `trigger_scheduled_pipeline` with the right
-     `schedule_kind` — e.g. `debian.daily`, `rpm.daily` — for scheduled job sets).
+     `schedule_kind` — e.g. `base_images.daily`, `etherlink.daily` — for scheduled job sets).
      Wait for it to finish (`get_pipeline_status`), and only link it once it is
      `success`. If it isn't green, report the outcome rather than linking a red
      pipeline.
