@@ -10,12 +10,23 @@
 //!
 //! The keyring holds keys of any scheme of [`PublicKey`]: BLS keys exist
 //! only with the `bls` feature.
+//!
+//! The keyring is stored as L1 stores it: the binary Micheline of a sequence
+//! of `Pair <name> <key bytes>`.
 
 use std::collections::VecDeque;
 
+use mir::ast::annotations::NO_ANNS;
+use mir::ast::Micheline;
+use mir::gas::Gas;
+use mir::lexer::Prim;
+use nom::error::{ErrorKind, ParseError};
 use tezos_crypto_rs::public_key::PublicKey;
+use tezos_data_encoding::enc::{BinError, BinResult, BinWriter};
+use tezos_data_encoding::nom::{error::DecodeError, NomReader, NomResult};
 use tezos_tezlink::key_name::{KeyName, DEFAULT_KEY_NAME};
 use tezos_tezlink::operation_result::StatefulAccountError;
+use typed_arena::Arena;
 
 /// The maximal number of keys of a keyring.
 pub const MAX_KEYS: usize = 10;
@@ -157,6 +168,90 @@ impl Keyring {
             return Err(StatefulAccountError::MissingDefaultKey);
         }
         self.keys.remove(index);
+        Ok(())
+    }
+}
+
+/// The name and key of a stored entry: `Pair <name> <key bytes>` without
+/// annotations, whose key decodes. The name and the key, checked when the
+/// keyring was written, are not checked again.
+///
+/// Stricter than L1's reader of stored keyrings, which also accepts
+/// annotations on the `Pair` and keys in Readable form (b58check strings):
+/// the storage never holds them, as L1's `Init_account` accepts only this
+/// form and the changes of a keyring write it.
+fn stored_entry(item: &Micheline) -> Option<(KeyName, PublicKey)> {
+    let Micheline::App(
+        Prim::Pair,
+        [Micheline::String(name), Micheline::Bytes(key)],
+        annots,
+    ) = item
+    else {
+        return None;
+    };
+    if !annots.is_empty() {
+        return None;
+    }
+    let key = PublicKey::nom_read_exact(key).ok()?;
+    Some((KeyName::new_unchecked(name.clone()), key))
+}
+
+impl NomReader<'_> for Keyring {
+    /// Reads a stored keyring by its format: a sequence of
+    /// `Pair <name> <key bytes>` without annotations, in any binary form of a
+    /// primitive application. The rules on the set, checked when the keyring
+    /// was written, are not checked again.
+    ///
+    /// Only for keyrings the kernel wrote, not for user input: the initial
+    /// storage of an `Init_account` is checked by its own decoder.
+    fn nom_read(input: &[u8]) -> NomResult<'_, Self> {
+        let fail =
+            || nom::Err::Error(DecodeError::from_error_kind(input, ErrorKind::Fail));
+        let arena = Arena::new();
+        // The default gas pays the decoding of far more than `MAX_KEYS` keys.
+        let (storage, read) =
+            Micheline::decode_raw_prefix(&arena, input, &mut Gas::default())
+                .ok()
+                .and_then(Result::ok)
+                .ok_or_else(fail)?;
+        let Micheline::Seq(items) = storage else {
+            return Err(fail());
+        };
+        let keys = items
+            .iter()
+            .map(stored_entry)
+            .collect::<Option<VecDeque<_>>>()
+            .ok_or_else(fail)?;
+        Ok((&input[read..], Keyring { keys }))
+    }
+}
+
+impl BinWriter for Keyring {
+    /// Writes the keyring as L1 stores it: the canonical binary Micheline of
+    /// `{ Pair "<name>" 0x<key> ; ... }`.
+    /// Micheline and not RLP, the kernel's usual encoding, because the bytes
+    /// paid for the keyring are counted on these bytes, as on L1.
+    fn bin_write(&self, output: &mut Vec<u8>) -> BinResult {
+        let args = self
+            .keys
+            .iter()
+            .map(|(name, key)| {
+                Ok([
+                    Micheline::String(name.as_str().to_string()),
+                    Micheline::Bytes(key.to_bytes()?),
+                ])
+            })
+            .collect::<Result<Vec<_>, BinError>>()?;
+        let items: Vec<Micheline> = args
+            .iter()
+            .map(|args| Micheline::App(Prim::Pair, args, NO_ANNS))
+            .collect();
+        // `encode_for_pack` charges no gas: its outer `Result` is always `Ok`.
+        let packed = Micheline::Seq(&items)
+            .encode_for_pack()
+            .map_err(|_| BinError::custom("out of gas".to_string()))??;
+        // The bytes after the PACK tag `0x05`.
+        output.extend_from_slice(packed.get(1..).unwrap_or_default());
         Ok(())
     }
 }
@@ -465,5 +560,106 @@ mod tests {
             Keyring::new(vec![named("a", key1()), named("a", key2())]),
             Err(StatefulAccountError::DuplicateKeyName("a".into()))
         );
+    }
+
+    // Micheline binary tags.
+    const MICHELINE_STRING: u8 = 0x01;
+    const MICHELINE_SEQ: u8 = 0x02;
+    const MICHELINE_PRIM_2_ARGS: u8 = 0x07;
+    const MICHELINE_PRIM_2_ARGS_ANNOTS: u8 = 0x08;
+    const MICHELINE_PRIM_GENERIC: u8 = 0x09;
+    const MICHELINE_BYTES: u8 = 0x0a;
+    const D_PAIR: u8 = 0x07;
+
+    /// A stored keyring, read by its format.
+    fn decode(bytes: &[u8]) -> Option<Keyring> {
+        Keyring::nom_read_exact(bytes).ok()
+    }
+
+    /// The canonical storage of `entries`, written byte by byte, without the
+    /// rules of keyrings.
+    fn raw_storage(entries: &[(&str, &PublicKey)]) -> Vec<u8> {
+        let mut items = vec![];
+        for (name, key) in entries {
+            let key = key.to_bytes().unwrap();
+            items.extend_from_slice(&[MICHELINE_PRIM_2_ARGS, D_PAIR, MICHELINE_STRING]);
+            items.extend_from_slice(&(name.len() as u32).to_be_bytes());
+            items.extend_from_slice(name.as_bytes());
+            items.push(MICHELINE_BYTES);
+            items.extend_from_slice(&(key.len() as u32).to_be_bytes());
+            items.extend_from_slice(&key);
+        }
+        let mut bytes = vec![MICHELINE_SEQ];
+        bytes.extend_from_slice(&(items.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&items);
+        bytes
+    }
+
+    #[test]
+    fn a_keyring_is_stored_as_the_micheline_of_l1() {
+        let keyring =
+            Keyring::new(vec![named("k2", key3()), named("default", key1())]).unwrap();
+        let expected = raw_storage(&[("k2", &key3()), ("default", &key1())]);
+        assert_eq!(keyring.to_bytes().unwrap(), expected);
+        assert_eq!(decode(&expected), Some(keyring));
+    }
+
+    // As L1: a `Pair` in any binary form of a primitive application (with two
+    // arguments, with empty annotations, or generic) is read as the same
+    // value; annotations are refused.
+    #[test]
+    fn a_stored_keyring_is_read_in_any_binary_form() {
+        let keyring = Keyring::of_default_key(key1()).unwrap();
+        let canonical = keyring.to_bytes().unwrap();
+        let key = key1().to_bytes().unwrap();
+        let mut args = vec![MICHELINE_STRING, 0, 0, 0, 7];
+        args.extend_from_slice(b"default");
+        args.push(MICHELINE_BYTES);
+        args.extend_from_slice(&(key.len() as u32).to_be_bytes());
+        args.extend_from_slice(&key);
+        let seq = |entry: Vec<u8>| {
+            let mut bytes = vec![MICHELINE_SEQ];
+            bytes.extend_from_slice(&(entry.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(&entry);
+            bytes
+        };
+        let with_annots = |annots: &[u8]| {
+            let mut entry = vec![MICHELINE_PRIM_2_ARGS_ANNOTS, D_PAIR];
+            entry.extend_from_slice(&args);
+            entry.extend_from_slice(&(annots.len() as u32).to_be_bytes());
+            entry.extend_from_slice(annots);
+            seq(entry)
+        };
+        let generic = |annots: &[u8]| {
+            let mut entry = vec![MICHELINE_PRIM_GENERIC, D_PAIR];
+            entry.extend_from_slice(&(args.len() as u32).to_be_bytes());
+            entry.extend_from_slice(&args);
+            entry.extend_from_slice(&(annots.len() as u32).to_be_bytes());
+            entry.extend_from_slice(annots);
+            seq(entry)
+        };
+        for bytes in [with_annots(b""), generic(b"")] {
+            assert_ne!(bytes, canonical);
+            let read = decode(&bytes).unwrap();
+            assert_eq!(read, keyring);
+            assert_eq!(read.to_bytes().unwrap(), canonical);
+        }
+        assert_eq!(decode(&with_annots(b"%a")), None);
+        assert_eq!(decode(&generic(b"%a")), None);
+    }
+
+    // The names and the rules on the set, checked when the keyring was
+    // written, are not checked again; the format of each entry is.
+    #[test]
+    fn a_stored_keyring_is_read_by_its_format() {
+        for stored in [
+            vec![("k1", &key1())],
+            vec![("default", &key1()), ("default", &key2())],
+            vec![("default", &key1()), ("a.b", &key2())],
+        ] {
+            let keyring = decode(&raw_storage(&stored)).unwrap();
+            assert_eq!(entries(&keyring), stored);
+        }
+        assert_eq!(decode(&[MICHELINE_STRING, 0, 0, 0, 0]), None);
     }
 }
