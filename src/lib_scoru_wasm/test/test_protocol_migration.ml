@@ -95,7 +95,7 @@ let tests =
            ~to_version
            ~after_protocol_activation:protocol))
     [
-      (V5, V6, Proto_alpha);
+      (V6, V7, Proto_alpha);
       (V5, V6, U025);
       (V5, V6, U026);
       (V5, V5, T024);

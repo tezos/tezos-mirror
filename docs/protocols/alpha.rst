@@ -25,6 +25,11 @@ Smart Rollups
   ``WASM_PVM_ENABLE_NEW_DURABLE_STORAGE``, enables the WASM PVM to use
   a new backend for its durable storage. (MR :gl:`!21634`)
 
+- Rollups originated before Ushuaia2 now upgrade from version 6 to version 7
+  of the WASM PVM when Alpha activates. Version 7 bounds the payload of
+  ``store_write`` before reading it. In Ushuaia2, only the rollups
+  originated after its activation use version 7.
+
 Data Availability Layer
 -----------------------
 
