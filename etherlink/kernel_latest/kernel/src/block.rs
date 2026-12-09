@@ -862,13 +862,6 @@ mod tests {
             })
     }
 
-    /// Runs [`read_current_number`] on the `/common_world_state` of `host`.
-    fn current_number(host: &mut MockKernelHost) -> anyhow::Result<U256> {
-        Ok(read_current_number(
-            RuntimeKeyspaces::init(host)?.common_world_state(),
-        )?)
-    }
-
     use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_smart_rollup_host::wasm::WasmHost;
     use tezos_tezlink::block::TezBlock;
@@ -1110,18 +1103,18 @@ mod tests {
 
     /// The block in progress a run left in its safe copy.
     fn block_in_progress_in_safe_copy(
-        host: &mut MockKernelHost,
+        rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
     ) -> Option<BlockInProgress> {
-        read_block_in_progress_in_safe_copy(host).unwrap()
+        read_block_in_progress_in_safe_copy(rk.host_mut()).unwrap()
     }
 
     /// Leaves `bip` in a safe copy, the way a run that asks for a reboot does.
     fn leave_block_in_progress_in_safe_copy(
-        host: &mut MockKernelHost,
+        rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
         bip: &BlockInProgress,
     ) {
         let mut common_world_state =
-            load_in_safe_copy(host, COMMON_WORLD_STATE_KEYSPACE_NAME).unwrap();
+            load_in_safe_copy(rk.host_mut(), COMMON_WORLD_STATE_KEYSPACE_NAME).unwrap();
         store_block_in_progress(&mut common_world_state, bip).unwrap();
     }
 
@@ -1147,8 +1140,9 @@ mod tests {
         )
         .expect("the second transaction runs");
 
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let bip =
-            block_in_progress_in_safe_copy(&mut host).expect("a block is in progress");
+            block_in_progress_in_safe_copy(&mut rk).expect("a block is in progress");
         assert_eq!(bip.valid_txs.len(), 2);
         assert_eq!(bip.cumulative_receipts.len(), 2);
     }
@@ -1166,7 +1160,9 @@ mod tests {
             sub_block_input(dummy_eth_transaction_zero(), 0, 1),
         )
         .expect("the first transaction runs");
-        assert!(block_in_progress_in_safe_copy(&mut host).is_some());
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert!(block_in_progress_in_safe_copy(&mut rk).is_some());
+        drop(rk);
 
         // With no gas left in the kernel run, the transaction asks for a
         // reboot, which fails a sub-block run.
@@ -1184,7 +1180,8 @@ mod tests {
             Some(&SubBlockError::RebootNeeded)
         );
         assert!(host.store_has(&TMP_PATH).unwrap().is_none());
-        assert!(block_in_progress_in_safe_copy(&mut host).is_none());
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
     }
 
     /// A sub-block run that fails to load its safe copy writes nothing: the
@@ -1223,8 +1220,10 @@ mod tests {
             error.downcast_ref::<SafeCopyError>(),
             Some(&SafeCopyError::Loader(KeySpaceLoaderError::AlreadyLoaded))
         );
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let bip =
-            block_in_progress_in_safe_copy(&mut host).expect("a block is in progress");
+            block_in_progress_in_safe_copy(&mut rk).expect("a block is in progress");
+        drop(rk);
         assert_eq!(bip.valid_txs.len(), 1);
         assert_eq!(bip.cumulative_receipts.len(), 1);
 
@@ -1236,8 +1235,9 @@ mod tests {
             sub_block_input(dummy_eth_transaction_one(), 1, 1),
         )
         .expect("the second transaction runs");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let bip =
-            block_in_progress_in_safe_copy(&mut host).expect("a block is in progress");
+            block_in_progress_in_safe_copy(&mut rk).expect("a block is in progress");
         assert_eq!(bip.valid_txs.len(), 2);
         assert_eq!(bip.cumulative_receipts.len(), 2);
     }
@@ -1270,7 +1270,8 @@ mod tests {
             Some(&SafeCopyError::Loader(KeySpaceLoaderError::AlreadyLoaded))
         );
         assert!(host.store_has(&TMP_PATH).unwrap().is_none());
-        assert!(block_in_progress_in_safe_copy(&mut host).is_none());
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
     }
 
     /// An `assemble_block` that fails to finalize the block in progress
@@ -1283,7 +1284,9 @@ mod tests {
         let queue =
             VecDeque::from([sub_block_input(dummy_eth_transaction_zero(), 0, 1).tx]);
         let bip = BlockInProgress::new(U256::one(), queue, U256::zero());
-        leave_block_in_progress_in_safe_copy(&mut host, &bip);
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        leave_block_in_progress_in_safe_copy(&mut rk, &bip);
+        drop(rk);
         let bk = load_keyspaces(&mut host).unwrap();
         let input = AssembleBlockInput {
             timestamp: Timestamp::from(0),
@@ -1293,7 +1296,8 @@ mod tests {
         assemble_block(&mut host, bk, input).expect_err("the block is not assembled");
 
         assert!(host.store_has(&TMP_PATH).unwrap().is_none());
-        assert!(block_in_progress_in_safe_copy(&mut host).is_none());
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
     }
 
     /// A resumed block that fails drops its safe copy, and the block in
@@ -1301,11 +1305,13 @@ mod tests {
     #[test]
     fn failed_resumed_block_drops_the_block_in_progress() {
         let mut host = MockKernelHost::default();
-        let mut bk = load_keyspaces(&mut host).unwrap();
-        store_block_fees(bk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
         // A number out of the `BlockNumber` range makes the block constants fail.
         let bip = BlockInProgress::new(U256::MAX, VecDeque::new(), U256::zero());
-        leave_block_in_progress_in_safe_copy(&mut host, &bip);
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        leave_block_in_progress_in_safe_copy(&mut rk, &bip);
+        drop(rk);
+        let mut bk = load_keyspaces(&mut host).unwrap();
+        store_block_fees(bk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
         let chain_config = dummy_tezosx_config(SpecId::default());
         let mut config = dummy_configuration();
 
@@ -1382,8 +1388,11 @@ mod tests {
         )
         .expect("the block is produced");
 
-        assert_eq!(current_number(&mut host).unwrap(), U256::zero());
         let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(
+            read_current_number(rk.common_world_state()).unwrap(),
+            U256::zero()
+        );
         assert_eq!(
             rk.tez_accounts().get(&probe).as_deref(),
             Some(&b"accounts"[..])
@@ -1420,20 +1429,24 @@ mod tests {
 
         assert!(host.store_has(&TMP_PATH).unwrap().is_none());
 
-        let block = block_storage::read_current_etherlink_block(
-            RuntimeKeyspaces::init(&mut host).unwrap().evm_world_state(),
-        )
-        .unwrap()
-        .expect("a current block");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let block = block_storage::read_current_etherlink_block(rk.evm_world_state())
+            .unwrap()
+            .expect("a current block");
         assert_eq!(block.number, U256::one());
         assert_eq!(block.transactions.len(), 2);
-        assert_eq!(current_number(&mut host).unwrap(), U256::one());
-        assert!(host
+        assert_eq!(
+            read_current_number(rk.common_world_state()).unwrap(),
+            U256::one()
+        );
+        assert!(rk
+            .host()
             .store_has(&BASE_CURRENT_BLOCK_HEADER_PATH)
             .unwrap()
             .is_none());
-        assert!(block_in_progress_in_safe_copy(&mut host).is_none());
-        assert!(host
+        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
+        assert!(rk
+            .host()
             .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
             .unwrap()
             .is_none());
@@ -1560,7 +1573,12 @@ mod tests {
         )
         .expect("the block is produced");
 
-        assert_eq!(current_number(&mut host).unwrap(), U256::zero());
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(
+            read_current_number(rk.common_world_state()).unwrap(),
+            U256::zero()
+        );
+        drop(rk);
         assert_sequencer_key_change_applied(&host);
     }
 
@@ -1584,7 +1602,12 @@ mod tests {
 
         assemble_block(&mut host, bk, input).expect("the block assembles");
 
-        assert_eq!(current_number(&mut host).unwrap(), U256::one());
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(
+            read_current_number(rk.common_world_state()).unwrap(),
+            U256::one()
+        );
+        drop(rk);
         assert_sequencer_key_change_applied(&host);
     }
 
@@ -1673,8 +1696,9 @@ mod tests {
         )
         .expect("the transaction runs");
 
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let bip =
-            block_in_progress_in_safe_copy(&mut host).expect("a block is in progress");
+            block_in_progress_in_safe_copy(&mut rk).expect("a block is in progress");
         assert!(bip.base_fee_per_gas > U256::from(DUMMY_BASE_FEE_PER_GAS));
     }
 
@@ -1959,8 +1983,13 @@ mod tests {
             produce(&mut host, bk, &chain_config, &mut configuration, None, None)
                 .expect("Should have produced");
         }
-        assert_eq!(current_number(&mut host).unwrap(), U256::zero());
-        let bip = block_in_progress_in_safe_copy(&mut host).expect("a block in progress");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(
+            read_current_number(rk.common_world_state()).unwrap(),
+            U256::zero()
+        );
+        let bip = block_in_progress_in_safe_copy(&mut rk).expect("a block in progress");
+        drop(rk);
         assert_eq!(bip.number, U256::one());
         (host, chain_config, configuration)
     }
@@ -2008,7 +2037,9 @@ mod tests {
         )
         .unwrap();
 
-        let bip = block_in_progress_in_safe_copy(&mut host).expect("a block in progress");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let bip = block_in_progress_in_safe_copy(&mut rk).expect("a block in progress");
+        drop(rk);
         assert!(!bip.valid_txs.is_empty());
         assert!(blueprint_exists(&load_base(&mut host).unwrap(), U256::one()).unwrap());
 
@@ -2027,19 +2058,24 @@ mod tests {
             timestamp_bytes
         );
         assert!(blueprint_exists(&load_base(&mut host).unwrap(), U256::one()).unwrap());
-        assert_eq!(current_number(&mut host).unwrap(), U256::zero());
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(
+            read_current_number(rk.common_world_state()).unwrap(),
+            U256::zero()
+        );
+        drop(rk);
 
         produce_until_finished(&mut host, &chain_config, &mut configuration);
 
-        let block = block_storage::read_current_etherlink_block(
-            RuntimeKeyspaces::init(&mut host).unwrap().evm_world_state(),
-        )
-        .unwrap()
-        .expect("a current block");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let block = block_storage::read_current_etherlink_block(rk.evm_world_state())
+            .unwrap()
+            .expect("a current block");
         assert_eq!(block.number, U256::one());
         assert_eq!(block.transactions.len(), 3);
-        assert!(block_in_progress_in_safe_copy(&mut host).is_none());
-        assert!(host
+        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
+        assert!(rk
+            .host()
             .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
             .unwrap()
             .is_none());
@@ -2048,9 +2084,8 @@ mod tests {
             &EVM_BACKLOG_PATH,
             &EVM_BACKLOG_TIMESTAMP_PATH,
         ] {
-            assert!(host.store_has(old).unwrap().is_none());
+            assert!(rk.host().store_has(old).unwrap().is_none());
         }
-        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let header = read_current_block_header::<EVMBlockHeader>(rk.common_world_state())
             .unwrap()
             .unwrap();
@@ -2070,24 +2105,26 @@ mod tests {
 
         assert_eq!(migrate_from(&mut host, crate::storage::STORAGE_VERSION), 0);
         assert_eq!(host.store_read_all(&in_progress).unwrap(), bip_bytes);
-        assert!(block_in_progress_in_safe_copy(&mut host).is_some());
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert!(block_in_progress_in_safe_copy(&mut rk).is_some());
+        drop(rk);
 
         produce_until_finished(&mut host, &chain_config, &mut configuration);
 
-        let block = block_storage::read_current_etherlink_block(
-            RuntimeKeyspaces::init(&mut host).unwrap().evm_world_state(),
-        )
-        .unwrap()
-        .expect("a current block");
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let block = block_storage::read_current_etherlink_block(rk.evm_world_state())
+            .unwrap()
+            .expect("a current block");
         assert_eq!(block.number, U256::one());
         assert_eq!(block.transactions.len(), 3);
-        assert!(block_in_progress_in_safe_copy(&mut host).is_none());
-        assert!(host
+        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
+        assert!(rk
+            .host()
             .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
             .unwrap()
             .is_none());
         let promoted_probe = RefPath::assert_from(b"/evm/world_state/probe");
-        assert_eq!(host.store_read_all(&promoted_probe).unwrap(), b"probe");
+        assert_eq!(rk.host().store_read_all(&promoted_probe).unwrap(), b"probe");
     }
 
     /// The five keys of the sequencer state, with the bytes a V74 kernel keeps.
@@ -2152,7 +2189,12 @@ mod tests {
 
         produce_until_finished(&mut host, &chain_config, &mut configuration);
 
-        assert_eq!(current_number(&mut host).unwrap(), U256::one());
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(
+            read_current_number(rk.common_world_state()).unwrap(),
+            U256::one()
+        );
+        drop(rk);
         for (key, bytes) in sequencer_state_values() {
             assert_eq!(
                 host.store_read_all(&path_of("/common_world_state", key))
@@ -2205,7 +2247,14 @@ mod tests {
 
         // The first run keeps the gas of the previous one, so it reboots with block 1 pending.
         let mut runs = 0;
-        while current_number(&mut host).unwrap() < U256::one() {
+        while read_current_number(
+            RuntimeKeyspaces::init(&mut host)
+                .unwrap()
+                .common_world_state(),
+        )
+        .unwrap()
+            < U256::one()
+        {
             assert!(runs < 5, "block 1 should have finished within five runs");
             if runs > 0 {
                 host.execution_gas_used = 0;
@@ -2256,7 +2305,12 @@ mod tests {
 
         produce_until_finished(&mut host, &chain_config, &mut configuration);
 
-        assert_eq!(current_number(&mut host).unwrap(), U256::one());
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(
+            read_current_number(rk.common_world_state()).unwrap(),
+            U256::one()
+        );
+        drop(rk);
         let bk = load_keyspaces(&mut host).unwrap();
         assert_eq!(
             crate::storage::read_sequencer_pool_address(bk.common_world_state()),
@@ -2291,7 +2345,12 @@ mod tests {
 
         produce_until_finished(&mut host, &chain_config, &mut configuration);
 
-        assert_eq!(current_number(&mut host).unwrap(), U256::one());
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(
+            read_current_number(rk.common_world_state()).unwrap(),
+            U256::one()
+        );
+        drop(rk);
         let bk = load_keyspaces(&mut host).unwrap();
         assert_eq!(
             fetch_configuration(&bk).common.tezos_contracts.ticketer,
@@ -2511,7 +2570,7 @@ mod tests {
     fn store_block_fees(
         evm_world_state: &mut impl KeySpace,
         block_fees: &BlockFees,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), KeySpaceError> {
         storage::store_minimum_base_fee_per_gas(
             evm_world_state,
             &block_fees.minimum_base_fee_per_gas(),
@@ -3371,10 +3430,12 @@ mod tests {
         assert_eq!(ComputationResult::Finished, computation);
 
         let expected_level = 1;
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert_eq!(
             U256::from(expected_level),
-            current_number(&mut host).unwrap()
+            read_current_number(rk.common_world_state()).unwrap()
         );
+        drop(rk);
         let expected_timestamp = timestamp_of_call;
         // The chain id observed by the contract is the michelson runtime
         // chain id, set to 1u32 little-endian by
@@ -5457,7 +5518,11 @@ mod tests {
             None,
         )
         .expect("Empty block should have been produced");
-        assert_eq!(current_number(&mut host).unwrap(), U256::from(2));
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(
+            read_current_number(rk.common_world_state()).unwrap(),
+            U256::from(2)
+        );
     }
 
     /// Makes sure that a pending sequencer key change that does not decode
@@ -5497,7 +5562,11 @@ mod tests {
             "at key /sequencer_key_change of key space /tmp/common_world_state: \
              value does not decode as rlp: RlpExpectedToBeList"
         );
-        assert_eq!(current_number(&mut host).unwrap(), U256::zero());
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(
+            read_current_number(rk.common_world_state()).unwrap(),
+            U256::zero()
+        );
     }
 
     fn hash_from_nonce(nonce: u64) -> TransactionHash {
@@ -5625,9 +5694,10 @@ mod tests {
             produce(&mut host, bk, &chain_config, &mut configuration, None, None)
                 .expect("Should have produced");
 
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         // test no new block
         assert!(
-            current_number(&mut host).is_err(),
+            read_current_number(rk.common_world_state()).is_err(),
             "Should not have found current block number"
         );
 
@@ -5638,7 +5708,7 @@ mod tests {
         ));
 
         // The block is in progress, therefore it is in the safe copy.
-        let bip = block_in_progress_in_safe_copy(&mut host)
+        let bip = block_in_progress_in_safe_copy(&mut rk)
             .expect("The reboot context should have a block in progress");
 
         assert_eq!(
@@ -5716,10 +5786,12 @@ mod tests {
             produce(&mut host, bk, &chain_config, &mut configuration, None, None)
                 .expect("Should have produced");
         let base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         // test no new block
         assert_eq!(
-            current_number(&mut host).expect("should have found a block number"),
+            read_current_number(rk.common_world_state())
+                .expect("should have found a block number"),
             U256::zero(),
             "There should have been one block registered"
         );
@@ -5731,7 +5803,7 @@ mod tests {
         ));
 
         // The block is in progress, therefore it is in the safe copy.
-        let bip = block_in_progress_in_safe_copy(&mut host)
+        let bip = block_in_progress_in_safe_copy(&mut rk)
             .expect("The reboot context should have a block in progress");
 
         assert_eq!(
@@ -5750,21 +5822,23 @@ mod tests {
 
         // The resumed block finishes: it is registered and no block is in
         // progress anymore.
+        drop(rk);
         drop(base);
         produce_until_finished(&mut host, &chain_config, &mut configuration);
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert_eq!(
-            current_number(&mut host).expect("should have found a block number"),
+            read_current_number(rk.common_world_state())
+                .expect("should have found a block number"),
             U256::from(1),
             "The resumed block should have been registered"
         );
-        let block = block_storage::read_current_etherlink_block(
-            RuntimeKeyspaces::init(&mut host).unwrap().evm_world_state(),
-        )
-        .unwrap()
-        .expect("a current block");
+        let block = block_storage::read_current_etherlink_block(rk.evm_world_state())
+            .unwrap()
+            .expect("a current block");
         assert_eq!(block.transactions.len(), 2);
-        assert!(block_in_progress_in_safe_copy(&mut host).is_none());
-        assert!(host
+        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
+        assert!(rk
+            .host()
             .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
             .unwrap()
             .is_none());
@@ -5826,20 +5900,23 @@ mod tests {
         let probe = RefPath::assert_from(b"/tmp/evm/world_state/probe");
         host.store_write_all(&probe, b"probe").unwrap();
         produce_until_finished(&mut host, &chain_config, &mut configuration);
-        assert_eq!(current_number(&mut host).unwrap(), U256::zero());
-        assert!(block_in_progress_in_safe_copy(&mut host).is_none());
-        assert!(host
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(
+            read_current_number(rk.common_world_state()).unwrap(),
+            U256::zero()
+        );
+        assert!(block_in_progress_in_safe_copy(&mut rk).is_none());
+        assert!(rk
+            .host()
             .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
             .unwrap()
             .is_none());
-        let block = block_storage::read_current_etherlink_block(
-            RuntimeKeyspaces::init(&mut host).unwrap().evm_world_state(),
-        )
-        .unwrap()
-        .expect("a current block");
+        let block = block_storage::read_current_etherlink_block(rk.evm_world_state())
+            .unwrap()
+            .expect("a current block");
         assert_eq!(block.transactions.len(), 3);
         let promoted_probe = RefPath::assert_from(b"/evm/world_state/probe");
-        assert!(host.store_has(&promoted_probe).unwrap().is_none());
+        assert!(rk.host().store_has(&promoted_probe).unwrap().is_none());
     }
 
     /// Runs `produce` until the block in progress finishes, a few reboots at
@@ -6115,8 +6192,8 @@ mod tests {
         .expect("A failed block is reverted, not propagated");
 
         assert_eq!(ComputationResult::RebootNeeded, computation);
-        assert!(current_number(&mut host).is_err());
         let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert!(read_current_number(rk.common_world_state()).is_err());
         assert!(read_transaction_receipt_status(rk.evm_world_state(), &tx_hash).is_err());
     }
 
