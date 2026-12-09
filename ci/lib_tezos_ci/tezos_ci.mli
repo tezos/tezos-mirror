@@ -394,8 +394,6 @@ module Images : sig
 
     val debian_jsonnet_trixie : Image.t
 
-    val ubuntu_22_04 : Image.t
-
     val ubuntu_24_04 : Image.t
 
     val debian_build_trixie : Image.t

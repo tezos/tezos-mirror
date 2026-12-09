@@ -106,7 +106,7 @@ TIMESTAMP=$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y%m%d%H%M')
 # Overwrite the date of the most recent changelog entry with DEB_DATE. debchange
 # stamps it with the current local time. We do not use its --date option because
 # it is unavailable in the older devscripts shipped by some of the
-# distributions we build on (e.g. Ubuntu 22.04/24.04 ship devscripts < 2.24.2,
+# distributions we build on (e.g. Ubuntu 24.04 ships devscripts < 2.24.2,
 # which is where --date was added).
 #
 # Example changelog signature:

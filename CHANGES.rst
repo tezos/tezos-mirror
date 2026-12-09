@@ -224,6 +224,10 @@ Packaging
   from source (see the installation documentation).
   (MR :gl:`!22355`)
 
+- Dropped support for Ubuntu 22.04. Ubuntu packages are no longer built or
+  tested for it. Released packages for Ubuntu 22.04 had already stopped with
+  Octez version 25. Users on Ubuntu 22.04 can upgrade to Ubuntu 24.04 or 26.04.
+
 Smart Rollup node
 -----------------
 

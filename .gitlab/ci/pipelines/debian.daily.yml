@@ -159,7 +159,6 @@ oc.build-ubuntu:
   parallel:
     matrix:
     - RELEASE:
-      - "22.04"
       - "24.04"
       - "26.04"
       TAGS:

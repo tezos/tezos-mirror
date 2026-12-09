@@ -148,15 +148,12 @@ xrefscheck:
 installcheck:
 	scripts/test_install_scripts.sh install-bin-26.04
 	scripts/test_install_scripts.sh install-bin-24.04
-	scripts/test_install_scripts.sh install-bin-22.04
 	scripts/test_install_scripts.sh install-bin-trixie
 	scripts/test_install_scripts.sh install-bin-rc-26.04
 	#scripts/test_install_scripts.sh install-bin-rc-24.04
-	#scripts/test_install_scripts.sh install-bin-rc-22.04
 	scripts/test_install_scripts.sh install-bin-rc-trixie
 	#scripts/test_install_scripts.sh install-opam-scratch
 	#scripts/test_install_scripts.sh install-opam-24.04
-	#scripts/test_install_scripts.sh install-opam-22.04
 	#scripts/test_install_scripts.sh compile-release-sources-trixie
 	#scripts/test_install_scripts.sh compile-sources-trixie
 	#scripts/test_install_scripts.sh compile-sources-oracular

@@ -11,9 +11,6 @@
 # Ubuntu Noble 24.04 LTS:
 UBUNTU_24_04=public.ecr.aws/lts/ubuntu:24.04_stable
 
-# Ubuntu Jammy 22.04 LTS:
-UBUNTU_22_04=public.ecr.aws/lts/ubuntu:22.04_stable
-
 # Ubuntu 26.04 LTS:
 UBUNTU_26_04=ubuntu:26.04
 
@@ -30,10 +27,8 @@ usage:
 where <test-name> can be:
 * install-bin-26.04
 * install-bin-24.04
-* install-bin-22.04
 * install-bin-rc-26.04
 * install-bin-rc-24.04
-* install-bin-rc-22.04
 * install-bin-trixie
 * install-bin-rc-trixie
 * compile-release-sources-trixie
@@ -41,7 +36,6 @@ where <test-name> can be:
 * compile-sources-oracular
 * install-python-26.04
 * install-python-24.04
-* install-python-22.04
 !EOF
 }
 
@@ -60,17 +54,11 @@ for test_case in "$@"; do
   "install-bin-24.04")
     docker run --rm -i -e RELEASETYPE=Master -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_24_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 24.04 && apt-get install -y octez-baker && octez-node --version"
     ;;
-  "install-bin-22.04")
-    docker run --rm -i -e RELEASETYPE=Master -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_22_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 22.04 && apt-get install -y octez-baker && octez-node --version"
-    ;;
   "install-bin-rc-26.04")
     docker run --rm -i -e RELEASETYPE=ReleaseCandidate -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_26_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 26.04 && apt-get install -y octez-baker && octez-node --version"
     ;;
   "install-bin-rc-24.04")
     docker run --rm -i -e RELEASETYPE=ReleaseCandidate -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_24_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 24.04 && apt-get install -y octez-baker && octez-node --version"
-    ;;
-  "install-bin-rc-22.04")
-    docker run --rm -i -e RELEASETYPE=ReleaseCandidate -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_22_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 22.04 && apt-get install -y octez-baker && octez-node --version"
     ;;
   "install-bin-trixie")
     docker run --rm -i -e RELEASETYPE=Master -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$DEBIAN_TRIXIE" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh debian trixie && apt-get install -y octez-baker && octez-node --version"
@@ -92,9 +80,6 @@ for test_case in "$@"; do
     ;;
   "install-python-24.04")
     docker run --rm -i -v "$DOCS_DIR/developer":/Scripts "$UBUNTU_24_04" /Scripts/install-python-debian-ubuntu.sh
-    ;;
-  "install-python-22.04")
-    docker run --rm -i -v "$DOCS_DIR/developer":/Scripts "$UBUNTU_22_04" /Scripts/install-python-debian-ubuntu.sh
     ;;
   *)
     echo "unknown test name: '$test_case'"
