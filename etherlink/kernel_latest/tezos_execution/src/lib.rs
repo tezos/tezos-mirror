@@ -201,6 +201,7 @@ mod gas;
 pub mod ledger;
 pub mod mir_ctx;
 pub mod scope;
+pub mod stateful_account;
 pub mod storage_fees;
 mod validate;
 

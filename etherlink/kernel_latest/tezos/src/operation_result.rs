@@ -4,6 +4,7 @@
 
 //! Tezos operations
 
+use crate::key_name::{InvalidKeyNameReason, DEFAULT_KEY_NAME};
 use crate::lazy_storage_diff::LazyStorageDiffList;
 use crate::operation::{
     ManagerOperation, ManagerOperationContent, ManagerOperationContentConv,
@@ -189,6 +190,30 @@ pub struct BalanceOverflow {
     pub contract: Contract,
     pub balance: Mutez,
     pub amount: Mutez,
+}
+
+/// Why a keyring breaks the rules of keyrings.
+#[derive(Error, Debug, PartialEq, Eq)]
+pub enum StatefulAccountError {
+    #[error("Invalid key name {name:?}: {reason}.")]
+    InvalidKeyName {
+        name: String,
+        reason: InvalidKeyNameReason,
+    },
+    #[error("A keyring must have at least one key.")]
+    EmptyKeyList,
+    #[error("The keyring has too many keys.")]
+    TooManyKeys,
+    #[error("The name {0:?} is given to several keys.")]
+    DuplicateKeyName(String),
+    #[error("A keyring must have a key named {}.", DEFAULT_KEY_NAME)]
+    MissingDefaultKey,
+    #[error("The keyring has no key named {name:?}; its keys are {known:?}.")]
+    UnknownKeyName { name: String, known: Vec<String> },
+    #[error("A keyring must keep at least one key.")]
+    LastKey,
+    #[error("The key {0:?} has a scheme which keyrings do not accept yet.")]
+    UnsupportedKeyScheme(String),
 }
 
 #[derive(Error, PartialEq, Eq)]
