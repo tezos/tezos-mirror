@@ -9,7 +9,6 @@ use crate::{
     bridge::{execute_tezlink_deposit, Deposit},
     configuration::EVM_CHAIN_ID,
     delayed_inbox::DelayedInbox,
-    error,
     fees::{DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER, MINIMUM_BASE_FEE_PER_GAS},
     journal::{
         inside_top_level_call_from_tezos_operation, with_tezosx_journal, TezosXHashes,
@@ -487,9 +486,9 @@ impl TezosXChainConfig {
                 // operations and Ethereum transactions, prefixed by
                 // 0x00 or 0x01 respectively.
                 let Some((tag, tx_common)) = bytes.split_first() else {
-                    return Err(error::Error::NomReadError(
-                        "Unexpected empty transaction.".to_string(),
-                    ))?;
+                    return Err(
+                        DecoderError::Custom("Unexpected empty transaction.").into()
+                    );
                 };
                 match RuntimeId::try_from(*tag) {
                     Ok(RuntimeId::Tezos) => {
@@ -829,8 +828,7 @@ impl TezosXChainConfig {
 }
 
 fn tezos_operation_from_bytes(bytes: &[u8]) -> anyhow::Result<TezlinkOperation> {
-    let operation = Operation::nom_read_exact(bytes)
-        .map_err(|decode_error| error::Error::NomReadError(decode_error.to_string()))?;
+    let operation = Operation::nom_read_exact(bytes)?;
     let tx_hash = operation.hash()?.into();
     Ok(TezlinkOperation {
         tx_hash,
@@ -1279,6 +1277,18 @@ mod tests {
         let encoded = rlp::encode(&content);
         let decoded: TezlinkContent = rlp::decode(&encoded).unwrap();
         assert_eq!(decoded, content);
+    }
+
+    #[test]
+    fn a_tezos_operation_that_does_not_decode_keeps_its_decoding_error() {
+        use tezos_data_encoding::nom::error::NomReadExactError;
+
+        let error =
+            TezosXChainConfig::transaction_from_bytes(&[0x00, 0xff], 1).unwrap_err();
+        assert!(
+            error.downcast_ref::<NomReadExactError>().is_some(),
+            "unexpected error: {error:?}"
+        );
     }
 
     #[test]

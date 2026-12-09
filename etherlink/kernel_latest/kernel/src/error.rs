@@ -83,8 +83,6 @@ pub enum Error {
     InvalidConversion,
     #[error("Failed to decode: {0}")]
     RlpDecoderError(DecoderError),
-    #[error("Storage error: Failed to decode a value with NomReader: {0}")]
-    NomReadError(String),
     #[error("Invalid run transaction: {0}")]
     InvalidRunTransaction(revm_etherlink::EvmRunError),
     #[error("Simulation failed: {0}")]
