@@ -12,7 +12,8 @@
 //! only with the `bls` feature.
 //!
 //! The keyring is stored as L1 stores it: the binary Micheline of a sequence
-//! of `Pair <name> <key bytes>`.
+//! of `Pair <name> <key bytes>` (see
+//! [`TezosImplicitAccount::keyring`](crate::account_storage::TezosImplicitAccount::keyring)).
 
 use std::collections::VecDeque;
 
