@@ -14,7 +14,7 @@
 #   If any GCP step fails, fall back to pre-configured GitLab CI/CD variables.
 #
 # On non-protected branches:
-#   Embedded test keys from ./scripts/packaging/ are used.
+#   Embedded test keys from ./scripts/ci/test-gpg-keys/ are used.
 #
 # Key set selection:
 #
@@ -606,14 +606,14 @@ else
   GPG_PASSPHRASE="test-dual-sign-2026"
 
   # Import the test key (primary + both signing subkeys) into the GPG keyring.
-  base64 -d < ./scripts/packaging/test_repo_private_key.key | gpg --batch --import -- 2> /dev/null
+  base64 -d < ./scripts/ci/test-gpg-keys/test_repo_private_key.key | gpg --batch --import -- 2> /dev/null
   echo "Test key imported into GPG keyring." >&2
 
   # Second signing subkey of the same primary, enabling dual-signing. This
   # import merges the second signing subkey into the already-imported primary.
   GPG_KEY_ID_BIS="53951CC410942EB8"
   GPG_PASSPHRASE_BIS="$GPG_PASSPHRASE"
-  base64 -d < ./scripts/packaging/test_repo_private_key_2.key | gpg --batch --import -- 2> /dev/null
+  base64 -d < ./scripts/ci/test-gpg-keys/test_repo_private_key_2.key | gpg --batch --import -- 2> /dev/null
   echo "Test key 2 imported into GPG keyring (dual-signing enabled)." >&2
   GPG_DUAL_SIGNING="true"
 
@@ -621,8 +621,8 @@ else
   # package-signing-key.asc holds the primary + first (old) subkey, and
   # package-signing-key-2.asc adds the second (new) subkey, mimicking two
   # published generations of the public key across a rotation.
-  GPG_PUBLIC_KEY_1=$(cat "./scripts/packaging/package-signing-key.asc")
-  GPG_PUBLIC_KEY_2=$(cat "./scripts/packaging/package-signing-key-2.asc")
+  GPG_PUBLIC_KEY_1=$(cat "./scripts/ci/test-gpg-keys/package-signing-key.asc")
+  GPG_PUBLIC_KEY_2=$(cat "./scripts/ci/test-gpg-keys/package-signing-key-2.asc")
   GPG_PUBLIC_KEY="${GPG_PUBLIC_KEY_1}
 ${GPG_PUBLIC_KEY_2}"
 fi
