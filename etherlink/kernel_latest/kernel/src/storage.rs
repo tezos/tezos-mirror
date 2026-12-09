@@ -274,12 +274,7 @@ pub fn store_simulation_http_traces(
     base: &mut impl KeySpace,
     traces: &[tezosx_journal::HttpTrace],
 ) -> Result<(), anyhow::Error> {
-    let mut stream = rlp::RlpStream::new_list(traces.len());
-    for trace in traces {
-        stream.append(trace);
-    }
-    let encoded = stream.out();
-    base.set(&SIMULATION_HTTP_TRACES_KEY, encoded)
+    base.store_rlp_list(&SIMULATION_HTTP_TRACES_KEY, traces)
         .context("Failed to write the simulation HTTP traces.")
 }
 
@@ -311,13 +306,8 @@ pub fn store_http_traces_for_tx(
     traces: &[tezosx_journal::HttpTrace],
 ) -> Result<(), anyhow::Error> {
     let key = http_traces_key(tx_hash)?;
-    let mut stream = rlp::RlpStream::new_list(traces.len());
-    for trace in traces {
-        stream.append(trace);
-    }
-    let encoded = stream.out();
     common_world_state
-        .set(&key, encoded)
+        .store_rlp_list(&key, traces)
         .context("Failed to write the per-transaction HTTP traces.")
 }
 

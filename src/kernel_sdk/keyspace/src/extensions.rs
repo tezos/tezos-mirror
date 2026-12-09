@@ -120,6 +120,16 @@ pub trait KeySpaceExtRlp: KeySpace {
         self.set(key, value.rlp_bytes())
     }
 
+    /// Writes the rlp encoding of `values`, one rlp list of their encodings,
+    /// at `key`. Errors as [`KeySpace::set`] does.
+    fn store_rlp_list<T: rlp::Encodable>(
+        &mut self,
+        key: &Key,
+        values: &[T],
+    ) -> Result<(), KeySpaceError> {
+        self.set(key, rlp::encode_list::<T, T>(values))
+    }
+
     /// Returns the rlp value at `key`, or `None` when the key is absent.
     /// Bytes that do not decode into `T` are a [`ReadKind::Rlp`](crate::ReadKind::Rlp).
     fn read_rlp<T: rlp::Decodable>(&self, key: &Key) -> Result<Option<T>, KeySpaceError> {
@@ -378,6 +388,28 @@ mod tests {
             KeySpaceError::read(ks.name(), &k, decode_err.into())
         );
         assert!(ks.read_rlp_or(&k, vec![9u8]).is_err());
+    }
+
+    #[cfg(feature = "rlp")]
+    #[test]
+    fn rlp_list_writer_stores_one_list_of_the_encodings() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut ks = load(&mut registry, &mut host, "/rlp");
+        let k = key(b"/values");
+        let values = [vec![1u8, 2], vec![3u8]];
+
+        ks.store_rlp_list(&k, &values).unwrap();
+
+        let mut stream = rlp::RlpStream::new_list(values.len());
+        values.iter().for_each(|value| {
+            stream.append(value);
+        });
+        assert_eq!(ks.get(&k), Some(stream.out().to_vec()));
+        assert_eq!(
+            rlp::decode_list::<Vec<u8>>(&ks.get(&k).unwrap()),
+            values.to_vec()
+        );
     }
 
     #[cfg(feature = "tezos-encoding")]

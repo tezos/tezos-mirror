@@ -11,6 +11,7 @@ use tezos_ethereum::{
     transaction::{TransactionObject, TransactionReceipt},
 };
 use tezos_evm_logging::{log, Level::Info};
+use tezos_smart_rollup_keyspace::extensions::KeySpaceExtRlp;
 use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError};
 use tezos_tezlink::block::TezBlock;
 
@@ -68,7 +69,7 @@ pub fn store_current(
     maintain_live_blocks: bool,
 ) -> Result<(), KeySpaceError> {
     store_current_number(world_state, block.number())?;
-    world_state.set(&CURRENT_BLOCK_HASH_KEY, block.hash().as_bytes())?;
+    world_state.store_h256(&CURRENT_BLOCK_HASH_KEY, &block.hash())?;
     update_block_indexes(world_state, block, maintain_live_blocks)?;
     world_state.set(&CURRENT_BLOCK_KEY, block.to_bytes())?;
     log!(
@@ -109,7 +110,7 @@ pub(crate) fn update_block_indexes(
         }
         world_state.delete(&block_index_key(old_block_number));
     }
-    world_state.set(&block_index_key(block_number), block.hash().as_bytes())?;
+    world_state.store_h256(&block_index_key(block_number), &block.hash())?;
     if maintain_live_blocks {
         // Membership is tested with `contains`, so an empty marker suffices;
         // the value is never read.
@@ -142,9 +143,9 @@ pub fn store_current_transactions_objects(
     evm_world_state: &mut impl KeySpace,
     transactions_objects: &[TransactionObject],
 ) -> Result<(), KeySpaceError> {
-    evm_world_state.set(
+    evm_world_state.store_rlp_list(
         &CURRENT_BLOCK_TRANSACTIONS_OBJECTS_KEY,
-        rlp::encode_list(transactions_objects),
+        transactions_objects,
     )
 }
 
@@ -156,10 +157,7 @@ pub fn store_current_transactions_receipts(
     evm_world_state: &mut impl KeySpace,
     receipts: &[TransactionReceipt],
 ) -> Result<(), KeySpaceError> {
-    evm_world_state.set(
-        &CURRENT_BLOCK_TRANSACTIONS_RECEIPTS_KEY,
-        rlp::encode_list(receipts),
-    )
+    evm_world_state.store_rlp_list(&CURRENT_BLOCK_TRANSACTIONS_RECEIPTS_KEY, receipts)
 }
 
 /// Returns the current block of `evm_world_state`, or `None` when it has no

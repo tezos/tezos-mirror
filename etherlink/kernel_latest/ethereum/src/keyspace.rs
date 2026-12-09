@@ -4,7 +4,8 @@
 
 //! Reads and writes, at a key space key, the two 256-bit integers the kernel
 //! uses: the `primitive_types` one the storage speaks, and the `revm` one the
-//! EVM demands. Also reads the 32-byte hashes, stored as their bytes.
+//! EVM demands. Also reads and writes the 32-byte hashes, stored as their
+//! bytes.
 //!
 //! Either integer is the four `u64`s it is made of, stored least or most
 //! significant first depending on the accessor. This crate is the deepest one
@@ -117,7 +118,7 @@ pub trait KeySpaceExtU256: KeySpace {
 
 impl<KS: KeySpace> KeySpaceExtU256 for KS {}
 
-/// Reads 32-byte hashes at a key.
+/// Reads and writes 32-byte hashes at a key.
 ///
 /// Implemented for every [`KeySpace`], so bringing the trait into scope is
 /// enough to call these on any key space handle.
@@ -141,6 +142,13 @@ pub trait KeySpaceExtHash: KeySpace {
     /// [`Self::get_b256`], falling back to `default`.
     fn get_b256_or(&self, key: &Key, default: B256) -> B256 {
         self.get_b256(key).unwrap_or(default)
+    }
+
+    /// Writes the 32 bytes of `value` at `key`, in place of the value there,
+    /// in the layout that [`Self::get_h256`] reads. Errors as [`KeySpace::set`]
+    /// does.
+    fn store_h256(&mut self, key: &Key, value: &H256) -> Result<(), KeySpaceError> {
+        self.set(key, value.as_bytes())
     }
 }
 
@@ -383,6 +391,19 @@ mod tests {
         ks.set(&key(b"/short"), [7u8; 31]).unwrap();
         assert_eq!(ks.get_h256(&key(b"/short")), None);
         assert_eq!(ks.get_h256(&key(b"/absent")), None);
+    }
+
+    #[test]
+    fn a_stored_hash_replaces_a_longer_value_and_reads_back() {
+        let mut host = MockKernelHost::default();
+        let mut ks = host.load_or_create("/ks".parse().unwrap()).unwrap();
+        let hash = H256([7u8; 32]);
+        ks.set(&key(b"/hash"), [9u8; 40]).unwrap();
+
+        ks.store_h256(&key(b"/hash"), &hash).unwrap();
+
+        assert_eq!(ks.get(&key(b"/hash")), Some(vec![7u8; 32]));
+        assert_eq!(ks.get_h256(&key(b"/hash")), Some(hash));
     }
 
     #[test]
