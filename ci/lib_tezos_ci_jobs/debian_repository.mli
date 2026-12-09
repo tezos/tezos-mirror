@@ -19,9 +19,3 @@ val job_build_debian : repository_pipeline -> Cacio.job
 
 (** Job [oc.build-ubuntu]. *)
 val job_build_ubuntu : repository_pipeline -> Cacio.job
-
-(** Job [apt_repo_debian]. *)
-val job_apt_repo_debian : repository_pipeline -> Cacio.job
-
-(** Job [apt_repo_ubuntu]. *)
-val job_apt_repo_ubuntu : repository_pipeline -> Cacio.job

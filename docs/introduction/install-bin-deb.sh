@@ -3,9 +3,6 @@
 distribution=$1
 release=$2
 
-# This logic must be kept in sync with the script in
-# ./scripts/ci/create_debian_repo.sh
-
 # The prefix used for these packages in the repository. E.g. 'old'
 if [ -n "$PREFIX" ]; then
   PREFIX=${PREFIX}/

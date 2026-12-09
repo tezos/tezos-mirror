@@ -63,10 +63,8 @@ keyring() {
   apt-get update -qq && apt-get install -y -qq gnupg
   # On the CI, source repository-keys.sh so that GPG_PUBLIC_KEY_1/_2 are set to
   # the repository signing key(s): production keys fetched from GCP on protected
-  # branches, the in-repo test keys otherwise. This is the same key source used
-  # by create_debian_repo.sh to sign the APT repository, so the keyring embeds
-  # exactly the public key(s) the repository is signed with. Locally (no CI) we
-  # skip this and build-keyring-deb.sh falls back to the in-repo test keys.
+  # branches, the in-repo test keys otherwise. Locally (no CI) we skip this and
+  # build-keyring-deb.sh falls back to the in-repo test keys.
   if [ -n "${CI:-}" ]; then
     # shellcheck source=scripts/ci/repository-keys.sh
     . ./scripts/ci/repository-keys.sh

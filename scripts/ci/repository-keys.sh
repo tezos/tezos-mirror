@@ -598,7 +598,7 @@ else
 
   # The two test signing keys are two signing SUBKEYS of a SINGLE primary key,
   # mirroring the production key-rotation topology. This is what exercises the
-  # dual-signing path in create_debian_repo.sh: a single "gpg -u A -u B" run
+  # dual-signing path in create_gitlab_package.sh: a single "gpg -u A -u B" run
   # would deduplicate two subkeys of the same primary down to one signature, so
   # the fixture guards against that regression. GPG_KEY_ID / GPG_KEY_ID_BIS are
   # the two subkey IDs; both share the primary's single passphrase.

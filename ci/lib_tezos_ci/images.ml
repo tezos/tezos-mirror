@@ -152,7 +152,7 @@ module Base_images = struct
     Image.mk_external
       ~image_path:(sf "%s/%s-%s" path_prefix distro base_images_tag)
 
-  (* DEB packaging *)
+  (* Debian and Ubuntu base images. *)
   let debian_trixie = make_img "debian:trixie"
 
   let debian_build_trixie = make_img "debian-build:trixie"
@@ -162,8 +162,6 @@ module Base_images = struct
   let ubuntu_24_04 = make_img "ubuntu:24.04"
 
   let ubuntu_build_24_04 = make_img "ubuntu-build:24.04"
-
-  let ubuntu_26_04 = make_img "ubuntu:26.04"
 
   let debian_jsonnet_trixie = make_img "debian-jsonnet:trixie"
 
