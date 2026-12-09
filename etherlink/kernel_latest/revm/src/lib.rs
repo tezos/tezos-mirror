@@ -22,7 +22,7 @@ use precompiles::constants::{
 };
 use precompiles::provider::EtherlinkPrecompiles;
 use revm::{
-    bytecode::opcode::{EXTCODECOPY, EXTCODESIZE, SLOTNUM},
+    bytecode::opcode::{EXTCODECOPY, EXTCODESIZE},
     context::{
         result::{EVMError, ExecutionResult},
         transaction::{AccessList, SignedAuthorization},
@@ -159,6 +159,10 @@ fn block_env(block_constants: &BlockConstants) -> Result<BlockEnv, EvmKernelErro
         .base_fee_per_gas()
         .try_into()
         .map_err(|_| EvmKernelError::BaseFeePerGasOverflow)?;
+    let slot_num: u64 = block_constants
+        .number
+        .try_into()
+        .map_err(|_| EvmKernelError::SlotNumOverflow)?;
     Ok(BlockEnv {
         number: U256::from_le_slice(&u256_to_le_bytes(block_constants.number)),
         beneficiary: Address::from(block_constants.coinbase.0),
@@ -173,11 +177,9 @@ fn block_env(block_constants: &BlockConstants) -> Result<BlockEnv, EvmKernelErro
                 .unwrap_or_default(),
         ),
         blob_excess_gas_and_price: Some(BlobExcessGasAndPrice::new(0, 1)),
-        // The slot number of the block.
-        // Incorporated as part of the Amsterdam upgrade via [EIP-7843].
-        //
-        // Not used for now, so we default to 0 here.
-        slot_num: 0,
+        // The slot number of the block, read by the SLOTNUM opcode. Etherlink
+        // has no slots: the block number plays that role.
+        slot_num,
     })
 }
 
@@ -434,37 +436,15 @@ const OSAKA_MAX_CODE_SIZE: usize = 24576;
 /// Maximum size of contract initcode, as in Osaka.
 const OSAKA_MAX_INITCODE_SIZE: usize = 2 * OSAKA_MAX_CODE_SIZE;
 
-/// Opcodes introduced by Amsterdam that stay invalid: `SLOTNUM` reads the
-/// block environment, which does not provide it yet.
-///
-/// TODO: L2-2403
-/// Provide the slot number to the block environment and drop the mask.
-const AMSTERDAM_OPCODES: [u8; 1] = [SLOTNUM];
-
 /// Opcodes whose static gas differs between Osaka and Amsterdam.
 ///
 /// TODO: L2-2411
 /// Drop the override when the Amsterdam gas table is adopted.
 const AMSTERDAM_REPRICED_OPCODES: [u8; 2] = [EXTCODESIZE, EXTCODECOPY];
 
-/// Halts like an opcode of a later hardfork executed before its activation.
-fn opcode_not_activated<'a, 'host, Host, R>(
-    _context: revm::interpreter::InstructionContext<
-        '_,
-        EVMInnerContext<'a, 'host, Host, R>,
-        EthInterpreter,
-    >,
-) -> InstructionExecResult
-where
-    Host: StorageV1 + KeySpaceLoader,
-    R: Registry<Journal = tezosx_journal::TezosXJournal>,
-{
-    Err(InstructionResult::NotActivated)
-}
-
 /// On Amsterdam, make the instruction set behave like Osaka for what is not
-/// ready: `SLOTNUM` is invalid and repriced opcodes cost what they
-/// do in Osaka. No-op for any other spec.
+/// ready: repriced opcodes cost what they do in Osaka. No-op for any other
+/// spec.
 fn install_osaka_instruction_set<'a, 'host, Host, R, INSP>(
     evm: &mut EvmInspection<'a, 'host, Host, INSP, R>,
     spec_id: SpecId,
@@ -474,13 +454,6 @@ fn install_osaka_instruction_set<'a, 'host, Host, R, INSP>(
 {
     if spec_id != SpecId::AMSTERDAM {
         return;
-    }
-    for opcode in AMSTERDAM_OPCODES {
-        evm.instruction.insert_instruction(
-            opcode,
-            revm::interpreter::Instruction::new(opcode_not_activated::<Host, R>),
-            0,
-        );
     }
     let osaka_gas = gas_table_spec(SpecId::OSAKA);
     for opcode in AMSTERDAM_REPRICED_OPCODES {
@@ -1308,7 +1281,7 @@ mod test {
         test::utilities::CallAndRevert::{self, callAndRevertCall},
     };
     use crate::{run_transaction, ExecutionOutcome};
-    use revm::bytecode::opcode::{DUPN, EXCHANGE, SLOTNUM, SWAPN};
+    use revm::bytecode::opcode::{DUPN, EXCHANGE, POP, SLOTNUM, STOP, SWAPN};
     use revm::primitives::hardfork::SpecId;
 
     mod utilities {
@@ -8387,10 +8360,33 @@ mod test {
         value: U256,
         inspect: impl FnOnce(&RuntimeKeyspaces<'_, MockKernelHost>) -> T,
     ) -> (ExecutionOutcome, T) {
+        run_under_spec_at_block(
+            spec_id,
+            primitive_types::U256::zero(),
+            contracts,
+            destination,
+            call_data,
+            value,
+            inspect,
+        )
+    }
+
+    /// Same as [`run_under_spec_and_inspect`], in the block numbered
+    /// `number`.
+    fn run_under_spec_at_block<T>(
+        spec_id: SpecId,
+        number: primitive_types::U256,
+        contracts: &[(Address, Vec<u8>, U256)],
+        destination: Option<Address>,
+        call_data: Vec<u8>,
+        value: U256,
+        inspect: impl FnOnce(&RuntimeKeyspaces<'_, MockKernelHost>) -> T,
+    ) -> (ExecutionOutcome, T) {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut block_constants = BlockConstants::test_block_with_no_fees();
         block_constants.spec_id = spec_id;
+        block_constants.number = number;
 
         let caller = Address::from_slice(&[0x11; 20]);
         let funded = AccountInfo {
@@ -8972,9 +8968,7 @@ mod test {
         let amsterdam =
             revm::interpreter::instructions::gas_table_spec(SpecId::AMSTERDAM);
         for opcode in 0..=u8::MAX {
-            if crate::AMSTERDAM_REPRICED_OPCODES.contains(&opcode)
-                || crate::AMSTERDAM_OPCODES.contains(&opcode)
-            {
+            if crate::AMSTERDAM_REPRICED_OPCODES.contains(&opcode) {
                 continue;
             }
             assert_eq!(
@@ -8984,14 +8978,68 @@ mod test {
         }
     }
 
+    /// `SLOTNUM; PUSH1 0; MSTORE; PUSH1 32; PUSH1 0; RETURN`
+    fn slotnum_returning_code() -> Vec<u8> {
+        vec![SLOTNUM, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]
+    }
+
     #[test]
-    fn amsterdam_slotnum_is_invalid_like_osaka() {
-        let outcome = call_contract_on_osaka_and_amsterdam(vec![SLOTNUM, 0x00, 0x00]);
+    fn slotnum_is_invalid_before_amsterdam() {
+        let outcome = run_under_spec(
+            SpecId::OSAKA,
+            &[(contract_address(), slotnum_returning_code(), U256::ZERO)],
+            Some(contract_address()),
+            vec![],
+            U256::ZERO,
+        );
         assert!(
             matches!(outcome.result, ExecutionResult::Halt { .. }),
-            "SLOTNUM must halt, got {:?}",
+            "SLOTNUM must halt before Amsterdam, got {:?}",
             outcome.result
         );
+    }
+
+    #[test]
+    fn amsterdam_slotnum_returns_the_block_number() {
+        let outcome = run_under_spec_at_block(
+            SpecId::AMSTERDAM,
+            primitive_types::U256::from(1234u64),
+            &[(contract_address(), slotnum_returning_code(), U256::ZERO)],
+            Some(contract_address()),
+            vec![],
+            U256::ZERO,
+            |_| (),
+        )
+        .0;
+        assert_eq!(
+            U256::from_be_slice(outcome.result.output().unwrap()),
+            U256::from(1234u64),
+        );
+    }
+
+    #[test]
+    fn amsterdam_slotnum_costs_the_base_gas() {
+        // EIP-7843: SLOTNUM costs `GAS_BASE` (2), like POP.
+        let gas_used = |code: Vec<u8>| {
+            let outcome = run_under_spec(
+                SpecId::AMSTERDAM,
+                &[(contract_address(), code, U256::ZERO)],
+                Some(contract_address()),
+                vec![],
+                U256::ZERO,
+            );
+            assert!(outcome.result.is_success(), "{:?}", outcome.result);
+            outcome.result.tx_gas_used()
+        };
+        // SLOTNUM POP STOP only adds SLOTNUM and POP to STOP.
+        assert_eq!(gas_used(vec![SLOTNUM, POP, STOP]) - gas_used(vec![STOP]), 4);
+    }
+
+    #[test]
+    fn block_env_slot_num_is_the_block_number() {
+        let mut block_constants = BlockConstants::test_block_with_no_fees();
+        block_constants.number = primitive_types::U256::from(1234u64);
+        assert_eq!(crate::block_env(&block_constants).unwrap().slot_num, 1234);
     }
 
     #[test]

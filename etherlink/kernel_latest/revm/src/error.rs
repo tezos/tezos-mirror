@@ -92,6 +92,8 @@ pub enum EvmKernelError {
     KeySpace(#[from] KeySpaceError),
     #[error("Base fee per gas does not fit in u64")]
     BaseFeePerGasOverflow,
+    #[error("Block number does not fit in u64")]
+    SlotNumOverflow,
     #[error("Cannot bill the fees in gas: {0}")]
     GasForFees(#[from] GasConversionError),
     #[error("Insufficient gas to cover the non-execution fees (gas_limit={gas_limit}, gas_for_fees={gas_for_fees})")]
