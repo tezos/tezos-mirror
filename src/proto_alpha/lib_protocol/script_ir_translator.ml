@@ -1602,7 +1602,7 @@ let parse_key_hash ctxt :
       (* As unparsed with [Optimized]. *)
       let* ctxt = Gas.consume ctxt Typecheck_costs.key_hash_optimized in
       (* FIXME-PA: this is where bytes are parsed into an address. If we want
-         to handle tzx in Michelson, this must be updated carefully. *)
+         to handle tza in Michelson, this must be updated carefully. *)
       match
         Data_encoding.Binary.of_bytes_opt
           Signature.Public_key_hash.encoding

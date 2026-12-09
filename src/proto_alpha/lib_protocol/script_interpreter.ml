@@ -1248,7 +1248,7 @@ module Raw = struct
               (step [@ocaml.tailcall]) (ctxt, sc) gas k ks accu stack
           | IImplicit_account (_, k) ->
               let key = accu in
-              (* FIXME-PA tzx in Michelson *)
+              (* FIXME-PA tza in Michelson *)
               let key = Implicit_account_repr.Forbidden.of_pkh key in
               let res = Typed_implicit key in
               (step [@ocaml.tailcall]) g gas k ks res stack
@@ -1257,7 +1257,7 @@ module Raw = struct
               let res =
                 match address.destination with
                 | Contract (Implicit pkh) ->
-                    (* FIXME-PA tzx in Michelson *)
+                    (* FIXME-PA tza in Michelson *)
                     Some (Implicit_account_repr.Forbidden.to_pkh pkh)
                 | _ -> None
               in
@@ -1290,7 +1290,7 @@ module Raw = struct
           | ICreate_contract {storage_type; code; k; loc = _} ->
               (* Removed the instruction's arguments manager, spendable and delegatable *)
               let delegate = accu in
-              (* FIXME-PA tzx in Michelson *)
+              (* FIXME-PA tza in Michelson *)
               let delegate =
                 Option.map Implicit_account_repr.Forbidden.of_pkh delegate
               in
@@ -1305,7 +1305,7 @@ module Raw = struct
               (step [@ocaml.tailcall]) (ctxt, sc) gas k ks res stack
           | ISet_delegate (_, k) ->
               let delegate = accu in
-              (* FIXME-PA tzx in Michelson *)
+              (* FIXME-PA tza in Michelson *)
               let delegate =
                 Option.map Implicit_account_repr.Forbidden.of_pkh delegate
               in
@@ -1473,7 +1473,7 @@ module Raw = struct
           | INever _ -> ( match accu with _ -> .)
           | IVoting_power (_, k) ->
               let key_hash = accu in
-              (* FIXME-PA tzx in Michelson *)
+              (* FIXME-PA tza in Michelson *)
               let key_hash = Implicit_account_repr.Forbidden.of_pkh key_hash in
               let ctxt = update_context gas ctxt in
               let* ctxt, power = Vote.get_voting_power ctxt key_hash in
