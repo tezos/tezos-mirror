@@ -4,6 +4,7 @@
 
 //! Tezos operations
 
+use crate::key_name::InvalidKeyNameReason;
 use crate::lazy_storage_diff::LazyStorageDiffList;
 use crate::operation::{
     ManagerOperation, ManagerOperationContent, ManagerOperationContentConv,
@@ -189,6 +190,16 @@ pub struct BalanceOverflow {
     pub contract: Contract,
     pub balance: Mutez,
     pub amount: Mutez,
+}
+
+/// Why a keyring breaks the rules of keyrings.
+#[derive(Error, Debug, PartialEq, Eq)]
+pub enum StatefulAccountError {
+    #[error("Invalid key name {name:?}: {reason}.")]
+    InvalidKeyName {
+        name: String,
+        reason: InvalidKeyNameReason,
+    },
 }
 
 #[derive(Error, PartialEq, Eq)]
