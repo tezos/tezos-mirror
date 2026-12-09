@@ -116,7 +116,8 @@ fn unify_interpreter_error<'a>(
                 Err(_) => false,
             }
         }
-        (MutezOverflow(_, _), InterpretError::MutezOverflow) => true,
+        // The MIR interpreter reports a mutez overflow as `Overflow`.
+        (MutezOverflow(_, _), _) => false,
         (Overflow, InterpretError::Overflow) => true,
         // The MIR interpreter currently doesn't distinguish a "general overflow"
         // error from other failures. Treat this expectation as unmet rather

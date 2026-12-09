@@ -69,9 +69,9 @@ fn classify_tc_error(e: TcError) -> TezosXRuntimeError {
 /// [`classify_tc_error`]: every error must map to a catchable 4XX
 /// **except** kernel-side failures surfaced via
 /// [`InterpretError::EnshrinedViewDispatch`] (alias resolution,
-/// gas-conversion overflow, request-build, unclassifiable peer
-/// response) and [`InterpretError::AddressRegistryError`] (durable
-/// storage I/O), which route to [`TezosXRuntimeError::Custom`] (→ 500).
+/// request-build, unclassifiable peer response) and
+/// [`InterpretError::AddressRegistryError`] (durable storage I/O), which
+/// route to [`TezosXRuntimeError::Custom`] (→ 500).
 /// The `InvalidDestination` arm of `EnshrinedViewDispatch` is
 /// caller-controllable (Michelson `string` allows characters that
 /// `http::Uri` rejects), so it routes to `BadRequest` instead.
@@ -452,7 +452,7 @@ mod tests {
     #[test]
     fn classify_interpret_error_other_is_bad_request() {
         assert!(matches!(
-            classify_interpret_error(InterpretError::MutezOverflow),
+            classify_interpret_error(InterpretError::Overflow),
             TezosXRuntimeError::BadRequest(_)
         ));
     }
@@ -559,14 +559,14 @@ mod tests {
     /// supplied data (the destination URL the Michelson program passed)
     /// — caller-controllable malformed input must route to
     /// [`TezosXRuntimeError::BadRequest`] (4xx, catchable revert) so the
-    /// caller can recover. The other four `EnshrinedViewDispatchError`
-    /// variants (`AliasResolution`, `BudgetOverflow`, `DispatchSetup`,
+    /// caller can recover. The other three `EnshrinedViewDispatchError`
+    /// variants (`AliasResolution`, `DispatchSetup`,
     /// `UnclassifiableResponse`) represent kernel-side brokenness
     /// reachable from a MIR `VIEW staticcall_evm` and must route to
     /// [`TezosXRuntimeError::Custom`], which the gateway maps to a 5xx
     /// blueprint-abort. Pin every routing so a future arm reorder or
     /// guard typo cannot silently flip them; the inline `match` over
-    /// every variant is exhaustive, so a future 6th variant fails to
+    /// every variant is exhaustive, so a future 5th variant fails to
     /// compile until its expected routing is decided here.
     #[test]
     fn classify_interpret_error_enshrined_view_dispatch_routing() {
@@ -576,7 +576,6 @@ mod tests {
                 destination: "not-a-url".to_owned(),
             },
             AliasResolution,
-            BudgetOverflow,
             DispatchSetup,
             UnclassifiableResponse { status: 599 },
         ];
@@ -586,10 +585,7 @@ mod tests {
             // compile.
             let expected_is_bad_request = match &case {
                 InvalidDestination { .. } => true,
-                AliasResolution
-                | BudgetOverflow
-                | DispatchSetup
-                | UnclassifiableResponse { .. } => false,
+                AliasResolution | DispatchSetup | UnclassifiableResponse { .. } => false,
             };
             let actual = classify_interpret_error(InterpretError::EnshrinedViewDispatch(
                 case.clone(),

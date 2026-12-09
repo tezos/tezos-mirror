@@ -374,9 +374,8 @@ pub mod interpret_cost {
     use num_bigint::{BigInt, BigUint, Sign};
     use tezos_crypto_rs::public_key::PublicKey;
     use tezos_crypto_rs::CryptoError;
-    use thiserror::Error;
 
-    use super::{AsGasCost, BigIntByteSize, CompareError, CostOverflow, Gas, OutOfGas};
+    use super::{AsGasCost, BigIntByteSize, CompareError, CostOverflow, Gas};
     use crate::ast::{Micheline, Or, Ticket, TypedValue};
 
     pub const DIP: u32 = 10;
@@ -1297,14 +1296,6 @@ pub mod interpret_cost {
                 }
             }
         }
-    }
-
-    #[derive(Debug, Error)]
-    pub enum SigCostError {
-        #[error(transparent)]
-        OutOfGas(#[from] OutOfGas),
-        #[error(transparent)]
-        Crypto(#[from] CryptoError),
     }
 
     // correspond to cost_N_ICheck_signature_{ed25519,secp256k1,p256} in the

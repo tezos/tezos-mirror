@@ -4487,7 +4487,11 @@ mod tests {
         let source = bootstrap1();
         let src_account = init_account(rk.tez_accounts_mut(), &source.pkh, 50);
         src_account
-            .set_counter(rk.tez_accounts_mut(), &u64::MAX.into())
+            .set_balance_and_counter(
+                rk.tez_accounts_mut(),
+                &Mutez::try_from(50_u64).unwrap(),
+                &u64::MAX.into(),
+            )
             .unwrap();
 
         let branch = TezBlock::genesis_block_hash();
@@ -4733,91 +4737,6 @@ mod tests {
         );
 
         assert_eq!(receipt, expected_receipt);
-    }
-
-    // The live RLP `TezosImplicitAccount` derives an unrevealed account's
-    // manager from the account's own public-key hash (it stores only a
-    // *revealed* public key, never a separate manager pkh). It therefore
-    // cannot represent the standalone layout's "inconsistent manager" state:
-    // `set_manager_pk_hash_internal` is a no-op, so `force_set_manager_public_key_hash`
-    // leaves the manager consistent and the reveal succeeds. This pins that
-    // invariant (the `InconsistentHash` branch of `reveal` is unreachable for
-    // the live account) rather than the standalone-only failure path.
-    #[test]
-    fn reveal_manager_is_always_consistent_on_live_account() {
-        let mut host = MockKernelHost::default();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-
-        let source = bootstrap1();
-
-        let account = init_account(rk.tez_accounts_mut(), &source.pkh, 50);
-
-        // Attempting to plant an inconsistent manager pkh is a no-op on the
-        // live account: the manager stays `NotRevealed(source.pkh)`.
-        let inconsistent_pkh =
-            PublicKeyHash::from_b58check("tz1UEQcU7M43yUECMpKGJcxCVwHRaP819qhN")
-                .expect("PublicKeyHash b58 conversion should have succeed");
-
-        account
-            .force_set_manager_public_key_hash(rk.tez_accounts_mut(), &inconsistent_pkh)
-            .expect("Setting manager field should have succeed");
-
-        assert_eq!(
-            account.manager(rk.tez_accounts()).unwrap(),
-            Manager::NotRevealed(source.pkh.clone()),
-            "live account manager is derived from its own pkh, stays consistent"
-        );
-
-        let operation = make_reveal_operation(15, 1, 1000, 5, source.clone());
-
-        let processed = validate_and_apply_operation(
-            &mut rk,
-            &NotWiredRegistry,
-            &mut TezosXJournal::mock(RuntimeId::Ethereum),
-            operation.clone(),
-            &block_ctx!(),
-            false,
-            None,
-            None,
-        )
-        .expect(
-            "validate_and_apply_operation should not have failed with a kernel error",
-        );
-        let receipt = ProcessedOperation::into_receipts(processed);
-
-        let expected_receipt = vec![OperationWithMetadata {
-            content: operation.content[0].clone(),
-            receipt: OperationResultSum::Reveal(OperationResult {
-                balance_updates: vec![
-                    BalanceUpdate {
-                        balance: Balance::Account(Contract::Implicit(source.pkh.clone())),
-                        changes: -15,
-                        update_origin: UpdateOrigin::BlockApplication,
-                    },
-                    BalanceUpdate {
-                        balance: Balance::BlockFees,
-                        changes: 15,
-                        update_origin: UpdateOrigin::BlockApplication,
-                    },
-                ],
-                result: ContentResult::Applied(RevealSuccess {
-                    consumed_milligas: 148496_u64.into(),
-                }),
-                internal_operation_results: vec![],
-            }),
-        }];
-
-        assert_eq!(receipt, expected_receipt);
-        assert_eq!(
-            account.manager(rk.tez_accounts()).unwrap(),
-            Manager::Revealed(source.pk),
-            "reveal records the source's public key as the manager"
-        );
-        assert_eq!(
-            account.counter(rk.tez_accounts()).unwrap(),
-            1.into(),
-            "Counter should have been incremented"
-        );
     }
 
     // Test an invalid operation where the provided public key is inconsistent for the source

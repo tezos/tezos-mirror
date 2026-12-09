@@ -130,8 +130,8 @@ const EVM_CHAIN_ID_KEY: Key = Key::from_static(b"/chain_id");
 // `/tez/world_state` keyspace at this relative key.
 const MICHELSON_RUNTIME_CHAIN_ID_KEY: Key = Key::from_static(b"/chain_id");
 
-// The absolute form remains for its writers (migrations and tests write the
-// flag through the raw host); the reader goes through the `/base` keyspace.
+// The absolute form of the flag, for the tests that write it through the raw
+// host.
 #[cfg(test)]
 pub const ENABLE_TEZOS_RUNTIME: RefPath =
     RefPath::assert_from(b"/base/feature_flags/enable_tezos_runtime");
@@ -224,8 +224,7 @@ const DELAYED_INBOX_MIN_LEVELS_KEY: Key = Key::from_static(b"/delayed_inbox_min_
 const KEEP_EVENTS_KEY: Key = Key::from_static(b"/keep_rollup_events");
 
 // Key to the DAL feature flag, inside the `/base` keyspace. If there is
-// nothing at this key, DAL is not used. Both reader (`enable_dal`) and writer
-// (`tweak_dal_activation`, migration only) go through the keyspace; the key
+// nothing at this key, DAL is not used. The installer writes it, and the key
 // resolves to the durable path `/base/feature_flags/enable_dal`.
 const ENABLE_DAL_KEY: Key = Key::from_static(b"/feature_flags/enable_dal");
 
@@ -236,9 +235,9 @@ const ENABLE_DAL_KEY: Key = Key::from_static(b"/feature_flags/enable_dal");
 const DISABLE_LEGACY_DAL_SIGNALS_KEY: Key =
     Key::from_static(b"/feature_flags/disable_legacy_dal_signals");
 
-// Key to the DAL slot indices to use, inside the `/base` keyspace. Both
-// reader (`dal_slots`) and writer (`store_dal_slots`, migration only) go
-// through the keyspace; the key resolves to the durable path `/base/dal_slots`.
+// Key to the DAL slot indices to use, inside the `/base` keyspace. The
+// installer writes it, and the key resolves to the durable path
+// `/base/dal_slots`.
 const DAL_SLOTS_KEY: Key = Key::from_static(b"/dal_slots");
 
 // Key to the whitelist of authorized DAL publishers (public key hashes).
@@ -913,8 +912,8 @@ pub fn delete_block_in_progress(common_world_state: &mut impl KeySpace) {
 
 pub fn enable_dal(base: &impl KeySpace, is_evm_node: bool) -> bool {
     // When run from the EVM node, the DAL feature is always considered as
-    // disabled. The flag is passed as a boolean because it is read through
-    // the raw host at bootstrap, before any keyspace exists.
+    // disabled. The flag comes from the common configuration, which reads it
+    // once per run.
     base.contains(&ENABLE_DAL_KEY) && !is_evm_node
 }
 

@@ -42,8 +42,8 @@ use tezosx_types::StorageReadErrorKind;
 
 pub struct EtherlinkVMDB<'a, 'host, Host: KeySpaceLoader, R> {
     pub registry: &'a R,
-    /// Runtime keyspaces handle. Durable access goes through
-    /// `self.rk.host()` / `self.rk.host_mut()` (the wrapped storage).
+    /// The keyspaces through which the database reads and writes the durable
+    /// storage.
     pub rk: &'a mut RuntimeKeyspaces<'host, Host>,
     /// Constants for the current block
     pub(crate) block: &'a BlockConstants,

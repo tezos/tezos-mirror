@@ -99,10 +99,10 @@ impl From<TransferError> for CracError {
                 CracError::BlockAbort(format!("internal error during transfer: {e}"))
             }
             // Peer-runtime brokenness surfaced via MIR `VIEW
-            // staticcall_evm` (5xx, gas-budget translation overflow,
-            // dispatch-request build) — same EVM-runtime breakage
-            // would surface as `CracError::BlockAbort` on the
-            // gateway-HTTP entrypoint path; the view path must agree.
+            // staticcall_evm` (alias resolution, dispatch-request build,
+            // unclassifiable peer response) — same EVM-runtime breakage
+            // would surface as `CracError::BlockAbort` on the gateway-HTTP
+            // entrypoint path; the view path must agree.
             TransferError::EnshrinedViewDispatchAbort(_) => {
                 CracError::BlockAbort(format!("enshrined view dispatch: {e}"))
             }
@@ -2095,8 +2095,7 @@ fn is_cross_runtime_oog(status: http::StatusCode) -> bool {
 ///   statuses today, so 1xx/3xx are unreachable; the typed variant
 ///   surfaces the status code if that ever changes.
 ///
-/// Internal failures (alias resolution, gas-unit overflow,
-/// request-build) surface as typed
+/// Internal failures (alias resolution, request-build) surface as typed
 /// [`EnshrinedViewDispatchError`](mir::interpreter::EnshrinedViewDispatchError)
 /// variants; the caller (`view.rs::classify_interpret_error`) routes
 /// them to `TezosXRuntimeError::Custom` (→ 500) so they don't

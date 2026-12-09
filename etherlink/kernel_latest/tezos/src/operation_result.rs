@@ -412,14 +412,13 @@ impl From<mir::interpreter::ContractInterpretError> for TransferError {
         use mir::interpreter::{
             ContractInterpretError, EnshrinedViewDispatchError, InterpretError,
         };
-        // Peer-runtime brokenness (5xx, gas-budget overflow, dispatch-
-        // request build) reaching MIR via `VIEW staticcall_evm` must
-        // map to the block-abort lane, not collapse onto the generic
-        // operation-failure string — same `CracError::BlockAbort`
-        // outcome the gateway-HTTP classifier produces on the
-        // entrypoint path. `InvalidDestination` is the one caller-
-        // controllable variant and stays on the operation-failure
-        // lane.
+        // Peer-runtime brokenness (alias resolution, dispatch-request build,
+        // unclassifiable peer response) reaching MIR via `VIEW
+        // staticcall_evm` must map to the block-abort lane, not collapse onto
+        // the generic operation-failure string — same `CracError::BlockAbort`
+        // outcome the gateway-HTTP classifier produces on the entrypoint
+        // path. `InvalidDestination` is the one caller-controllable variant
+        // and stays on the operation-failure lane.
         if let ContractInterpretError::InterpretError(
             InterpretError::EnshrinedViewDispatch(ref inner),
         ) = err

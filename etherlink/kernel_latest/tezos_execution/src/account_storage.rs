@@ -676,9 +676,6 @@ impl TezosOriginatedAccount {
         })
     }
 
-    /// Returns the code size that the `/info` record of the contract holds.
-    ///
-    /// Fails as [`Self::read_info`] does.
     /// [Self::storage], with the durable read charged before it happens, at
     /// the same cost — the base charge included on an enshrined contract,
     /// whose storage is synthetic. Prefer it over [Self::storage] likewise.
@@ -703,21 +700,14 @@ impl TezosOriginatedAccount {
         )
     }
 
+    /// Returns the code size that the `/info` record of the contract holds.
+    ///
+    /// Fails as [`Self::read_info`] does.
     pub fn code_size(
         &self,
         tez_accounts: &impl KeySpace,
     ) -> Result<Zarith, KeySpaceError<StorageReadErrorKind>> {
         Ok(self.read_info(tez_accounts)?.code_size.into())
-    }
-
-    /// Returns the storage size that the `/info` record of the contract holds.
-    ///
-    /// Fails as [`Self::read_info`] does.
-    pub fn storage_size(
-        &self,
-        tez_accounts: &mut impl KeySpace,
-    ) -> Result<Narith, KeySpaceError<StorageReadErrorKind>> {
-        Ok(self.read_info(tez_accounts)?.storage_size)
     }
 
     /// Returns the contract's `used_bytes` watermark, or `0` if nothing
@@ -1054,11 +1044,6 @@ struct TezosAccountInfoUpdate<'a, K: KeySpace> {
 }
 
 impl<K: KeySpace> TezosAccountInfoUpdate<'_, K> {
-    fn with_nonce(mut self, nonce: u64) -> Self {
-        self.info.nonce = nonce;
-        self
-    }
-
     fn with_pub_key(mut self, pub_key: PublicKey) -> Self {
         self.info.pub_key = Some(pub_key);
         self
@@ -1091,7 +1076,7 @@ impl TezosAccount for TezosImplicitAccount {
     }
 
     /// Also fails with a read error when the record of the account does not decode, and
-    /// with a write error when `balance` does not fit in 256 bits.
+    /// with a write error when the keyspace refuses the record.
     fn set_balance(
         &self,
         tez_accounts: &mut impl KeySpace,
@@ -1132,23 +1117,6 @@ impl TezosImplicitAccount {
         }
     }
 
-    /// Sets the counter of the account to `counter`, and creates the record of the
-    /// account when it is absent.
-    ///
-    /// Fails with a read error when the record of the account does not decode, and with a
-    /// write error when `counter` does not fit in a `u64`.
-    pub fn set_counter(
-        &self,
-        tez_accounts: &mut impl KeySpace,
-        counter: &Narith,
-    ) -> Result<(), KeySpaceError> {
-        let update = self.info_update(tez_accounts)?;
-        let nonce = counter_to_nonce(counter).map_err(|kind| {
-            KeySpaceError::write(update.tez_accounts.name(), &self.key, kind)
-        })?;
-        update.with_nonce(nonce).apply()
-    }
-
     /// Sets the balance and the counter of the account in one write of its record, and
     /// creates the record when it is absent.
     ///
@@ -1185,17 +1153,6 @@ impl TezosImplicitAccount {
         }
     }
 
-    /// Does nothing, and never fails.
-    pub fn set_manager_pk_hash_internal(
-        &self,
-        _tez_accounts: &mut impl KeySpace,
-        _public_key_hash: &PublicKeyHash,
-    ) -> Result<(), KeySpaceError> {
-        // In TezosX, we do not need this function which is used in Tezlink
-        // only for backward compatibility.
-        Ok(())
-    }
-
     /// Records `public_key` as the revealed public key of the account, and creates the
     /// record of the account when it is absent.
     ///
@@ -1217,31 +1174,11 @@ impl TezosImplicitAccount {
         Ok(get_tezos_account_info_at(tez_accounts, &self.key)?.is_some())
     }
 
-    /// Does nothing, and never fails.
-    pub fn set_manager_public_key_hash(
-        &self,
-        tez_accounts: &mut impl KeySpace,
-    ) -> Result<(), KeySpaceError> {
-        self.set_manager_pk_hash_internal(tez_accounts, self.pkh())
-    }
-
-    /// This function is used to test a situation in which we have an
-    /// inconsistent manager pkh for an implicit account.
-    ///
-    /// Never fails.
-    #[cfg(test)]
-    pub fn force_set_manager_public_key_hash(
-        &self,
-        tez_accounts: &mut impl KeySpace,
-        pkh: &PublicKeyHash,
-    ) -> Result<(), KeySpaceError> {
-        self.set_manager_pk_hash_internal(tez_accounts, pkh)
-    }
-
     /// Allocate an account in the durable storage. Does nothing if account was
     /// already allocated.
     ///
-    /// Fails as [`Self::allocated`] does.
+    /// Fails as [`Self::allocated`] does, and with a write error when the keyspace
+    /// refuses the record.
     pub fn allocate(
         &self,
         tez_accounts: &mut impl KeySpace,
@@ -1249,14 +1186,12 @@ impl TezosImplicitAccount {
         if self.allocated(tez_accounts)? {
             return Ok(true);
         }
+        // TODO: use a global counter instead of initializing counter at 0
         write_tezos_account_info_at(
             tez_accounts,
             &self.key,
             TezosAccountInfo::default(),
         )?;
-        // TODO: use a global counter instead of initializing counter at 0
-        self.set_counter(tez_accounts, &0u64.into())?;
-        self.set_manager_public_key_hash(tez_accounts)?;
         Ok(false)
     }
 }
@@ -1536,10 +1471,11 @@ mod test {
     }
 
     #[test]
-    fn test_set_and_read_counter() {
+    fn test_set_and_read_balance_and_counter() {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
+        let balance = Mutez::try_from(42u64).unwrap();
         let counter: Narith = 6u64.into();
 
         let contract = Contract::from_b58check(BOOTSTRAP1_PKH)
@@ -1548,13 +1484,17 @@ mod test {
         let account = implicit_of(&contract);
 
         let () = account
-            .set_counter(rk.tez_accounts_mut(), &counter)
-            .expect("set_counter should have succeeded");
+            .set_balance_and_counter(rk.tez_accounts_mut(), &balance, &counter)
+            .expect("set_balance_and_counter should have succeeded");
 
+        let read_balance = account
+            .balance(rk.tez_accounts())
+            .expect("read_balance should have succeeded");
         let read_counter = account
             .counter(rk.tez_accounts())
             .expect("read_counter should have succeeded");
 
+        assert_eq!(balance, read_balance);
         assert_eq!(counter, read_counter);
     }
 
@@ -1620,7 +1560,7 @@ mod test {
     }
 
     #[test]
-    fn test_set_read_manager_public_key_hash() {
+    fn test_read_manager_of_an_unrevealed_account() {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
@@ -1631,12 +1571,12 @@ mod test {
         let contract = Contract::Implicit(pkh);
         let account = implicit_of(&contract);
 
+        account
+            .allocate(rk.tez_accounts_mut())
+            .expect("Account initialization should have succeeded");
+
         let pkh = PublicKeyHash::from_b58check(BOOTSTRAP1_PKH)
             .expect("PublicKeyHash base58 conversion should succeeded");
-
-        let () = account
-            .set_manager_public_key_hash(rk.tez_accounts_mut())
-            .expect("set_manager_public_key_hash should have succeeded");
 
         let manager = Manager::NotRevealed(pkh);
 

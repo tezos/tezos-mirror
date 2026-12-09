@@ -31,7 +31,6 @@ use crate::ast::*;
 use crate::bls;
 use crate::context::{CtxTrait, TypecheckingCtx};
 use crate::gas::{interpret_cost, CompareError, CostOverflow, OutOfGas};
-use crate::interpreter::interpret_cost::SigCostError;
 use crate::lexer::Prim;
 use crate::serializer::DecodeError;
 use crate::stack::*;
@@ -49,12 +48,6 @@ pub enum InterpretError {
     /// Cryptographic error.
     #[error(transparent)]
     CryptoError(#[from] CryptoError),
-    /// When performing mutez arithmetic, an overflow occurred.
-    #[error("mutez overflow")]
-    MutezOverflow,
-    /// During a type conversion, a negative mutez was found.
-    #[error("negative mutez")]
-    NegativeMutez,
     /// Interpreter reached a `FAILWITH` instruction. Carries the type of the
     /// failed value and its binary Micheline, unparsed in optimized legacy
     /// mode. L1 unparses it in `Optimized` mode instead, so combs of 4 or
@@ -213,8 +206,6 @@ pub enum EnshrinedViewDispatchError {
         "enshrined view dispatch: could not resolve caller alias in the peer runtime"
     )]
     AliasResolution,
-    #[error("enshrined view dispatch: gas-budget translation overflow")]
-    BudgetOverflow,
     /// Destination string supplied by the Michelson caller could not be
     /// parsed into a valid URL. Caller-side mistake — routes to 400.
     #[error("enshrined view dispatch: invalid destination {destination:?}")]
@@ -279,15 +270,6 @@ impl From<BorrowedUnparseError> for InterpretError {
                     InterpretInvariant::UnparsedValueLacksProperty(prop),
                 )
             }
-        }
-    }
-}
-
-impl From<SigCostError> for InterpretError {
-    fn from(e: SigCostError) -> Self {
-        match e {
-            SigCostError::Crypto(err) => err.into(),
-            SigCostError::OutOfGas(err) => err.into(),
         }
     }
 }

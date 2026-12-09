@@ -21,7 +21,6 @@ const ZERO_SIGNATURE: [u8; 64] = [0u8; 64];
 use tezos_data_encoding::{enc::BinWriter, types::Narith};
 use tezos_evm_logging::{log, Level::*};
 use tezos_execution::{
-    account_storage::TezosAccount,
     context, cross_runtime_transfer,
     enshrined_contracts::{self, CracError},
     mir_ctx::{InterpretContext, OperationCtx, TcCtx},
@@ -1566,15 +1565,6 @@ impl TezosRuntime {
         #[allow(clippy::disallowed_methods)]
         Ok(set_tezos_account_info_at(tez_accounts, &key, info)?)
     }
-
-    // Used for debug while we don't have our own originated account implementation.
-    pub fn get_originated_account_balance(
-        tez_accounts: &impl KeySpace,
-        kt1: &ContractKt1Hash,
-    ) -> Result<Mutez, TezosXRuntimeError> {
-        let originated_account = TezosOriginatedAccount::from_kt1(kt1)?;
-        Ok(originated_account.balance(tez_accounts)?)
-    }
 }
 
 #[cfg(all(test, feature = "testing"))]
@@ -1587,6 +1577,7 @@ mod tests {
     use tezos_ethereum::block::BlockConstants;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, RuntimeKeyspaces};
+    use tezos_execution::account_storage::TezosAccount;
     use tezosx_journal::TezosXHashes;
 
     use super::*;
@@ -2139,9 +2130,10 @@ mod tests {
             .expect("ensure_alias should succeed");
 
         let kt1 = ContractKt1Hash::from(blake2b::digest_160(evm_address.as_bytes()));
-        let balance =
-            TezosRuntime::get_originated_account_balance(rk.tez_accounts(), &kt1)
-                .expect("should read balance");
+        let balance = TezosOriginatedAccount::from_kt1(&kt1)
+            .unwrap()
+            .balance(rk.tez_accounts())
+            .expect("should read balance");
         assert_eq!(balance, Mutez::ZERO);
     }
 

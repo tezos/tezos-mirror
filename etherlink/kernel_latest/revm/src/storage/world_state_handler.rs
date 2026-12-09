@@ -249,11 +249,9 @@ impl Default for AccountInfo {
 }
 
 impl AccountInfo {
-    // Upper bound used for optimizing reads in the durable storage.
-    // The fixed fields take 77 bytes and the origin field is bounded
-    // by the longest canonical native address; `rlp_bytes_checked`
-    // enforces the bound as it encodes, so a bounded read can never
-    // truncate.
+    // Upper bound on the encoded record. The fixed fields take 77 bytes
+    // and the origin field is bounded by the longest canonical native
+    // address. `rlp_bytes_checked` refuses a longer record as it encodes.
     //
     // The record can only grow: the fixed fields (balance, nonce, code
     // hash) are constant-size and the origin moves from `Unclassified`
@@ -286,8 +284,7 @@ impl AccountInfo {
         s.append(&self.code_hash.0.as_slice());
         s.append(&origin_bytes.as_slice());
         let bytes: Vec<u8> = s.out().to_vec();
-        // Records larger than the read bound must never reach the
-        // storage, or the bounded read in `info` would truncate them.
+        // No record longer than the bound reaches the storage.
         if bytes.len() > Self::MAX_RLP_SIZE {
             return Err(EvmDbError::UnexpectedBytesLength {
                 expected: Self::MAX_RLP_SIZE,
@@ -853,7 +850,7 @@ mod test {
     }
 
     #[test]
-    fn account_info_size_within_read_bound() {
+    fn account_info_size_within_bound() {
         use crate::storage::world_state_handler::{AccountInfo, AccountOrigin};
         use tezosx_interfaces::{AliasInfo, RuntimeId};
 
@@ -875,7 +872,7 @@ mod test {
         assert!(alias_size <= AccountInfo::MAX_RLP_SIZE);
 
         // A pathological native address larger than the bound is
-        // refused at write time instead of truncating later reads.
+        // refused at write time.
         let info = AccountInfo {
             origin: AccountOrigin::Alias(AliasInfo {
                 runtime: RuntimeId::Ethereum,
