@@ -3,6 +3,7 @@
 //
 // SPDX-License-Identifier: MIT
 
+use tezos_smart_rollup_keyspace::extensions::KeySpaceExtNum;
 use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceError, ReadKind};
 use tezos_storage::error::StorageReadErrorKind;
 use thiserror::Error;
@@ -28,45 +29,38 @@ impl From<KeySpaceError> for IndexableStorageError {
 /// `<prefix>/length` and the values at `<prefix>/<index>`.
 pub struct KeyspaceIndexableStorage {
     prefix: Key,
+    length_key: Key,
 }
 
 impl KeyspaceIndexableStorage {
-    pub fn new(prefix: Key) -> Self {
-        Self { prefix }
+    /// Returns the storage under `prefix`.
+    ///
+    /// Errors when `<prefix>/length` exceeds the maximum key size.
+    pub fn new(prefix: Key) -> Result<Self, KeyError> {
+        let length_key = prefix.concat("/length")?;
+        Ok(Self { prefix, length_key })
     }
 
-    fn value_key(&self, index: u64) -> Result<Key, IndexableStorageError> {
+    fn value_key(&self, index: u64) -> Result<Key, KeyError> {
         // The index being an integer, it is always a valid key segment; the
         // construction can only fail if `prefix` plus the segment exceeds
         // the maximum key size.
-        Key::try_from(format!("{}/{}", self.prefix, index)).map_err(Into::into)
+        self.prefix.concat(format!("/{index}"))
     }
 
-    fn length_key(&self) -> Result<Key, IndexableStorageError> {
-        Key::try_from(format!("{}/length", self.prefix)).map_err(Into::into)
-    }
-
-    /// `length` returns the number of keys in the storage. If the length
-    /// key does not exist, the storage is considered as empty and returns
-    /// '0'.
-    pub fn length(&self, ks: &impl KeySpace) -> Result<u64, IndexableStorageError> {
-        // The buffer is zero-initialised and the read size deliberately
-        // unchecked, so a missing key is an empty storage and a short value
-        // is zero-extended.
-        let mut bytes = [0u8; std::mem::size_of::<u64>()];
-        match ks.read(&self.length_key()?, 0, &mut bytes) {
-            Some(_) => Ok(u64::from_le_bytes(bytes)),
-            None => Ok(0),
-        }
+    /// Returns the number of values in the storage: the little-endian `u64`
+    /// at `<prefix>/length`, or 0 when that value is absent or shorter than
+    /// 8 bytes.
+    pub fn length(&self, ks: &impl KeySpace) -> u64 {
+        ks.get_le_or(&self.length_key, 0)
     }
 
     fn store_length(
         &self,
         ks: &mut impl KeySpace,
         length: u64,
-    ) -> Result<(), IndexableStorageError> {
-        ks.set(&self.length_key()?, length.to_le_bytes())
-            .map_err(Into::into)
+    ) -> Result<(), KeySpaceError> {
+        ks.store_le(&self.length_key, &length)
     }
 
     /// Returns the value at the given index. Fails if the index is greater
@@ -76,7 +70,7 @@ impl KeyspaceIndexableStorage {
         ks: &impl KeySpace,
         index: u64,
     ) -> Result<Vec<u8>, IndexableStorageError> {
-        let length = self.length(ks)?;
+        let length = self.length(ks);
         if index >= length {
             return Err(IndexableStorageError::IndexOutOfBounds);
         };
@@ -97,7 +91,7 @@ impl KeyspaceIndexableStorage {
         ks: &mut impl KeySpace,
         value: &[u8],
     ) -> Result<(), IndexableStorageError> {
-        let new_index = self.length(ks)?;
+        let new_index = self.length(ks);
         self.store_length(ks, new_index + 1)?;
         ks.set(&self.value_key(new_index)?, value)
             .map_err(Into::into)
@@ -113,19 +107,20 @@ impl KeyspaceIndexableStorage {
         if values.is_empty() {
             return Ok(());
         }
-        let base_index = self.length(ks)?;
+        let base_index = self.length(ks);
         for (i, value) in values.iter().enumerate() {
             ks.set(&self.value_key(base_index + i as u64)?, value)?;
         }
         self.store_length(ks, base_index + values.len() as u64)
+            .map_err(Into::into)
     }
 
     pub fn clear(&self, ks: &mut impl KeySpace) -> Result<(), IndexableStorageError> {
-        let length = self.length(ks)?;
+        let length = self.length(ks);
         for index in 0..length {
             ks.delete(&self.value_key(index)?);
         }
-        ks.delete(&self.length_key()?);
+        ks.delete(&self.length_key);
         Ok(())
     }
 }
@@ -138,14 +133,23 @@ mod tests {
     use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
     fn keyspace_storage() -> KeyspaceIndexableStorage {
-        KeyspaceIndexableStorage::new(Key::from_bytes(b"/values").unwrap())
+        KeyspaceIndexableStorage::new(Key::from_bytes(b"/values").unwrap()).unwrap()
     }
 
     #[test]
     fn test_keyspace_empty() {
         let mut host = MockKernelHost::default();
         let ks = host.load_or_create("/indexed".parse().unwrap()).unwrap();
-        assert_eq!(keyspace_storage().length(&ks).unwrap(), 0);
+        assert_eq!(keyspace_storage().length(&ks), 0);
+    }
+
+    #[test]
+    fn test_keyspace_short_length_is_empty() {
+        let mut host = MockKernelHost::default();
+        let mut ks = host.load_or_create("/indexed".parse().unwrap()).unwrap();
+        ks.set(&Key::from_static(b"/values/length"), [1u8; 4])
+            .unwrap();
+        assert_eq!(keyspace_storage().length(&ks), 0);
     }
 
     #[test]
@@ -156,7 +160,7 @@ mod tests {
 
         storage.push_value(&mut ks, b"value").unwrap();
 
-        assert_eq!(storage.length(&ks).unwrap(), 1);
+        assert_eq!(storage.length(&ks), 1);
         assert_eq!(storage.get_value(&ks, 0).unwrap(), b"value".to_vec());
         assert_eq!(
             storage.get_value(&ks, 1),
@@ -175,13 +179,13 @@ mod tests {
             .push_values(&mut ks, &[b"new1".to_vec(), b"new2".to_vec()])
             .unwrap();
 
-        assert_eq!(storage.length(&ks).unwrap(), 3);
+        assert_eq!(storage.length(&ks), 3);
         assert_eq!(storage.get_value(&ks, 0).unwrap(), b"existing".to_vec());
         assert_eq!(storage.get_value(&ks, 1).unwrap(), b"new1".to_vec());
         assert_eq!(storage.get_value(&ks, 2).unwrap(), b"new2".to_vec());
 
         storage.clear(&mut ks).unwrap();
-        assert_eq!(storage.length(&ks).unwrap(), 0);
+        assert_eq!(storage.length(&ks), 0);
         assert_eq!(
             storage.get_value(&ks, 0),
             Err(IndexableStorageError::IndexOutOfBounds)

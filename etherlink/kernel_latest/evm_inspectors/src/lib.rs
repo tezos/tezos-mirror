@@ -14,7 +14,7 @@ use revm::{
     Inspector,
 };
 use struct_logger::{StructLogger, StructLoggerInput};
-use tezos_smart_rollup_keyspace::KeySpace;
+use tezos_smart_rollup_keyspace::{KeyError, KeySpace};
 
 /// Access to the `/common_world_state` keyspace, where the tracers write.
 pub trait HasCommonWorldState {
@@ -38,16 +38,22 @@ pub enum TracerInput {
 }
 
 impl TracerInput {
-    pub fn tracer(&self) -> Tracer {
+    /// Returns the tracer of this input.
+    ///
+    /// Errors when the keys of the struct logs exceed the maximum key size.
+    pub fn tracer(&self) -> Result<Tracer, KeyError> {
         match self {
             TracerInput::CallTracer(CallTracerInput {
                 config,
                 transaction_hash,
-            }) => Tracer::CallTracer(CallTracer::new(*config, *transaction_hash)),
+            }) => Ok(Tracer::CallTracer(CallTracer::new(
+                *config,
+                *transaction_hash,
+            ))),
             TracerInput::StructLogger(StructLoggerInput {
                 config,
                 transaction_hash,
-            }) => Tracer::StructLogger(StructLogger::new(*config, *transaction_hash)),
+            }) => StructLogger::new(*config, *transaction_hash).map(Tracer::StructLogger),
         }
     }
 }

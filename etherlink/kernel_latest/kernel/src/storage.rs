@@ -987,6 +987,12 @@ pub fn read_dal_publishers_whitelist(
         .map(|DalPublishersWhitelist(pkhs)| pkhs))
 }
 
+/// Returns the rollup events index under [`EVENTS_KEY`].
+fn events() -> KeyspaceIndexableStorage {
+    KeyspaceIndexableStorage::new(EVENTS_KEY)
+        .expect("`/rollup_events/length` is a valid key")
+}
+
 pub fn clear_events(base: &mut impl KeySpace) -> anyhow::Result<()> {
     // The `keep_rollup_events` flag and the events index both live under the
     // `/base` keyspace, so the threaded handle covers the whole operation.
@@ -996,14 +1002,12 @@ pub fn clear_events(base: &mut impl KeySpace) -> anyhow::Result<()> {
         base.delete(&KEEP_EVENTS_KEY);
         Ok(())
     } else {
-        let index = KeyspaceIndexableStorage::new(EVENTS_KEY);
-        index.clear(base).map_err(Into::into)
+        events().clear(base).map_err(Into::into)
     }
 }
 
 pub fn store_event(base: &mut impl KeySpace, event: &Event) -> anyhow::Result<()> {
-    let index = KeyspaceIndexableStorage::new(EVENTS_KEY);
-    index
+    events()
         .push_value(base, &event.rlp_bytes())
         .map_err(Into::into)
 }

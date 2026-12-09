@@ -32,20 +32,14 @@ pub fn trace_tx_key(hash: &Option<B256>, segment: &[u8]) -> Result<Key, KeyError
 pub fn call_trace_storage(
     hash: &Option<B256>,
 ) -> Result<KeyspaceIndexableStorage, KeyError> {
-    Ok(KeyspaceIndexableStorage::new(trace_tx_key(
-        hash,
-        CALL_TRACE_SEGMENT,
-    )?))
+    KeyspaceIndexableStorage::new(trace_tx_key(hash, CALL_TRACE_SEGMENT)?)
 }
 
 /// Struct logs of `hash`, in the `/common_world_state` keyspace.
 pub fn struct_logs_storage(
     hash: &Option<B256>,
 ) -> Result<KeyspaceIndexableStorage, KeyError> {
-    Ok(KeyspaceIndexableStorage::new(trace_tx_key(
-        hash,
-        STRUCT_LOGS_SEGMENT,
-    )?))
+    KeyspaceIndexableStorage::new(trace_tx_key(hash, STRUCT_LOGS_SEGMENT)?)
 }
 
 pub fn flush_call_traces(
@@ -88,13 +82,18 @@ pub fn store_return_value(
     Ok(())
 }
 
+/// Appends `struct_log` to `struct_logs`, the storage that
+/// [`struct_logs_storage`] returns.
+///
+/// Errors when the key of the new struct log exceeds the maximum key size, or
+/// when the write fails.
 pub fn store_struct_log(
     common_world_state: &mut impl KeySpace,
     struct_log: &StructLog,
-    hash: &Option<B256>,
+    struct_logs: &KeyspaceIndexableStorage,
 ) -> Result<(), InspectorError> {
     let encoded_struct_log = rlp::encode(struct_log);
-    struct_logs_storage(hash)?.push_value(common_world_state, &encoded_struct_log)?;
+    struct_logs.push_value(common_world_state, &encoded_struct_log)?;
     log!(Debug, "Store struct log: {encoded_struct_log:?}");
     Ok(())
 }
@@ -122,7 +121,12 @@ mod tests {
         store_trace_gas(rk.common_world_state_mut(), 21000, &hash).unwrap();
         store_trace_failed(rk.common_world_state_mut(), false, &hash).unwrap();
         store_return_value(rk.common_world_state_mut(), b"out", &hash).unwrap();
-        store_struct_log(rk.common_world_state_mut(), &struct_log, &hash).unwrap();
+        store_struct_log(
+            rk.common_world_state_mut(),
+            &struct_log,
+            &struct_logs_storage(&hash).unwrap(),
+        )
+        .unwrap();
         flush_call_traces(rk.common_world_state_mut(), &[b"root".to_vec()], &None)
             .unwrap();
 

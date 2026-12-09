@@ -2671,7 +2671,7 @@ mod test {
             // With no tx hash on the tracer the traces land under the
             // hash-less trace root.
             let store = call_trace_storage(&None).unwrap();
-            let len = store.length(rk.common_world_state()).unwrap();
+            let len = store.length(rk.common_world_state());
             (0..len)
                 .map(|i| store.get_value(rk.common_world_state(), i).unwrap())
                 .collect()
@@ -2755,9 +2755,8 @@ mod test {
 
             let registry = Registry::new();
             let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-            journal
-                .evm
-                .set_tracer(Tracer::StructLogger(StructLogger::new(
+            journal.evm.set_tracer(Tracer::StructLogger(
+                StructLogger::new(
                     StructLoggerConfig {
                         enable_memory: false,
                         enable_return_data: false,
@@ -2765,7 +2764,9 @@ mod test {
                         disable_storage: true,
                     },
                     None,
-                )));
+                )
+                .unwrap(),
+            ));
 
             run_transaction(
                 &mut rk,
@@ -2785,7 +2786,7 @@ mod test {
             .unwrap();
 
             let store = struct_logs_storage(&None).unwrap();
-            let len = store.length(rk.common_world_state()).unwrap();
+            let len = store.length(rk.common_world_state());
             (0..len)
                 .map(|i| {
                     let log = store.get_value(rk.common_world_state(), i).unwrap();
@@ -6188,7 +6189,7 @@ mod test {
             tx_hash: B256,
         ) -> Vec<Vec<u8>> {
             let storage = call_trace_storage(&Some(tx_hash)).unwrap();
-            let length = storage.length(common_world_state).unwrap();
+            let length = storage.length(common_world_state);
             (0..length)
                 .map(|index| storage.get_value(common_world_state, index).unwrap())
                 .collect()
@@ -6523,7 +6524,7 @@ mod test {
 
             // Read the flushed traces back and locate the top frame.
             let storage = call_trace_storage(&Some(tx_hash)).unwrap();
-            let length = storage.length(rk.common_world_state()).unwrap();
+            let length = storage.length(rk.common_world_state());
             let traces: Vec<Vec<u8>> = (0..length)
                 .map(|index| storage.get_value(rk.common_world_state(), index).unwrap())
                 .collect();
@@ -6647,7 +6648,7 @@ mod test {
                 .expect("tracer finalization should succeed");
 
             let storage = call_trace_storage(&Some(tx_hash)).unwrap();
-            let length = storage.length(rk.common_world_state()).unwrap();
+            let length = storage.length(rk.common_world_state());
             let traces: Vec<Vec<u8>> = (0..length)
                 .map(|index| storage.get_value(rk.common_world_state(), index).unwrap())
                 .collect();
