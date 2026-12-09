@@ -77,8 +77,8 @@ module Files = struct
   let debian_build =
     [
       "images/base-images/Dockerfile.debian-build";
-      (* files copied in Dockerfile except Makefile as many changes to
-         it should be irrelevant to debian packages *)
+      (* files copied in Dockerfile except Makefile: the image only runs
+         its build-deps target, which most changes to it do not affect *)
       "images/scripts/install_sccache_static.sh";
       "images/scripts/install_opam_static.sh";
       "scripts/kiss-fetch.sh";
