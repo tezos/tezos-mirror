@@ -1044,11 +1044,6 @@ struct TezosAccountInfoUpdate<'a, K: KeySpace> {
 }
 
 impl<K: KeySpace> TezosAccountInfoUpdate<'_, K> {
-    fn with_nonce(mut self, nonce: u64) -> Self {
-        self.info.nonce = nonce;
-        self
-    }
-
     fn with_pub_key(mut self, pub_key: PublicKey) -> Self {
         self.info.pub_key = Some(pub_key);
         self
@@ -1120,23 +1115,6 @@ impl TezosImplicitAccount {
             Some(info) => Ok(Narith::from(info.nonce)),
             None => Ok(Narith::from(0u64)),
         }
-    }
-
-    /// Sets the counter of the account to `counter`, and creates the record of the
-    /// account when it is absent.
-    ///
-    /// Fails with a read error when the record of the account does not decode, and with a
-    /// write error when `counter` does not fit in a `u64`.
-    pub fn set_counter(
-        &self,
-        tez_accounts: &mut impl KeySpace,
-        counter: &Narith,
-    ) -> Result<(), KeySpaceError> {
-        let update = self.info_update(tez_accounts)?;
-        let nonce = counter_to_nonce(counter).map_err(|kind| {
-            KeySpaceError::write(update.tez_accounts.name(), &self.key, kind)
-        })?;
-        update.with_nonce(nonce).apply()
     }
 
     /// Sets the balance and the counter of the account in one write of its record, and
@@ -1493,10 +1471,11 @@ mod test {
     }
 
     #[test]
-    fn test_set_and_read_counter() {
+    fn test_set_and_read_balance_and_counter() {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
+        let balance = Mutez::try_from(42u64).unwrap();
         let counter: Narith = 6u64.into();
 
         let contract = Contract::from_b58check(BOOTSTRAP1_PKH)
@@ -1505,13 +1484,17 @@ mod test {
         let account = implicit_of(&contract);
 
         let () = account
-            .set_counter(rk.tez_accounts_mut(), &counter)
-            .expect("set_counter should have succeeded");
+            .set_balance_and_counter(rk.tez_accounts_mut(), &balance, &counter)
+            .expect("set_balance_and_counter should have succeeded");
 
+        let read_balance = account
+            .balance(rk.tez_accounts())
+            .expect("read_balance should have succeeded");
         let read_counter = account
             .counter(rk.tez_accounts())
             .expect("read_counter should have succeeded");
 
+        assert_eq!(balance, read_balance);
         assert_eq!(counter, read_counter);
     }
 

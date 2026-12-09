@@ -4487,7 +4487,11 @@ mod tests {
         let source = bootstrap1();
         let src_account = init_account(rk.tez_accounts_mut(), &source.pkh, 50);
         src_account
-            .set_counter(rk.tez_accounts_mut(), &u64::MAX.into())
+            .set_balance_and_counter(
+                rk.tez_accounts_mut(),
+                &Mutez::try_from(50_u64).unwrap(),
+                &u64::MAX.into(),
+            )
             .unwrap();
 
         let branch = TezBlock::genesis_block_hash();
