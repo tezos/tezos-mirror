@@ -11,7 +11,7 @@ module CI = Cacio.Shared
    [alpine-docker-ci] base image they use: the DOCKER_VERSION they pass, that
    image's tag and the [dind] service built from it all have to agree, which is
    why they share one definition (see [Base_images] in [tezos_ci.ml]). Also
-   read as [Docker.version] by [debian_repository.ml] and [release_tag.ml]. *)
+   read as [Docker.version] by [release_tag.ml]. *)
 let version = Tezos_ci.Images.Base_images.docker_version
 
 (* Variables and environment of jobs that build or merge Docker images,

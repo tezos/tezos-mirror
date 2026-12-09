@@ -11,13 +11,8 @@
 
 type name = Debian | Ubuntu
 
-let name_for_humans = function Debian -> "Debian" | Ubuntu -> "Ubuntu"
-
-let name_for_scripts distro = String.lowercase_ascii (name_for_humans distro)
-
-(* The set of Debian/Ubuntu releases Octez ships packages for.
-   Editing this affects base-image builds (base_images.ml),
-   the Full debian-repository test matrix (debian_repository.ml),
+(* The set of Debian/Ubuntu releases the CI supports.
+   Editing this affects base-image builds (base_images.ml)
    and security scans (security_scans.ml). *)
 let supported_releases = function
   | Debian -> ["trixie"]
