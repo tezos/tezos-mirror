@@ -10,12 +10,163 @@ Version 26.0
   to switch to new protocol Ushuaia2 (``PtUSHuai``),
   which contains a number of security fixes.
 
+General
+-------
+
+- The Tallinn protocol (024) has been frozen. The ``octez-baker-PtTALLiN`` and
+  ``octez-accuser-PtTALLiN`` executables have been removed.
+
+- RPC servers now normalize absolute-form request targets
+  (``http://host/path``) to their origin-form equivalent (``/path``)
+  before handling them.
+
+- BLS12-381: the blst binding stubs now reject point encodings whose length is
+  not the expected size, returning ``BLST_BAD_ENCODING``. Previously
+  ``blst_p{1,2}_uncompress``/``deserialize`` read a fixed number of bytes
+  regardless of the OCaml buffer's length, so a shorter input read past the end
+  of the value and a longer one had its trailing bytes silently ignored. As a
+  consequence ``G1``/``G2.check_bytes`` no longer accepts a compressed encoding,
+  in line with its documentation.
+
+- Building the smart rollup node from source now requires ``libclang`` and
+  clang's builtin headers, used by RocksDB's ``bindgen``. Install them from
+  your system package manager: ``libclang-dev`` on Debian and Ubuntu.
+  (MR :gl:`!22818`, MR :gl:`!22827`)
+
+Node
+----
+
+- Fixed handling of the source optional argument of the ``POST
+  chains/<chain>/blocks/<block>/helpers/scripts/run_script_view`` RPC
+  for Ushuaia and Alpha protocols. The argument had no effect until
+  now, it now controls the value returned by the ``SENDER``
+  instruction in the called view. (MR :gl:`!22791`)
+
+- Fixed a node crash on a VDF revelation whose result or proof has a zero
+  ``a`` coefficient. The VDF library divided by zero while decoding such a
+  form, which killed the node process. The protocol environment now rejects
+  these forms before decoding them, as it does for any form it cannot
+  decode, for all protocols. Valid VDF revelations are not affected.
+
+- **Breaking change** The ``POST
+  chains/<chain>/blocks/<block>/helpers/scripts/run_script_view`` and ``POST
+  chains/<chain>/blocks/<block>/helpers/scripts/run_view`` RPCs of protocol
+  U026 now cap the gas of a view simulation at the per-operation hard gas
+  limit. The ``unlimited_gas`` flag and an explicit ``gas`` value can no longer
+  raise the gas above that limit. This bounds the resources that a single
+  simulation can use. A view that needs more gas than one operation can use
+  now fails with a gas-exhaustion error, also with ``--unlimited-gas`` or a
+  large ``--gas``.
+
+- Fixed a crash when parsing malformed ``zk_rollup_origination`` and
+  ``zk_rollup_update`` operations: an oversized length prefix in their Plonk
+  proofs or public parameters could raise ``Out_of_memory`` while the operation
+  was decoded. Such operations are now rejected as unparsable.
+
+Client
+------
+
+- Added an ``--unlimited-gas`` switch to the ``typecheck script`` and
+  ``typecheck data`` commands of ``octez-client``. Typechecking is then
+  performed with unaccounted gas, which produces more detailed error messages.
+
+Signer
+------
+
+- Fixed remote signing with tz5 (ML-DSA-44) keys over the TCP and Unix
+  socket signers: the client failed to encode the request with
+  ``Data_encoding.Write_error(No case matched)``. (MR :gl:`!22917`)
+
+- Fixed a signer started with ``--require-authentication`` answering
+  ``bls_prove_possession`` requests to anyone able to reach it:
+  authorization was checked on signing requests only, so an
+  unauthenticated caller could obtain a proof of possession over a
+  public key of its choosing (via ``--override-public-key``). These
+  requests now carry an authentication signature, bound to the request
+  kind and the overridden public key. (MR :gl:`!22920`)
+
+Baker
+-----
+
+- Made the baker stricter about late attestations for reproposals: an
+  attestation for a reproposed payload whose signature completes after its
+  round ended is now injected only if the baker is locked on that payload at
+  that round.
+
+- The baker now injects a preattestation only if it matches its latest
+  proposal, as it already did for attestations.
+
+Docker Images
+-------------
+
+- Octez release Docker images now carry a SLSA provenance attestation
+  (``--provenance=mode=max``) and a CycloneDX/SPDX SBOM
+  (``--sbom=true``) emitted by BuildKit. The provenance records the
+  build inputs (source revision, build args, layer digests, builder
+  version); the SBOM enumerates the packages installed in the image.
+  Both are attached as OCI referrers preserved across multi-arch
+  merges and release promotions. See
+  ``docs/introduction/cosign-verify.rst`` for how to inspect them.
+  (MR :gl:`!22018`)
+
 Packaging
 ---------
 
 - **Breaking change**: Octez no longer ships Debian and Ubuntu packages or a
   Homebrew formula, deprecated since Octez v25.0 and v25.3 respectively. See
   :ref:`octez_packages_v26`.
+
+Smart Rollup node
+-----------------
+
+- The Octez suite no longer ships ``octez-smart-rollup-node``. The node is now
+  released on its own, from a dated tag ``octez-smart-rollup-node-vYYYYMMDD``,
+  and listed at https://octez.tezos.com/releases/octez-smart-rollup-node/. Its
+  changes are listed in :doc:`/releases/smart_rollup_node_changelog`. Install
+  it with octez-manager, the standalone static binaries, or the
+  ``tezos/tezos-bare:octez-smart-rollup-node-latest`` Docker image. A
+  docker-compose file that runs it next to an Octez node is available at
+  :src:`scripts/docker/smart-rollup-node.yml`.
+
+Data Availability Layer (DAL)
+-----------------------------
+
+DAL node
+~~~~~~~~
+
+- Decoupled the storage lifetimes of slot payloads and shards. Shards are now
+  always retained for a single, profile-independent period (about 150 levels);
+  slot payloads of slot indices in the node's operator profile are retained
+  according to ``--history-mode``, which defaults to the new ``archive`` mode
+  (keep slot payloads indefinitely). The previous ``--history-mode full`` value
+  remains accepted as a synonym for ``archive``, and the configuration file is
+  migrated to version 3. (MR :gl:`!21939`)
+
+Miscellaneous
+-------------
+
+- Fixed two leaks in the atomic file writer shared by the node, the client and
+  the DAL node: when the write it wraps failed or was cancelled, the temporary
+  ``.tmp`` file was left behind in the destination directory and the file
+  descriptor it had opened was never closed.
+
+- The recommended Rust version was bumped from 1.88.0 to 1.94.0.
+
+- Teztale archiver: ``--backup-dir`` now backs up **every** failed POST,
+  including ``/rights`` and ``/dal_shards`` which were previously dropped
+  silently. Each failed POST is stored verbatim (path + body) as one record, so
+  no data is lost when the server is unreachable.
+
+- Teztale archiver: added a ``--send-timeout`` option (default 30s) bounding
+  each POST to the teztale-server, and capped the number of concurrent
+  in-flight POSTs. A stalled server now makes individual POSTs time out and be
+  reported as failures (the usual failure path) instead of leaving the archiver
+  hung indefinitely with leaked connections.
+
+- Teztale archiver: added ``--replay-backups`` (requires ``--backup-dir``). When
+  set, the archiver periodically re-sends the backed-up POSTs and deletes each
+  one once the server accepts it, so the local backup is drained instead of
+  growing without bound after an outage.
 
 Version 25.3
 ============
