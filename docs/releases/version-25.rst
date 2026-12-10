@@ -30,7 +30,7 @@ its robustness by:
 
 This release also adds the ``smart_rollups/all/signals`` RPC in the :doc:`protocol plugin <../active/plugins>` for the Ushuaia protocol.
 
-Octez v25.3 also deprecates Homebrew packages, which are scheduled for removal in Octez v26.
+Octez v25.3 also deprecates Homebrew packages, which Octez v26 removes.
 As a reminder, Debian and Ubuntu packages are deprecated too (see
 :ref:`the Octez packages section <octez_packages_v25>`).
 
@@ -75,7 +75,8 @@ That includes the Ushuaia protocol proposal.
 Deprecation of Octez packages
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Octez v25 deprecates Octez binary packages. They will be removed in Octez v26.
+Octez v25 deprecates Octez binary packages. Octez v26 removes them
+(see :ref:`octez_packages_v26`).
 Instead, the experimental ``octez-manager`` tool (see https://octez-manager.tezos.com) will handle installation, configuration,
 and running of static binaries in a more user-friendly way than source or binary packages.
 This tool is in early development and should be used for testnets only for now.
@@ -86,7 +87,7 @@ This tool is in early development and should be used for testnets only for now.
   :doc:`the migration instructions <../introduction/tzinit-packages>`.
 
 - **Homebrew packages** have been deprecated since Octez v25.3, and are
-  scheduled for removal in Octez v26.
+  removed in Octez v26.
   Users relying on the Homebrew formula are encouraged to migrate to the
   Homebrew formulae called the *Tzinit formulae*; see
   :doc:`the migration instructions <../introduction/tzinit-homebrew>`.
