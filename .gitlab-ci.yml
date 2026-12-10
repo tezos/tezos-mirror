@@ -197,10 +197,6 @@ workflow:
     variables:
       PIPELINE_TYPE: schedule_extended_test
     when: always
-  - if: $CI_PIPELINE_SOURCE == "schedule" && $TZ_SCHEDULE_KIND == "debian.daily"
-    variables:
-      PIPELINE_TYPE: debian.daily
-    when: always
   - if: $CI_PIPELINE_SOURCE == "schedule" && $TZ_SCHEDULE_KIND == "base_images.refresh"
     variables:
       PIPELINE_TYPE: base_images.refresh
@@ -475,10 +471,6 @@ include:
 - local: .gitlab/ci/pipelines/schedule_extended_test.yml
   rules:
   - if: $CI_PIPELINE_SOURCE == "schedule" && $TZ_SCHEDULE_KIND == "EXTENDED_TESTS"
-    when: always
-- local: .gitlab/ci/pipelines/debian.daily.yml
-  rules:
-  - if: $CI_PIPELINE_SOURCE == "schedule" && $TZ_SCHEDULE_KIND == "debian.daily"
     when: always
 - local: .gitlab/ci/pipelines/base_images.refresh.yml
   rules:

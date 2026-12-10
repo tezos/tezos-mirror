@@ -404,13 +404,6 @@ let schedule_extended_test =
        the MR. This \"safety net\"-pipeline ensures that all jobs run at least \
        daily."
 
-let debian_daily =
-  new_global_scheduled_pipeline
-    "debian.daily"
-    (lazy Rules.debian_daily)
-    ~description:
-      "Daily pipeline containing all Debian jobs (build and extended tests)."
-
 (* Rebuilds the base images on the [master-ci-images] branch.
    [DOCKER_FORCE_BUILD] disables the Docker layer cache, so the images are
    rebuilt fresh. This periodic refresh is necessary to avoid image deletion
