@@ -38,11 +38,6 @@ General
 - The Ushuaia protocol (025) has been frozen. The ``octez-baker-PsUshuai`` and
   ``octez-accuser-PsUshuai`` executables have been removed.
 
-- Fixed a file descriptor leak in the RPC client: the connection of each
-  followed HTTP redirect was never released. This affected every Octez
-  executable issuing RPC calls through an endpoint answering redirects
-  (e.g. behind a reverse proxy).
-
 - RPC servers now enable TCP keepalive on accepted connections, so that
   connections whose peer has disappeared without closing (e.g. behind a
   NAT or load balancer that drops idle flows) are eventually closed and
@@ -51,11 +46,6 @@ General
 - RPC servers now normalize absolute-form request targets
   (``http://host/path``) to their origin-form equivalent (``/path``)
   before handling them.
-
-- ``data-encoding``: the binary decoder now bounds its recursion depth,
-  rejecting deeply-nested input with a new ``Too_many_recursive_calls`` decode
-  error instead of recursing on the native OCaml stack. The bound is above the
-  maximum nesting any protocol accepts, so no valid value is affected.
 
 - BLS12-381: the blst binding stubs now reject point encodings whose length is
   not the expected size, returning ``BLST_BAD_ENCODING``. Previously
@@ -103,11 +93,6 @@ Node
   This aligns the node with the smart rollup and
   DAL nodes. Setups scraping ``/metrics`` on the RPC port must now run the
   node with ``--metrics-addr``.
-
-- Added the RPC ``GET /chains/<chain>/blocks/<block>/context/smart_rollups/all/signals``
-  for protocols Ushuaia (025) and Alpha, returning the signals recorded by the
-  protocol, each with the level of the block that recorded it.
-  (MR :gl:`!22838`)
 
 - Fixed handling of the source optional argument of the ``POST
   chains/<chain>/blocks/<block>/helpers/scripts/run_script_view`` RPC
@@ -175,24 +160,6 @@ Signer
 Baker
 -----
 
-- Fixed the baker silently stopping to include DAL attestations after its DAL
-  node restarted or the connection to it was reset or left half-open. The baker
-  now detects a stalled ``/profiles/<pkh>/monitor/attestable_slots`` stream (via
-  a periodic heartbeat) and reconnects on its own, instead of relying on a clean
-  end-of-stream that a reset or half-open connection never delivers. (MR
-  :gl:`!22471`)
-
-- Fixed the baker blocking on its DAL node health check: the periodic health
-  request was awaited while building attestations, so an unresponsive DAL node
-  (e.g. an unreachable or half-open connection) could stall block production and
-  attestation for all of the baker's delegates. The health check now runs
-  asynchronously, off the consensus path, and is bounded by a timeout.
-  (MR :gl:`!22538`)
-
-- Made the baker's (pre)quorum accounting more robust: the voting power of
-  each delegate is now counted exactly once when tracking the progress of a
-  (pre)quorum.
-
 - Made the baker stricter about late attestations for reproposals: an
   attestation for a reproposed payload whose signature completes after its
   round ended is now injected only if the baker is locked on that payload at
@@ -250,20 +217,6 @@ Data Availability Layer (DAL)
 DAL node
 ~~~~~~~~
 
-- Fixed an issue where the attester branch of the shard reception callback
-  could issue L1 committee RPCs for message levels far beyond the current
-  head. The fetch is now skipped when the committee level exceeds
-  ``head_level + attestation_lag + validation_slack``. Additionally, the
-  application callback in the P2P receive loop is now spawned
-  asynchronously, so a slow callback on one peer connection no longer
-  delays shard ingestion from other peers.
-  (MR :gl:`!22542`)
-
-- The wire encodings for the Gossipsub IHave, IWant, and Prune control
-  messages now enforce upper bounds on the lengths of their list fields
-  (``message_ids`` for IHave/IWant, ``px`` for Prune), consistent with
-  the limits already applied on the send side. (MR :gl:`!22537`)
-
 - The RPC server now rejects with HTTP 413 requests whose body exceeds the cap
   set by the new ``--rpc-max-request-body`` option (in bytes, 16 MiB by
   default).
@@ -288,33 +241,8 @@ DAL node
   only fires on status transitions). The current L1 crawler status is now
   pushed as the first stream element on subscription. (MR :gl:`!21864`)
 
-- The ``/profiles/<pkh>/monitor/attestable_slots`` streaming RPC now emits a
-  periodic heartbeat event (one per level), letting consumers detect a stalled
-  connection during periods with no attestable-slot activity. (MR :gl:`!22471`)
-
 - The DAL node now stops if it detects that a registered attester attested a slot
   containing traps, preventing further reward loss. (MR :gl:`!21544`)
-
-- Bounded the amplification reconstruction queue of the DAL node and stopped it
-  from enqueuing duplicates. This prevents a sustained flow of shards from
-  growing the queue without bound and driving observer/operator nodes out of
-  memory. When the bound is reached, excess amplification requests are dropped
-  and a warning is logged. (MR :gl:`!22169`)
-
-- Fixed a DAL node crash that could occur after a restart with a persisted
-  store: the startup status backfill could leave a slot's status inconsistent
-  with the skip-list store, tearing down the node's daemon (gossipsub, P2P and
-  RPC) while the process stayed alive. (MR :gl:`!22469`)
-
-- Fixed the attester monitoring logs (``attested slot(s) …``) which, with the
-  dynamic attestation lag, could attribute an attestation to the wrong delegate
-  and report slots as attested by a baker that did not attest them.
-  (MR :gl:`!22472`)
-
-- The DAL gossipsub worker now caps the number of distinct topics a remote peer
-  may subscribe to (default 65,536) and the depth of the P2P input queue
-  (default 8,192); excess subscriptions and messages are silently dropped.
-  (MR :gl:`!22611`)
 
 Miscellaneous
 -------------
