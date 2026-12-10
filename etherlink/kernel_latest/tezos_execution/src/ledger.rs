@@ -17,6 +17,7 @@ use tezosx_types::Mutez;
 
 use crate::account_storage::{TezosAccount, TezosOriginatedAccount};
 use crate::context;
+use crate::depositor;
 
 /// Why the Michelson ledger failed on its own.
 #[derive(Debug, PartialEq, Eq)]
@@ -25,8 +26,6 @@ pub enum AccountsLedgerError {
     Key(KeyError),
     /// Reading or writing the balance of the holder's account failed.
     KeySpace(KeySpaceError<StorageReadErrorKind>),
-    /// Minting from a source that does not feed the Michelson ledger.
-    UnsupportedSource(Source),
     /// Burning into a sink that the Michelson ledger does not feed.
     UnsupportedSink(Sink),
 }
@@ -136,9 +135,7 @@ impl<K: KeySpace> TezosLedger for AccountsLedger<'_, K> {
 
     fn record_mint(&mut self, source: &Source, _amount: Mutez) -> Result<()> {
         match source {
-            Source::L1Deposit => Err(TokenError::Backend(
-                AccountsLedgerError::UnsupportedSource(*source),
-            )),
+            Source::L1Deposit => Ok(()),
         }
     }
 
@@ -151,15 +148,18 @@ impl<K: KeySpace> TezosLedger for AccountsLedger<'_, K> {
     }
 }
 
-/// The balance a receipt shows for `account`. Fails with `account` when
-/// Michelson receipts have no label for it.
+/// The balance a receipt shows for `account`: the account itself, or
+/// [`depositor`] for tez minted from an XTZ deposit. Fails with
+/// `account` when it has no Tezos balance to show.
 fn tezos_balance(account: AccountRef) -> core::result::Result<Balance, AccountRef> {
     match account {
         AccountRef::Tezos(TezosHolder::Account(contract)) => {
             Ok(Balance::Account(contract))
         }
+        AccountRef::Source(Source::L1Deposit) => {
+            Ok(Balance::Account(Contract::Implicit(depositor())))
+        }
         AccountRef::Evm(_)
-        | AccountRef::Source(Source::L1Deposit)
         | AccountRef::Sink(Sink::UnclaimedDaFee | Sink::FailedDeposit) => Err(account),
     }
 }
@@ -167,7 +167,8 @@ fn tezos_balance(account: AccountRef) -> core::result::Result<Balance, AccountRe
 /// The receipt entries of a move on the Michelson ledger, debit first. A
 /// move of zero tez has none.
 ///
-/// Fails with the end of the move that has no Tezos balance to show.
+/// Fails with the end of the move that has no Tezos balance to show: an
+/// EVM account, or a sink that tez are burned into.
 pub fn tezos_receipt(
     updates: Option<TransferUpdates<Mutez>>,
 ) -> core::result::Result<Vec<BalanceUpdate>, AccountRef> {
@@ -276,18 +277,30 @@ mod tests {
     }
 
     #[test]
-    fn evm_sources_and_sinks_are_refused() {
+    fn an_xtz_deposit_credits_an_account_with_no_record() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let contract = Contract::from_b58check(ALICE).unwrap();
+        let account = context::implicit_from_contract(&contract).unwrap();
+        let amount = mutez(5);
+
+        Token::transfer_mutez(
+            &mut AccountsLedger::new(rk.tez_accounts_mut()),
+            Giver::Mint(Source::L1Deposit),
+            Receiver::Holder(TezosHolder::Account(contract)),
+            amount,
+        )
+        .unwrap();
+
+        assert_eq!(account.balance(rk.tez_accounts()).unwrap(), amount);
+    }
+
+    #[test]
+    fn evm_sinks_are_refused() {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let (alice, _) = funded_implicit(rk.tez_accounts_mut(), 5);
 
-        let mint = Token::transfer_mutez(
-            &mut AccountsLedger::new(rk.tez_accounts_mut()),
-            Giver::Mint(Source::L1Deposit),
-            Receiver::Holder(alice.clone()),
-            mutez(1),
-        )
-        .unwrap_err();
         let burn = Token::transfer_mutez(
             &mut AccountsLedger::new(rk.tez_accounts_mut()),
             Giver::Holder(alice),
@@ -296,12 +309,6 @@ mod tests {
         )
         .unwrap_err();
 
-        assert_eq!(
-            mint,
-            TokenError::Backend(AccountsLedgerError::UnsupportedSource(
-                Source::L1Deposit
-            ))
-        );
         assert_eq!(
             burn,
             TokenError::Backend(AccountsLedgerError::UnsupportedSink(
@@ -341,22 +348,47 @@ mod tests {
     }
 
     #[test]
+    fn a_receipt_shows_an_xtz_deposit_as_a_debit_of_the_depositor() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let contract = Contract::from_b58check(ALICE).unwrap();
+        let amount = mutez(5);
+
+        let updates = Token::transfer_mutez(
+            &mut AccountsLedger::new(rk.tez_accounts_mut()),
+            Giver::Mint(Source::L1Deposit),
+            Receiver::Holder(TezosHolder::Account(contract.clone())),
+            amount,
+        )
+        .unwrap();
+
+        assert_eq!(
+            tezos_receipt(updates),
+            Ok(BalanceUpdate::transfer(
+                Contract::Implicit(depositor()),
+                contract,
+                amount,
+            ))
+        );
+    }
+
+    #[test]
     fn a_receipt_refuses_an_end_with_no_tezos_balance() {
         let (contract, _) = originated();
         let updates = TransferUpdates {
             from: tezosx_token::BalanceUpdate {
-                account: AccountRef::Source(Source::L1Deposit),
+                account: AccountRef::Tezos(contract),
                 change: Change::Debited(mutez(1)),
             },
             to: tezosx_token::BalanceUpdate {
-                account: AccountRef::Tezos(contract),
+                account: AccountRef::Sink(Sink::FailedDeposit),
                 change: Change::Credited(mutez(1)),
             },
         };
 
         assert_eq!(
             tezos_receipt(Some(updates)),
-            Err(AccountRef::Source(Source::L1Deposit))
+            Err(AccountRef::Sink(Sink::FailedDeposit))
         );
     }
 }

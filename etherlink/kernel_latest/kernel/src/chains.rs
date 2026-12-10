@@ -6,7 +6,7 @@ use crate::{
     apply::{extract_cross_runtime_effects, RuntimeExecutionInfo, TezosExecutionInfo},
     block_in_progress::BlockInProgress,
     blueprint_storage::{DelayedTransactionFetchingResult, EVMBlockHeader},
-    bridge::{execute_tezlink_deposit, Deposit, TEZLINK_DEPOSITOR},
+    bridge::{execute_tezlink_deposit, Deposit},
     configuration::EVM_CHAIN_ID,
     delayed_inbox::DelayedInbox,
     error,
@@ -24,7 +24,6 @@ use crate::{
     transaction::TransactionContent,
 };
 use evm_inspectors::TracerInput;
-use mir::ast::PublicKeyHash;
 use num_traits::ToPrimitive;
 use primitive_types::{H160, H256, U256};
 use revm::primitives::hardfork::SpecId;
@@ -45,7 +44,7 @@ use tezosx_types::{michelson_gas_to_mutez, Mutez, Wei};
 
 use tezos_evm_runtime::{extensions::WithGas, runtime_keyspaces::RuntimeKeyspaces};
 use tezos_execution::{
-    get_required_da_fees, mir_ctx::BlockCtx, DaFeesError, FeeRefundConfig,
+    depositor, get_required_da_fees, mir_ctx::BlockCtx, DaFeesError, FeeRefundConfig,
     ProcessedOperation,
 };
 use tezos_smart_rollup::types::Timestamp;
@@ -1189,7 +1188,7 @@ where
             let deposit_result =
                 execute_tezlink_deposit(rk.tez_accounts_mut(), &deposit)?;
 
-            let source = PublicKeyHash::nom_read_exact(&TEZLINK_DEPOSITOR[1..]).unwrap();
+            let source = depositor();
 
             let applied_operation = AppliedOperation {
                 hash: operation.tx_hash.into(),

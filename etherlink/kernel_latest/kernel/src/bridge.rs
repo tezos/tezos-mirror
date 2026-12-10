@@ -26,7 +26,9 @@ use tezos_ethereum::rlp_helpers::{
 use tezos_ethereum::transaction::TRANSACTION_HASH_SIZE;
 use tezos_evm_logging::{log, Level::Error, Level::Info};
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-use tezos_execution::account_storage::add_balance;
+use tezos_execution::account_storage::CreditError;
+use tezos_execution::depositor;
+use tezos_execution::ledger::{tezos_receipt, AccountsLedger, AccountsLedgerError};
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::michelson::{ticket::FA2_1Ticket, MichelsonBytes};
 use tezos_smart_rollup_host::storage::StorageV1;
@@ -36,15 +38,17 @@ use tezos_tezlink::operation::{
     ManagerOperation, ManagerOperationContent, Parameters, TransferContent,
 };
 use tezos_tezlink::operation_result::{
-    ApplyOperationErrors, BalanceUpdate, ContentResult, EventContent, EventSuccess,
+    ApplyOperationErrors, ContentResult, EventContent, EventSuccess,
     InternalContentWithMetadata, InternalOperationSum, OperationBatchWithMetadata,
     OperationDataAndMetadata, OperationResult, OperationResultSum, OperationWithMetadata,
     TransferError, TransferSuccess, TransferTarget,
 };
 use tezos_tracing::trace_kernel;
 use tezosx_interfaces::{Registry, RuntimeId};
-use tezosx_tezos_runtime::TezosRuntime;
-use tezosx_types::{Mutez, Wei};
+use tezosx_token::{
+    AccountRef, Giver, Receiver, Source, TezosHolder, Token, TokenError, TransferUpdates,
+};
+use tezosx_types::{Mutez, MutezError, Wei};
 
 use crate::apply::{
     pure_xtz_deposit, EthereumTransactionResult, ExecutionResult,
@@ -70,6 +74,8 @@ pub enum BridgeError {
     InvalidTicketAmount(U256),
     #[error("Invalid amount for a deposit: {0}")]
     InvalidAmount(Wei),
+    #[error("Deposit receipt has no Tezos balance for {0:?}")]
+    NoTezosBalance(AccountRef),
 }
 
 alloy_sol_types::sol! {
@@ -548,45 +554,48 @@ where
                 parameters: Parameters::default(),
             };
 
-            let source = tezos_crypto_rs::public_key_hash::PublicKeyHash::nom_read_exact(
-                &TEZLINK_DEPOSITOR[1..],
-            )
-            .map_err(|_| crate::Error::InvalidConversion)?;
+            let source = depositor();
             let dummy_signature =
                 tezos_crypto_rs::hash::UnknownSignature::nom_read_exact(&[0u8; 64])
                     .map_err(|_| crate::Error::InvalidConversion)?;
 
             let depositor = Contract::Implicit(source.clone());
 
-            let (result, internal_operation_results) =
-                match TezosRuntime::add_balance(rk.tez_accounts_mut(), pkh, amount) {
-                    Ok(()) => {
-                        let event = build_deposit_event(
-                            depositor.clone(),
-                            deposit.inbox_level,
-                            deposit.inbox_msg_id,
-                        )?;
-                        let success = TransferSuccess {
-                            balance_updates: BalanceUpdate::transfer(
-                                depositor, receiver, amount,
-                            ),
-                            ..TransferSuccess::default()
-                        };
-                        (
-                            ContentResult::Applied(TransferTarget::ToContract(success)),
-                            vec![event],
-                        )
-                    }
-                    Err(err) => {
-                        log!(Info, "Deposit failed because of {err}");
-                        (
-                            ContentResult::Failed(ApplyOperationErrors {
-                                errors: vec![],
-                            }),
-                            vec![],
-                        )
-                    }
-                };
+            let minted = Token::transfer_mutez(
+                &mut AccountsLedger::new(rk.tez_accounts_mut()),
+                Giver::Mint(Source::L1Deposit),
+                Receiver::Holder(TezosHolder::Account(receiver)),
+                amount,
+            );
+            let (result, internal_operation_results) = match minted {
+                Ok(updates) => {
+                    let event = build_deposit_event(
+                        depositor,
+                        deposit.inbox_level,
+                        deposit.inbox_msg_id,
+                    )?;
+                    let balance_updates = tezos_receipt(updates).map_err(|account| {
+                        crate::Error::BridgeError(format!(
+                            "Deposit receipt has no Tezos balance for {account:?}"
+                        ))
+                    })?;
+                    let success = TransferSuccess {
+                        balance_updates,
+                        ..TransferSuccess::default()
+                    };
+                    (
+                        ContentResult::Applied(TransferTarget::ToContract(success)),
+                        vec![event],
+                    )
+                }
+                Err(err) => {
+                    log!(Info, "Deposit failed because of {err:?}");
+                    (
+                        ContentResult::Failed(ApplyOperationErrors { errors: vec![] }),
+                        vec![],
+                    )
+                }
+            };
 
             let applied_operation = AppliedOperation {
                 hash: transaction_hash.into(),
@@ -629,33 +638,42 @@ where
     }
 }
 
-pub const TEZLINK_DEPOSITOR: [u8; 22] = [0u8; 22];
-
 fn tezlink_deposit(
     tez_accounts: &mut impl KeySpace,
     amount: Mutez,
     receiver: Contract,
-) -> Result<TransferSuccess, TransferError> {
+) -> Result<Option<TransferUpdates<Mutez>>, TransferError> {
     let to_account = tezos_execution::context::implicit_from_contract(&receiver)?;
 
     let _was_allocated = to_account.allocate(tez_accounts)?;
 
-    // TODO: https://linear.app/tezos/issue/ENG-19
-    //   Mint the deposit through the token module.
-    #[allow(clippy::disallowed_methods)]
-    let credited = add_balance(&to_account, tez_accounts, amount);
-    match credited {
-        Ok(()) => {
-            let mut success = TransferSuccess::default();
-            let depositor = Contract::nom_read_exact(&TEZLINK_DEPOSITOR).unwrap();
-            let balance_updates = BalanceUpdate::transfer(depositor, receiver, amount);
-            success.balance_updates = balance_updates;
-            Ok(success)
+    let minted = Token::transfer_mutez(
+        &mut AccountsLedger::new(tez_accounts),
+        Giver::Mint(Source::L1Deposit),
+        Receiver::Holder(TezosHolder::Account(receiver)),
+        amount,
+    );
+    minted.map_err(|e| {
+        let e = credit_failure(e);
+        log!(Error, "Deposit failed because of {e}");
+        TransferError::DepositError(e)
+    })
+}
+
+/// The text of a failed deposit credit, as the accounts storage words the
+/// failure of a credit.
+fn credit_failure(error: TokenError<Mutez, AccountsLedgerError>) -> String {
+    match error {
+        TokenError::Backend(AccountsLedgerError::KeySpace(error)) => {
+            CreditError::KeySpace(error).to_string()
         }
-        Err(e) => {
-            log!(Error, "Deposit failed because of {e}");
-            Err(TransferError::DepositError(e.to_string()))
+        TokenError::BalanceOverflow { .. } => {
+            CreditError::BalanceOverflow(MutezError::Overflow).to_string()
         }
+        TokenError::Backend(AccountsLedgerError::Key(error)) => error.to_string(),
+        TokenError::Backend(AccountsLedgerError::UnsupportedSink(_))
+        | TokenError::BalanceTooLow { .. }
+        | TokenError::NotDrained { .. } => format!("{error:?}"),
     }
 }
 
@@ -681,7 +699,14 @@ pub fn execute_tezlink_deposit(
     };
 
     let result = match tezlink_deposit(tez_accounts, amount, receiver) {
-        Ok(success) => ContentResult::Applied(TransferTarget::ToContract(success)),
+        Ok(updates) => {
+            let balance_updates =
+                tezos_receipt(updates).map_err(BridgeError::NoTezosBalance)?;
+            ContentResult::Applied(TransferTarget::ToContract(TransferSuccess {
+                balance_updates,
+                ..TransferSuccess::default()
+            }))
+        }
         Err(err) => ContentResult::Failed(ApplyOperationErrors {
             errors: vec![err.into()],
         }),
@@ -697,6 +722,8 @@ pub fn execute_tezlink_deposit(
 
 #[cfg(test)]
 mod tests {
+    // Tests set balances directly to build their initial state.
+    #![allow(clippy::disallowed_methods)]
     use crate::registry_impl::RegistryImpl;
     use alloy_sol_types::SolEvent;
     use num_bigint::BigInt;
@@ -728,13 +755,14 @@ mod tests {
 
     use super::{
         apply_tezosx_xtz_deposit, execute_tezlink_deposit, BridgeError, ContentResult,
-        Deposit, Mutez, OperationDataAndMetadata, OperationResult, OperationResultSum,
-        TezosRuntime, TransferError, Wei,
+        Deposit, InternalOperationSum, ManagerOperationContent, Mutez, NomReader,
+        OperationDataAndMetadata, OperationResult, OperationResultSum, TransferError,
+        TransferTarget, Wei,
     };
     use tezos_crypto_rs::public_key_hash::PublicKeyHash;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_execution::account_storage::TezosAccount;
-    use tezos_tezlink::operation_result::ApplyOperationError;
+    use tezos_tezlink::operation_result::{ApplyOperationError, BalanceUpdate};
     use tezosx_types::ONE_MUTEZ_WEI;
 
     mod xtz_events {
@@ -1003,6 +1031,70 @@ mod tests {
     }
 
     #[test]
+    fn deposit_receiver_decoding_rejects_a_smart_contract() {
+        let kt1 =
+            ContractKt1Hash::from_base58_check("KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT")
+                .unwrap();
+        let encoded = rlp::encode(&DepositReceiver::Tezos(Contract::Originated(kt1)));
+        assert!(matches!(
+            DepositReceiver::decode(&rlp::Rlp::new(&encoded)),
+            Err(rlp::DecoderError::Custom(
+                "Deposit to smart contracts are disabled"
+            ))
+        ));
+    }
+
+    #[test]
+    fn tezosx_deposit_to_a_smart_contract_is_rejected() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let registry = &RegistryImpl::default();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let kt1 =
+            ContractKt1Hash::from_base58_check("KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT")
+                .unwrap();
+        let deposit = Deposit {
+            amount: Wei::from_u256(U256::from(ONE_MUTEZ_WEI)),
+            receiver: DepositReceiver::Tezos(Contract::Originated(kt1.clone())),
+            ..dummy_deposit()
+        };
+
+        let limits = EvmLimits::default();
+        let rejected = apply_tezosx_xtz_deposit(
+            &mut rk,
+            registry,
+            &deposit,
+            &BlockConstants::first_block(
+                U256::zero(),
+                U256::zero(),
+                BlockFees::new(
+                    limits.minimum_base_fee_per_gas,
+                    U256::zero(),
+                    U256::zero(),
+                ),
+                limits.maximum_gas_limit,
+                H160::zero(),
+                &SpecId::default(),
+            ),
+            [0; TRANSACTION_HASH_SIZE],
+            None,
+            &limits,
+        );
+        assert!(matches!(
+            rejected,
+            Err(crate::Error::BridgeError(text))
+                if text == "Invalid deposit receiver: KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT"
+        ));
+        let balance =
+            tezos_execution::account_storage::TezosOriginatedAccount::from_kt1(&kt1)
+                .unwrap()
+                .balance(rk.tez_accounts())
+                .unwrap();
+        assert_eq!(balance, Mutez::ZERO);
+    }
+
+    #[test]
     fn deposit_execution_outcome_contains_event() {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -1147,7 +1239,10 @@ mod tests {
     fn full_tezos_receiver(tez_accounts: &mut impl KeySpace) -> PublicKeyHash {
         let pkh =
             PublicKeyHash::from_b58check("tz1NiaviJwtMbpEcNqSP6neeoBYj8Brb3QPv").unwrap();
-        TezosRuntime::add_balance(tez_accounts, &pkh, Mutez::MAX).unwrap();
+        tezos_execution::context::implicit_from_public_key_hash(&pkh)
+            .unwrap()
+            .set_balance(tez_accounts, &Mutez::MAX)
+            .unwrap();
         pkh
     }
 
@@ -1228,11 +1323,124 @@ mod tests {
         };
         assert!(matches!(
             errors.errors.as_slice(),
-            [ApplyOperationError::Transfer(TransferError::DepositError(
-                _
-            ))]
+            [ApplyOperationError::Transfer(TransferError::DepositError(text))]
+                if text == "the credit would push the balance past the mutez domain: \
+                            mutez arithmetic overflow"
         ));
         assert_eq!(tezos_balance(rk.tez_accounts(), &pkh), Mutez::MAX);
+    }
+
+    /// The account that deposit receipts show as the depositor: the
+    /// implicit account encoded as zero bytes.
+    fn zero_depositor() -> PublicKeyHash {
+        PublicKeyHash::nom_read_exact(&[0u8; 21]).unwrap()
+    }
+
+    #[test]
+    fn tezosx_deposit_receipt_shows_the_zero_depositor() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let registry = &RegistryImpl::default();
+        init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+
+        let pkh =
+            PublicKeyHash::from_b58check("tz1NiaviJwtMbpEcNqSP6neeoBYj8Brb3QPv").unwrap();
+        let receiver = Contract::Implicit(pkh.clone());
+        let amount = Mutez::try_from(5u64).unwrap();
+        let deposit = Deposit {
+            amount: amount.to_wei(),
+            receiver: DepositReceiver::Tezos(receiver.clone()),
+            ..dummy_deposit()
+        };
+
+        let limits = EvmLimits::default();
+        let execution_result = apply_tezosx_xtz_deposit(
+            &mut rk,
+            registry,
+            &deposit,
+            &BlockConstants::first_block(
+                U256::zero(),
+                U256::zero(),
+                BlockFees::new(
+                    limits.minimum_base_fee_per_gas,
+                    U256::zero(),
+                    U256::zero(),
+                ),
+                limits.maximum_gas_limit,
+                H160::zero(),
+                &SpecId::default(),
+            ),
+            [0; TRANSACTION_HASH_SIZE],
+            None,
+            &limits,
+        )
+        .unwrap();
+        let ExecutionResult::Valid(RuntimeTransactionResult::Tezos { op, .. }) =
+            execution_result
+        else {
+            panic!("Deposit is invalid")
+        };
+        let OperationDataAndMetadata::OperationWithMetadata(batch) = op.op_and_receipt;
+        let [operation] = batch.operations.as_slice() else {
+            panic!("A deposit is one operation")
+        };
+        let ManagerOperationContent::Transaction(transaction) = &operation.content else {
+            panic!("A deposit is a transaction")
+        };
+        let OperationResultSum::Transfer(OperationResult {
+            result: ContentResult::Applied(TransferTarget::ToContract(success)),
+            internal_operation_results,
+            ..
+        }) = &operation.receipt
+        else {
+            panic!("A deposit to an implicit account is applied")
+        };
+        let [InternalOperationSum::Event(event)] = internal_operation_results.as_slice()
+        else {
+            panic!("A deposit emits one event")
+        };
+
+        let depositor = Contract::Implicit(zero_depositor());
+        assert_eq!(transaction.source, zero_depositor());
+        assert_eq!(
+            success.balance_updates,
+            BalanceUpdate::transfer(depositor.clone(), receiver, amount)
+        );
+        assert_eq!(event.sender, depositor);
+        assert_eq!(tezos_balance(rk.tez_accounts(), &pkh), amount);
+    }
+
+    #[test]
+    fn tezlink_deposit_receipt_shows_the_zero_depositor() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+
+        let pkh =
+            PublicKeyHash::from_b58check("tz1NiaviJwtMbpEcNqSP6neeoBYj8Brb3QPv").unwrap();
+        let receiver = Contract::Implicit(pkh.clone());
+        let amount = Mutez::try_from(5u64).unwrap();
+        let deposit = Deposit {
+            amount: amount.to_wei(),
+            receiver: DepositReceiver::Tezos(receiver.clone()),
+            ..dummy_deposit()
+        };
+
+        let result = execute_tezlink_deposit(rk.tez_accounts_mut(), &deposit).unwrap();
+        let (ContentResult::Applied(TransferTarget::ToContract(success)), _) =
+            result.outcome
+        else {
+            panic!("A deposit to an implicit account is applied")
+        };
+
+        assert_eq!(
+            success.balance_updates,
+            BalanceUpdate::transfer(
+                Contract::Implicit(zero_depositor()),
+                receiver,
+                amount
+            )
+        );
+        assert_eq!(tezos_balance(rk.tez_accounts(), &pkh), amount);
     }
 
     #[test]

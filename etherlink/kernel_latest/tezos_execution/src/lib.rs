@@ -187,6 +187,12 @@ extern crate alloc;
 /// executing contract's originated (KT1) address.
 pub const NULL_PKH: &str = "tz1Ke2h7sDdakHJQh8WX4Z372du1KChsksyU";
 
+/// The implicit account that XTZ deposits show as their sender: the null
+/// implicit account, [`NULL_PKH`].
+pub fn depositor() -> PublicKeyHash {
+    PublicKeyHash::Ed25519(ContractTz1Hash::default())
+}
+
 pub mod account_storage;
 // Test-only oracle for KT1 derivation: production claims indices from
 // the Michelson journal and derives addresses with
@@ -557,10 +563,7 @@ fn transfer_error(error: TokenError<Mutez, AccountsLedgerError>) -> TransferErro
         // TODO: https://linear.app/tezos/issue/ENG-530
         //   Remove the unreachable cases once the token module's types
         //   exclude them.
-        TokenError::Backend(
-            AccountsLedgerError::UnsupportedSource(_)
-            | AccountsLedgerError::UnsupportedSink(_),
-        )
+        TokenError::Backend(AccountsLedgerError::UnsupportedSink(_))
         | TokenError::BalanceTooLow { .. }
         | TokenError::BalanceOverflow { .. }
         | TokenError::NotDrained { .. } => {
@@ -3629,6 +3632,11 @@ mod tests {
                 internal_operations_base: 0,
             }
         };
+    }
+
+    #[test]
+    fn the_depositor_is_the_null_implicit_account() {
+        assert_eq!(crate::depositor().to_b58check(), crate::NULL_PKH);
     }
 
     /// The safe copy of an operation copies `/common_world_state` in and
