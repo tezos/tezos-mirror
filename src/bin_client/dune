@@ -157,9 +157,12 @@
   (select void_for_linking-octez-protocol-024-PtTALLiN-libs-plugin from
    (octez-protocol-024-PtTALLiN-libs.plugin -> void_for_linking-octez-protocol-024-PtTALLiN-libs-plugin.empty)
    (-> void_for_linking-octez-protocol-024-PtTALLiN-libs-plugin.empty))
-  octez-protocol-025-PsUshuai-libs.client.commands-registration
-  octez-protocol-025-PsUshuai-libs.baking-commands.registration
-  octez-protocol-025-PsUshuai-libs.plugin
+  (select void_for_linking-octez-protocol-025-PsUshuai-libs-client-commands-registration from
+   (octez-protocol-025-PsUshuai-libs.client.commands-registration -> void_for_linking-octez-protocol-025-PsUshuai-libs-client-commands-registration.empty)
+   (-> void_for_linking-octez-protocol-025-PsUshuai-libs-client-commands-registration.empty))
+  (select void_for_linking-octez-protocol-025-PsUshuai-libs-plugin from
+   (octez-protocol-025-PsUshuai-libs.plugin -> void_for_linking-octez-protocol-025-PsUshuai-libs-plugin.empty)
+   (-> void_for_linking-octez-protocol-025-PsUshuai-libs-plugin.empty))
   octez-protocol-026-PtUSHuai-libs.client.commands-registration
   octez-protocol-026-PtUSHuai-libs.baking-commands.registration
   octez-protocol-026-PtUSHuai-libs.plugin
@@ -236,6 +239,8 @@
    (write-file void_for_linking-octez-protocol-023-PtSeouLo-libs-plugin.empty "")
    (write-file void_for_linking-octez-protocol-024-PtTALLiN-libs-client-commands-registration.empty "")
    (write-file void_for_linking-octez-protocol-024-PtTALLiN-libs-plugin.empty "")
+   (write-file void_for_linking-octez-protocol-025-PsUshuai-libs-client-commands-registration.empty "")
+   (write-file void_for_linking-octez-protocol-025-PsUshuai-libs-plugin.empty "")
    (write-file void_for_linking-octez-protocol-alpha-libs-client-commands-registration.empty "")
    (write-file void_for_linking-octez-protocol-alpha-libs-baking-commands-registration.empty "")
    (write-file void_for_linking-octez-protocol-alpha-libs-plugin.empty ""))))

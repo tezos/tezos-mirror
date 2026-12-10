@@ -7857,11 +7857,14 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
              [dune_client_keys_version_rule; dune_signatures_version_rule]
            else [])
     in
-    (* Seoul (023) and Tallinn (024) test_helpers are kept even when frozen
-       because Etherlink's tezlink uses them at runtime (tezlink_mock.ml).
-       Remove these exceptions when Etherlink migrates to newer protocols. *)
+    (* Seoul (023), Tallinn (024) and Ushuaia (025) test_helpers are kept
+       even when frozen because Etherlink's tezlink uses them at runtime
+       (tezlink_mock.ml). Remove these exceptions when Etherlink migrates to
+       newer protocols. *)
     let test_helpers =
-      only_if (active || N.(number == 023) || N.(number == 024)) @@ fun () ->
+      only_if
+        (active || N.(number == 023) || N.(number == 024) || N.(number == 025))
+      @@ fun () ->
       octez_protocol_lib
         "test-helpers"
         ~path:(path // "lib_protocol/test/helpers")
@@ -8825,7 +8828,7 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
 
   let _024_PtTALLiN = frozen (Name.v "PtTALLiN" 024)
 
-  let _025_PsUshuai = active (Name.v "PsUshuai" 025)
+  let _025_PsUshuai = frozen (Name.v "PsUshuai" 025)
 
   let _026_PtUSHuai = active (Name.v "PtUSHuai" 026)
 

@@ -69,13 +69,13 @@ let encoding =
     string
 
 let default_protocol : t -> Protocol.t = function
-  | `Mainnet -> U025
-  | `Ghostnet -> U025
-  | `Shadownet -> U025
+  | `Mainnet -> U026
+  | `Ghostnet -> U026
+  | `Shadownet -> U026
   | `Weeklynet _ -> Alpha
   | `Sandbox -> Alpha
-  | `Nextnet _ -> U025
-  | `Ushuaianet -> U025
+  | `Nextnet _ -> U026
+  | `Ushuaianet -> U026
 
 let block_time : t -> int = function
   | `Mainnet -> 6

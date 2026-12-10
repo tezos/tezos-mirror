@@ -26,8 +26,9 @@
   (select void_for_linking-octez-protocol-024-PtTALLiN-libs-dal from
    (octez-protocol-024-PtTALLiN-libs.dal -> void_for_linking-octez-protocol-024-PtTALLiN-libs-dal.empty)
    (-> void_for_linking-octez-protocol-024-PtTALLiN-libs-dal.empty))
-  octez-protocol-025-PsUshuai-libs.agnostic-baker
-  octez-protocol-025-PsUshuai-libs.dal
+  (select void_for_linking-octez-protocol-025-PsUshuai-libs-dal from
+   (octez-protocol-025-PsUshuai-libs.dal -> void_for_linking-octez-protocol-025-PsUshuai-libs-dal.empty)
+   (-> void_for_linking-octez-protocol-025-PsUshuai-libs-dal.empty))
   octez-protocol-026-PtUSHuai-libs.agnostic-baker
   octez-protocol-026-PtUSHuai-libs.dal
   (select void_for_linking-octez-protocol-alpha-libs-agnostic-baker from
@@ -59,5 +60,6 @@
    (write-file void_for_linking-octez-protocol-022-PsRiotum-libs-dal.empty "")
    (write-file void_for_linking-octez-protocol-023-PtSeouLo-libs-dal.empty "")
    (write-file void_for_linking-octez-protocol-024-PtTALLiN-libs-dal.empty "")
+   (write-file void_for_linking-octez-protocol-025-PsUshuai-libs-dal.empty "")
    (write-file void_for_linking-octez-protocol-alpha-libs-agnostic-baker.empty "")
    (write-file void_for_linking-octez-protocol-alpha-libs-dal.empty ""))))

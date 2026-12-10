@@ -27,7 +27,7 @@
 (* Declaration order must respect the version order. *)
 type t = U026 | U025 | T024 | S023 | Alpha
 
-let all = [U026; U025; Alpha]
+let all = [U026; Alpha]
 
 let encoding =
   Data_encoding.string_enum
@@ -337,7 +337,7 @@ let parameters_with_custom_consensus_rights_delay ~protocol
 
 let previous_protocol = function
   | Alpha -> Some U026
-  | U026 -> Some U025
+  | U026 -> None
   | U025 -> None
   | T024 -> None
   | S023 -> None
