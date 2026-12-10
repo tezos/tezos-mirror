@@ -24,8 +24,9 @@
 //! ```
 //!
 //! `h(/tez/big_maps)` is the durable hash of `/tez/big_maps`, or 32 zero
-//! bytes while it does not exist. It is part of the formula only if
-//! [`BIG_MAPS_IN_DURABLE_TREE`].
+//! bytes while it does not exist, see [`RuntimeKeyspaces::big_maps_hash`]. It
+//! is part of the formula only with the `irmin-compat` feature of the
+//! runtime: without it, the durable storage is not read.
 //!
 //! The `u32`-length prefixes on each tx list disambiguate the boundary
 //! between `valid_txs` and `delayed_txs`, both of which are sequences of
@@ -52,9 +53,7 @@
 
 use sha3::{Digest, Keccak256};
 use tezos_ethereum::transaction::TransactionHash;
-use tezos_evm_runtime::runtime_keyspaces::{
-    RuntimeKeyspaces, BIG_MAPS_IN_DURABLE_TREE, BIG_MAPS_ROOT_PATH,
-};
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
 use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_host::storage::StorageV1;
@@ -111,27 +110,13 @@ pub fn evm_state_hash(
     runtime_state_hash(&eth_accounts.hash(), blueprint_hash)
 }
 
-/// The hash of `/tez/big_maps` while it does not exist.
-const NO_BIG_MAPS_HASH: [u8; 32] = [0; 32];
-
-/// The durable hash of `/tez/big_maps` in `rk`, or [`NO_BIG_MAPS_HASH`] if
-/// it does not exist.
-fn big_maps_hash<Host: KeySpaceLoader + StorageV1>(
-    rk: &RuntimeKeyspaces<'_, Host>,
-) -> Result<[u8; 32], RuntimeError> {
-    let host = rk.host();
-    match host.store_has(&BIG_MAPS_ROOT_PATH)? {
-        None => Ok(NO_BIG_MAPS_HASH),
-        Some(_) => host.store_get_hash(&BIG_MAPS_ROOT_PATH),
-    }
-}
-
 /// Computes the [`TezBlock::state_root`] of a block, always 32 bytes long.
 ///
 /// The value is `keccak256(h(/tez/tez_accounts) || h(/tez/big_maps) ||
 /// blueprint_hash)`, with both hashes read in `rk`, and `blueprint_hash` the
 /// result of [`blueprint_hash()`] for the same block. `h(/tez/big_maps)` is
-/// left out unless [`BIG_MAPS_IN_DURABLE_TREE`].
+/// left out when [`RuntimeKeyspaces::big_maps_hash`] is `None`, without the
+/// `irmin-compat` feature of the runtime.
 ///
 /// Errors if the host cannot hash `/tez/big_maps`.
 ///
@@ -141,8 +126,8 @@ pub fn tez_accounts_state_hash<Host: KeySpaceLoader + StorageV1>(
     blueprint_hash: &[u8; 32],
 ) -> Result<Vec<u8>, RuntimeError> {
     let mut hashes = rk.tez_accounts().hash();
-    if BIG_MAPS_IN_DURABLE_TREE {
-        hashes.extend(big_maps_hash(rk)?);
+    if let Some(big_maps_hash) = rk.big_maps_hash()? {
+        hashes.extend(big_maps_hash);
     }
     Ok(runtime_state_hash(&hashes, blueprint_hash))
 }
@@ -298,9 +283,7 @@ mod tests {
 
         // The hashes of the live roots.
         let mut live = host.store_get_hash(&TEZ_ACCOUNTS_PATH).unwrap().to_vec();
-        if BIG_MAPS_IN_DURABLE_TREE {
-            live.extend(host.store_get_hash(&BIG_MAPS_PATH).unwrap());
-        }
+        live.extend(host.store_get_hash(&BIG_MAPS_PATH).unwrap());
         assert_eq!(in_the_copy, runtime_state_hash(&live, &bh));
     }
 
@@ -308,10 +291,6 @@ mod tests {
     /// the hash of an absent `/tez/big_maps` is the zero one.
     #[test]
     fn tez_hash_covers_the_big_maps() {
-        if !BIG_MAPS_IN_DURABLE_TREE {
-            // The state hash leaves the big maps out.
-            return;
-        }
         let (valid, delayed, michelson, ts) = fixture_inputs();
         let bh = blueprint_hash(&valid, &delayed, &michelson, ts);
         let mut host = MockKernelHost::default();
