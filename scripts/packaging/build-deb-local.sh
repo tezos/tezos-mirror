@@ -40,26 +40,8 @@ packages() {
   cd -
 }
 
-zcash() {
-  # Link the Sapling parameters to be packaged
-  if [ ! -e scripts/packaging/octez-data/zcash-params ]; then
-    if ! md5sum --status -c script-inputs/sapling-params.md5; then
-      echo "Sapling params md5 mismatch. You can fix this problem running :"
-      echo "md5sum images/ci/zcash-params/* > script-inputs/sapling-params.md5"
-      md5sum -c script-inputs/sapling-params.md5
-      exit 1
-    fi
-    ln -s "$(pwd)/images/ci/zcash-params" scripts/packaging/octez-data/
-  fi
-
-  cd scripts/packaging/octez-data
-  DEB_BUILD_OPTIONS=noautodbgsym dpkg-buildpackage -tc -b --no-sign -sa
-  cd -
-
-}
-
 usage() {
-  echo "Usage: $0 (binaries|zcash) [--dev]"
+  echo "Usage: $0 [binaries] [--dev]"
   exit 2
 }
 
@@ -170,21 +152,14 @@ EOF
 # Set a version for the debian package we are building.
 debchange --changelog scripts/packaging/octez/debian/changelog \
   --newversion "$DEBVERSION" "$DEBCHANGELOG"
-debchange --changelog scripts/packaging/octez-data/debian/changelog \
-  --newversion "1.0.0" "Sapling params"
 # Pin the changelog dates for reproducibility (see set_changelog_date above).
 set_changelog_date scripts/packaging/octez/debian/changelog
-set_changelog_date scripts/packaging/octez-data/debian/changelog
 TARGET=all
 
 while [ $# -gt 0 ]; do
   case ${1} in
   "binaries")
     TARGET=binaries
-    shift
-    ;;
-  "zcash")
-    TARGET=zcash
     shift
     ;;
   "--dev")
@@ -207,14 +182,9 @@ case ${TARGET} in
   packages
   check_version
   ;;
-"zcash")
-  echo "Building data packages only"
-  zcash
-  ;;
 "all")
-  echo "Building binary and data packages"
+  echo "Building binary packages"
   packages
-  zcash
   ;;
 esac
 
