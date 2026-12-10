@@ -82,9 +82,9 @@ let job_render ?(needs = []) pipeline_type =
     ~environment:Gitlab_ci.Types.{name = "release-page"; action = Some Access}
     ~description:
       "Render the whole release site: regenerate every component's page from \
-       its published versions.json and upload the site. Reflects what has been \
-       deployed by the [deploy-assets] jobs, so it neither deploys assets nor \
-       depends on any build job."
+       its published versions.json, then upload the site. Reflects what has \
+       been deployed by the [deploy-assets] jobs, so it neither deploys assets \
+       nor depends on any build job."
     ~needs
     ~artifacts:
       ((* Keep the rendered site so a release's output can be inspected from
@@ -94,7 +94,11 @@ let job_render ?(needs = []) pipeline_type =
          ["_release_site"])
     ~variables:(release_site_variables pipeline_type)
     ~script:
-      ["eval $(opam env)"; "./release_site/scripts/render_release_site.sh"]
+      [
+        "eval $(opam env)";
+        "./release_site/scripts/render_release_site.sh";
+        "./release_site/scripts/upload_release_site.sh";
+      ]
     ~retry:Gitlab_ci.Types.{max = 0; when_ = []}
 
 let () =

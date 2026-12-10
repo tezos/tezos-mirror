@@ -89,9 +89,12 @@ other component's published `versions.json` being readable: a malformed
 `versions.json` for one component would fail the render of any component's
 release.
 
-This is what the `release_site.render` CI job runs, through
-`release_site/scripts/render_release_site.sh`, which renders the site
-(including the octez RSS feed), uploads it and invalidates the CDN.
+This is what the `release_site.render` CI job runs, through two scripts:
+`release_site/scripts/render_release_site.sh` renders the site (including the
+octez RSS feed) into `_release_site`, and
+`release_site/scripts/upload_release_site.sh` uploads it and invalidates the
+CDN. Rendering without uploading makes it possible to check the rendered site
+before publishing it.
 
 The tool lists the assets by reading the contents of directories in
 `s3://BUCKET/PATH/`.
