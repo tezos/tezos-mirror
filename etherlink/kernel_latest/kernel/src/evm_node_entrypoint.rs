@@ -704,9 +704,12 @@ where
     let Some(mut bk) = load_keyspaces_or_log(&mut kernel_host) else {
         return;
     };
-    let input = bk.base().get(&TEZOSX_RUN_CODE_INPUT_KEY);
-    // Only fetched with an input: it may persist default chain ids.
-    let request = input.map(|payload| (payload, fetch_tezosx_configuration(&mut bk)));
+    let input = bk
+        .base()
+        .read_nom::<RunCodeInput>(&TEZOSX_RUN_CODE_INPUT_KEY);
+    // Only fetched with a decoded input: it may persist default chain ids.
+    let request = input
+        .map(|input| input.map(|input| (input, fetch_tezosx_configuration(&mut bk))));
     // `RuntimeKeyspaces::init` reloads the world states, so release them from
     // `bk`.
     let mut base = bk.into_base();
@@ -714,12 +717,15 @@ where
         // Reported through the error channel rather than leaving the node
         // to fail on an absent result key. `Host`, not `Execution`: the
         // caller's script is not what is wrong.
-        None => RunCodeResult::HostError("run_code input not found".to_string()),
-        Some((_, Err(err))) => RunCodeResult::HostError(format!(
+        Ok(None) => RunCodeResult::HostError("run_code input not found".to_string()),
+        Err(err) => {
+            RunCodeResult::ExecutionError(format!("cannot decode the input: {err}"))
+        }
+        Ok(Some((_, Err(err)))) => RunCodeResult::HostError(format!(
             "cannot read the chain configuration: {err}"
         )),
-        Some((payload, Ok(chain_config))) => {
-            run_code_from_input(&mut kernel_host, &chain_config, &payload).into()
+        Ok(Some((input, Ok(chain_config)))) => {
+            run_code_from_input(&mut kernel_host, &chain_config, input).into()
         }
     };
     if let Err(err) = base.store_bin(&TEZOSX_RUN_CODE_RESULT_KEY, &result) {
@@ -793,19 +799,16 @@ fn run_code_params(
     })
 }
 
-/// Decode and validate the input, build the block environment, and run the
-/// script on the runtime keyspaces of `host`.
+/// Validate the input, build the block environment, and run the script on the
+/// runtime keyspaces of `host`.
 fn run_code_from_input<Host>(
     host: &mut Host,
     chain_config: &TezosXChainConfig,
-    payload: &[u8],
+    input: RunCodeInput,
 ) -> Result<RunCodeOutput, RunCodeError>
 where
     Host: StorageV1 + KeySpaceLoader,
 {
-    let input = RunCodeInput::nom_read_exact(payload)
-        .map_err(|e| RunCodeError::Execution(format!("cannot decode the input: {e}")))?;
-
     let mut rk = RuntimeKeyspaces::init(host).map_err(|err| {
         RunCodeError::Host(format!("cannot load the runtime keyspaces: {err:?}"))
     })?;
@@ -1261,16 +1264,16 @@ mod tests {
             .unwrap();
             drop(rk);
             let mut bk = load_keyspaces(host).unwrap();
-            let payload = encode(&RunCodeInput {
+            let input = RunCodeInput {
                 script: micheline_bytes(script),
                 storage: micheline_bytes(storage),
                 input: micheline_bytes(input),
                 gas: None,
                 ..full_input()
-            });
+            };
             let chain_config = fetch_tezosx_configuration(&mut bk).unwrap();
             drop(bk);
-            run_code_from_input(host, &chain_config, &payload)
+            run_code_from_input(host, &chain_config, input)
         }
 
         /// The returned storage names the big map the run allocated.
