@@ -77,8 +77,8 @@ module Files = struct
   let debian_build =
     [
       "images/base-images/Dockerfile.debian-build";
-      (* files copied in Dockerfile except Makefile as many changes to
-         it should be irrelevant to debian packages *)
+      (* files copied in Dockerfile except Makefile: the image only runs
+         its build-deps target, which most changes to it do not affect *)
       "images/scripts/install_sccache_static.sh";
       "images/scripts/install_opam_static.sh";
       "scripts/kiss-fetch.sh";
@@ -150,10 +150,17 @@ module Files = struct
     ]
 end
 
-let release_matrix distro = [("RELEASE", Distro.supported_releases distro)]
+(* The Debian and Ubuntu releases of the [debian] and [ubuntu] base images,
+   and of the [debian-build] and [ubuntu-build] images built on them.
+   Editing these also changes the images that security_scans.ml scans. *)
+let debian_releases = ["trixie"]
 
-let dockerfile = function
-  | Distro.Debian | Ubuntu -> "images/base-images/Dockerfile.debian"
+let ubuntu_releases = ["24.04"; "26.04"]
+
+(* The Dockerfile of the [debian] and [ubuntu] base images. *)
+let debian_dockerfile = "images/base-images/Dockerfile.debian"
+
+let release_matrix releases = [("RELEASE", releases)]
 
 (* ── Cacio helpers ───────────────────────────────────────────────────────── *)
 
@@ -219,9 +226,9 @@ let job_debian_based_images =
   base_image_job
     ~image_name:"debian"
     ~base_name:(Upstream "debian:$RELEASE-slim")
-    ~matrix:(release_matrix Debian)
+    ~matrix:(release_matrix debian_releases)
     ~compilation:Emulated
-    (dockerfile Debian)
+    debian_dockerfile
     ~__POS__
     ~description:"Build debian base images"
     ~only_if:(Cacio.Condition.changes Files.debian_base)
@@ -232,9 +239,9 @@ let job_debian_based_images =
 let job_ubuntu_based_images =
   base_image_job
     ~image_name:"ubuntu"
-    ~matrix:(release_matrix Ubuntu)
+    ~matrix:(release_matrix ubuntu_releases)
     ~compilation:Emulated
-    (dockerfile Ubuntu)
+    debian_dockerfile
     ~__POS__
     ~description:"Build ubuntu base images"
     ~only_if:(Cacio.Condition.changes Files.debian_base)
@@ -341,7 +348,7 @@ let job_debian_build_based_images =
   base_image_job
     ~image_name:"debian-build"
     ~base_name:(Pipeline_dep "debian")
-    ~matrix:(release_matrix Debian)
+    ~matrix:(release_matrix debian_releases)
     ~compilation:Native
     "images/base-images/Dockerfile.debian-build"
     ~__POS__
@@ -358,7 +365,7 @@ let job_debian_build_based_images_merge =
     ~script:["scripts/ci/docker-merge-base-images.sh"]
     ~__POS__
     ~description:"Merge debian-build base image manifests"
-    ~parallel:(Matrix [release_matrix Debian])
+    ~parallel:(Matrix [release_matrix debian_releases])
     ~only_if:
       (Cacio.Condition.changes
          Files.(merge_script @ debian_build @ debian_base))
@@ -371,7 +378,7 @@ let job_ubuntu_build_based_images =
   base_image_job
     ~image_name:"ubuntu-build"
     ~base_name:(Pipeline_dep "ubuntu")
-    ~matrix:(release_matrix Ubuntu)
+    ~matrix:(release_matrix ubuntu_releases)
     ~compilation:Native
     "images/base-images/Dockerfile.debian-build"
     ~__POS__
@@ -388,7 +395,7 @@ let job_ubuntu_build_based_images_merge =
     ~script:["scripts/ci/docker-merge-base-images.sh"]
     ~__POS__
     ~description:"Merge ubuntu-build base image manifests"
-    ~parallel:(Matrix [release_matrix Ubuntu])
+    ~parallel:(Matrix [release_matrix ubuntu_releases])
     ~only_if:
       (Cacio.Condition.changes
          Files.(merge_script @ debian_build @ debian_base))
