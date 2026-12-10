@@ -26,7 +26,7 @@ use mir::gas::Gas;
 use mir::parser::Parser;
 use primitive_types::{H160, H256, U256};
 use revm_etherlink::storage::block_scope::{BlockScope, Close, Opening};
-use rlp::Rlp;
+use rlp::{Decodable, DecoderError, Rlp};
 use std::collections::HashMap;
 use tezos_crypto_rs::hash::OperationHash;
 use tezos_crypto_rs::public_key_hash::PublicKeyHash;
@@ -207,6 +207,31 @@ where
     }
 }
 
+/// The input of [`tezosx_simulate_fn`], an rlp list of two fields.
+struct TezosXSimulationInput {
+    /// Whether the simulation skips the check of the transaction signature.
+    skip_signature_check: bool,
+    /// The transaction, in the format of a version 1 blueprint: the tag of
+    /// its runtime, then its encoding.
+    transaction_bytes: Vec<u8>,
+}
+
+impl Decodable for TezosXSimulationInput {
+    fn decode(decoder: &Rlp) -> Result<Self, DecoderError> {
+        if decoder.item_count()? != 2 {
+            return Err(DecoderError::RlpIncorrectListLen);
+        }
+        let mut it = decoder.iter();
+        let skip_signature_check =
+            decode_field_bool(&next(&mut it)?, "skip_signature_check")?;
+        let transaction_bytes = decode_field(&next(&mut it)?, "transaction_bytes")?;
+        Ok(TezosXSimulationInput {
+            skip_signature_check,
+            transaction_bytes,
+        })
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]
 pub extern "C" fn tezosx_simulate() {
@@ -223,48 +248,29 @@ where
     let Some(mut bk) = load_keyspaces_or_log(&mut kernel_host) else {
         return;
     };
-    let input = match bk.base().get(&TEZOSX_SIMULATION_INPUT_KEY) {
-        Some(bytes) => bytes,
-        None => {
+    let input = match bk
+        .base()
+        .read_rlp::<TezosXSimulationInput>(&TEZOSX_SIMULATION_INPUT_KEY)
+    {
+        Ok(Some(input)) => input,
+        Ok(None) => {
             log!(Error, "Tezos X simulation input not found");
             return;
         }
+        Err(err) => {
+            log!(
+                Error,
+                "Tezos X simulation: failed to decode input: {:?}",
+                err
+            );
+            return;
+        }
     };
-
-    // Input is RLP-encoded as a list: [skip_signature_check, transaction_bytes].
+    let TezosXSimulationInput {
+        skip_signature_check,
+        transaction_bytes,
+    } = input;
     // Fees checks are always skipped during simulation.
-
-    if input.is_empty() {
-        log!(Error, "Tezos X simulation: empty input");
-        return;
-    }
-
-    let rlp = Rlp::new(&input);
-    let mut it = rlp.iter();
-    let skip_signature_check: bool =
-        match next(&mut it).and_then(|f| decode_field_bool(&f, "skip_signature_check")) {
-            Ok(v) => v,
-            Err(err) => {
-                log!(
-                    Error,
-                    "Tezos X simulation: failed to decode input: {:?}",
-                    err
-                );
-                return;
-            }
-        };
-    let transaction_bytes: Vec<u8> =
-        match next(&mut it).and_then(|f| decode_field(&f, "transaction_bytes")) {
-            Ok(v) => v,
-            Err(err) => {
-                log!(
-                    Error,
-                    "Tezos X simulation: failed to decode input: {:?}",
-                    err
-                );
-                return;
-            }
-        };
 
     log!(
         Debug,
