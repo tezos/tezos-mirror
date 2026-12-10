@@ -8,6 +8,17 @@ Octez v26.0 comes configured with a user-activated upgrade (UAU)
 to switch to new protocol Ushuaia2 (``PtUSHuai``),
 which contains a number of security fixes.
 
+Octez v26.0 also:
+
+- no longer ships Octez binary packages (see :ref:`the section below <octez_packages_v26>`);
+- no longer ships the smart rollup node, now released on its own;
+- freezes the Tallinn protocol, removing its baker and accuser;
+- hardens the RPC servers, the signer, the baker and the DAL node.
+
+An overview of breaking changes introduced in Octez v26 can be found
+:ref:`here <v26_breaking_changes>`. See the changelog below for the full
+list of changes.
+
 Minimal hardware specifications
 --------------------------------
 
