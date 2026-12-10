@@ -112,7 +112,9 @@ let job_install_tzinit_packages =
     ~image
     ~stage:Test
     ~description:"Check that the Octez Tzinit packages can be installed."
-    ~only_if:(Cacio.Condition.changes Files.tzinit_install_script)
+    ~only_if:
+      Cacio.Condition.(
+        changes Files.tzinit_install_script || mr_has_label "ci--docs")
     ~script:["./docs/scripts/install-bin-tzinit-deb.sh"]
 
 let job_odoc =
@@ -282,6 +284,7 @@ let () =
     [
       (Immediate, job_rst_check);
       (Auto, job_install_python `debian_trixie `current_branch);
+      (Auto, job_install_tzinit_packages `debian_trixie);
       (Auto, job_build_all `lite);
       (Manual, job_linkcheck `lite);
     ] ;
