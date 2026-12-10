@@ -631,7 +631,7 @@ Full description
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.origination }
@@ -639,7 +639,7 @@ Full description
            "kind": "delegation",
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.delegation }
       || { /* event */
@@ -718,13 +718,13 @@ Full description
          delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
       || { /* Baker */
-           "baker_own_stake": $Signature.Public_key_hash }
+           "baker_own_stake": $Signature.V3.Public_key_hash }
       || { /* Baker_edge */
-           "baker_edge": $Signature.Public_key_hash }
+           "baker_edge": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.inlined.consensus_operation:
       /* An operation's shell header. */
       { "branch": $block_hash,
@@ -1059,27 +1059,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1091,25 +1091,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1117,7 +1117,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1126,33 +1126,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1160,7 +1160,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1173,7 +1173,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1184,7 +1184,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1192,10 +1192,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1203,7 +1203,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1211,7 +1211,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1224,13 +1224,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -1276,18 +1276,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1297,16 +1297,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1324,7 +1324,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1334,7 +1334,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -1345,7 +1345,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1512,11 +1512,11 @@ Full description
         "metadata":
           { "balance_updates"?:
               $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-            "delegate": $Signature.Public_key_hash,
+            "delegate": $Signature.V3.Public_key_hash,
             "consensus_power":
               { "slots": integer ∈ [-2^30, 2^30],
                 "baking_power": $int64 /* Some */ || null /* None */ },
-            "consensus_key": $Signature.Public_key_hash } }
+            "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestation_with_dal */
            "kind": "attestation_with_dal",
            "slot": integer ∈ [0, 2^16-1],
@@ -1527,11 +1527,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Preattestation */
            "kind": "preattestation",
            "slot": integer ∈ [0, 2^16-1],
@@ -1541,11 +1541,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestations_aggregate */
            "kind": "attestations_aggregate",
            "consensus_content":
@@ -1559,8 +1559,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -1578,8 +1578,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -1592,8 +1592,8 @@ Full description
            "op1": $026-PtUSHuai.inlined.consensus_operation,
            "op2": $026-PtUSHuai.inlined.consensus_operation,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -1631,8 +1631,8 @@ Full description
            "bh1": $026-PtUSHuai.block_header.alpha.full_header,
            "bh2": $026-PtUSHuai.block_header.alpha.full_header,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -1646,34 +1646,34 @@ Full description
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates } }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ],
            "metadata": {  } }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass",
            "metadata": {  } }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash,
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "allocated_destination_contract"?: boolean } }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -1684,7 +1684,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1703,13 +1703,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "metadata":
              { "balance_updates"?:
@@ -1720,12 +1720,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -1735,7 +1735,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1750,7 +1750,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1765,7 +1765,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1781,12 +1781,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -1797,12 +1797,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -1813,7 +1813,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1833,7 +1833,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1851,7 +1851,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1859,7 +1859,7 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ],
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ],
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -1869,7 +1869,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1884,7 +1884,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1899,7 +1899,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -1919,13 +1919,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -1978,15 +1978,15 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash },
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash },
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -1996,7 +1996,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -2013,13 +2013,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash,
+           "staker": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -2029,7 +2029,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -2054,7 +2054,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -2064,7 +2064,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -2082,7 +2082,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -2288,7 +2288,7 @@ Full description
             "kind": "public" }
           || { /* Private */
                "kind": "update",
-               "whitelist": [ $Signature.Public_key_hash ... ] },
+               "whitelist": [ $Signature.V3.Public_key_hash ... ] },
         "consumed_milligas"?: $positive_bignum,
         "paid_storage_size_diff"?: $bignum }
       || { /* Failed */
@@ -2315,7 +2315,7 @@ Full description
                "kind": "public" }
              || { /* Private */
                   "kind": "update",
-                  "whitelist": [ $Signature.Public_key_hash ... ] },
+                  "whitelist": [ $Signature.V3.Public_key_hash ... ] },
            "consumed_milligas"?: $positive_bignum,
            "paid_storage_size_diff"?: $bignum }
     $026-PtUSHuai.operation.alpha.operation_result.smart_rollup_originate:
@@ -2390,7 +2390,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -2411,7 +2411,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -2427,7 +2427,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -2448,7 +2448,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -2970,7 +2970,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -2978,7 +2978,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -2986,7 +2986,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -2994,7 +2994,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -3002,7 +3002,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -3353,31 +3353,31 @@ Full description
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -3410,31 +3410,31 @@ Full description
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -3513,9 +3513,9 @@ Full description
          to some delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.transaction_destination:
       /* A destination of a transaction
          A destination notation compatible with the contract notation as given
@@ -3550,16 +3550,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -3582,8 +3582,8 @@ Full description
         "max_operation_list_length":
           [ { "max_size": integer ∈ [-2^30, 2^30],
               "max_op"?: integer ∈ [-2^30, 2^30] } ... ],
-        "proposer": $Signature.Public_key_hash,
-        "baker": $Signature.Public_key_hash,
+        "proposer": $Signature.V3.Public_key_hash,
+        "baker": $Signature.V3.Public_key_hash,
         "level_info":
           { "level":
               integer ∈ [0, 2^31]
@@ -3637,14 +3637,14 @@ Full description
               /* The number of blocks remaining till the end of the voting
                  period. */ },
         "nonce_hash": $cycle_nonce /* Some */ || null /* None */,
-        "deactivated": [ $Signature.Public_key_hash ... ],
+        "deactivated": [ $Signature.V3.Public_key_hash ... ],
         "balance_updates"?:
           $026-PtUSHuai.operation_metadata.alpha.balance_updates,
         "liquidity_baking_toggle_ema": integer ∈ [-2^31-1, 2^31],
         "implicit_operations_results":
           [ $026-PtUSHuai.operation.alpha.successful_manager_operation_result ... ],
-        "proposer_consensus_key": $Signature.Public_key_hash,
-        "baker_consensus_key": $Signature.Public_key_hash,
+        "proposer_consensus_key": $Signature.V3.Public_key_hash,
+        "baker_consensus_key": $Signature.V3.Public_key_hash,
         "consumed_milligas": $positive_bignum,
         "dal_attestation": $bignum,
         "all_bakers_attest_activation_level":
@@ -4191,13 +4191,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -5522,13 +5522,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -14059,7 +14059,7 @@ Full description
       "max_slashing_threshold":
         { "numerator": integer ∈ [0, 2^16-1],
           "denominator": integer ∈ [0, 2^16-1] },
-      "testnet_dictator"?: $Signature.Public_key_hash,
+      "testnet_dictator"?: $Signature.V3.Public_key_hash,
       "initial_seed"?: $random,
       "cache_script_size": integer ∈ [-2^30, 2^30],
       "cache_stake_distribution_cycles": integer ∈ [-128, 127],
@@ -14148,7 +14148,7 @@ Full description
       "consensus_key_activation_delay": integer ∈ [0, 255],
       "unstake_finalization_delay": integer ∈ [0, 255] }
     $026-PtUSHuai.mutez: $positive_bignum
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -14680,7 +14680,7 @@ Full description
       "max_slashing_threshold":
         { "numerator": integer ∈ [0, 2^16-1],
           "denominator": integer ∈ [0, 2^16-1] },
-      "testnet_dictator"?: $Signature.Public_key_hash,
+      "testnet_dictator"?: $Signature.V3.Public_key_hash,
       "initial_seed"?: $random,
       "cache_script_size": integer ∈ [-2^30, 2^30],
       "cache_stake_distribution_cycles": integer ∈ [-128, 127],
@@ -14766,7 +14766,7 @@ Full description
       "swrr_new_baker_lottery_enable": boolean,
       "tz5_account_enable": boolean }
     $026-PtUSHuai.mutez: $positive_bignum
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -15277,13 +15277,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -15319,7 +15319,7 @@ Full description
   <div id="GET_..--block_id--context--contracts--contract_idoutput.json" class="GET_..--block_id--context--contracts--contract_id tabcontent">
     <pre>
     { "balance": $026-PtUSHuai.mutez,
-      "delegate"?: $Signature.Public_key_hash,
+      "delegate"?: $Signature.V3.Public_key_hash,
       "script"?:
         $026-PtUSHuai.scripted.contracts
         /* michelson */
@@ -15334,7 +15334,7 @@ Full description
     $026-PtUSHuai.mutez: $positive_bignum
     $026-PtUSHuai.scripted.contracts: { "code": any,
                                         "storage": any }
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -15796,13 +15796,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -18007,11 +18007,11 @@ Full description
     </div>
   <div id="GET_..--block_id--context--contracts--contract_id--delegateoutput.bin" class="GET_..--block_id--context--contracts--contract_id--delegate tabcontent">
     <pre>
-    +---------------------------+----------+------------------+
-    | Name                      | Size     | Contents         |
-    +===========================+==========+==================+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash |
-    +---------------------------+----------+------------------+
+    +------------------------------+----------+------------------+
+    | Name                         | Size     | Contents         |
+    +==============================+==========+==================+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash |
+    +------------------------------+----------+------------------+
     
     
     public_key_hash (21 bytes, 8-bit tag)
@@ -19739,8 +19739,8 @@ Full description
             </div>
   <div id="GET_..--block_id--context--contracts--contract_id--manager_keyoutput.json" class="GET_..--block_id--context--contracts--contract_id--manager_key tabcontent">
     <pre>
-    $Signature.Public_key /* Some */ || null /* None */
-    $Signature.Public_key:
+    $Signature.V3.Public_key /* Some */ || null /* None */
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
@@ -19838,13 +19838,13 @@ Full description
     Some (tag 1)
     ============
     
-    +----------------------+----------------------+------------------------+
-    | Name                 | Size                 | Contents               |
-    +======================+======================+========================+
-    | Tag                  | 1 byte               | unsigned 8-bit integer |
-    +----------------------+----------------------+------------------------+
-    | Signature.Public_key | Determined from data | $public_key            |
-    +----------------------+----------------------+------------------------+
+    +-------------------------+----------------------+------------------------+
+    | Name                    | Size                 | Contents               |
+    +=========================+======================+========================+
+    | Tag                     | 1 byte               | unsigned 8-bit integer |
+    +-------------------------+----------------------+------------------------+
+    | Signature.V3.Public_key | Determined from data | $public_key            |
+    +-------------------------+----------------------+------------------------+
     
     </pre>
     </div>
@@ -22508,13 +22508,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -23095,18 +23095,18 @@ Full description
     <pre>
     { /* Some */
       "finalizable":
-        [ { "delegate": $Signature.Public_key_hash,
+        [ { "delegate": $Signature.V3.Public_key_hash,
             "cycle": integer ∈ [-2^31-1, 2^31],
             "amount": $026-PtUSHuai.mutez } ... ],
       "unfinalizable":
-        { "delegate": $Signature.Public_key_hash,
+        { "delegate": $Signature.V3.Public_key_hash,
           "requests":
             [ { "cycle": integer ∈ [-2^31-1, 2^31],
                 "amount": $026-PtUSHuai.mutez } ... ] } }
     || null
     /* None */
     $026-PtUSHuai.mutez: $positive_bignum
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -23591,13 +23591,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -23961,9 +23961,9 @@ Full description
             </div>
   <div id="GET_..--block_id--context--dal--shardsoutput.json" class="GET_..--block_id--context--dal--shards tabcontent">
     <pre>
-    [ { "delegate": $Signature.Public_key_hash,
+    [ { "delegate": $Signature.V3.Public_key_hash,
         "indexes": [ integer ∈ [-2^15, 2^15-1] ... ] } ... ]
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -24235,13 +24235,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -24426,8 +24426,8 @@ Full description
             </div>
   <div id="GET_..--block_id--context--delegatesoutput.json" class="GET_..--block_id--context--delegates tabcontent">
     <pre>
-    [ $Signature.Public_key_hash ... ]
-    $Signature.Public_key_hash:
+    [ $Signature.V3.Public_key_hash ... ]
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -24597,7 +24597,7 @@ Full description
             "deposit": $026-PtUSHuai.mutez } ... ],
       "denunciations":
         [ { "operation_hash": $Operation_hash,
-            "rewarded": $Signature.Public_key_hash,
+            "rewarded": $Signature.V3.Public_key_hash,
             "misbehaviour":
               { "level": integer ∈ [0, 2^31],
                 "round": integer ∈ [-2^31-1, 2^31],
@@ -24613,12 +24613,12 @@ Full description
           "remaining_proposals"?: integer ∈ [-2^30, 2^30] },
       "consensus_key":
         { "active":
-            { "pkh": $Signature.Public_key_hash,
-              "pk": $Signature.Public_key },
+            { "pkh": $Signature.V3.Public_key_hash,
+              "pk": $Signature.V3.Public_key },
           "pendings"?:
             [ { "cycle": integer ∈ [-2^31-1, 2^31],
-                "pkh": $Signature.Public_key_hash,
-                "pk": $Signature.Public_key } ... ] },
+                "pkh": $Signature.V3.Public_key_hash,
+                "pk": $Signature.V3.Public_key } ... ] },
       "companion_key":
         { "active":
             { /* Some */
@@ -24657,11 +24657,11 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -25163,13 +25163,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     X_18
@@ -25190,13 +25190,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -25456,17 +25456,17 @@ Full description
   <div id="GET_..--block_id--context--delegates--pkh--consensus_keyoutput.json" class="GET_..--block_id--context--delegates--pkh--consensus_key tabcontent">
     <pre>
     { "active":
-        { "pkh": $Signature.Public_key_hash,
-          "pk": $Signature.Public_key },
+        { "pkh": $Signature.V3.Public_key_hash,
+          "pk": $Signature.V3.Public_key },
       "pendings"?:
         [ { "cycle": integer ∈ [-2^31-1, 2^31],
-            "pkh": $Signature.Public_key_hash,
-            "pk": $Signature.Public_key } ... ] }
-    $Signature.Public_key:
+            "pkh": $Signature.V3.Public_key_hash,
+            "pk": $Signature.V3.Public_key } ... ] }
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -26003,13 +26003,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -26137,13 +26137,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -26180,7 +26180,7 @@ Full description
   <div id="GET_..--block_id--context--delegates--pkh--denunciationsoutput.json" class="GET_..--block_id--context--delegates--pkh--denunciations tabcontent">
     <pre>
     [ { "operation_hash": $Operation_hash,
-        "rewarded": $Signature.Public_key_hash,
+        "rewarded": $Signature.V3.Public_key_hash,
         "misbehaviour":
           { "level": integer ∈ [0, 2^31],
             "round": integer ∈ [-2^31-1, 2^31],
@@ -26188,7 +26188,7 @@ Full description
     $Operation_hash:
       /* A Tezos operation ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -27231,13 +27231,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     N.t
@@ -27805,9 +27805,9 @@ Full description
             </div>
   <div id="GET_..--block_id--context--denunciationsoutput.json" class="GET_..--block_id--context--denunciations tabcontent">
     <pre>
-    [ { "slashed_delegate": $Signature.Public_key_hash,
+    [ { "slashed_delegate": $Signature.V3.Public_key_hash,
         "operation_hash": $Operation_hash,
-        "rewarded": $Signature.Public_key_hash,
+        "rewarded": $Signature.V3.Public_key_hash,
         "misbehaviour":
           { "level": integer ∈ [0, 2^31],
             "round": integer ∈ [-2^31-1, 2^31],
@@ -27815,7 +27815,7 @@ Full description
     $Operation_hash:
       /* A Tezos operation ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -33538,7 +33538,7 @@ Full description
             </div>
   <div id="GET_..--block_id--context--smart_rollups--smart_rollup--smart_rollup_address--staker--pkh--conflictsoutput.json" class="GET_..--block_id--context--smart_rollups--smart_rollup--smart_rollup_address--staker--pkh--conflicts tabcontent">
     <pre>
-    [ { "other": $Signature.Public_key_hash,
+    [ { "other": $Signature.V3.Public_key_hash,
         "their_commitment":
           { "compressed_state": $smart_rollup_state_hash,
             "inbox_level": integer ∈ [0, 2^31],
@@ -33550,7 +33550,7 @@ Full description
             "predecessor": $smart_rollup_commitment_hash,
             "number_of_ticks": $int64 },
         "parent_commitment": $smart_rollup_commitment_hash } ... ]
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -33762,8 +33762,8 @@ Full description
                    "refuted_stop_chunk":
                      { "state"?: $smart_rollup_state_hash,
                        "tick": $positive_bignum } } },
-        "alice": $Signature.Public_key_hash,
-        "bob": $Signature.Public_key_hash } ... ]
+        "alice": $Signature.V3.Public_key_hash,
+        "bob": $Signature.V3.Public_key_hash } ... ]
     $026-PtUSHuai.contract_id:
       /* A contract handle
          A contract notation as given to an RPC or inside scripts. Can be a
@@ -33772,7 +33772,7 @@ Full description
     $DAL_commitment:
       /* Commitment representation for the DAL (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -33942,13 +33942,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -34399,12 +34399,12 @@ Full description
     { /* Loser */
       "kind": "loser",
       "reason": "conflict_resolved" || "timeout",
-      "player": $Signature.Public_key_hash }
+      "player": $Signature.V3.Public_key_hash }
     || { /* Draw */
          "kind": "draw" }
     || null
     /* None */
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -34580,8 +34580,8 @@ Full description
             </div>
   <div id="GET_..--block_id--context--smart_rollups--smart_rollup--smart_rollup_address--stakersoutput.json" class="GET_..--block_id--context--smart_rollups--smart_rollup--smart_rollup_address--stakers tabcontent">
     <pre>
-    [ $Signature.Public_key_hash ... ]
-    $Signature.Public_key_hash:
+    [ $Signature.V3.Public_key_hash ... ]
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -34963,13 +34963,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -35548,8 +35548,8 @@ Full description
             </div>
   <div id="GET_..--block_id--context--smart_rollups--smart_rollup--smart_rollup_address--whitelistoutput.json" class="GET_..--block_id--context--smart_rollups--smart_rollup--smart_rollup_address--whitelist tabcontent">
     <pre>
-    [ $Signature.Public_key_hash ... ] /* Some */ || null /* None */
-    $Signature.Public_key_hash:
+    [ $Signature.V3.Public_key_hash ... ] /* Some */ || null /* None */
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -35677,13 +35677,13 @@ Full description
             </div>
   <div id="GET_..--block_id--context--stez--bakersoutput.json" class="GET_..--block_id--context--stez--bakers tabcontent">
     <pre>
-    [ { "pkh": $Signature.Public_key_hash,
+    [ { "pkh": $Signature.V3.Public_key_hash,
         "parameters":
           { "edge_of_stez_staking_over_baking_millionth":
               integer ∈ [-2^31-1, 2^31],
             "ratio_of_stez_staking_over_direct_staking_billionth":
               integer ∈ [-2^31-1, 2^31] } } ... ]
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -35897,9 +35897,9 @@ Full description
   <div id="GET_..--block_id--context--stez--staking_poweroutput.json" class="GET_..--block_id--context--stez--staking_power tabcontent">
     <pre>
     [ $026-PtUSHuai.mutez,
-      [ [ $Signature.Public_key_hash, $026-PtUSHuai.mutez ] ... ] ]
+      [ [ $Signature.V3.Public_key_hash, $026-PtUSHuai.mutez ] ... ] ]
     $026-PtUSHuai.mutez: $positive_bignum
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -36831,12 +36831,12 @@ Full description
     <pre>
     [ { "level": integer ∈ [0, 2^31],
         "delegates":
-          [ { "delegate": $Signature.Public_key_hash,
+          [ { "delegate": $Signature.V3.Public_key_hash,
               "first_slot": integer ∈ [0, 2^16-1],
               "attesting_power": integer ∈ [0, 2^16-1],
-              "consensus_key": $Signature.Public_key_hash } ... ],
+              "consensus_key": $Signature.V3.Public_key_hash } ... ],
         "estimated_time"?: $timestamp.protocol } ... ]
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -36978,10 +36978,10 @@ Full description
   <div id="GET_..--block_id--helpers--baking_power_distribution_for_current_cycleoutput.json" class="GET_..--block_id--helpers--baking_power_distribution_for_current_cycle tabcontent">
     <pre>
     [ $int64,
-      [ [ { "delegate": $Signature.Public_key_hash,
-            "consensus_pkh": $Signature.Public_key_hash },
+      [ [ { "delegate": $Signature.V3.Public_key_hash,
+            "consensus_pkh": $Signature.V3.Public_key_hash },
           $int64 ] ... ] ]
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -37129,11 +37129,11 @@ Full description
   <div id="GET_..--block_id--helpers--baking_rightsoutput.json" class="GET_..--block_id--helpers--baking_rights tabcontent">
     <pre>
     [ { "level": integer ∈ [0, 2^31],
-        "delegate": $Signature.Public_key_hash,
+        "delegate": $Signature.V3.Public_key_hash,
         "round": integer ∈ [-2^31-1, 2^31],
         "estimated_time"?: $timestamp.protocol,
-        "consensus_key": $Signature.Public_key_hash } ... ]
-    $Signature.Public_key_hash:
+        "consensus_key": $Signature.V3.Public_key_hash } ... ]
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -37850,27 +37850,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -37882,25 +37882,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -37908,7 +37908,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -37917,33 +37917,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -37951,7 +37951,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -37964,7 +37964,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -37975,7 +37975,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -37983,10 +37983,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -37994,7 +37994,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -38002,7 +38002,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -38015,13 +38015,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -38067,18 +38067,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -38088,16 +38088,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -38115,7 +38115,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -38125,7 +38125,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -38136,7 +38136,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -38174,16 +38174,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -38993,13 +38993,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -41056,27 +41056,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41088,25 +41088,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41114,7 +41114,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41123,33 +41123,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41157,7 +41157,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41170,7 +41170,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41181,7 +41181,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41189,10 +41189,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41200,7 +41200,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41208,7 +41208,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41221,13 +41221,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -41273,18 +41273,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41294,16 +41294,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41321,7 +41321,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41331,7 +41331,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -41342,7 +41342,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -41380,16 +41380,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -42199,13 +42199,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -44367,27 +44367,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44399,25 +44399,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44425,7 +44425,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44434,33 +44434,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44468,7 +44468,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44481,7 +44481,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44492,7 +44492,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44500,10 +44500,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44511,7 +44511,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44519,7 +44519,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44532,13 +44532,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -44584,18 +44584,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44605,16 +44605,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44632,7 +44632,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44642,7 +44642,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -44653,7 +44653,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -44691,16 +44691,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -45539,13 +45539,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -47984,27 +47984,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48016,25 +48016,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48042,7 +48042,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48051,33 +48051,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48085,7 +48085,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48098,7 +48098,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48109,7 +48109,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48117,10 +48117,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48128,7 +48128,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48136,7 +48136,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48149,13 +48149,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -48201,18 +48201,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48222,16 +48222,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48249,7 +48249,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48259,7 +48259,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -48270,7 +48270,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -48308,16 +48308,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -49154,13 +49154,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -51229,27 +51229,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51261,25 +51261,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51287,7 +51287,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51296,33 +51296,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51330,7 +51330,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51343,7 +51343,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51354,7 +51354,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51362,10 +51362,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51373,7 +51373,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51381,7 +51381,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51394,13 +51394,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -51446,18 +51446,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51467,16 +51467,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51494,7 +51494,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51504,7 +51504,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -51515,7 +51515,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -51553,16 +51553,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -52464,13 +52464,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -54718,27 +54718,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -54750,25 +54750,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -54776,7 +54776,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -54785,33 +54785,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -54819,7 +54819,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -54832,7 +54832,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -54843,7 +54843,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -54851,10 +54851,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -54862,7 +54862,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -54870,7 +54870,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -54883,13 +54883,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -54935,18 +54935,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -54956,16 +54956,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -54983,7 +54983,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -54993,7 +54993,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -55004,7 +55004,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -55042,16 +55042,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -55894,13 +55894,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -57644,7 +57644,7 @@ Full description
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.origination }
@@ -57652,7 +57652,7 @@ Full description
            "kind": "delegation",
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.delegation }
       || { /* event */
@@ -57727,13 +57727,13 @@ Full description
          delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
       || { /* Baker */
-           "baker_own_stake": $Signature.Public_key_hash }
+           "baker_own_stake": $Signature.V3.Public_key_hash }
       || { /* Baker_edge */
-           "baker_edge": $Signature.Public_key_hash }
+           "baker_edge": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.inlined.consensus_operation:
       /* An operation's shell header. */
       { "branch": $block_hash,
@@ -58068,27 +58068,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58100,25 +58100,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58126,7 +58126,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58135,33 +58135,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58169,7 +58169,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58182,7 +58182,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58193,7 +58193,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58201,10 +58201,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58212,7 +58212,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58220,7 +58220,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58233,13 +58233,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -58285,18 +58285,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58306,16 +58306,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58333,7 +58333,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58343,7 +58343,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -58354,7 +58354,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58518,11 +58518,11 @@ Full description
         "metadata":
           { "balance_updates"?:
               $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-            "delegate": $Signature.Public_key_hash,
+            "delegate": $Signature.V3.Public_key_hash,
             "consensus_power":
               { "slots": integer ∈ [-2^30, 2^30],
                 "baking_power": $int64 /* Some */ || null /* None */ },
-            "consensus_key": $Signature.Public_key_hash } }
+            "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestation_with_dal */
            "kind": "attestation_with_dal",
            "slot": integer ∈ [0, 2^16-1],
@@ -58533,11 +58533,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Preattestation */
            "kind": "preattestation",
            "slot": integer ∈ [0, 2^16-1],
@@ -58547,11 +58547,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestations_aggregate */
            "kind": "attestations_aggregate",
            "consensus_content":
@@ -58565,8 +58565,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -58584,8 +58584,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -58598,8 +58598,8 @@ Full description
            "op1": $026-PtUSHuai.inlined.consensus_operation,
            "op2": $026-PtUSHuai.inlined.consensus_operation,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -58637,8 +58637,8 @@ Full description
            "bh1": $026-PtUSHuai.block_header.alpha.full_header,
            "bh2": $026-PtUSHuai.block_header.alpha.full_header,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -58652,34 +58652,34 @@ Full description
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates } }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ],
            "metadata": {  } }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass",
            "metadata": {  } }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash,
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "allocated_destination_contract"?: boolean } }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -58690,7 +58690,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58709,13 +58709,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "metadata":
              { "balance_updates"?:
@@ -58726,12 +58726,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -58741,7 +58741,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58756,7 +58756,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58771,7 +58771,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58787,12 +58787,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -58803,12 +58803,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -58819,7 +58819,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58839,7 +58839,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58857,7 +58857,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58865,7 +58865,7 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ],
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ],
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -58875,7 +58875,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58890,7 +58890,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58905,7 +58905,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -58925,13 +58925,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -58984,15 +58984,15 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash },
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash },
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -59002,7 +59002,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -59019,13 +59019,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash,
+           "staker": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -59035,7 +59035,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -59060,7 +59060,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -59070,7 +59070,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -59088,7 +59088,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -59294,7 +59294,7 @@ Full description
             "kind": "public" }
           || { /* Private */
                "kind": "update",
-               "whitelist": [ $Signature.Public_key_hash ... ] },
+               "whitelist": [ $Signature.V3.Public_key_hash ... ] },
         "consumed_milligas"?: $positive_bignum,
         "paid_storage_size_diff"?: $bignum }
       || { /* Failed */
@@ -59321,7 +59321,7 @@ Full description
                "kind": "public" }
              || { /* Private */
                   "kind": "update",
-                  "whitelist": [ $Signature.Public_key_hash ... ] },
+                  "whitelist": [ $Signature.V3.Public_key_hash ... ] },
            "consumed_milligas"?: $positive_bignum,
            "paid_storage_size_diff"?: $bignum }
     $026-PtUSHuai.operation.alpha.operation_result.smart_rollup_originate:
@@ -59396,7 +59396,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -59417,7 +59417,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -59433,7 +59433,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -59454,7 +59454,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -59901,7 +59901,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -59909,7 +59909,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -59917,7 +59917,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -59925,7 +59925,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -59933,7 +59933,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -60284,31 +60284,31 @@ Full description
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -60341,31 +60341,31 @@ Full description
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -60444,9 +60444,9 @@ Full description
          to some delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.transaction_destination:
       /* A destination of a transaction
          A destination notation compatible with the contract notation as given
@@ -60478,16 +60478,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -61308,13 +61308,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -63613,13 +63613,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -77602,13 +77602,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -77631,13 +77631,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     026-PtUSHuai.contract_id.originated (22 bytes, 8-bit tag)
@@ -77763,13 +77763,13 @@ Full description
            "nonce": integer ∈ [0, 2^16-1],
            "kind": "origination",
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
            "kind": "delegation",
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Event */
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
@@ -78031,7 +78031,7 @@ Full description
          base58 originated contract hash, a base58 originated transaction
          rollup, or a base58 originated smart rollup. */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -78679,13 +78679,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -80132,13 +80132,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -80161,13 +80161,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     026-PtUSHuai.contract_id.originated (22 bytes, 8-bit tag)
@@ -81376,27 +81376,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81408,25 +81408,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81434,7 +81434,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81443,33 +81443,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81477,7 +81477,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81490,7 +81490,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81501,7 +81501,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81509,10 +81509,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81520,7 +81520,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81528,7 +81528,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81541,13 +81541,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -81593,18 +81593,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81614,16 +81614,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81641,7 +81641,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81651,7 +81651,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -81662,7 +81662,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -81703,16 +81703,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -82549,13 +82549,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -84300,7 +84300,7 @@ Full description
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.origination }
@@ -84308,7 +84308,7 @@ Full description
            "kind": "delegation",
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.delegation }
       || { /* event */
@@ -84383,13 +84383,13 @@ Full description
          delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
       || { /* Baker */
-           "baker_own_stake": $Signature.Public_key_hash }
+           "baker_own_stake": $Signature.V3.Public_key_hash }
       || { /* Baker_edge */
-           "baker_edge": $Signature.Public_key_hash }
+           "baker_edge": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.inlined.consensus_operation:
       /* An operation's shell header. */
       { "branch": $block_hash,
@@ -84724,27 +84724,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -84756,25 +84756,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -84782,7 +84782,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -84791,33 +84791,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -84825,7 +84825,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -84838,7 +84838,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -84849,7 +84849,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -84857,10 +84857,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -84868,7 +84868,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -84876,7 +84876,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -84889,13 +84889,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -84941,18 +84941,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -84962,16 +84962,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -84989,7 +84989,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -84999,7 +84999,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -85010,7 +85010,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85174,11 +85174,11 @@ Full description
         "metadata":
           { "balance_updates"?:
               $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-            "delegate": $Signature.Public_key_hash,
+            "delegate": $Signature.V3.Public_key_hash,
             "consensus_power":
               { "slots": integer ∈ [-2^30, 2^30],
                 "baking_power": $int64 /* Some */ || null /* None */ },
-            "consensus_key": $Signature.Public_key_hash } }
+            "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestation_with_dal */
            "kind": "attestation_with_dal",
            "slot": integer ∈ [0, 2^16-1],
@@ -85189,11 +85189,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Preattestation */
            "kind": "preattestation",
            "slot": integer ∈ [0, 2^16-1],
@@ -85203,11 +85203,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestations_aggregate */
            "kind": "attestations_aggregate",
            "consensus_content":
@@ -85221,8 +85221,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -85240,8 +85240,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -85254,8 +85254,8 @@ Full description
            "op1": $026-PtUSHuai.inlined.consensus_operation,
            "op2": $026-PtUSHuai.inlined.consensus_operation,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -85293,8 +85293,8 @@ Full description
            "bh1": $026-PtUSHuai.block_header.alpha.full_header,
            "bh2": $026-PtUSHuai.block_header.alpha.full_header,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -85308,34 +85308,34 @@ Full description
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates } }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ],
            "metadata": {  } }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass",
            "metadata": {  } }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash,
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "allocated_destination_contract"?: boolean } }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -85346,7 +85346,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85365,13 +85365,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "metadata":
              { "balance_updates"?:
@@ -85382,12 +85382,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -85397,7 +85397,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85412,7 +85412,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85427,7 +85427,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85443,12 +85443,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -85459,12 +85459,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -85475,7 +85475,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85495,7 +85495,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85513,7 +85513,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85521,7 +85521,7 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ],
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ],
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -85531,7 +85531,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85546,7 +85546,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85561,7 +85561,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85581,13 +85581,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -85640,15 +85640,15 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash },
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash },
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -85658,7 +85658,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85675,13 +85675,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash,
+           "staker": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -85691,7 +85691,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85716,7 +85716,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85726,7 +85726,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -85744,7 +85744,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -85950,7 +85950,7 @@ Full description
             "kind": "public" }
           || { /* Private */
                "kind": "update",
-               "whitelist": [ $Signature.Public_key_hash ... ] },
+               "whitelist": [ $Signature.V3.Public_key_hash ... ] },
         "consumed_milligas"?: $positive_bignum,
         "paid_storage_size_diff"?: $bignum }
       || { /* Failed */
@@ -85977,7 +85977,7 @@ Full description
                "kind": "public" }
              || { /* Private */
                   "kind": "update",
-                  "whitelist": [ $Signature.Public_key_hash ... ] },
+                  "whitelist": [ $Signature.V3.Public_key_hash ... ] },
            "consumed_milligas"?: $positive_bignum,
            "paid_storage_size_diff"?: $bignum }
     $026-PtUSHuai.operation.alpha.operation_result.smart_rollup_originate:
@@ -86052,7 +86052,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -86073,7 +86073,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -86089,7 +86089,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -86110,7 +86110,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -86549,7 +86549,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -86557,7 +86557,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -86565,7 +86565,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -86573,7 +86573,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -86581,7 +86581,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -86932,31 +86932,31 @@ Full description
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -86989,31 +86989,31 @@ Full description
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -87092,9 +87092,9 @@ Full description
          to some delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.transaction_destination:
       /* A destination of a transaction
          A destination notation compatible with the contract notation as given
@@ -87126,16 +87126,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -87954,13 +87954,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -90259,13 +90259,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -94357,13 +94357,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -94386,13 +94386,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     X_1 (1 byte, 8-bit tag)
@@ -96110,13 +96110,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -96139,13 +96139,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     X_1 (1 byte, 8-bit tag)
@@ -98066,27 +98066,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98098,25 +98098,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98124,7 +98124,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98133,33 +98133,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98167,7 +98167,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98180,7 +98180,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98191,7 +98191,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98199,10 +98199,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98210,7 +98210,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98218,7 +98218,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98231,13 +98231,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -98283,18 +98283,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98304,16 +98304,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98331,7 +98331,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98341,7 +98341,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -98352,7 +98352,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -98393,16 +98393,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -99245,13 +99245,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -100996,7 +100996,7 @@ Full description
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.origination }
@@ -101004,7 +101004,7 @@ Full description
            "kind": "delegation",
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.delegation }
       || { /* event */
@@ -101079,13 +101079,13 @@ Full description
          delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
       || { /* Baker */
-           "baker_own_stake": $Signature.Public_key_hash }
+           "baker_own_stake": $Signature.V3.Public_key_hash }
       || { /* Baker_edge */
-           "baker_edge": $Signature.Public_key_hash }
+           "baker_edge": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.inlined.consensus_operation:
       /* An operation's shell header. */
       { "branch": $block_hash,
@@ -101420,27 +101420,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101452,25 +101452,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101478,7 +101478,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101487,33 +101487,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101521,7 +101521,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101534,7 +101534,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101545,7 +101545,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101553,10 +101553,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101564,7 +101564,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101572,7 +101572,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101585,13 +101585,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -101637,18 +101637,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101658,16 +101658,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101685,7 +101685,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101695,7 +101695,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -101706,7 +101706,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -101870,11 +101870,11 @@ Full description
         "metadata":
           { "balance_updates"?:
               $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-            "delegate": $Signature.Public_key_hash,
+            "delegate": $Signature.V3.Public_key_hash,
             "consensus_power":
               { "slots": integer ∈ [-2^30, 2^30],
                 "baking_power": $int64 /* Some */ || null /* None */ },
-            "consensus_key": $Signature.Public_key_hash } }
+            "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestation_with_dal */
            "kind": "attestation_with_dal",
            "slot": integer ∈ [0, 2^16-1],
@@ -101885,11 +101885,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Preattestation */
            "kind": "preattestation",
            "slot": integer ∈ [0, 2^16-1],
@@ -101899,11 +101899,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestations_aggregate */
            "kind": "attestations_aggregate",
            "consensus_content":
@@ -101917,8 +101917,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -101936,8 +101936,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -101950,8 +101950,8 @@ Full description
            "op1": $026-PtUSHuai.inlined.consensus_operation,
            "op2": $026-PtUSHuai.inlined.consensus_operation,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -101989,8 +101989,8 @@ Full description
            "bh1": $026-PtUSHuai.block_header.alpha.full_header,
            "bh2": $026-PtUSHuai.block_header.alpha.full_header,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -102004,34 +102004,34 @@ Full description
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates } }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ],
            "metadata": {  } }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass",
            "metadata": {  } }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash,
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "allocated_destination_contract"?: boolean } }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -102042,7 +102042,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102061,13 +102061,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "metadata":
              { "balance_updates"?:
@@ -102078,12 +102078,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -102093,7 +102093,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102108,7 +102108,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102123,7 +102123,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102139,12 +102139,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -102155,12 +102155,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -102171,7 +102171,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102191,7 +102191,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102209,7 +102209,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102217,7 +102217,7 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ],
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ],
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -102227,7 +102227,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102242,7 +102242,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102257,7 +102257,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102277,13 +102277,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -102336,15 +102336,15 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash },
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash },
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -102354,7 +102354,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102371,13 +102371,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash,
+           "staker": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -102387,7 +102387,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102412,7 +102412,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102422,7 +102422,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -102440,7 +102440,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -102646,7 +102646,7 @@ Full description
             "kind": "public" }
           || { /* Private */
                "kind": "update",
-               "whitelist": [ $Signature.Public_key_hash ... ] },
+               "whitelist": [ $Signature.V3.Public_key_hash ... ] },
         "consumed_milligas"?: $positive_bignum,
         "paid_storage_size_diff"?: $bignum }
       || { /* Failed */
@@ -102673,7 +102673,7 @@ Full description
                "kind": "public" }
              || { /* Private */
                   "kind": "update",
-                  "whitelist": [ $Signature.Public_key_hash ... ] },
+                  "whitelist": [ $Signature.V3.Public_key_hash ... ] },
            "consumed_milligas"?: $positive_bignum,
            "paid_storage_size_diff"?: $bignum }
     $026-PtUSHuai.operation.alpha.operation_result.smart_rollup_originate:
@@ -102748,7 +102748,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -102769,7 +102769,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -102785,7 +102785,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -102806,7 +102806,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -103245,7 +103245,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -103253,7 +103253,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -103261,7 +103261,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -103269,7 +103269,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -103277,7 +103277,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -103628,31 +103628,31 @@ Full description
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -103685,31 +103685,31 @@ Full description
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -103788,9 +103788,9 @@ Full description
          to some delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.transaction_destination:
       /* A destination of a transaction
          A destination notation compatible with the contract notation as given
@@ -103822,16 +103822,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -104650,13 +104650,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -106955,13 +106955,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -111064,13 +111064,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -111093,13 +111093,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     026-PtUSHuai.contract_id.originated (22 bytes, 8-bit tag)
@@ -111226,13 +111226,13 @@ Full description
            "nonce": integer ∈ [0, 2^16-1],
            "kind": "origination",
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
            "kind": "delegation",
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Event */
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
@@ -111498,7 +111498,7 @@ Full description
          base58 originated contract hash, a base58 originated transaction
          rollup, or a base58 originated smart rollup. */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -112156,13 +112156,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -115028,9 +115028,9 @@ Full description
             </div>
   <div id="GET_..--block_id--helpers--swrr_creditsoutput.json" class="GET_..--block_id--helpers--swrr_credits tabcontent">
     <pre>
-    [ { "delegate": $Signature.Public_key_hash,
+    [ { "delegate": $Signature.V3.Public_key_hash,
         "credit": $bignum } ... ]
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -115161,8 +115161,8 @@ Full description
             </div>
   <div id="GET_..--block_id--helpers--swrr_selected_bakersoutput.json" class="GET_..--block_id--helpers--swrr_selected_bakers tabcontent">
     <pre>
-    [ { "consensus_pk": $Signature.Public_key,
-        "delegate"?: $Signature.Public_key_hash,
+    [ { "consensus_pk": $Signature.V3.Public_key,
+        "delegate"?: $Signature.V3.Public_key_hash,
         "companion_pk"?: $Bls12_381.Public_key } ... ]
     /* Some */
     || null
@@ -115170,11 +115170,11 @@ Full description
     $Bls12_381.Public_key:
       /* A Bls12_381 public key (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -115460,16 +115460,16 @@ Full description
         "consensus_committee": $int64,
         "all_bakers_attest_activated": boolean,
         "delegates":
-          [ { "delegate": $Signature.Public_key_hash,
+          [ { "delegate": $Signature.V3.Public_key_hash,
               "rounds": [ integer ∈ [-2^31-1, 2^31] ... ],
-              "consensus_key": $Signature.Public_key_hash,
+              "consensus_key": $Signature.V3.Public_key_hash,
               "companion_key"?: $Bls12_381.Public_key_hash,
               "attesting_power": $int64,
               "attestation_slot": integer ∈ [0, 2^16-1] } ... ] } ... ]
     $Bls12_381.Public_key_hash:
       /* A Bls12_381 public key hash (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -115690,13 +115690,13 @@ Full description
          delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
       || { /* Baker */
-           "baker_own_stake": $Signature.Public_key_hash }
+           "baker_own_stake": $Signature.V3.Public_key_hash }
       || { /* Baker_edge */
-           "baker_edge": $Signature.Public_key_hash }
+           "baker_edge": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.lazy_storage_diff:
       [ { /* big_map */
           "kind": "big_map",
@@ -116236,7 +116236,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -116244,7 +116244,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -116252,7 +116252,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -116260,7 +116260,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -116268,7 +116268,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -116619,31 +116619,31 @@ Full description
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -116676,31 +116676,31 @@ Full description
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -116777,9 +116777,9 @@ Full description
          to some delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.transaction_destination:
       /* A destination of a transaction
          A destination notation compatible with the contract notation as given
@@ -116799,7 +116799,7 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -116820,8 +116820,8 @@ Full description
         "max_operation_list_length":
           [ { "max_size": integer ∈ [-2^30, 2^30],
               "max_op"?: integer ∈ [-2^30, 2^30] } ... ],
-        "proposer": $Signature.Public_key_hash,
-        "baker": $Signature.Public_key_hash,
+        "proposer": $Signature.V3.Public_key_hash,
+        "baker": $Signature.V3.Public_key_hash,
         "level_info":
           { "level":
               integer ∈ [0, 2^31]
@@ -116875,14 +116875,14 @@ Full description
               /* The number of blocks remaining till the end of the voting
                  period. */ },
         "nonce_hash": $cycle_nonce /* Some */ || null /* None */,
-        "deactivated": [ $Signature.Public_key_hash ... ],
+        "deactivated": [ $Signature.V3.Public_key_hash ... ],
         "balance_updates"?:
           $026-PtUSHuai.operation_metadata.alpha.balance_updates,
         "liquidity_baking_toggle_ema": integer ∈ [-2^31-1, 2^31],
         "implicit_operations_results":
           [ $026-PtUSHuai.operation.alpha.successful_manager_operation_result ... ],
-        "proposer_consensus_key": $Signature.Public_key_hash,
-        "baker_consensus_key": $Signature.Public_key_hash,
+        "proposer_consensus_key": $Signature.V3.Public_key_hash,
+        "baker_consensus_key": $Signature.V3.Public_key_hash,
         "consumed_milligas": $positive_bignum,
         "dal_attestation": $bignum,
         "all_bakers_attest_activation_level":
@@ -117316,13 +117316,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -118647,13 +118647,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -119323,7 +119323,7 @@ Full description
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.origination }
@@ -119331,7 +119331,7 @@ Full description
            "kind": "delegation",
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.delegation }
       || { /* event */
@@ -119406,13 +119406,13 @@ Full description
          delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
       || { /* Baker */
-           "baker_own_stake": $Signature.Public_key_hash }
+           "baker_own_stake": $Signature.V3.Public_key_hash }
       || { /* Baker_edge */
-           "baker_edge": $Signature.Public_key_hash }
+           "baker_edge": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.inlined.consensus_operation:
       /* An operation's shell header. */
       { "branch": $block_hash,
@@ -119747,27 +119747,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -119779,25 +119779,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -119805,7 +119805,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -119814,33 +119814,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -119848,7 +119848,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -119861,7 +119861,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -119872,7 +119872,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -119880,10 +119880,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -119891,7 +119891,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -119899,7 +119899,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -119912,13 +119912,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -119964,18 +119964,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -119985,16 +119985,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120012,7 +120012,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120022,7 +120022,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -120033,7 +120033,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120200,11 +120200,11 @@ Full description
         "metadata":
           { "balance_updates"?:
               $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-            "delegate": $Signature.Public_key_hash,
+            "delegate": $Signature.V3.Public_key_hash,
             "consensus_power":
               { "slots": integer ∈ [-2^30, 2^30],
                 "baking_power": $int64 /* Some */ || null /* None */ },
-            "consensus_key": $Signature.Public_key_hash } }
+            "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestation_with_dal */
            "kind": "attestation_with_dal",
            "slot": integer ∈ [0, 2^16-1],
@@ -120215,11 +120215,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Preattestation */
            "kind": "preattestation",
            "slot": integer ∈ [0, 2^16-1],
@@ -120229,11 +120229,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestations_aggregate */
            "kind": "attestations_aggregate",
            "consensus_content":
@@ -120247,8 +120247,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -120266,8 +120266,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -120280,8 +120280,8 @@ Full description
            "op1": $026-PtUSHuai.inlined.consensus_operation,
            "op2": $026-PtUSHuai.inlined.consensus_operation,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -120319,8 +120319,8 @@ Full description
            "bh1": $026-PtUSHuai.block_header.alpha.full_header,
            "bh2": $026-PtUSHuai.block_header.alpha.full_header,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -120334,34 +120334,34 @@ Full description
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates } }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ],
            "metadata": {  } }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass",
            "metadata": {  } }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash,
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "allocated_destination_contract"?: boolean } }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -120372,7 +120372,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120391,13 +120391,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "metadata":
              { "balance_updates"?:
@@ -120408,12 +120408,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -120423,7 +120423,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120438,7 +120438,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120453,7 +120453,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120469,12 +120469,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -120485,12 +120485,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -120501,7 +120501,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120521,7 +120521,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120539,7 +120539,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120547,7 +120547,7 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ],
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ],
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -120557,7 +120557,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120572,7 +120572,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120587,7 +120587,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120607,13 +120607,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -120666,15 +120666,15 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash },
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash },
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -120684,7 +120684,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120701,13 +120701,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash,
+           "staker": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -120717,7 +120717,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120742,7 +120742,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120752,7 +120752,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -120770,7 +120770,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -120976,7 +120976,7 @@ Full description
             "kind": "public" }
           || { /* Private */
                "kind": "update",
-               "whitelist": [ $Signature.Public_key_hash ... ] },
+               "whitelist": [ $Signature.V3.Public_key_hash ... ] },
         "consumed_milligas"?: $positive_bignum,
         "paid_storage_size_diff"?: $bignum }
       || { /* Failed */
@@ -121003,7 +121003,7 @@ Full description
                "kind": "public" }
              || { /* Private */
                   "kind": "update",
-                  "whitelist": [ $Signature.Public_key_hash ... ] },
+                  "whitelist": [ $Signature.V3.Public_key_hash ... ] },
            "consumed_milligas"?: $positive_bignum,
            "paid_storage_size_diff"?: $bignum }
     $026-PtUSHuai.operation.alpha.operation_result.smart_rollup_originate:
@@ -121078,7 +121078,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -121099,7 +121099,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -121115,7 +121115,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -121136,7 +121136,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -121583,7 +121583,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -121591,7 +121591,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -121599,7 +121599,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -121607,7 +121607,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -121615,7 +121615,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -121966,31 +121966,31 @@ Full description
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -122023,31 +122023,31 @@ Full description
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -122126,9 +122126,9 @@ Full description
          to some delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.transaction_destination:
       /* A destination of a transaction
          A destination notation compatible with the contract notation as given
@@ -122163,16 +122163,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -123024,13 +123024,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -125329,13 +125329,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -129511,7 +129511,7 @@ Full description
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.origination }
@@ -129519,7 +129519,7 @@ Full description
            "kind": "delegation",
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.delegation }
       || { /* event */
@@ -129594,13 +129594,13 @@ Full description
          delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
       || { /* Baker */
-           "baker_own_stake": $Signature.Public_key_hash }
+           "baker_own_stake": $Signature.V3.Public_key_hash }
       || { /* Baker_edge */
-           "baker_edge": $Signature.Public_key_hash }
+           "baker_edge": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.inlined.consensus_operation:
       /* An operation's shell header. */
       { "branch": $block_hash,
@@ -129935,27 +129935,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -129967,25 +129967,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -129993,7 +129993,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130002,33 +130002,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130036,7 +130036,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130049,7 +130049,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130060,7 +130060,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130068,10 +130068,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130079,7 +130079,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130087,7 +130087,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130100,13 +130100,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -130152,18 +130152,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130173,16 +130173,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130200,7 +130200,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130210,7 +130210,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -130221,7 +130221,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130388,11 +130388,11 @@ Full description
         "metadata":
           { "balance_updates"?:
               $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-            "delegate": $Signature.Public_key_hash,
+            "delegate": $Signature.V3.Public_key_hash,
             "consensus_power":
               { "slots": integer ∈ [-2^30, 2^30],
                 "baking_power": $int64 /* Some */ || null /* None */ },
-            "consensus_key": $Signature.Public_key_hash } }
+            "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestation_with_dal */
            "kind": "attestation_with_dal",
            "slot": integer ∈ [0, 2^16-1],
@@ -130403,11 +130403,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Preattestation */
            "kind": "preattestation",
            "slot": integer ∈ [0, 2^16-1],
@@ -130417,11 +130417,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestations_aggregate */
            "kind": "attestations_aggregate",
            "consensus_content":
@@ -130435,8 +130435,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -130454,8 +130454,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -130468,8 +130468,8 @@ Full description
            "op1": $026-PtUSHuai.inlined.consensus_operation,
            "op2": $026-PtUSHuai.inlined.consensus_operation,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -130507,8 +130507,8 @@ Full description
            "bh1": $026-PtUSHuai.block_header.alpha.full_header,
            "bh2": $026-PtUSHuai.block_header.alpha.full_header,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -130522,34 +130522,34 @@ Full description
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates } }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ],
            "metadata": {  } }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass",
            "metadata": {  } }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash,
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "allocated_destination_contract"?: boolean } }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -130560,7 +130560,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130579,13 +130579,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "metadata":
              { "balance_updates"?:
@@ -130596,12 +130596,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -130611,7 +130611,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130626,7 +130626,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130641,7 +130641,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130657,12 +130657,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -130673,12 +130673,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -130689,7 +130689,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130709,7 +130709,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130727,7 +130727,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130735,7 +130735,7 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ],
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ],
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -130745,7 +130745,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130760,7 +130760,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130775,7 +130775,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130795,13 +130795,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -130854,15 +130854,15 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash },
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash },
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -130872,7 +130872,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130889,13 +130889,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash,
+           "staker": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -130905,7 +130905,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130930,7 +130930,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -130940,7 +130940,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -130958,7 +130958,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -131164,7 +131164,7 @@ Full description
             "kind": "public" }
           || { /* Private */
                "kind": "update",
-               "whitelist": [ $Signature.Public_key_hash ... ] },
+               "whitelist": [ $Signature.V3.Public_key_hash ... ] },
         "consumed_milligas"?: $positive_bignum,
         "paid_storage_size_diff"?: $bignum }
       || { /* Failed */
@@ -131191,7 +131191,7 @@ Full description
                "kind": "public" }
              || { /* Private */
                   "kind": "update",
-                  "whitelist": [ $Signature.Public_key_hash ... ] },
+                  "whitelist": [ $Signature.V3.Public_key_hash ... ] },
            "consumed_milligas"?: $positive_bignum,
            "paid_storage_size_diff"?: $bignum }
     $026-PtUSHuai.operation.alpha.operation_result.smart_rollup_originate:
@@ -131266,7 +131266,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -131287,7 +131287,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -131303,7 +131303,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -131324,7 +131324,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -131771,7 +131771,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -131779,7 +131779,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -131787,7 +131787,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -131795,7 +131795,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -131803,7 +131803,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -132154,31 +132154,31 @@ Full description
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -132211,31 +132211,31 @@ Full description
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -132314,9 +132314,9 @@ Full description
          to some delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.transaction_destination:
       /* A destination of a transaction
          A destination notation compatible with the contract notation as given
@@ -132351,16 +132351,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -133212,13 +133212,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -135517,13 +135517,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -139685,7 +139685,7 @@ Full description
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.origination }
@@ -139693,7 +139693,7 @@ Full description
            "kind": "delegation",
            "source": $026-PtUSHuai.transaction_destination,
            "nonce": integer ∈ [0, 2^16-1],
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "result":
              $026-PtUSHuai.operation.alpha.internal_operation_result.delegation }
       || { /* event */
@@ -139768,13 +139768,13 @@ Full description
          delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
       || { /* Baker */
-           "baker_own_stake": $Signature.Public_key_hash }
+           "baker_own_stake": $Signature.V3.Public_key_hash }
       || { /* Baker_edge */
-           "baker_edge": $Signature.Public_key_hash }
+           "baker_edge": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.inlined.consensus_operation:
       /* An operation's shell header. */
       { "branch": $block_hash,
@@ -140109,27 +140109,27 @@ Full description
            "secret": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ] }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass" }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140141,25 +140141,25 @@ Full description
                "value": any } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash }
+           "delegate"?: $Signature.V3.Public_key_hash }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140167,7 +140167,7 @@ Full description
            "limit"?: $026-PtUSHuai.mutez }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140176,33 +140176,33 @@ Full description
            "destination": $026-PtUSHuai.contract_id.originated }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash }
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash }
       || { /* Failing_noop */
            "kind": "failing_noop",
            "arbitrary": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140210,7 +140210,7 @@ Full description
            "value": any }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140223,7 +140223,7 @@ Full description
            "entrypoint": $unistring }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140234,7 +140234,7 @@ Full description
                "commitment_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140242,10 +140242,10 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ] }
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ] }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140253,7 +140253,7 @@ Full description
            "message": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140261,7 +140261,7 @@ Full description
            "rollup": $smart_rollup_address }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140274,13 +140274,13 @@ Full description
                "number_of_ticks": $int64 } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -140326,18 +140326,18 @@ Full description
                                 "input_proof_kind": "first_input" } } } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash } }
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140347,16 +140347,16 @@ Full description
            "output_proof": /^([a-zA-Z0-9][a-zA-Z0-9])*$/ }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash }
+           "staker": $Signature.V3.Public_key_hash }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140374,7 +140374,7 @@ Full description
            "nb_ops": integer ∈ [-2^30, 2^30] }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140384,7 +140384,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -140395,7 +140395,7 @@ Full description
                  /* None */ ] ... ] }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140562,11 +140562,11 @@ Full description
         "metadata":
           { "balance_updates"?:
               $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-            "delegate": $Signature.Public_key_hash,
+            "delegate": $Signature.V3.Public_key_hash,
             "consensus_power":
               { "slots": integer ∈ [-2^30, 2^30],
                 "baking_power": $int64 /* Some */ || null /* None */ },
-            "consensus_key": $Signature.Public_key_hash } }
+            "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestation_with_dal */
            "kind": "attestation_with_dal",
            "slot": integer ∈ [0, 2^16-1],
@@ -140577,11 +140577,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Preattestation */
            "kind": "preattestation",
            "slot": integer ∈ [0, 2^16-1],
@@ -140591,11 +140591,11 @@ Full description
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
-               "delegate": $Signature.Public_key_hash,
+               "delegate": $Signature.V3.Public_key_hash,
                "consensus_power":
                  { "slots": integer ∈ [-2^30, 2^30],
                    "baking_power": $int64 /* Some */ || null /* None */ },
-               "consensus_key": $Signature.Public_key_hash } }
+               "consensus_key": $Signature.V3.Public_key_hash } }
       || { /* Attestations_aggregate */
            "kind": "attestations_aggregate",
            "consensus_content":
@@ -140609,8 +140609,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -140628,8 +140628,8 @@ Full description
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "committee":
-                 [ { "delegate": $Signature.Public_key_hash,
-                     "consensus_pkh": $Signature.Public_key_hash,
+                 [ { "delegate": $Signature.V3.Public_key_hash,
+                     "consensus_pkh": $Signature.V3.Public_key_hash,
                      "consensus_power":
                        { "slots": integer ∈ [-2^30, 2^30],
                          "baking_power": $int64 /* Some */ || null /* None */ } } ... ],
@@ -140642,8 +140642,8 @@ Full description
            "op1": $026-PtUSHuai.inlined.consensus_operation,
            "op2": $026-PtUSHuai.inlined.consensus_operation,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -140681,8 +140681,8 @@ Full description
            "bh1": $026-PtUSHuai.block_header.alpha.full_header,
            "bh2": $026-PtUSHuai.block_header.alpha.full_header,
            "metadata":
-             { "punished_delegate": $Signature.Public_key_hash,
-               "rewarded_delegate": $Signature.Public_key_hash,
+             { "punished_delegate": $Signature.V3.Public_key_hash,
+               "rewarded_delegate": $Signature.V3.Public_key_hash,
                "misbehaviour":
                  { "level": integer ∈ [0, 2^31],
                    "round": integer ∈ [-2^31-1, 2^31],
@@ -140696,34 +140696,34 @@ Full description
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates } }
       || { /* Proposals */
            "kind": "proposals",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposals": [ $Protocol_hash ... ],
            "metadata": {  } }
       || { /* Ballot */
            "kind": "ballot",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "period": integer ∈ [-2^31-1, 2^31],
            "proposal": $Protocol_hash,
            "ballot": "nay" | "yay" | "pass",
            "metadata": {  } }
       || { /* Drain_delegate */
            "kind": "drain_delegate",
-           "consensus_key": $Signature.Public_key_hash,
-           "delegate": $Signature.Public_key_hash,
-           "destination": $Signature.Public_key_hash,
+           "consensus_key": $Signature.V3.Public_key_hash,
+           "delegate": $Signature.V3.Public_key_hash,
+           "destination": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
                "allocated_destination_contract"?: boolean } }
       || { /* Reveal */
            "kind": "reveal",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "public_key": $Signature.Public_key,
+           "public_key": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -140734,7 +140734,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transaction */
            "kind": "transaction",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140753,13 +140753,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Origination */
            "kind": "origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "balance": $026-PtUSHuai.mutez,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "script": $026-PtUSHuai.scripted.contracts,
            "metadata":
              { "balance_updates"?:
@@ -140770,12 +140770,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Delegation */
            "kind": "delegation",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "delegate"?: $Signature.Public_key_hash,
+           "delegate"?: $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -140785,7 +140785,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Register_global_constant */
            "kind": "register_global_constant",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140800,7 +140800,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Set_deposits_limit */
            "kind": "set_deposits_limit",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140815,7 +140815,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Increase_paid_storage */
            "kind": "increase_paid_storage",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140831,12 +140831,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_consensus_key */
            "kind": "update_consensus_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -140847,12 +140847,12 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Update_companion_key */
            "kind": "update_companion_key",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
-           "pk": $Signature.Public_key,
+           "pk": $Signature.V3.Public_key,
            "proof"?: $Bls12_381_signature,
            "metadata":
              { "balance_updates"?:
@@ -140863,7 +140863,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Transfer_ticket */
            "kind": "transfer_ticket",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140883,7 +140883,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Dal_publish_commitment */
            "kind": "dal_publish_commitment",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140901,7 +140901,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_originate */
            "kind": "smart_rollup_originate",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140909,7 +140909,7 @@ Full description
            "pvm_kind": "wasm_2_0_0" | "arith" | "riscv",
            "kernel": /^([a-zA-Z0-9][a-zA-Z0-9])*$/,
            "parameters_ty": any,
-           "whitelist"?: [ $Signature.Public_key_hash ... ],
+           "whitelist"?: [ $Signature.V3.Public_key_hash ... ],
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -140919,7 +140919,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_add_messages */
            "kind": "smart_rollup_add_messages",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140934,7 +140934,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_cement */
            "kind": "smart_rollup_cement",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140949,7 +140949,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_publish */
            "kind": "smart_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -140969,13 +140969,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_refute */
            "kind": "smart_rollup_refute",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "opponent": $Signature.Public_key_hash,
+           "opponent": $Signature.V3.Public_key_hash,
            "refutation":
              { /* Start */
                "refutation_kind": "start",
@@ -141028,15 +141028,15 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_timeout */
            "kind": "smart_rollup_timeout",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
            "stakers":
-             { "alice": $Signature.Public_key_hash,
-               "bob": $Signature.Public_key_hash },
+             { "alice": $Signature.V3.Public_key_hash,
+               "bob": $Signature.V3.Public_key_hash },
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -141046,7 +141046,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_execute_outbox_message */
            "kind": "smart_rollup_execute_outbox_message",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -141063,13 +141063,13 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Smart_rollup_recover_bond */
            "kind": "smart_rollup_recover_bond",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
            "storage_limit": $positive_bignum,
            "rollup": $smart_rollup_address,
-           "staker": $Signature.Public_key_hash,
+           "staker": $Signature.V3.Public_key_hash,
            "metadata":
              { "balance_updates"?:
                  $026-PtUSHuai.operation_metadata.alpha.balance_updates,
@@ -141079,7 +141079,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_origination */
            "kind": "zk_rollup_origination",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -141104,7 +141104,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_publish */
            "kind": "zk_rollup_publish",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -141114,7 +141114,7 @@ Full description
              [ [ { "op_code": integer ∈ [-2^30, 2^30],
                    "price": { "id": $script_expr,
                               "amount": $bignum },
-                   "l1_dst": $Signature.Public_key_hash,
+                   "l1_dst": $Signature.V3.Public_key_hash,
                    "rollup_id": $Zk_rollup_hash,
                    "payload": [ /^([a-zA-Z0-9][a-zA-Z0-9])*$/ ... ] },
                  { /* Some */
@@ -141132,7 +141132,7 @@ Full description
                  [ $026-PtUSHuai.apply_internal_results.alpha.operation_result ... ] } }
       || { /* Zk_rollup_update */
            "kind": "zk_rollup_update",
-           "source": $Signature.Public_key_hash,
+           "source": $Signature.V3.Public_key_hash,
            "fee": $026-PtUSHuai.mutez,
            "counter": $positive_bignum,
            "gas_limit": $positive_bignum,
@@ -141338,7 +141338,7 @@ Full description
             "kind": "public" }
           || { /* Private */
                "kind": "update",
-               "whitelist": [ $Signature.Public_key_hash ... ] },
+               "whitelist": [ $Signature.V3.Public_key_hash ... ] },
         "consumed_milligas"?: $positive_bignum,
         "paid_storage_size_diff"?: $bignum }
       || { /* Failed */
@@ -141365,7 +141365,7 @@ Full description
                "kind": "public" }
              || { /* Private */
                   "kind": "update",
-                  "whitelist": [ $Signature.Public_key_hash ... ] },
+                  "whitelist": [ $Signature.V3.Public_key_hash ... ] },
            "consumed_milligas"?: $positive_bignum,
            "paid_storage_size_diff"?: $bignum }
     $026-PtUSHuai.operation.alpha.operation_result.smart_rollup_originate:
@@ -141440,7 +141440,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -141461,7 +141461,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -141477,7 +141477,7 @@ Full description
                  { /* Loser */
                    "kind": "loser",
                    "reason": "conflict_resolved" || "timeout",
-                   "player": $Signature.Public_key_hash }
+                   "player": $Signature.V3.Public_key_hash }
                  || { /* Draw */
                       "kind": "draw" } },
         "balance_updates":
@@ -141498,7 +141498,7 @@ Full description
                     { /* Loser */
                       "kind": "loser",
                       "reason": "conflict_resolved" || "timeout",
-                      "player": $Signature.Public_key_hash }
+                      "player": $Signature.V3.Public_key_hash }
                     || { /* Draw */
                          "kind": "draw" } },
            "balance_updates":
@@ -141945,7 +141945,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -141953,7 +141953,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -141961,7 +141961,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -141969,7 +141969,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -141977,7 +141977,7 @@ Full description
         || { /* Lost_attesting_rewards */
              "kind": "burned",
              "category": "lost attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "participation": boolean,
              "revelation": boolean,
              "change": $int64,
@@ -142328,31 +142328,31 @@ Full description
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Staking_delegate_denominator */
              "kind": "staking",
              "category": "delegate_denominator",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -142385,31 +142385,31 @@ Full description
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "block" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "migration" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "subsidy" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "simulation" }
         || { /* Lost_DAL_attesting_rewards */
              "kind": "burned",
              "category": "lost DAL attesting rewards",
-             "delegate": $Signature.Public_key_hash,
+             "delegate": $Signature.V3.Public_key_hash,
              "change": $int64,
              "origin": "delayed_operation",
              "delayed_operation_hash": $Operation_hash }
@@ -142488,9 +142488,9 @@ Full description
          to some delegate. */
       { /* Single */
         "contract": $026-PtUSHuai.contract_id,
-        "delegate": $Signature.Public_key_hash }
+        "delegate": $Signature.V3.Public_key_hash }
       || { /* Shared */
-           "delegate": $Signature.Public_key_hash }
+           "delegate": $Signature.V3.Public_key_hash }
     $026-PtUSHuai.transaction_destination:
       /* A destination of a transaction
          A destination notation compatible with the contract notation as given
@@ -142525,16 +142525,16 @@ Full description
     $Protocol_hash:
       /* A Tezos protocol ID (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key:
+    $Signature.V3:
+      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
+         (Base58Check-encoded) */
+      $unistring
+    $Signature.V3.Public_key:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key
          (Base58Check-encoded) */
       $unistring
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
-         (Base58Check-encoded) */
-      $unistring
-    $Signature.V3:
-      /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature
          (Base58Check-encoded) */
       $unistring
     $Zk_rollup_hash:
@@ -143394,13 +143394,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -145699,13 +145699,13 @@ Full description
     Implicit (tag 0)
     ================
     
-    +---------------------------+----------+------------------------+
-    | Name                      | Size     | Contents               |
-    +===========================+==========+========================+
-    | Tag                       | 1 byte   | unsigned 8-bit integer |
-    +---------------------------+----------+------------------------+
-    | Signature.Public_key_hash | 21 bytes | $public_key_hash       |
-    +---------------------------+----------+------------------------+
+    +------------------------------+----------+------------------------+
+    | Name                         | Size     | Contents               |
+    +==============================+==========+========================+
+    | Tag                          | 1 byte   | unsigned 8-bit integer |
+    +------------------------------+----------+------------------------+
+    | Signature.V3.Public_key_hash | 21 bytes | $public_key_hash       |
+    +------------------------------+----------+------------------------+
     
     
     Originated (tag 1)
@@ -149947,9 +149947,9 @@ Full description
             </div>
   <div id="GET_..--block_id--votes--ballot_listoutput.json" class="GET_..--block_id--votes--ballot_list tabcontent">
     <pre>
-    [ { "pkh": $Signature.Public_key_hash,
+    [ { "pkh": $Signature.V3.Public_key_hash,
         "ballot": "nay" | "yay" | "pass" } ... ]
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
@@ -150322,9 +150322,9 @@ Full description
             </div>
   <div id="GET_..--block_id--votes--listingsoutput.json" class="GET_..--block_id--votes--listings tabcontent">
     <pre>
-    [ { "pkh": $Signature.Public_key_hash,
+    [ { "pkh": $Signature.V3.Public_key_hash,
         "voting_power": $int64 } ... ]
-    $Signature.Public_key_hash:
+    $Signature.V3.Public_key_hash:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
          (Base58Check-encoded) */
       $unistring
