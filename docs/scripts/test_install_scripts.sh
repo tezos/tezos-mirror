@@ -4,6 +4,8 @@
 # The scenarios are implemented by separate scripts, which are both:
 # - called by this script within the appropriate Docker containers, and
 # - included in howtoget.rst, wholly or in smaller chunks.
+# Exception: the install-bin-* scenarios run install-bin-tzinit-deb.sh, which
+# installs the Tzinit packages described in tzinit-packages.rst.
 #
 # The scenarios tested by this script can be called by the Makefile
 # so that you can test them locally before committing.
@@ -27,10 +29,7 @@ usage:
 where <test-name> can be:
 * install-bin-26.04
 * install-bin-24.04
-* install-bin-rc-26.04
-* install-bin-rc-24.04
 * install-bin-trixie
-* install-bin-rc-trixie
 * compile-release-sources-trixie
 * compile-sources-trixie
 * compile-sources-oracular
@@ -49,22 +48,13 @@ fi
 for test_case in "$@"; do
   case "$test_case" in
   "install-bin-26.04")
-    docker run --rm -i -e RELEASETYPE=Master -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_26_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 26.04 && apt-get install -y octez-baker && octez-node --version"
+    docker run --rm -i -v "$DOCS_DIR/..":/Tezos "$UBUNTU_26_04" /Tezos/docs/scripts/install-bin-tzinit-deb.sh
     ;;
   "install-bin-24.04")
-    docker run --rm -i -e RELEASETYPE=Master -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_24_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 24.04 && apt-get install -y octez-baker && octez-node --version"
-    ;;
-  "install-bin-rc-26.04")
-    docker run --rm -i -e RELEASETYPE=ReleaseCandidate -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_26_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 26.04 && apt-get install -y octez-baker && octez-node --version"
-    ;;
-  "install-bin-rc-24.04")
-    docker run --rm -i -e RELEASETYPE=ReleaseCandidate -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$UBUNTU_24_04" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh ubuntu 24.04 && apt-get install -y octez-baker && octez-node --version"
+    docker run --rm -i -v "$DOCS_DIR/..":/Tezos "$UBUNTU_24_04" /Tezos/docs/scripts/install-bin-tzinit-deb.sh
     ;;
   "install-bin-trixie")
-    docker run --rm -i -e RELEASETYPE=Master -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$DEBIAN_TRIXIE" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh debian trixie && apt-get install -y octez-baker && octez-node --version"
-    ;;
-  "install-bin-rc-trixie")
-    docker run --rm -i -e RELEASETYPE=ReleaseCandidate -e DEBIAN_FRONTEND=noninteractive -v "$DOCS_DIR/..":/Tezos "$DEBIAN_TRIXIE" /bin/sh -c "cd Tezos; ./docs/introduction/install-bin-deb.sh debian trixie && apt-get install -y octez-baker && octez-node --version"
+    docker run --rm -i -v "$DOCS_DIR/..":/Tezos "$DEBIAN_TRIXIE" /Tezos/docs/scripts/install-bin-tzinit-deb.sh
     ;;
   "compile-release-sources-trixie")
     docker run --rm -i -v "$DOCS_DIR/introduction":/Scripts ocaml/opam:debian-13 /Scripts/compile-sources.sh tezos/tezos latest-release

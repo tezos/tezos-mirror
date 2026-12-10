@@ -2,9 +2,8 @@
 Migrating from the Nomadic Labs Homebrew formula to Tzinit formulae
 ===================================================================
 
-Octez v25.3 deprecates the :ref:`Homebrew formula published by Nomadic Labs
-<using_homebrew>`, which compiles Octez on your machine. It is scheduled for
-removal in Octez v26. Homebrew formulae built from the same sources, called *Tzinit
+The Homebrew formula published by Nomadic Labs, which compiled Octez on your machine, has been
+removed in Octez v26. Homebrew formulae built from the same sources, called *Tzinit
 formulae*, are available instead: they install prebuilt Octez binaries for
 macOS, with services managed by ``brew services``. They are published in the
 Homebrew tap ``drchrispinnock/octez``, whose sources are at
@@ -37,7 +36,7 @@ Differences with the NL formula
 ===============================
 
 The NL formula is a single formula, ``octez``, installed from a local tap
-(``octez-user/octeztap`` if you followed :ref:`using_homebrew`). It compiles
+(``octez-user/octeztap``). It compiles
 Octez on your machine and only installs executables.
 
 The Tzinit tap splits Octez into several formulae:

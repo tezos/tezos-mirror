@@ -10,26 +10,24 @@ Octez consists of :ref:`several binaries <tezos_binaries>` (i.e., executable fil
 
 There are several options for getting the binaries, depending on how you plan to use Octez:
 
-- :ref:`installing packages <installing_packages>`.
-  This is the easiest way to install native binaries for the latest stable release, together with their dependencies, using a package manager.
-- :ref:`using docker images <using_docker_images>`.
-  This is the easiest way to run the latest stable release of the binaries in
-  Docker containers, on any OS supported by Docker.
 - :ref:`getting static binaries <getting_static_binaries>`.
   This is the easiest way to get native binaries for the latest stable release,
   requiring no dependencies, under Linux.
-- :ref:`using homebrew <using_homebrew>`.
-  For macOS (and also Linux) you can use our Homebrew formula to compile and
-  install octez.
-- :doc:`Building Octez <howtobuild>` by
+- :ref:`using docker images <using_docker_images>`.
+  This is the easiest way to run the latest stable release of the binaries in
+  Docker containers, on any OS supported by Docker.
+- :doc:`building Octez <howtobuild>` by
   compiling the sources like developers do.
   This is the way to take if you plan to contribute to the source code.
   It allows to install any version you want (typically, the current
   development version on the master branch) by compiling it yourself from the
   sources.
+- :ref:`installing binary packages <installing_packages>`.
+  This is an unofficial, community-supported way to install native binaries for the latest stable release, together with their dependencies, using a package manager.
+- :ref:`using homebrew <using_homebrew>`.
+  This is an unofficial, community-supported way to install binaries on MacOS using Homebrew formulae.
 
 
-These different options are described in the following sections, except the last one, described in its own page.
 
 Some Octez binaries also require certain parameter files to run. Only some of the packaged distributions include such parameter files. Therefore, depending on the type of installation and your user profile, you may have to install some extra parameter files separately. Their installation is described in page :doc:`howtobuild`, but those instructions may be used for other installation types:
 
@@ -49,151 +47,6 @@ is not under Tezos control. In particular, compiling from sources enforces a fix
 All our installation scenarios are tested daily, including by automated means, to ensure that they are correct and up to date.
 These tests are performed by applying scenarios in several standard environments, from scratch.
 However, if you encounter problems when performing one of the installation scenarios in your own environment, you may want to take a look at :doc:`get_troubleshooting`.
-
-.. _installing_packages:
-
-Installing binary packages
---------------------------
-
-When it comes to installing software, especially for critical
-applications like Tezos/Octez, it’s crucial to ensure a secure and
-stable environment. While compiling from source can provide
-customization options, it often introduces complexities and risks.
-Instead, opting for binary packages such as Deb packages from a trusted source simplifies
-installation and enhances security.
-
-Deb packages compiled for a specific platform should be always preferred
-over statically compiled binaries. Deb packages can also be used to
-simplify the creation of `OCI <https://opencontainers.org/>`__ images or simply
-deployed on bare metal using provisioning tools such as
-`Ansible <https://docs.ansible.com/>`__.
-
-Using the official Deb packages offers several advantages:
-
--  **Security**: Packages are pre-compiled and thoroughly tested,
-   reducing the risk of vulnerabilities introduced during compilation.
-   All our packages are signed and our supply chain is strictly
-   monitored to make sure the packages that we deliver only use
-   components that were vetted by our engineering team.
-
--  **Stability**: Packages from a trusted repository undergo rigorous testing,
-   ensuring stability and compatibility with the target system. We make sure to
-   compile our binaries in a clean environment and using an up-to-date software
-   distribution. We use LTS (long-term service) distributions to enhance
-   stability and reduce the attack surface.
-
--  **Ease of Installation**: Packages can be installed using standard package
-   management tools, streamlining the process. For instance, ``apt`` is
-   ubiquitous in the Debian world. These tools allow us to sign our packages
-   that can be automatically verified by the end user during installation. We
-   provide packages that allow the end user to easily tailor their installation
-   for different use cases.
-
--  **Reduced Downtime**: With reliable binaries and straightforward
-   installation, system downtime due to installation errors or
-   compatibility issues is minimized. We carefully test the upgrade
-   process of our packages to make sure that end users can enjoy a click and go
-   upgrade process with near to zero downtime.
-
-.. _installing_deb:
-
-Ubuntu and Debian Octez packages
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. warning::
-
-   Starting from Octez version 26, Nomadic Labs no longer publishes Debian and
-   Ubuntu packages for Octez. Packages built along the same lines, called
-   Tzinit packages, are available instead. See :doc:`tzinit-packages` for
-   instructions on how to migrate.
-
-If you're using Ubuntu or Debian, you can install the Debian packages
-using ``apt`` directly from our APT repository.
-
-We support the following distribution/releases:
-
-- ``debian/trixie``
-- ``ubuntu/jammy`` (up to Octez version 24 included), becoming ``ubuntu/22.04`` (Octez version 25 only)
-- ``ubuntu/noble`` (up to Octez version 24 included), becoming ``ubuntu/24.04`` (starting from Octez version 25)
-- ``ubuntu/26.04`` (starting from Octez version 25)
-
-both on ``amd64`` and ``arm64`` architectures.
-
-In order to set the Tezos package repository to your machine, do:
-
-::
-
-  export distribution=debian
-  export release=trixie
-
-We also maintain a separate repository for release candidates. To set
-the last release candidate or Beta simply prepend ``RC/`` or ``BETA/`` to the distribution name
-as in ``export distribution=RC/debian``.
-
-Now add the Tezos package repository:
-
-.. literalinclude:: install-bin-deb.sh
-   :language: shell
-   :start-after: [add repository]
-   :end-before: [end add repository]
-
-The above commands download a bootstrap signing key, configure the repository,
-and then install the ``octez-archive-keyring`` package which ships the signing
-keys at ``/usr/share/keyrings/octez-archive-keyring.gpg``. The ``sed`` command
-switches APT to use the managed keyring. Once set up, signing key rotations are
-handled automatically through normal package updates -- there is no need to
-manually download keys when they are rotated.
-
-If you already have Octez packages installed with a manually downloaded key,
-you can migrate to the managed keyring by running::
-
-  sudo apt-get update
-  sudo apt-get install octez-archive-keyring
-  sudo sed -i 's|signed-by=[^ ]*.gpg|signed-by=/usr/share/keyrings/octez-archive-keyring.gpg|' \
-    /etc/apt/sources.list.d/octez.list
-  sudo apt-get update
-
-Then, to install the binaries, run the following command to install the octez-baker and all its dependencies:
-
-::
-
-  sudo apt install octez-baker
-
-Once the Octez binary packages are installed, you may want to :ref:`start a node <quickstart_node>`, and then perhaps :ref:`start a baker <quickstart_baker>`.
-Alternatively, they can be set up as services as explained in :doc:`./services`.
-
-To remove the Octez packages you can simply run the following command.
-
-::
-
-  sudo apt-get autopurge -y octez-baker
-
-To upgrade packages, use ``apt-get update`` and ``apt-get upgrade``.
-If runnning Octez as services, see also how to :ref:`restart them <services_upgrade>`.
-
-.. warning::
-
-	If you installed Ubuntu packages for Octez v24 (or earlier) from the APT repository, the old
-	codename-based path is no longer updated. Running ``apt-get update`` and
-	``apt-get upgrade`` will therefore not upgrade you to v25 until you repoint the
-	repository to the new version-number-based path.
-
-	To upgrade, set the ``release`` to your Ubuntu version number and re-add the
-	repository:
-
-	::
-
-	  export distribution=ubuntu
-	  export release=24.04  # or 26.04 (or 22.04, for Octez version 25 only)
-
-	then follow the install instructions above to refresh
-	``/etc/apt/sources.list.d/octez.list``, and finally run::
-
-	  sudo apt-get update
-	  sudo apt-get upgrade
-
-	Debian users are not affected: the Debian repository keeps using codenames
-	(``debian/trixie``).
 
 .. _getting_static_binaries:
 
@@ -229,45 +82,6 @@ locally with your own GPG key (first create one with ``gpg --quick-gen-key
 "<your name> <your email>"`` if you do not have one)::
 
   gpg --lsign-key 7AE089A61391B6C20186DE05AB2D2EF43BE148D3
-
-.. _using_homebrew:
-
-Using Homebrew
---------------
-
-.. warning::
-
-   Octez v25.3 deprecates the Homebrew formula published by Nomadic Labs, which
-   is scheduled for removal in Octez v26. Homebrew formulae providing prebuilt binaries
-   for macOS, called Tzinit formulae, are available instead. See
-   :doc:`tzinit-homebrew` for instructions on how to migrate.
-
-On macOS and Linux, you can compile and install Octez using Homebrew. If
-Homebrew is not yet installed on your system, please refer to the official
-`Homebrew installation guide <https://brew.sh/>`__ for detailed instructions.
-
-Once Homebrew is set up, follow these steps to install Octez.
-
-Download the Octez formula by executing the following command in your terminal::
-
-    curl -q "https://packages.nomadic-labs.com/homebrew/Formula/octez.rb" -O
-
-For ``RC`` versions, do rather::
-
-    curl -q "https://packages.nomadic-labs.com/homebrew/RC/Formula/octez.rb" -O
-
-Install Octez using the downloaded formula, creating a new tap if necessary, with the following commands::
-
-	# Create a local tap if not having one already:
-	brew tap-new octez-user/octeztap
-	# Move formula to the newly created tap:
-	mv octez.rb $(brew --repository)/Library/Taps/octez-user/homebrew-octeztap/Formula/
-	# Install formula from tap
-	brew install octez-user/octeztap/octez
-
-Depending on the speed of your system, the build can take more than 10
-minutes. We regularly test the build in our CI using macOS 14 (Sonoma) with Xcode 15 on an ARM-based Mac.
-More recent configurations should also work.
 
 .. _using_docker_images:
 
@@ -553,28 +367,42 @@ If the above options are not enough, you can always replace the default ``entryp
           PROTOCOL: alpha
      ...
 
-.. _installing_binaries:
+Building from sources
+---------------------
 
-Installing binaries
--------------------
+.. toctree::
+   :maxdepth: 2
 
-Depending on your operating system, you may install Octez (dynamically-linked)
-binaries and their dependencies by first downloading the packages for your
-distribution from the `Octez release page
-<https://gitlab.com/tezos/tezos/-/releases>`__, browsing to your distribution
-and then installing them with your package tool manager. Most of the
-configuration options are accessible by the user in ``/etc/default/<package>``.
+   howtobuild
 
-If you are upgrading from a different package distributor such as `Serokell's tezos-packaging <https://github.com/serokell/tezos-packaging>`__,
-please pay attention to the possible differences between the two packages, in
-particular regarding the home directory for the ``tezos`` user.
+.. _installing_packages:
 
-There are several packages:
+Installing binary packages
+--------------------------
 
-- ``octez-client``: the client for manipulating wallets and signing items
-- ``octez-node``: the Octez node
-- ``octez-baker``: the Octez baking and VDF daemons
-- ``octez-signer``: the remote signer, to hold keys on (and sign from) a different machine from the baker or client
+.. _installing_deb:
+
+Ubuntu and Debian Octez packages
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. warning::
+
+   Starting from Octez version 26, Nomadic Labs no longer publishes Debian and
+   Ubuntu packages for Octez. Packages built along the same lines, called
+   Tzinit packages, are available instead. See :doc:`tzinit-packages` for
+   instructions on how to migrate.
+
+.. _using_homebrew:
+
+Using Homebrew
+--------------
+
+.. warning::
+
+   Starting from Octez version 26, Nomadic Labs no longer publishes a Homebrew
+   formula for Octez. Homebrew formulae providing prebuilt binaries for macOS,
+   called Tzinit formulae, are available instead. See :doc:`tzinit-homebrew`
+   for instructions on how to migrate.
 
 Appendix
 --------
@@ -582,7 +410,6 @@ Appendix
 .. toctree::
    :maxdepth: 2
 
-   howtobuild
    tzinit-packages
    tzinit-homebrew
    cosign-verify
