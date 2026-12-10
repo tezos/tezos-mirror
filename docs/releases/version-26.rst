@@ -12,6 +12,8 @@ Octez v26.0 also:
 
 - no longer ships Octez binary packages (see :ref:`the section below <octez_packages_v26>`);
 - no longer ships the smart rollup node, now released on its own;
+- serves node metrics only on the dedicated metrics server
+  (``--metrics-addr``), no longer on the RPC listener;
 - freezes the Tallinn protocol, removing its baker and accuser;
 - hardens the RPC servers, the signer, the baker and the DAL node.
 

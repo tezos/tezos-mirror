@@ -35,11 +35,6 @@ General
 - The Ushuaia protocol (025) has been frozen. The ``octez-baker-PsUshuai`` and
   ``octez-accuser-PsUshuai`` executables have been removed.
 
-- RPC servers now enable TCP keepalive on accepted connections, so that
-  connections whose peer has disappeared without closing (e.g. behind a
-  NAT or load balancer that drops idle flows) are eventually closed and
-  their resources released, instead of being retained until restart.
-
 - Bounded the read that follows the rejection of an oversized RPC request
   body: the remainder is discarded within a bounded time and number of
   bytes, after which the connection is released rather than held for as
@@ -65,14 +60,6 @@ Node
 - The RPC server now rejects with HTTP 413 requests whose body exceeds the cap
   set by the new ``--rpc-max-request-body`` option (in bytes, 16 MiB by
   default).
-
-- **Breaking change** The node ``/metrics`` endpoint is no longer served
-  on the ``--rpc-addr`` (or ``--external-rpc-addr``) listener; querying
-  ``/metrics`` on the RPC port now returns ``404``. Metrics are served
-  only by the dedicated metrics server enabled with ``--metrics-addr``.
-  This aligns the node with the smart rollup and
-  DAL nodes. Setups scraping ``/metrics`` on the RPC port must now run the
-  node with ``--metrics-addr``.
 
 Client
 ------
@@ -130,21 +117,6 @@ DAL node
 - The RPC server now rejects with HTTP 413 requests whose body exceeds the cap
   set by the new ``--rpc-max-request-body`` option (in bytes, 16 MiB by
   default).
-
-- Added a ``--ignore-l1-history-check`` flag to the ``run`` command, which
-  downgrades the startup check that the L1 node retains enough block history
-  from an error to a warning. This is intended for test networks where the
-  operator does not control the L1 node and cannot recompile the DAL node. The
-  flag is not honored on mainnet, where the check is always enforced. (MR
-  :gl:`!21934`)
-
-- Fixed the ``/monitor/synchronized`` RPC, which previously emitted no output
-  on a steady-state node already synchronized with L1 (the underlying watcher
-  only fires on status transitions). The current L1 crawler status is now
-  pushed as the first stream element on subscription. (MR :gl:`!21864`)
-
-- The DAL node now stops if it detects that a registered attester attested a slot
-  containing traps, preventing further reward loss. (MR :gl:`!21544`)
 
 Miscellaneous
 -------------

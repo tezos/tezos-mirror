@@ -158,6 +158,18 @@ docker-compose file is provided at :src:`scripts/docker/smart-rollup-node.yml`.
 The ``octez-smart-rollup-node`` Debian package is removed, like the other Octez
 packages. This mirrors how ``octez-evm-node`` is already released.
 
+Node metrics no longer served on the RPC listener
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The ``octez-node`` ``/metrics`` endpoint is no longer served on the
+``--rpc-addr`` (or ``--external-rpc-addr``) listener; querying
+``/metrics`` on the RPC port now returns ``404``. Metrics are served
+only by the dedicated metrics server enabled with ``--metrics-addr``.
+This removes an ACL bypass by which metrics were exposed even under the
+``secure`` RPC ACL policy, and aligns the node with the smart rollup and
+DAL nodes. Setups scraping ``/metrics`` on the RPC port must now run the
+node with ``--metrics-addr``.
+
 
 .. _ushuaia_breaking_changes:
 
@@ -549,17 +561,7 @@ Upcoming Octez Release
      "N/A" (unless there are already changes planned for the version
      after the newly released one, of course)
 
-Node metrics no longer served on the RPC listener
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-The ``octez-node`` ``/metrics`` endpoint is no longer served on the
-``--rpc-addr`` (or ``--external-rpc-addr``) listener; querying
-``/metrics`` on the RPC port now returns ``404``. Metrics are served
-only by the dedicated metrics server enabled with ``--metrics-addr``.
-This removes an ACL bypass by which metrics were exposed even under the
-``secure`` RPC ACL policy, and aligns the node with the smart rollup and
-DAL nodes. Setups scraping ``/metrics`` on the RPC port must now run the
-node with ``--metrics-addr``.
+N/A
 
 
 .. _alpha_breaking_changes:

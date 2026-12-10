@@ -16,6 +16,11 @@ General
 - The Tallinn protocol (024) has been frozen. The ``octez-baker-PtTALLiN`` and
   ``octez-accuser-PtTALLiN`` executables have been removed.
 
+- RPC servers now enable TCP keepalive on accepted connections, so that
+  connections whose peer has disappeared without closing (e.g. behind a
+  NAT or load balancer that drops idle flows) are eventually closed and
+  their resources released, instead of being retained until restart.
+
 - RPC servers now normalize absolute-form request targets
   (``http://host/path``) to their origin-form equivalent (``/path``)
   before handling them.
@@ -35,6 +40,14 @@ General
 
 Node
 ----
+
+- **Breaking change** The node ``/metrics`` endpoint is no longer served
+  on the ``--rpc-addr`` (or ``--external-rpc-addr``) listener; querying
+  ``/metrics`` on the RPC port now returns ``404``. Metrics are served
+  only by the dedicated metrics server enabled with ``--metrics-addr``.
+  This aligns the node with the smart rollup and
+  DAL nodes. Setups scraping ``/metrics`` on the RPC port must now run the
+  node with ``--metrics-addr``.
 
 - Fixed handling of the source optional argument of the ``POST
   chains/<chain>/blocks/<block>/helpers/scripts/run_script_view`` RPC
@@ -141,6 +154,21 @@ DAL node
   (keep slot payloads indefinitely). The previous ``--history-mode full`` value
   remains accepted as a synonym for ``archive``, and the configuration file is
   migrated to version 3. (MR :gl:`!21939`)
+
+- Added a ``--ignore-l1-history-check`` flag to the ``run`` command, which
+  downgrades the startup check that the L1 node retains enough block history
+  from an error to a warning. This is intended for test networks where the
+  operator does not control the L1 node and cannot recompile the DAL node. The
+  flag is not honored on mainnet, where the check is always enforced. (MR
+  :gl:`!21934`)
+
+- Fixed the ``/monitor/synchronized`` RPC, which previously emitted no output
+  on a steady-state node already synchronized with L1 (the underlying watcher
+  only fires on status transitions). The current L1 crawler status is now
+  pushed as the first stream element on subscription. (MR :gl:`!21864`)
+
+- The DAL node now stops if it detects that a registered attester attested a slot
+  containing traps, preventing further reward loss. (MR :gl:`!21544`)
 
 Miscellaneous
 -------------
