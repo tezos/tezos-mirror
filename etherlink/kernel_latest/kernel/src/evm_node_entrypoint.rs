@@ -1081,11 +1081,17 @@ where
     let Some(mut bk) = load_keyspaces_or_log(&mut kernel_host) else {
         return;
     };
-    let result = match bk.base().get(&TEZOSX_COMPUTE_ALIAS_INPUT_KEY) {
-        None => ComputeAliasResult::Error("compute_alias input not found".to_string()),
-        Some(payload) => match fetch_tezosx_configuration(&mut bk) {
+    let input = bk
+        .base()
+        .read_nom::<ComputeAliasInput>(&TEZOSX_COMPUTE_ALIAS_INPUT_KEY);
+    let result = match input {
+        Ok(None) => {
+            ComputeAliasResult::Error("compute_alias input not found".to_string())
+        }
+        Err(err) => ComputeAliasResult::Error(format!("cannot decode the input: {err}")),
+        Ok(Some(input)) => match fetch_tezosx_configuration(&mut bk) {
             Ok(chain_config) => {
-                compute_alias_from_input(&chain_config.init_registry(), &payload)
+                compute_alias_from_input(&chain_config.init_registry(), input)
             }
             Err(err) => ComputeAliasResult::Error(format!(
                 "cannot read the chain configuration: {err:?}"
@@ -1106,14 +1112,8 @@ where
 
 fn compute_alias_from_input(
     registry: &impl Registry,
-    payload: &[u8],
+    input: ComputeAliasInput,
 ) -> ComputeAliasResult {
-    let input = match ComputeAliasInput::nom_read_exact(payload) {
-        Ok(input) => input,
-        Err(err) => {
-            return ComputeAliasResult::Error(format!("cannot decode the input: {err}"))
-        }
-    };
     let source_runtime = match input.target_runtime {
         RuntimeId::Tezos => RuntimeId::Ethereum,
         RuntimeId::Ethereum => RuntimeId::Tezos,
@@ -1807,13 +1807,18 @@ mod tests {
 #[cfg(test)]
 mod compute_alias_tests {
     use super::{
-        compute_alias_from_input, ComputeAliasInput, ComputeAliasResult, RuntimeId,
+        compute_alias_from_input, tezosx_compute_alias_fn, ComputeAliasInput,
+        ComputeAliasResult, RuntimeId, TEZOSX_COMPUTE_ALIAS_INPUT_KEY,
+        TEZOSX_COMPUTE_ALIAS_RESULT_KEY,
     };
+    use crate::load_base;
     use crate::registry_impl::RegistryImpl;
     use primitive_types::U256;
     use tezos_crypto_rs::hash::ChainId;
     use tezos_data_encoding::enc::BinWriter;
     use tezos_data_encoding::nom::NomReader;
+    use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_smart_rollup_keyspace::KeySpace;
 
     const TZ1: &str = "tz1aygVpocoeEMU89vXk92sMHqPYFNZVgvrh";
     /// Recoverable alias of [`TZ1`], from tz-alias-recovery's `frozen.json`.
@@ -1833,14 +1838,11 @@ mod compute_alias_tests {
     }
 
     fn compute(target_runtime: RuntimeId, native_address: &str) -> ComputeAliasResult {
-        let mut payload = Vec::new();
-        ComputeAliasInput {
+        let input = ComputeAliasInput {
             target_runtime,
             native_address: native_address.to_string(),
-        }
-        .bin_write(&mut payload)
-        .expect("the input encodes");
-        compute_alias_from_input(&registry(), &payload)
+        };
+        compute_alias_from_input(&registry(), input)
     }
 
     #[test]
@@ -1904,11 +1906,17 @@ mod compute_alias_tests {
 
     #[test]
     fn undecodable_input_is_an_error() {
-        let result = compute_alias_from_input(&registry(), &[0x07]);
-        assert!(
-            matches!(result, ComputeAliasResult::Error(_)),
-            "expected an error, got {result:?}"
-        );
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        base.set(&TEZOSX_COMPUTE_ALIAS_INPUT_KEY, [0x07]).unwrap();
+        drop(base);
+
+        tezosx_compute_alias_fn(&mut host.host);
+
+        let base = load_base(&mut host).unwrap();
+        let result = base.get(&TEZOSX_COMPUTE_ALIAS_RESULT_KEY).unwrap();
+        // The tag of `ComputeAliasResult::Error`, see `ERROR_RESULT`.
+        assert_eq!(result.first(), Some(&0x01));
     }
 }
 
