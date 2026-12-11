@@ -572,6 +572,63 @@ let test_update_keys_with_proofs =
   in
   unit
 
+(* Tz7 consensus and companion keys, behind
+   tz7_consensus_key_enable. Not a regression test: it would
+   capture tz7 keys and proofs. *)
+let test_update_tz7_companion_key =
+  Protocol.register_test
+    ~__FILE__
+    ~title:"update tz7 companion key"
+    ~tags:[team; "companion_key"; "bls48"; "tz7"]
+    ~supports:Protocol.(From_protocol (number Alpha))
+  @@ fun protocol ->
+  let parameters =
+    [
+      (["blocks_per_cycle"], `Int blocks_per_cycle);
+      (["nonce_revelation_threshold"], `Int 2);
+      (["tz7_consensus_key_enable"], `Bool true);
+    ]
+    |> Protocol.parameters_with_custom_consensus_rights_delay
+         ~protocol
+         ~consensus_rights_delay
+  in
+  let* parameter_file =
+    Protocol.write_parameter_file ~base:(Right (protocol, None)) parameters
+  in
+  let* _node, client =
+    Client.init_with_protocol ~parameter_file ~protocol `Client ()
+  in
+  let delegate = Constant.bootstrap1 in
+  let* consensus_key =
+    Client.gen_and_show_keys ~alias:"consensus_key" ~sig_alg:"bls48" client
+  in
+  let* companion_key =
+    Client.gen_and_show_keys ~alias:"companion_key" ~sig_alg:"bls48" client
+  in
+  Log.info "Updating the consensus key and the companion key to tz7 keys." ;
+  let* () =
+    Client.update_consensus_key
+      ~src:delegate.alias
+      ~pk:consensus_key.alias
+      client
+  in
+  let* () = Client.bake_for_and_wait client in
+  let* () =
+    Client.update_companion_key
+      ~src:delegate.alias
+      ~pk:companion_key.alias
+      client
+  in
+  let* () = Client.bake_for_and_wait client in
+  Log.info "Waiting for consensus and companion keys activation" ;
+  let* () = bake_n_cycles (consensus_rights_delay + 1) client in
+  check_active_companion_and_consensus_keys
+    ~protocol
+    delegate
+    ~companion_key
+    ~consensus_key
+    client
+
 let register ~protocols =
   test_update_companion_key protocols ;
   test_update_companion_key_for_non_tz4_delegate protocols ;
@@ -579,4 +636,5 @@ let register ~protocols =
   test_update_companion_key_with_external_pop protocols ;
   test_register_keys_and_stake protocols ;
   test_register_keys_with_proofs_and_stake protocols ;
-  test_update_keys_with_proofs protocols
+  test_update_keys_with_proofs protocols ;
+  test_update_tz7_companion_key protocols
