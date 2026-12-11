@@ -13,8 +13,7 @@
   octez-libs.error-monad
   tezos-dal-node-lib
   octez-libs.test-helpers
-  tezt-bam)
- (preprocess (pps ppx_hash))
+  qcheck-core)
  (library_flags (:standard -linkall))
  (flags
   (:standard)
