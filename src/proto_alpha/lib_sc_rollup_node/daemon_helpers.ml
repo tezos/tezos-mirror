@@ -221,7 +221,7 @@ let process_included_l1_operation (type kind) ~catching_up
         when Node_context.is_operator
                node_ctxt
                (* FIXME-PA *)
-               (Tezos_crypto.Signature.Of_V3.public_key_hash
+               (Tezos_crypto.Signature.Of_V4.public_key_hash
                   (Protocol.Implicit_account_repr.Forbidden.to_pkh loser)) ->
           let result =
             match reason with
@@ -239,15 +239,15 @@ let process_included_l1_operation (type kind) ~catching_up
                 [
                   source;
                   (* FIXME-PA *)
-                  Tezos_crypto.Signature.Of_V3.public_key_hash
+                  Tezos_crypto.Signature.Of_V4.public_key_hash
                     (Protocol.Implicit_account_repr.Forbidden.to_pkh opponent);
                 ]
             | Sc_rollup_timeout {stakers = {alice; bob}; _} ->
                 [
                   (* FIXME-PA *)
-                  Tezos_crypto.Signature.Of_V3.public_key_hash
+                  Tezos_crypto.Signature.Of_V4.public_key_hash
                     (Protocol.Implicit_account_repr.Forbidden.to_pkh alice);
-                  Tezos_crypto.Signature.Of_V3.public_key_hash
+                  Tezos_crypto.Signature.Of_V4.public_key_hash
                     (Protocol.Implicit_account_repr.Forbidden.to_pkh bob);
                 ]
             | _ -> assert false
@@ -276,7 +276,7 @@ let process_included_l1_operation (type kind) ~catching_up
             Tezos_crypto.Signature.Public_key_hash.(
               operating_pkh
               (* FIXME-PA *)
-              = Tezos_crypto.Signature.Of_V3.public_key_hash
+              = Tezos_crypto.Signature.Of_V4.public_key_hash
                   (Protocol.Implicit_account_repr.Forbidden.to_pkh staker))
             Sc_rollup_node_errors.Exit_bond_recovered_bailout_mode
       | _ -> return_unit)
@@ -324,7 +324,7 @@ let process_included_l1_operation (type kind) ~catching_up
               (* FIXME-PA *)
               List.map
                 (fun pkh ->
-                  Tezos_crypto.Signature.Of_V3.public_key_hash
+                  Tezos_crypto.Signature.Of_V4.public_key_hash
                     (Protocol.Implicit_account_repr.Forbidden.to_pkh pkh))
                 whitelist_update
             in
@@ -403,7 +403,7 @@ let process_l1_block_operations ~catching_up node_ctxt (head : Layer1.header) =
     let* () = accu in
     (* FIXME-PA *)
     let source =
-      Tezos_crypto.Signature.Of_V3.public_key_hash
+      Tezos_crypto.Signature.Of_V4.public_key_hash
         (Protocol.Implicit_account_repr.Forbidden.to_pkh source)
     in
     process_l1_operation ~catching_up node_ctxt head ~source operation result

@@ -20,7 +20,7 @@ let refute ?(index_proof = []) refutation =
   L1_operation.Refute
     {
       rollup = Address.zero;
-      opponent = Signature.Public_key_hash.zero;
+      opponent = Tezos_crypto.Signature.Public_key_hash.zero;
       refutation;
       index_proof;
     }

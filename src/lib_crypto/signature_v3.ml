@@ -42,7 +42,7 @@ module Public_key_hash = struct
     | Bls of Bls.Public_key_hash.t
     | Mldsa44 of Mldsa44.Public_key_hash.t
 
-  let name = "Signature.Public_key_hash"
+  let name = "Signature.V3.Public_key_hash"
 
   let title = "A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash"
 
@@ -288,7 +288,7 @@ module Public_key = struct
     | Bls of Bls.Public_key.t
     | Mldsa44 of Mldsa44.Public_key.t
 
-  let name = "Signature.Public_key"
+  let name = "Signature.V3.Public_key"
 
   let title = "A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key"
 
@@ -457,7 +457,7 @@ module Secret_key = struct
     | Bls of Bls.Secret_key.t
     | Mldsa44 of Mldsa44.Secret_key.t
 
-  let name = "Signature.Secret_key"
+  let name = "Signature.V3.Secret_key"
 
   let title = "A Ed25519, Secp256k1, P256, Bls or Mldsa44 secret key"
 

@@ -48,7 +48,9 @@ module Services : Protocol_machinery.PROTOCOL_SERVICES = struct
                  {
                    address =
                      (* FIXME-PA *)
-                     Protocol.Implicit_account_repr.Forbidden.to_pkh delegate;
+                     Tezos_crypto.Signature.Of_V4.public_key_hash
+                       (Protocol.Implicit_account_repr.Forbidden.to_pkh
+                          delegate);
                    first_slot = slot_to_int first_slot;
                    power = attesting_power;
                  })
@@ -163,8 +165,9 @@ module Services : Protocol_machinery.PROTOCOL_SERVICES = struct
     in
     return
       ( (* FIXME-PA *)
-        Protocol.Implicit_account_repr.Forbidden.to_pkh
-          metadata.protocol_data.baker.delegate,
+        Tezos_crypto.Signature.Of_V4.public_key_hash
+          (Protocol.Implicit_account_repr.Forbidden.to_pkh
+             metadata.protocol_data.baker.delegate),
         cycle_info )
 
   let baking_rights cctxt level round =
@@ -182,7 +185,8 @@ module Services : Protocol_machinery.PROTOCOL_SERVICES = struct
           {
             Data.delegate =
               (* FIXME-PA *)
-              Protocol.Implicit_account_repr.Forbidden.to_pkh delegate;
+              Tezos_crypto.Signature.Of_V4.public_key_hash
+                (Protocol.Implicit_account_repr.Forbidden.to_pkh delegate);
             round = Protocol.Alpha_context.Round.to_int32 round;
           })
         baking_rights
@@ -204,6 +208,9 @@ module Services : Protocol_machinery.PROTOCOL_SERVICES = struct
     return
     @@ List.map
          (fun Plugin.RPC.Dal.S.{delegate; indexes} ->
+           let delegate =
+             Tezos_crypto.Signature.Of_V4.public_key_hash delegate
+           in
            Data.Dal.{delegate; assigned_shard_indices = indexes})
          shard_assignments
 
@@ -261,7 +268,8 @@ module Services : Protocol_machinery.PROTOCOL_SERVICES = struct
               };
             delegate =
               (* FIXME-PA *)
-              Protocol.Implicit_account_repr.Forbidden.to_pkh ck.delegate;
+              Tezos_crypto.Signature.Of_V4.public_key_hash
+                (Protocol.Implicit_account_repr.Forbidden.to_pkh ck.delegate);
             power =
               Protocol.Alpha_context.Attesting_power.get_slots_from_result power;
             is_aggregated = true;
@@ -300,7 +308,9 @@ module Services : Protocol_machinery.PROTOCOL_SERVICES = struct
                      };
                    delegate =
                      (* FIXME-PA *)
-                     Protocol.Implicit_account_repr.Forbidden.to_pkh delegate;
+                     Tezos_crypto.Signature.Of_V4.public_key_hash
+                       (Protocol.Implicit_account_repr.Forbidden.to_pkh
+                          delegate);
                    power =
                      Protocol.Alpha_context.Attesting_power
                      .get_slots_from_result
@@ -327,7 +337,9 @@ module Services : Protocol_machinery.PROTOCOL_SERVICES = struct
                      };
                    delegate =
                      (* FIXME-PA *)
-                     Protocol.Implicit_account_repr.Forbidden.to_pkh delegate;
+                     Tezos_crypto.Signature.Of_V4.public_key_hash
+                       (Protocol.Implicit_account_repr.Forbidden.to_pkh
+                          delegate);
                    power =
                      Protocol.Alpha_context.Attesting_power
                      .get_slots_from_result
@@ -388,8 +400,9 @@ module Services : Protocol_machinery.PROTOCOL_SERVICES = struct
     let* cycle_info = cycle_info metadata cctxt (cctxt#chain, `Level level) in
     return
       ( ( (* FIXME-PA *)
-          Protocol.Implicit_account_repr.Forbidden.to_pkh
-            metadata.protocol_data.baker.delegate,
+          Tezos_crypto.Signature.Of_V4.public_key_hash
+            (Protocol.Implicit_account_repr.Forbidden.to_pkh
+               metadata.protocol_data.baker.delegate),
           header.shell.timestamp,
           round,
           header.hash,

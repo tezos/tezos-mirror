@@ -1135,7 +1135,8 @@ let test_create_mockup_config_show_init_roundtrip protocols =
     | "#/definitions/Signature.Public_key_hash"
     | "#/definitions/Signature.V0.Public_key_hash"
     | "#/definitions/Signature.V1.Public_key_hash"
-    | "#/definitions/Signature.V2.Public_key_hash" ->
+    | "#/definitions/Signature.V2.Public_key_hash"
+    | "#/definitions/Signature.V3.Public_key_hash" ->
         let value' =
           distinct_sample_list
             ~equal:String.equal

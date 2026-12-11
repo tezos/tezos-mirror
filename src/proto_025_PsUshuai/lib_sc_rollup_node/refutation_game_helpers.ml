@@ -373,7 +373,7 @@ let generate_proof (node_ctxt : _ Node_context.t)
       L1_operation.Refute
         {
           rollup = node_ctxt.config.sc_rollup_address;
-          opponent = Signature.Public_key_hash.zero;
+          opponent = Tezos_crypto.Signature.Public_key_hash.zero;
           refutation = Move {choice = Z.zero; step = Proof serialized_proof};
           index_proof;
         }

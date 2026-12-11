@@ -871,7 +871,7 @@ struct
   module Context_hash = Context_hash
 
   module Account_hash = struct
-    include Account_hash
+    include Tezos_crypto.Hashed.Account_hash_v0
 
     type Error_core.error += Account_hash_invalid_notation of string
 
@@ -1714,6 +1714,7 @@ struct
       | Ok () -> Ok true
 
     let share_is_trap delegate share ~traps_fraction =
+      let delegate = Tezos_crypto.Signature.Of_V3.public_key_hash delegate in
       match
         Tezos_crypto_dal.Trap.share_is_trap delegate share ~traps_fraction
       with

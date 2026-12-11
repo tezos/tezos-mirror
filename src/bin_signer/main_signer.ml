@@ -54,15 +54,6 @@ let default_http_port =
   | None -> "6732"
   | Some port -> port
 
-let signing_version_for_test =
-  Option.map
-    (function
-      | "0" -> Signature.Version_0
-      | "1" -> Signature.Version_1
-      | "2" -> Signature.Version_2
-      | _ -> Signature.V_latest.version)
-    (Sys.getenv_opt "TEZOS_SIGNER_SIGNING_VERSION")
-
 let group =
   {
     Tezos_clic.name = "signer";
@@ -194,13 +185,14 @@ let commands base_dir require_auth : Client_context.full Tezos_clic.command list
              cctxt
            ->
           may_setup_pidfile pidfile @@ fun () ->
+          let*? signing_version = Client_config.signing_version_for_test () in
           let* () = Tezos_signer_backends.Encrypted.decrypt_all cctxt in
           let* _ =
             Socket_daemon.run
               cctxt
               (Tcp (host, port, [AI_SOCKTYPE SOCK_STREAM]))
               ?magic_bytes
-              ?signing_version:signing_version_for_test
+              ?signing_version
               ~allow_list_known_keys
               ~allow_to_prove_possession
               ~check_high_watermark
@@ -234,13 +226,14 @@ let commands base_dir require_auth : Client_context.full Tezos_clic.command list
              cctxt
            ->
           may_setup_pidfile pidfile @@ fun () ->
+          let*? signing_version = Client_config.signing_version_for_test () in
           let* () = Tezos_signer_backends.Encrypted.decrypt_all cctxt in
           let* _ =
             Socket_daemon.run
               cctxt
               (Unix path)
               ?magic_bytes
-              ?signing_version:signing_version_for_test
+              ?signing_version
               ~allow_list_known_keys
               ~allow_to_prove_possession
               ~check_high_watermark
@@ -283,13 +276,14 @@ let commands base_dir require_auth : Client_context.full Tezos_clic.command list
              cctxt
            ->
           may_setup_pidfile pidfile @@ fun () ->
+          let*? signing_version = Client_config.signing_version_for_test () in
           let* () = Tezos_signer_backends.Encrypted.decrypt_all cctxt in
           Http_daemon.run_http
             cctxt
             ~host
             ~port
             ?magic_bytes
-            ?signing_version:signing_version_for_test
+            ?signing_version
             ~check_high_watermark
             ~allow_list_known_keys
             ~allow_to_prove_possession
@@ -347,6 +341,7 @@ let commands base_dir require_auth : Client_context.full Tezos_clic.command list
              cctxt
            ->
           may_setup_pidfile pidfile @@ fun () ->
+          let*? signing_version = Client_config.signing_version_for_test () in
           let* () = Tezos_signer_backends.Encrypted.decrypt_all cctxt in
           Http_daemon.run_https
             cctxt
@@ -355,7 +350,7 @@ let commands base_dir require_auth : Client_context.full Tezos_clic.command list
             ~cert
             ~key
             ?magic_bytes
-            ?signing_version:signing_version_for_test
+            ?signing_version
             ~check_high_watermark
             ~allow_list_known_keys
             ~allow_to_prove_possession

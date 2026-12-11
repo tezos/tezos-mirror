@@ -334,15 +334,17 @@ module Game = struct
     Sc_rollup.Game.Index.make
       (* FIXME-PA *)
       (Implicit_account_repr.Forbidden.of_pkh
-         (Signature.V3.Of_V_latest.get_public_key_hash_exn alice))
+         (Signature.V4.Of_V_latest.get_public_key_hash_exn alice))
       (Implicit_account_repr.Forbidden.of_pkh
-         (Signature.V3.Of_V_latest.get_public_key_hash_exn bob))
+         (Signature.V4.Of_V_latest.get_public_key_hash_exn bob))
 
   let index_to_octez Sc_rollup.Game.Index.{alice; bob} =
     Octez_smart_rollup.Game.make_index
       (* FIXME-PA *)
-      (Implicit_account_repr.Forbidden.to_pkh alice)
-      (Implicit_account_repr.Forbidden.to_pkh bob)
+      (Signature.Of_V4.public_key_hash
+         (Implicit_account_repr.Forbidden.to_pkh alice))
+      (Signature.Of_V4.public_key_hash
+         (Implicit_account_repr.Forbidden.to_pkh bob))
 
   let player_of_octez : Octez_smart_rollup.Game.player -> player = function
     | Alice -> Alice
@@ -443,7 +445,9 @@ module Game = struct
       =
     {
       (* FIXME-PA *)
-      other = Implicit_account_repr.Forbidden.of_pkh other;
+      other =
+        Implicit_account_repr.Forbidden.of_pkh
+          (Signature.V4.Of_V_latest.get_public_key_hash_exn other);
       their_commitment = Commitment.of_octez their_commitment;
       our_commitment = Commitment.of_octez our_commitment;
       parent_commitment;
@@ -455,7 +459,9 @@ module Game = struct
       Octez_smart_rollup.Game.conflict =
     {
       (* FIXME-PA *)
-      other = Implicit_account_repr.Forbidden.to_pkh other;
+      other =
+        Signature.Of_V4.public_key_hash
+          (Implicit_account_repr.Forbidden.to_pkh other);
       their_commitment = Commitment.to_octez their_commitment;
       our_commitment = Commitment.to_octez our_commitment;
       parent_commitment;

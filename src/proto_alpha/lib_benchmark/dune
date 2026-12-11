@@ -37,8 +37,8 @@
  (action
   (write-file
    %{targets}
-   "include module type of Tezos_benchmark.Crypto_samplers.V3")))
+   "include module type of Tezos_benchmark.Crypto_samplers.V4")))
 
 (rule
  (targets crypto_samplers.ml)
- (action (write-file %{targets} "include Tezos_benchmark.Crypto_samplers.V3")))
+ (action (write-file %{targets} "include Tezos_benchmark.Crypto_samplers.V4")))

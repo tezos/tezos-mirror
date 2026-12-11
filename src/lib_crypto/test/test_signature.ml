@@ -135,10 +135,68 @@ let test_secp256k1_keccak256 () =
           expected_sigs))
     Vectors_secp256k1_keccak256.keys
 
+let test_v4_encodes_the_schemes_of_v3_alike () =
+  (* Historical Ed25519 tag and RFC 8032 section 7.1, test vector 1. *)
+  let seed =
+    Hex.to_bytes_exn
+      (`Hex "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+  in
+  let _, pk, _ = Signature.V4.generate_key ~seed ~algo:Ed25519 () in
+  Alcotest.(check bytes)
+    "pre-V4 tagged Ed25519 public key"
+    (Hex.to_bytes_exn
+       (`Hex
+          "00d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"))
+    (Data_encoding.Binary.to_bytes_exn Signature.V4.Public_key.encoding pk) ;
+  let same name v3 v4 value =
+    let bytes = Data_encoding.Binary.to_bytes_exn v4 value in
+    match Data_encoding.Binary.of_bytes_opt v3 bytes with
+    | None -> Alcotest.failf "%s: version 3 does not decode" name
+    | Some value3 ->
+        Alcotest.(check bytes)
+          name
+          bytes
+          (Data_encoding.Binary.to_bytes_exn v3 value3)
+  in
+  List.iter
+    (fun (name, algo) ->
+      let pkh, pk, sk = Signature.V4.generate_key ~algo () in
+      let signature = Signature.V4.sign sk (Bytes.of_string "message") in
+      same
+        (name ^ ": key hash")
+        Signature.V3.Public_key_hash.encoding
+        Signature.V4.Public_key_hash.encoding
+        pkh ;
+      same
+        (name ^ ": public key")
+        Signature.V3.Public_key.encoding
+        Signature.V4.Public_key.encoding
+        pk ;
+      same
+        (name ^ ": secret key")
+        Signature.V3.Secret_key.encoding
+        Signature.V4.Secret_key.encoding
+        sk ;
+      same
+        (name ^ ": signature")
+        Signature.V3.encoding
+        Signature.V4.encoding
+        signature)
+    [
+      ("ed25519", Signature.V4.Ed25519);
+      ("secp256k1", Signature.V4.Secp256k1);
+      ("p256", Signature.V4.P256);
+      ("bls", Signature.V4.Bls);
+      ("mldsa44", Signature.V4.Mldsa44);
+    ]
+
 let tests =
   [
     ( "signature",
       [
+        ( "V4 preserves V3 wire encodings",
+          `Quick,
+          test_v4_encodes_the_schemes_of_v3_alike );
         ("size", `Quick, test_size);
         ( "test_of_bytes_without_validation",
           `Quick,

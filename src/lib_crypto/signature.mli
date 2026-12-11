@@ -28,9 +28,13 @@
 (** Cryptographic signatures are versioned to expose different versions to
     different protocols, depending on the support.  *)
 
-type version = Version_0 | Version_1 | Version_2 | Version_3
+type version = Version_0 | Version_1 | Version_2 | Version_3 | Version_4
 
 val version_encoding : version Data_encoding.t
+
+(** [version_of_string s] is the signature version numbered [s] ("0" to
+    "4"), or an error. *)
+val version_of_string : string -> (version, string) result
 
 val version_arg : version Resto.Arg.t
 
@@ -90,7 +94,7 @@ end
 module V_latest : sig
   val version : version
 
-  include module type of Signature_v3
+  include module type of Signature_v4
 end
 
 (** [V0] supports Ed25519, Secp256k1, and P256. *)
@@ -126,7 +130,7 @@ module V2 : sig
     CONV_OPT with module V_from := V_latest and module V_to := Signature_v2
 end
 
-(** [V3] supports Ed25519, Secp256k1, P256, and BLS (pop). *)
+(** [V3] supports Ed25519, Secp256k1, P256, BLS (pop), and ML-DSA-44. *)
 module V3 : sig
   val version : version
 
@@ -135,6 +139,17 @@ module V3 : sig
   (** Converting from signatures of {!V_latest} to {!V3}. *)
   module Of_V_latest :
     CONV_OPT with module V_from := V_latest and module V_to := Signature_v3
+end
+
+(** [V4] supports Ed25519, Secp256k1, P256, BLS (pop), and ML-DSA-44. *)
+module V4 : sig
+  val version : version
+
+  include module type of Signature_v4
+
+  (** Converting from signatures of {!V_latest} to {!V4}. *)
+  module Of_V_latest :
+    CONV_OPT with module V_from := V_latest and module V_to := Signature_v4
 end
 
 include module type of V_latest
@@ -157,3 +172,6 @@ module Of_V2 : CONV with module V_from := V2 and module V_to := V_latest
 
 (** Converting from signatures of {!V3} to {!V_latest}. *)
 module Of_V3 : CONV with module V_from := V3 and module V_to := V_latest
+
+(** Converting from signatures of {!V4} to {!V_latest}. *)
+module Of_V4 : CONV with module V_from := V4 and module V_to := V_latest

@@ -351,7 +351,7 @@ blueprints_publisher_request_failed:
                         "number": $unistring,
                         "nb_chunks": integer ∈ [-2^30, 2^30],
                         "chunk_index": integer ∈ [-2^30, 2^30],
-                        "signature": $Signature.V3 } ... ],
+                        "signature": $Signature.V4 } ... ],
                   "inbox_payload": [ $unistring ... ] }
                 || [ $unistring ... ]
                 /* Inbox */ }
@@ -359,7 +359,7 @@ blueprints_publisher_request_failed:
                  "request": "new_l2_head",
                  "rollup_head": integer ∈ [-2^31-1, 2^31] },
           "errors": any } }
-    $Signature.V3:
+    $Signature.V4:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature (Base58Check-encoded) */
       $unistring
     $positive_bignum:
@@ -2984,7 +2984,7 @@ blueprints_publisher_request_failed:
                         "number": $unistring,
                         "nb_chunks": integer ∈ [-2^30, 2^30],
                         "chunk_index": integer ∈ [-2^30, 2^30],
-                        "signature": $Signature.V3 } ... ],
+                        "signature": $Signature.V4 } ... ],
                   "inbox_payload": [ $unistring ... ] }
                 || [ $unistring ... ]
                 /* Inbox */ }
@@ -2992,7 +2992,7 @@ blueprints_publisher_request_failed:
                  "request": "new_l2_head",
                  "rollup_head": integer ∈ [-2^31-1, 2^31] },
           "errors": any } }
-    $Signature.V3:
+    $Signature.V4:
       /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature (Base58Check-encoded) */
       $unistring
     $positive_bignum:
