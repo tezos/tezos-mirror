@@ -45,7 +45,7 @@ val get_level : t -> Raw_level.t tzresult
 type attester = Plugin.RPC.Validators.delegate = {
   delegate : Implicit_account_repr.t;
   consensus_key : Signature.public_key_hash;
-  companion_key : Signature.Bls.Public_key_hash.t option;
+  companion_key : Signature.Public_key_hash.t option;
   rounds : Round.t list;
   attesting_power : int64;
   attestation_slot : Slot.t;
@@ -311,8 +311,8 @@ module Delegate : sig
     voting_info : Vote.delegate_info;
     active_consensus_key : Signature.Public_key_hash.t;
     pending_consensus_keys : (Cycle.t * Signature.Public_key_hash.t) list;
-    active_companion_key : Signature.Bls.Public_key_hash.t option;
-    pending_companion_keys : (Cycle.t * Signature.Bls.Public_key_hash.t) list;
+    active_companion_key : Signature.Public_key_hash.t option;
+    pending_companion_keys : (Cycle.t * Signature.Public_key_hash.t) list;
   }
 
   type stake = {frozen : Tez.t; weighted_delegated : Tez.t}

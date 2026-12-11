@@ -4503,7 +4503,7 @@ module Validators = struct
   type delegate = {
     delegate : Implicit_account_repr.t;
     consensus_key : Signature.public_key_hash;
-    companion_key : Bls.Public_key_hash.t option;
+    companion_key : Signature.Public_key_hash.t option;
     rounds : Round.t list;
     attesting_power : int64;
     attestation_slot : Slot.t;
@@ -4554,7 +4554,7 @@ module Validators = struct
          (req "delegate" Implicit_account_repr.encoding)
          (req "rounds" (list Round.encoding))
          (req "consensus_key" Signature.Public_key_hash.encoding)
-         (opt "companion_key" Bls.Public_key_hash.encoding)
+         (opt "companion_key" Signature.Public_key_hash.encoding)
          (req "attesting_power" int64)
          (req "attestation_slot" Slot.encoding))
 

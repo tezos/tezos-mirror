@@ -61,7 +61,7 @@ type account_state = {
      account for its extended grace period *)
   last_seen_activity : Cycle.t option;
   consensus_keys : Signature.public_key_hash CycleMap.t;
-  companion_keys : Signature.Bls.Public_key_hash.t CycleMap.t;
+  companion_keys : Signature.Public_key_hash.t CycleMap.t;
 }
 
 let init_account ~name ?delegate ~pkh ~contract ~parameters ?(liquid = Tez.zero)
@@ -643,7 +643,7 @@ let assert_CKs ~loc ctxt current_cycle account_name account_map =
             account_name
             (pp_ck_map Signature.Public_key_hash.pp)
             account.consensus_keys
-            (pp_ck_map Signature.Bls.Public_key_hash.pp)
+            (pp_ck_map Signature.Public_key_hash.pp)
             account.companion_keys ;
           let* info =
             Context.Delegate.info
@@ -672,9 +672,9 @@ let assert_CKs ~loc ctxt current_cycle account_name account_map =
           let* () =
             Assert.equal
               ~loc
-              (Option.equal Signature.Bls.Public_key_hash.equal)
+              (Option.equal Signature.Public_key_hash.equal)
               "companion_key"
-              (Format.pp_print_option Signature.Bls.Public_key_hash.pp)
+              (Format.pp_print_option Signature.Public_key_hash.pp)
               active_companion_key
               (current_companion_key account current_cycle)
           in
@@ -696,8 +696,7 @@ let assert_CKs ~loc ctxt current_cycle account_name account_map =
               (List.for_all
                  (Fun.flip
                     (List.mem ~equal:(fun (a, b) (c, d) ->
-                         Cycle.equal a c
-                         && Signature.Bls.Public_key_hash.equal b d))
+                         Cycle.equal a c && Signature.Public_key_hash.equal b d))
                     companion_bindings)
                  pending_companion_keys)
           in
@@ -707,7 +706,7 @@ let assert_CKs ~loc ctxt current_cycle account_name account_map =
             account_name
             Signature.Public_key_hash.pp
             active_consensus_key
-            (Format.pp_print_option Signature.Bls.Public_key_hash.pp)
+            (Format.pp_print_option Signature.Public_key_hash.pp)
             active_companion_key ;
           return_unit
       | _ ->

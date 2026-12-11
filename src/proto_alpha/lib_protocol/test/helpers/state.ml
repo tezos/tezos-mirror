@@ -265,7 +265,7 @@ let apply_update_consensus_key src_name current_cycle consensus_pkh (state : t)
 let apply_update_companion_key src_name current_cycle companion_pkh (state : t)
     : t =
   match companion_pkh with
-  | (Signature.Bls companion_pkh : Signature.public_key_hash) ->
+  | (Bls _ | Bls48 _ : Signature.public_key_hash) ->
       let src = find_account src_name state in
       let activation_cycle =
         Protocol.Alpha_context.Cycle.add

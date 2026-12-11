@@ -270,6 +270,34 @@ module Unstake_request = struct
     else return requests
 end
 
+(* A companion key is a BLS12-381 (tz4) or a BLS48-581 (tz7) key. Its
+   stored value is its raw bytes: those of [Bls.Public_key.encoding] for a
+   tz4 key, as before tz7 keys, and those of [Bls48.Public_key.encoding]
+   for a tz7 key, which have another length. *)
+module Companion_public_key = struct
+  type t = Signature.Public_key.t
+
+  let encoding =
+    let open Data_encoding in
+    let binary =
+      conv_with_guard
+        (fun (pk : Signature.Public_key.t) ->
+          match pk with
+          | Bls pk -> Binary.to_bytes_exn Bls.Public_key.encoding pk
+          | Bls48 pk -> Binary.to_bytes_exn Bls48.Public_key.encoding pk
+          | pk -> Binary.to_bytes_exn Signature.Public_key.encoding pk)
+        (fun bytes ->
+          match Binary.of_bytes_opt Bls.Public_key.encoding bytes with
+          | Some pk -> Ok (Bls pk : Signature.Public_key.t)
+          | None -> (
+              match Binary.of_bytes_opt Bls48.Public_key.encoding bytes with
+              | Some pk -> Ok (Bls48 pk : Signature.Public_key.t)
+              | None -> Error "Invalid companion key"))
+        (Variable.bytes Hex)
+    in
+    splitted ~json:Signature.Public_key.encoding ~binary
+end
+
 module Contract = struct
   module Raw_context =
     Make_subcontext (Registered) (Raw_context)
@@ -347,7 +375,7 @@ module Contract = struct
       (struct
         let name = ["companion_key"; "active"]
       end)
-      (Bls.Public_key)
+      (Companion_public_key)
 
   module Staking_parameters =
     Indexed_context.Make_map
@@ -1462,7 +1490,7 @@ module Cycle = struct
            let name = ["pending_companion_keys"]
          end))
          (Make_index (Contract_repr.Index))
-      (Bls.Public_key)
+      (Companion_public_key)
 
   module Pending_staking_parameters =
     Make_indexed_data_storage

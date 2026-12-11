@@ -77,6 +77,15 @@ RPC Changes
   following the removal of the ``Drain_delegate`` operation. (MR
   :gl:`!349`)
 
+- Companion keys and their hashes, in the RPCs
+  ``/chains/<chain_id>/blocks/<block_id>/context/delegates/<pkh>``,
+  ``.../delegates/<pkh>/companion_key`` and
+  ``/chains/<chain_id>/blocks/<block_id>/helpers/validators``, can be
+  ``tz4`` or ``tz7`` keys. Their JSON is unchanged for ``tz4`` keys, but
+  their binary encoding is now the one of any public key (hash), whose
+  first byte is the tag of its scheme: binary clients of these RPCs must be
+  updated.
+
 Operation receipts
 ------------------
 
@@ -133,8 +142,10 @@ Protocol parameters
   such a key fails with ``delegate.consensus_key.tz7``. A block carries one
   attestation aggregate and one preattestation aggregate per BLS scheme
   (``tz4`` and ``tz7``), and bakers with a ``tz7`` consensus key count
-  towards the activation of All Bakers Attest. A ``tz7`` companion
-  key is refused whatever the flags. A ``tz7`` account cannot be a delegate
+  towards the activation of All Bakers Attest. The flag also gates ``tz7``
+  companion keys, set by ``Update_companion_key`` with a proof of
+  possession: a (pre)attestation with DAL content needs a companion key of
+  the scheme of its consensus key. A ``tz7`` account cannot be a delegate
   (``delegate.tz7_cannot_be_a_delegate``), whatever the flags. A ``tz7``
   public key is decoded lazily from
   binary, so that an operation is not charged its check before it is

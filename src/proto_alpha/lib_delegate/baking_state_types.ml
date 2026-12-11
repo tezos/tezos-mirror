@@ -177,8 +177,8 @@ module Delegate = struct
          provided to the baker. The baker will only be able to issue \
          attestations without DAL content for this delegate, and the delegate \
          will lose DAL rewards."
-      ("companion_key", Signature.Bls.Public_key_hash.encoding)
-      ~pp1:Signature.Bls.Public_key_hash.pp
+      ("companion_key", Signature.Public_key_hash.encoding)
+      ~pp1:Signature.Public_key_hash.pp
       ("delegate", encoding_for_logging__cannot_decode)
       ~pp2:pp
 
@@ -205,7 +205,7 @@ module Delegate = struct
           | None -> return_none
           | Some companion_bls_pkh ->
               let companion_key =
-                Key.Set.find_pkh (Bls companion_bls_pkh) known_keys
+                Key.Set.find_pkh companion_bls_pkh known_keys
               in
               let* () =
                 if

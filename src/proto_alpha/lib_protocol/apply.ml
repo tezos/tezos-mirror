@@ -1543,13 +1543,12 @@ let apply_manager_operation : type kind.
           match (public_key, kind) with
           | _, Consensus ->
               Delegate.Consensus_key.register_update ctxt source public_key
-          | Bls bls_pk, Companion ->
+          | (Bls _ | Bls48 _), Companion ->
               Delegate.Consensus_key.register_update_companion
                 ctxt
                 source
-                bls_pk
-          | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _), Companion
-            ->
+                public_key
+          | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _), Companion ->
               (* Should not happen if operation has been validated *)
               tzfail
                 (Validate_errors.Manager.Update_companion_key_not_tz4

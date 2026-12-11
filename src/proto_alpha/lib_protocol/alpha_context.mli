@@ -2387,8 +2387,8 @@ module Consensus_key : sig
     delegate : Implicit_account_repr.t;
     consensus_pk : Signature.Public_key.t;
     consensus_pkh : Signature.Public_key_hash.t;
-    companion_pk : Bls.Public_key.t option;
-    companion_pkh : Bls.Public_key_hash.t option;
+    companion_pk : Signature.Public_key.t option;
+    companion_pkh : Signature.Public_key_hash.t option;
   }
 
   type t = {
@@ -2542,7 +2542,9 @@ module Delegate : sig
     val pending_companion_updates :
       context ->
       Implicit_account_repr.t ->
-      (Cycle.t * Bls.Public_key_hash.t * Bls.Public_key.t) list tzresult Lwt.t
+      (Cycle.t * Signature.Public_key_hash.t * Signature.Public_key.t) list
+      tzresult
+      Lwt.t
 
     val register_update :
       context -> Implicit_account_repr.t -> public_key -> context tzresult Lwt.t
@@ -2550,7 +2552,7 @@ module Delegate : sig
     val register_update_companion :
       context ->
       Implicit_account_repr.t ->
-      Bls.Public_key.t ->
+      Signature.Public_key.t ->
       context tzresult Lwt.t
   end
 
@@ -3122,6 +3124,34 @@ module Dal : sig
         op:bytes ->
         t ->
         Bls.t option
+
+      (** See {!Dal_attestations_repr.Dal_dependent_signing.Bls48}. *)
+      module Bls48 : sig
+        val weight :
+          consensus_pk:Bls48.Public_key.t ->
+          companion_pk:Bls48.Public_key.t ->
+          op:bytes ->
+          t ->
+          Z.t
+
+        val aggregate_pk :
+          subgroup_check:bool ->
+          consensus_pk:Bls48.Public_key.t ->
+          companion_pk:Bls48.Public_key.t ->
+          op:bytes ->
+          t ->
+          Bls48.Public_key.t option
+
+        val aggregate_sig :
+          subgroup_check:bool ->
+          consensus_pk:Bls48.Public_key.t ->
+          companion_pk:Bls48.Public_key.t ->
+          consensus_sig:Bls48.t ->
+          companion_sig:Bls48.t ->
+          op:bytes ->
+          t ->
+          Bls48.t option
+      end
     end
 
     module Internal_for_tests : sig

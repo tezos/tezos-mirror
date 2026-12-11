@@ -52,9 +52,7 @@ let raw_sign (type kind) _ctxt ?(watermark = Signature.Generic_operation)
   | ( Single (Attestation {dal_content = Some {attestations = dal_content}; _}),
       (Bls _ : Signature.secret_key),
       Some companion_key ) -> (
-      let* companion_signer =
-        Account.find (Bls companion_key.companion_key_pkh)
-      in
+      let* companion_signer = Account.find companion_key.companion_key_pkh in
       let consensus_sig = Signature.sign ~watermark sk bytes in
       let companion_sig = Signature.sign ~watermark companion_signer.sk bytes in
       match

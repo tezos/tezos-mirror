@@ -542,10 +542,11 @@ module Consensus = struct
     | _ -> Result_syntax.tzfail Non_bls_key_in_aggregate
 
   (* [aggregate_public_keys scheme pks weighted_pks] aggregates the keys
-     [pks], of [scheme], and the keys [weighted_pks] with their weights.
-     Weighted keys are the companion keys of BLS12-381 aggregates. *)
+     [pks] and the keys [weighted_pks] with their weights, all of
+     [scheme]. Weighted keys are companion keys. *)
   let aggregate_public_keys scheme (pks : Signature.Public_key.t list)
-      weighted_pks : Signature.Public_key.t option =
+      (weighted_pks : (Z.t * Signature.Public_key.t) list) :
+      Signature.Public_key.t option =
     (* We disable subgroup check (for better performances) since public
        keys are retreived from the context and assumed valid. *)
     let subgroup_check = false in
@@ -556,6 +557,12 @@ module Consensus = struct
             (fun (pk : Signature.Public_key.t) ->
               match pk with Bls pk -> Some pk | _ -> None)
             pks
+        in
+        let weighted_pks =
+          List.filter_map
+            (fun (w, (pk : Signature.Public_key.t)) ->
+              match pk with Bls pk -> Some (w, pk) | _ -> None)
+            weighted_pks
         in
         let aggregated_pk_opt =
           if List.is_empty weighted_pks then
@@ -578,9 +585,85 @@ module Consensus = struct
               match pk with Bls48 pk -> Some pk | _ -> None)
             pks
         in
+        let weighted_pks =
+          List.filter_map
+            (fun (w, (pk : Signature.Public_key.t)) ->
+              match pk with Bls48 pk -> Some (w, pk) | _ -> None)
+            weighted_pks
+        in
+        let aggregated_pk_opt =
+          if List.is_empty weighted_pks then
+            Bls48.aggregate_public_key_opt ~subgroup_check pks
+          else
+            Option.bind
+              (Bls48.aggregate_public_key_weighted_opt
+                 ~subgroup_check
+                 weighted_pks)
+            @@ fun aggregated_weighted_pks ->
+            Bls48.aggregate_public_key_opt
+              ~subgroup_check
+              (aggregated_weighted_pks :: pks)
+        in
         Option.map
           (fun pk : Signature.Public_key.t -> Bls48 pk)
-          (Bls48.aggregate_public_key_opt ~subgroup_check pks)
+          aggregated_pk_opt
+
+  (* [same_bls_scheme consensus_pk companion_pk]: whether a companion key
+     can sign with a consensus key, that is, both are tz4 keys or both are
+     tz7 keys. *)
+  let same_bls_scheme (consensus_pk : Signature.Public_key.t)
+      (companion_pk : Signature.Public_key.t) =
+    match (consensus_pk, companion_pk) with
+    | Bls _, Bls _ | Bls48 _, Bls48 _ -> true
+    | _ -> false
+
+  (* The weight of [companion_pk] in the DAL-dependent signature of [op],
+     in the scheme of both keys. *)
+  let dal_dependent_weight ~(consensus_pk : Signature.Public_key.t)
+      ~(companion_pk : Signature.Public_key.t) ~op dal_attestations =
+    match (consensus_pk, companion_pk) with
+    | Bls consensus_pk, Bls companion_pk ->
+        Some
+          (Dal.Attestations.Dal_dependent_signing.weight
+             ~consensus_pk
+             ~companion_pk
+             ~op
+             dal_attestations)
+    | Bls48 consensus_pk, Bls48 companion_pk ->
+        Some
+          (Dal.Attestations.Dal_dependent_signing.Bls48.weight
+             ~consensus_pk
+             ~companion_pk
+             ~op
+             dal_attestations)
+    | _ -> None
+
+  (* [consensus_pk + weight * companion_pk], in the scheme of both keys.
+     We disable subgroup check (for better performances) because the
+     context only contains valid consensus and companion keys. *)
+  let dal_dependent_pk ~(consensus_pk : Signature.Public_key.t)
+      ~(companion_pk : Signature.Public_key.t) ~op dal_attestations :
+      Signature.Public_key.t option =
+    match (consensus_pk, companion_pk) with
+    | Bls consensus_pk, Bls companion_pk ->
+        Option.map
+          (fun pk : Signature.Public_key.t -> Bls pk)
+          (Dal.Attestations.Dal_dependent_signing.aggregate_pk
+             ~subgroup_check:false
+             ~consensus_pk
+             ~companion_pk
+             ~op
+             dal_attestations)
+    | Bls48 consensus_pk, Bls48 companion_pk ->
+        Option.map
+          (fun pk : Signature.Public_key.t -> Bls48 pk)
+          (Dal.Attestations.Dal_dependent_signing.Bls48.aggregate_pk
+             ~subgroup_check:false
+             ~consensus_pk
+             ~companion_pk
+             ~op
+             dal_attestations)
+    | _ -> None
 
   let check_delegate_is_not_forbidden ctxt delegate_pkh =
     fail_when
@@ -903,43 +986,33 @@ module Consensus = struct
     in
     let* dal_dependent_pk =
       match (consensus_key.Consensus_key.consensus_pk, dal_content) with
-      | Bls consensus_bls_pk, Some {attestations = dal_attestation} -> (
+      | ( ((Bls _ | Bls48 _) as consensus_pk),
+          Some {attestations = dal_attestation} ) -> (
           match consensus_key.companion_pk with
-          | None ->
-              tzfail
-                (Missing_companion_key_for_bls_dal
-                   (Consensus_key.pkh consensus_key))
-          | Some companion_pk -> (
+          | Some companion_pk when same_bls_scheme consensus_pk companion_pk
+            -> (
               let serialized_op =
                 Operation.(
                   serialize_unsigned_operation
                     bls_mode_unsigned_encoding
                     operation)
               in
-              let dal_dependent_bls_pk_opt =
-                Dal.Attestations.Dal_dependent_signing.aggregate_pk
-                  ~subgroup_check:false
-                    (* We disable subgroup check (for better
-                       performances) because the context only contains
-                       valid consensus and companion keys. *)
-                  ~consensus_pk:consensus_bls_pk
+              match
+                dal_dependent_pk
+                  ~consensus_pk
                   ~companion_pk
                   ~op:serialized_op
                   dal_attestation
-              in
-              match dal_dependent_bls_pk_opt with
+              with
               | None ->
                   tzfail
                     Validate_errors.Consensus.Public_key_aggregation_failure
-              | Some dal_dependent_bls_pk ->
-                  return
-                    (Signature.Bls dal_dependent_bls_pk
-                      : Signature.Public_key.t)))
-      | Bls48 _, Some _ ->
-          (* DAL content in a tz7 attestation requires a tz7 companion key,
-             not supported yet. *)
-          tzfail
-            (Missing_companion_key_for_bls_dal (Consensus_key.pkh consensus_key))
+              | Some dal_dependent_pk -> return dal_dependent_pk)
+          | None | Some _ ->
+              (* No companion key, or one of the other scheme. *)
+              tzfail
+                (Missing_companion_key_for_bls_dal
+                   (Consensus_key.pkh consensus_key)))
       | _ ->
           (* When the consensus key is non-BLS, we use the old behavior: the
              signed content (which includes the dal_content if any) is signed by
@@ -1529,35 +1602,30 @@ module Consensus = struct
                 check_key_in_aggregate scheme consensus_key.consensus_pk
               in
               let pks = consensus_key.consensus_pk :: pks in
-              match (consensus_key.consensus_pk, dal) with
-              | _, None -> return (pks, weighted_pks, total_power)
-              | Bls consensus_pk, Some {attestations = dal_attestations} -> (
-                  match consensus_key.companion_pk with
-                  | Some companion_pk ->
-                      let weight =
-                        Dal.Attestations.Dal_dependent_signing.weight
-                          ~consensus_pk
-                          ~companion_pk
-                          ~op:serialized_op
-                          dal_attestations
-                      in
-                      if Z.(equal weight one) then
-                        return
-                          ( (Bls companion_pk : Signature.Public_key.t) :: pks,
-                            weighted_pks,
-                            total_power )
-                      else
-                        let weighted_pks =
-                          (weight, companion_pk) :: weighted_pks
-                        in
-                        return (pks, weighted_pks, total_power)
+              match (dal, consensus_key.companion_pk) with
+              | None, _ -> return (pks, weighted_pks, total_power)
+              | Some {attestations = dal_attestations}, Some companion_pk
+                when same_bls_scheme consensus_key.consensus_pk companion_pk
+                -> (
+                  match
+                    dal_dependent_weight
+                      ~consensus_pk:consensus_key.consensus_pk
+                      ~companion_pk
+                      ~op:serialized_op
+                      dal_attestations
+                  with
                   | None ->
                       tzfail
-                        (Missing_companion_key_for_bls_dal
-                           (Consensus_key.pkh consensus_key)))
-              | _, Some _ ->
-                  (* DAL content in a tz7 attestation requires a tz7
-                     companion key, not supported yet. *)
+                        Validate_errors.Consensus.Public_key_aggregation_failure
+                  | Some weight ->
+                      if Z.(equal weight one) then
+                        return (companion_pk :: pks, weighted_pks, total_power)
+                      else
+                        return
+                          ( pks,
+                            (weight, companion_pk) :: weighted_pks,
+                            total_power ))
+              | Some _, (None | Some _) ->
                   tzfail
                     (Missing_companion_key_for_bls_dal
                        (Consensus_key.pkh consensus_key)))
@@ -2113,29 +2181,26 @@ module Anonymous = struct
                   consensus_key.consensus_pk
               in
               let pks = consensus_key.consensus_pk :: pks in
-              match (consensus_key.consensus_pk, dal) with
-              | _, None -> return (ctxt, pks, weighted_pks)
-              | Bls consensus_pk, Some {attestations = dal_attestation} -> (
-                  match consensus_key.companion_pk with
-                  | Some companion_pk ->
-                      let weight =
-                        Dal.Attestations.Dal_dependent_signing.weight
-                          ~consensus_pk
-                          ~companion_pk
-                          ~op:serialized_op
-                          dal_attestation
-                      in
-                      let weighted_pks =
-                        (weight, companion_pk) :: weighted_pks
-                      in
-                      return (ctxt, pks, weighted_pks)
+              match (dal, consensus_key.companion_pk) with
+              | None, _ -> return (ctxt, pks, weighted_pks)
+              | Some {attestations = dal_attestation}, Some companion_pk
+                when Consensus.same_bls_scheme
+                       consensus_key.consensus_pk
+                       companion_pk -> (
+                  match
+                    Consensus.dal_dependent_weight
+                      ~consensus_pk:consensus_key.consensus_pk
+                      ~companion_pk
+                      ~op:serialized_op
+                      dal_attestation
+                  with
                   | None ->
                       tzfail
-                        (Validate_errors.Consensus
-                         .Missing_companion_key_for_bls_dal
-                           (Consensus_key.pkh consensus_key)))
-              | _, Some _ ->
-                  (* tz7 companion keys are not supported yet. *)
+                        Validate_errors.Consensus.Public_key_aggregation_failure
+                  | Some weight ->
+                      return (ctxt, pks, (weight, companion_pk) :: weighted_pks)
+                  )
+              | Some _, (None | Some _) ->
                   tzfail
                     (Validate_errors.Consensus.Missing_companion_key_for_bls_dal
                        (Consensus_key.pkh consensus_key)))
@@ -3319,11 +3384,6 @@ module Manager = struct
                source;
                public_key;
              })
-    | Bls48 _, Some _, Operation_repr.Companion ->
-        (* BLS48-581 companion keys come with the DAL support of tz7. *)
-        result_error
-          (Validate_errors.Manager.Update_companion_key_not_tz4
-             {source; public_key})
     | Bls bls_public_key, Some (Bls _), _kind ->
         reserve_gas_for_proof
           ~algo:Bls

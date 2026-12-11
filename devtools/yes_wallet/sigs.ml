@@ -151,9 +151,7 @@ module type PROTOCOL = sig
     val companion_keys :
       context ->
       Signature.public_key_hash ->
-      (Bls12_381_signature.MinPk.pk option * Bls12_381_signature.MinPk.pk list)
-      tzresult
-      Lwt.t
+      (Signature.public_key option * Signature.public_key list) tzresult Lwt.t
   end
 
   val hash : Protocol_hash.t

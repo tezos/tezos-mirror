@@ -57,8 +57,8 @@ type consensus_keys_info = {
 }
 
 type companion_key = {
-  companion_key_pkh : Bls.Public_key_hash.t;
-  companion_key_pk : Bls.Public_key.t;
+  companion_key_pkh : Signature.Public_key_hash.t;
+  companion_key_pk : Signature.Public_key.t;
 }
 
 type companion_keys_info = {
@@ -87,8 +87,8 @@ type info = {
   voting_info : Vote.delegate_info;
   active_consensus_key : Signature.Public_key_hash.t;
   pending_consensus_keys : (Cycle.t * Signature.Public_key_hash.t) list;
-  active_companion_key : Bls.Public_key_hash.t option;
-  pending_companion_keys : (Cycle.t * Bls.Public_key_hash.t) list;
+  active_companion_key : Signature.Public_key_hash.t option;
+  pending_companion_keys : (Cycle.t * Signature.Public_key_hash.t) list;
 }
 
 val is_forbidden :

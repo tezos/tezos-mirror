@@ -340,10 +340,8 @@ let begin_test ?(bootstrap_info_list = ([] : bootstrap_info list))
                 (* Add the companion key to the global cks storage *)
                 let*! ctxt = Protocol.Storage.Consensus_keys.add ctxt ck.pkh in
                 (* Set the companion key for the bootstrap *)
-                let ck_pk = match ck.pk with Bls x -> x | _ -> assert false in
-                let ck_pkh =
-                  match ck.pkh with Bls x -> x | _ -> assert false
-                in
+                let ck_pk = ck.pk in
+                let ck_pkh = ck.pkh in
                 let*! ctxt =
                   Protocol.Storage.Contract.Companion_key.add
                     ctxt
@@ -454,9 +452,7 @@ let begin_test ?(bootstrap_info_list = ([] : bootstrap_info list))
             in
             let companion_key =
               Option.map
-                (fun x ->
-                  x.Account.pkh |> function Bls x -> x | _ -> assert false
-                  (* by construction, the companion keys built previously are BLS *))
+                (fun x -> x.Account.pkh)
                 bootstrap_account.companion_key
             in
             let last_seen_activity =

@@ -105,7 +105,7 @@ let bonus_baking_reward ctxt ~attested_level ~attesting_power =
 type ordered_slots = {
   delegate : Implicit_account_repr.t;
   consensus_key : Signature.public_key_hash;
-  companion_key : Bls.Public_key_hash.t option;
+  companion_key : Signature.Public_key_hash.t option;
   rounds : Round.t list;
   attesting_power : int64;
   attestation_slot : Slot.t;

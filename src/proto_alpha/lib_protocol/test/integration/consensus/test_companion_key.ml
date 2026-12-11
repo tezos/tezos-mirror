@@ -129,7 +129,7 @@ let check_ck_status ~loc ~ck ~registered_for (status : key_status)
                 Signature.Public_key_hash.equal
                 "Active companion key"
                 Signature.Public_key_hash.pp
-                (Bls active_companion_key)
+                active_companion_key
                 ck.pkh)
       | Pending, Consensus ->
           Assert.is_true
@@ -143,7 +143,7 @@ let check_ck_status ~loc ~ck ~registered_for (status : key_status)
             ~loc
             (List.exists
                (fun (_, pending_key) ->
-                 Signature.Public_key_hash.equal (Bls pending_key) ck.pkh)
+                 Signature.Public_key_hash.equal pending_key ck.pkh)
                pending_companion_keys)
       | Unregistered, Consensus ->
           let* () =
@@ -171,14 +171,14 @@ let check_ck_status ~loc ~ck ~registered_for (status : key_status)
                   Signature.Public_key_hash.equal
                   "Active companion key"
                   Signature.Public_key_hash.pp
-                  (Bls ack)
+                  ack
                   ck.pkh
           in
           Assert.is_true
             ~loc
             (List.for_all
                (fun (_, pending_key) ->
-                 not (Signature.Public_key_hash.equal (Bls pending_key) ck.pkh))
+                 not (Signature.Public_key_hash.equal pending_key ck.pkh))
                pending_companion_keys))
 
 let check_no_active_companion ~loc ~delegate : (t, t) scenarios =
@@ -193,7 +193,7 @@ let check_no_active_companion ~loc ~delegate : (t, t) scenarios =
       in
       Assert.is_none
         ~loc
-        ~pp:Signature.Bls.Public_key_hash.pp
+        ~pp:Signature.Public_key_hash.pp
         info.active_companion_key)
 
 let update_consensus_key_any_algo_with_fresh_key ~ck_name src =
@@ -602,7 +602,7 @@ let test_register_same_key_multiple_times =
             if
               Option.fold
                 ~none:false
-                ~some:(fun x -> Signature.Public_key_hash.equal ck.pkh (Bls x))
+                ~some:(fun x -> Signature.Public_key_hash.equal ck.pkh x)
                 ck_pkh
             then
               Assert.expect_error ~loc:__LOC__ err (function
@@ -777,10 +777,7 @@ let test_in_registration_table_twice =
         let pending_list =
           (match kind with
           | Consensus -> pending_consensus_keys
-          | Companion ->
-              pending_companion_keys
-              |> List.map (fun (cycle, key) ->
-                     (cycle, (Signature.Bls key : Signature.public_key_hash))))
+          | Companion -> pending_companion_keys)
           |> List.map snd
         in
         let occurrences =

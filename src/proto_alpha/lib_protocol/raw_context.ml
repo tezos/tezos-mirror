@@ -60,9 +60,50 @@ type consensus_pk = {
   delegate : Implicit_account_repr.t;
   consensus_pk : Signature.Public_key.t;
   consensus_pkh : Signature.Public_key_hash.t;
-  companion_pk : Bls.Public_key.t option;
-  companion_pkh : Bls.Public_key_hash.t option;
+  companion_pk : Signature.Public_key.t option;
+  companion_pkh : Signature.Public_key_hash.t option;
 }
+
+(* A companion key is a BLS12-381 (tz4) or a BLS48-581 (tz7) key. In
+   [consensus_pk_encoding], stored in the delegate sampler states, the
+   binary encoding of a tz4 companion key, or of none, is the one of
+   [option Bls.Public_key.encoding]: tag 255 then the key, or tag 0. A tz7
+   key has tag 8. *)
+let companion_pk_field_encoding : Signature.Public_key.t option Data_encoding.t
+    =
+  let open Data_encoding in
+  let binary =
+    union
+      ~tag_size:`Uint8
+      [
+        case
+          (Tag 0)
+          ~title:"None"
+          empty
+          (function None -> Some () | Some _ -> None)
+          (fun () -> None);
+        case
+          (Tag 255)
+          ~title:"Bls"
+          Bls.Public_key.encoding
+          (function
+            | Some (Bls pk : Signature.Public_key.t) -> Some pk | _ -> None)
+          (fun pk -> Some (Bls pk : Signature.Public_key.t));
+        case
+          (Tag 8)
+          ~title:"Bls48"
+          Bls48.Public_key.encoding
+          (function
+            | Some (Bls48 pk : Signature.Public_key.t) -> Some pk | _ -> None)
+          (fun pk -> Some (Bls48 pk : Signature.Public_key.t));
+      ]
+  in
+  (* The field of the former [opt "companion_pk" Bls.Public_key.encoding]:
+     in binary, the union above has its presence tags (0 and 255); in JSON,
+     the field is omitted when there is no companion key. *)
+  splitted
+    ~json:(obj1 (opt "companion_pk" Signature.Public_key.encoding))
+    ~binary:(obj1 (req "companion_pk" binary))
 
 let consensus_pk_encoding =
   let open Data_encoding in
@@ -84,10 +125,10 @@ let consensus_pk_encoding =
         then None
         else Some delegate
       in
-      (consensus_pk, delegate, companion_pk))
-    (fun (consensus_pk, delegate, companion_pk) ->
+      ((consensus_pk, delegate), companion_pk))
+    (fun ((consensus_pk, delegate), companion_pk) ->
       let consensus_pkh = Signature.Public_key.hash consensus_pk in
-      let companion_pkh = Option.map Bls.Public_key.hash companion_pk in
+      let companion_pkh = Option.map Signature.Public_key.hash companion_pk in
       (* FIXME-PA *)
       let delegate =
         match delegate with
@@ -95,10 +136,11 @@ let consensus_pk_encoding =
         | Some del -> del
       in
       {delegate; consensus_pk; consensus_pkh; companion_pk; companion_pkh})
-    (obj3
-       (req "consensus_pk" Signature.Public_key.encoding)
-       (opt "delegate" Implicit_account_repr.encoding)
-       (opt "companion_pk" Bls.Public_key.encoding))
+    (merge_objs
+       (obj2
+          (req "consensus_pk" Signature.Public_key.encoding)
+          (opt "delegate" Implicit_account_repr.encoding))
+       companion_pk_field_encoding)
 
 type consensus_power = {
   consensus_key : consensus_pk;
