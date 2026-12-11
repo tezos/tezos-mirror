@@ -1449,7 +1449,7 @@ mod tests {
 
     /// `assemble_block` finalizes the block the sub-block runs left in
     /// progress under `/tmp`, does not promote the block in progress, and
-    /// deletes what the block left under `/tmp` outside its keyspaces.
+    /// leaves nothing of the safe copy under `/tmp`.
     #[test]
     fn assemble_block_finalizes_the_block_in_progress() {
         let mut host = sub_block_host();
@@ -1461,8 +1461,6 @@ mod tests {
             handle_run_transaction(&mut host, bk, sub_block_input(tx, tag, 1))
                 .expect("the transaction runs");
         }
-        host.store_write_all(&RefPath::assert_from(b"/tmp/leftover"), b"raw")
-            .unwrap();
         let bk = load_keyspaces(&mut host).unwrap();
         let input = AssembleBlockInput {
             timestamp: Timestamp::from(0),

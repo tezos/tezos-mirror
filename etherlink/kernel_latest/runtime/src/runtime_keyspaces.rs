@@ -26,23 +26,24 @@
 //! [`RawHost`]). It is closed by [`RuntimeKeyspaces::into_keyspaces`] and
 //! [`RuntimeKeyspaces::promote_from`] on the handle it copies, which keep
 //! its writes, or by [`RuntimeKeyspaces::revert_safe`], which drops them.
+//! Closing a copy acts on its keyspaces and its big maps only: its other raw
+//! writes stay under its prefix.
 //! Safe copies nest: a copy of a copy is under `/tmp/tmp`.
 //!
 //! Each big map has a keyspace of its own, `/tez/big_maps/{id}`, loaded on
 //! first access through [`RuntimeKeyspaces::big_map`] or
 //! [`RuntimeKeyspaces::big_map_mut`]. With the `irmin-compat` feature, a safe
 //! copy starts with a copy of the whole tree `/tez/big_maps` of the handle it
-//! copies, under its own prefix, and promoting it moves that tree back over
-//! the handle's; its writes to the maps are kept or dropped with the rest of
-//! the copy. Without it, a safe copy holds no big map, and refuses every
-//! access to one. The Michelson savepoints of a handle back up its
-//! `/tez/tez_accounts` when they open, and each map it loaded on the first
-//! write to it under each of them.
+//! copies, under its own prefix, promoting it moves that tree back over the
+//! handle's, and reverting it deletes that tree; its writes to the maps are
+//! kept or dropped with the rest of the copy. Without it, a safe copy holds
+//! no big map, and refuses every access to one. The Michelson savepoints of
+//! a handle back up its `/tez/tez_accounts` when they open, and each map it
+//! loaded on the first write to it under each of them.
 //!
 //! `/tmp` is reserved under every handle: a raw access to a path under `/tmp`
-//! lands under the prefix of the next safe copy, which deletes it when it
-//! starts or closes. `/__savepoint` is reserved too: it holds the backups of
-//! the savepoints of the handle.
+//! lands under the prefix of the next safe copy. `/__savepoint` is reserved
+//! too: it holds the backups of the savepoints of the handle.
 //!
 //! [`BlueprintKeyspaces`] is the handle of the stages before block production:
 //! it holds `/base`, `/tez/world_state`, `/evm/world_state`,
@@ -414,8 +415,8 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     /// Copies the big maps of the handle under `to`, the prefix of a safe
     /// copy of it: the whole tree `/tez/big_maps` under the prefix of
     /// `host`, the host of the handle, in one durable copy, whatever maps
-    /// the handle loaded. Copies nothing if the handle stores no map: the
-    /// caller has deleted what was under `to`.
+    /// the handle loaded, over the one an earlier copy left there. If the
+    /// handle stores no map, deletes the one an earlier copy left instead.
     ///
     /// Errors with [`SafeCopyError::Path`] if a big maps root exceeds the
     /// path size limit, or with [`SafeCopyError::Storage`] with the error of
@@ -429,10 +430,11 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
         Host: StorageV1,
     {
         let from = Self::root(host.prefix.as_ref())?;
+        let to = Self::root(Some(to))?;
         if host.host.store_has(&from)?.is_none() {
-            return Ok(());
+            return Ok(delete_if_present(host.host, &to)?);
         }
-        host.host.store_copy(&from, &Self::root(Some(to))?)?;
+        host.host.store_copy(&from, &to)?;
         Ok(())
     }
 
@@ -463,6 +465,20 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
         }
         host.host.store_move(&from, &to)?;
         Ok(())
+    }
+
+    /// Deletes the big maps stored under the prefix of `host`, the host of a
+    /// safe copy: the whole tree `/tez/big_maps` under it, if any.
+    ///
+    /// Errors with [`SafeCopyError::Path`] if the big maps root exceeds the
+    /// path size limit, or with [`SafeCopyError::Storage`] with the error of
+    /// the durable storage.
+    fn drop_tree(host: &mut RawHost<&mut Host>) -> Result<(), SafeCopyError>
+    where
+        Host: StorageV1,
+    {
+        let root = Self::root(host.prefix.as_ref())?;
+        Ok(delete_if_present(host.host, &root)?)
     }
 
     /// The durable hash of the big maps stored under the prefix of `host`,
@@ -520,6 +536,11 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
         _host: &mut RawHost<&mut Host>,
         _from: &OwnedPath,
     ) -> Result<(), SafeCopyError> {
+        Ok(())
+    }
+
+    /// Deletes nothing: a safe copy holds no big map.
+    fn drop_tree(_host: &mut RawHost<&mut Host>) -> Result<(), SafeCopyError> {
         Ok(())
     }
 
@@ -826,8 +847,8 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
 
 impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     /// A safe copy of `self`, with no side effect on what it holds: loads the
-    /// keyspaces under `/tmp` and `self`'s prefix, deletes what an earlier
-    /// copy left there, copies `self`'s big maps and keyspaces into them, then
+    /// keyspaces under `/tmp` and `self`'s prefix, copies `self`'s big maps
+    /// and keyspaces into them over what an earlier copy left there, then
     /// marks the copy as open in its `/common_world_state`. The copy has no
     /// Michelson savepoint open, and `self`'s cannot be reached until the copy
     /// is gone.
@@ -847,12 +868,11 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     ///
     /// Errors with [`SafeCopyError::Path`] if a path of the copy exceeds the
     /// path size limit, or with [`SafeCopyError::Loader`], writing nothing,
-    /// or with [`SafeCopyError::Storage`] if the deletion or the copy of the
-    /// big maps fails: no keyspace is copied then. Errors with
-    /// [`SafeCopyError::KeySpace`] if the mark cannot be written.
+    /// or with [`SafeCopyError::Storage`] if the copy of the big maps fails:
+    /// no keyspace is copied then. Errors with [`SafeCopyError::KeySpace`] if
+    /// the mark cannot be written.
     pub fn start_safe(&mut self) -> Result<RuntimeKeyspaces<'_, Host>, SafeCopyError> {
         let (mut keyspaces, prefix) = self.load_copy()?;
-        delete_if_present(self.host.host, &prefix)?;
         self.big_maps.copy_to(&mut self.host, &prefix)?;
         keyspaces.zip_mut(&mut self.keyspaces, |copy, keyspace| {
             copy.copy_from(keyspace)
@@ -888,10 +908,9 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     }
 
     /// Promotes a safe copy of `self`: moves the copy's big maps and
-    /// keyspaces over `self`'s, then deletes what the copy wrote under its
-    /// prefix outside its keyspaces. A Michelson savepoint open on `self`
-    /// still rolls back to what `self` held when it opened, the promoted big
-    /// maps included. The mark of an open copy moves with the keyspaces when
+    /// keyspaces over `self`'s. A Michelson savepoint open on `self` still
+    /// rolls back to what `self` held when it opened, the promoted big maps
+    /// included. The mark of an open copy moves with the keyspaces when
     /// `self` is a copy, which stays open, and is dropped when it is not.
     ///
     /// The big maps are moved all at once, loaded or not, see
@@ -901,13 +920,15 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     /// the `irmin-compat` feature, the copy holds no big map and none is
     /// moved.
     ///
+    /// `keyspaces` can come from a copy of a copy of `self`: the copies
+    /// between them must be closed by [`Self::revert_safe`] first, else their
+    /// keyspaces, mark included, stay as they are.
+    ///
     /// Errors with [`SafeCopyError::Path`] if the copy prefix or a big maps
     /// root exceeds the path size limit. Nothing is moved in that case.
     /// Errors with [`SafeCopyError::BigMap`] if a map of `self` cannot be
     /// loaded or backed up, or with [`SafeCopyError::Storage`] if the move
-    /// of the big maps fails: nothing is moved then. Errors with
-    /// [`SafeCopyError::Storage`] if the final deletion fails (everything is
-    /// moved).
+    /// of the big maps fails: nothing is moved then.
     pub fn promote_from(
         &mut self,
         keyspaces: CopyKeyspaces<Host::KeySpace>,
@@ -928,30 +949,28 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
         }
         self.keyspaces
             .zip_mut(&mut keyspaces, |keyspace, copy| keyspace.move_from(copy));
-        drop(keyspaces);
-        delete_if_present(self.host.host, &prefix)?;
         Ok(())
     }
 
     /// Releases the Michelson savepoints still open, clears the keyspaces of
-    /// a safe copy and the big maps it loaded, and deletes what is left under
-    /// its prefix.
+    /// a safe copy and the big maps it loaded, then deletes its big maps, see
+    /// [`BigMaps::drop_tree`].
     ///
     /// The release bypasses the Michelson journal: the caller must drop or
     /// reset the journal that counts these savepoints.
     ///
     /// Errors with [`SafeCopyError::NotACopy`] if `self` has no prefix: the
     /// handle is dropped and nothing is released, cleared or deleted. Errors
-    /// with [`SafeCopyError::Storage`] if the deletion fails.
+    /// with [`SafeCopyError::Path`] or [`SafeCopyError::Storage`] if the
+    /// deletion fails.
     pub fn revert_safe(mut self) -> Result<(), SafeCopyError> {
-        let Some(prefix) = self.host.prefix.take() else {
+        if self.host.prefix.is_none() {
             return Err(SafeCopyError::NotACopy);
-        };
+        }
         self.tez_accounts_snapshot.commit();
         self.keyspaces.for_each_mut(|copy| copy.clear());
         self.big_maps.clear();
-        drop(self.keyspaces);
-        delete_if_present(self.host.host, &prefix)?;
+        BigMaps::drop_tree(&mut self.host)?;
         Ok(())
     }
 
@@ -1003,6 +1022,7 @@ pub enum SafeCopyError {
 }
 
 /// Deletes `path` from `host`, if present.
+#[cfg(feature = "irmin-compat")]
 fn delete_if_present(
     host: &mut impl StorageV1,
     path: &OwnedPath,
@@ -1496,7 +1516,7 @@ mod tests {
             let mut inner = outer.start_safe().unwrap();
             set_probes(&mut inner, b"inner");
             let keyspaces = inner.into_keyspaces().unwrap();
-            drop(outer);
+            outer.revert_safe().unwrap();
             rk.promote_from(keyspaces).unwrap();
             assert_eq!(get_probes(&rk), all(b"inner"));
         }
@@ -1600,13 +1620,11 @@ mod tests {
     // Without `irmin-compat`, the copies are not asked for a big map.
     #[cfg_attr(not(feature = "irmin-compat"), allow(unused_mut))]
     #[test]
-    fn start_safe_deletes_what_a_dropped_copy_left_and_resume_safe_keeps_it() {
-        let tmp_raw = RefPath::assert_from(b"/tmp/raw");
+    fn start_safe_replaces_what_a_dropped_copy_left_and_resume_safe_keeps_it() {
         let mut host = seeded_host();
         {
             let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
             let mut copy = rk.start_safe().unwrap();
-            copy.host_mut().store_write_all(&RAW, b"left").unwrap();
             set_probes(&mut copy, b"left");
             copy.common_world_state_mut().set(&STALE, b"left").unwrap();
             #[cfg(feature = "irmin-compat")]
@@ -1618,7 +1636,6 @@ mod tests {
         {
             let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
             let mut copy = rk.resume_safe().unwrap();
-            assert_eq!(copy.host().store_read_all(&RAW).unwrap(), b"left");
             assert_eq!(get_probes(&copy), all(b"left"));
             #[cfg(feature = "irmin-compat")]
             assert_eq!(
@@ -1628,7 +1645,6 @@ mod tests {
         }
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut copy = rk.start_safe().unwrap();
-        assert_eq!(copy.host().host.store_has(&tmp_raw).unwrap(), None);
         assert_eq!(get_probes(&copy), all(b"before"));
         assert_eq!(copy.common_world_state().get(&STALE), None);
         #[cfg(feature = "irmin-compat")]
@@ -1657,8 +1673,8 @@ mod tests {
         assert_eq!(probes_in(&mut host, TMP_NAMES), NONE);
     }
 
-    /// The raw accesses of a copy go under its prefix, and are dropped when it
-    /// closes: only its keyspaces are promoted.
+    /// The raw accesses of a copy go under its prefix, and stay there when it
+    /// closes: only its keyspaces are promoted or dropped.
     #[test]
     fn raw_accesses_follow_the_copy_and_are_not_promoted() {
         let tmp_raw = RefPath::assert_from(b"/tmp/raw");
@@ -1685,24 +1701,17 @@ mod tests {
                 b"inner"
             );
             inner.revert_safe().unwrap();
+            assert_eq!(
+                outer.host().host.store_read_all(&tmp_tmp_raw).unwrap(),
+                b"inner"
+            );
             assert_eq!(outer.host().store_read_all(&RAW).unwrap(), b"outer");
             let keyspaces = outer.into_keyspaces().unwrap();
             rk.promote_from(keyspaces).unwrap();
             assert_eq!(get_probes(&rk), all(b"outer"));
         }
         assert_eq!(host.store_read_all(&RAW).unwrap(), b"live");
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
-    }
-
-    #[test]
-    fn revert_safe_deletes_the_raw_writes_outside_the_keyspaces() {
-        let mut host = seeded_host();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let mut copy = rk.start_safe().unwrap();
-        copy.host_mut().store_write_all(&RAW, b"inside").unwrap();
-        copy.revert_safe().unwrap();
-        assert_eq!(rk.host().store_has(&RAW).unwrap(), None);
-        assert_eq!(rk.host().store_has(&TMP_PATH).unwrap(), None);
+        assert_eq!(host.store_read_all(&tmp_raw).unwrap(), b"outer");
     }
 
     #[test]
