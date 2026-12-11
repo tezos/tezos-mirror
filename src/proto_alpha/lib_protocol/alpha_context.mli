@@ -2419,12 +2419,6 @@ module Delegate : sig
 
   val list : context -> Implicit_account_repr.t list Lwt.t
 
-  val drain :
-    context ->
-    delegate:Implicit_account_repr.t ->
-    destination:Implicit_account_repr.t ->
-    (context * bool * Tez.t * Receipt.balance_updates) tzresult Lwt.t
-
   val cycle_end :
     context ->
     Cycle.t ->
@@ -5005,8 +4999,6 @@ module Kind : sig
 
   type update_consensus_key = Update_consensus_key_kind
 
-  type drain_delegate = Drain_delegate_kind
-
   type failing_noop = Failing_noop_kind
 
   type register_global_constant = Register_global_constant_kind
@@ -5175,12 +5167,6 @@ and _ contents =
       ballot : Vote.ballot;
     }
       -> Kind.ballot contents
-  | Drain_delegate : {
-      consensus_key : Signature.Public_key_hash.t;
-      delegate : Implicit_account_repr.t;
-      destination : Implicit_account_repr.t;
-    }
-      -> Kind.drain_delegate contents
   | Failing_noop : string -> Kind.failing_noop contents
   | Manager_operation : {
       source : Implicit_account_repr.t;
@@ -5445,8 +5431,6 @@ module Operation : sig
     val proposals_case : Kind.proposals case
 
     val ballot_case : Kind.ballot case
-
-    val drain_delegate_case : Kind.drain_delegate case
 
     val failing_noop_case : Kind.failing_noop case
 

@@ -235,23 +235,6 @@ module Anonymous : sig
     | Conflicting_dal_entrapment of operation_conflict
     | Conflicting_nonce_revelation of operation_conflict
     | Conflicting_vdf_revelation of operation_conflict
-    | Drain_delegate_on_unregistered_delegate of Implicit_account_repr.t
-    | Invalid_drain_delegate_inactive_key of {
-        delegate : Implicit_account_repr.t;
-        consensus_key : Signature.Public_key_hash.t;
-        active_consensus_key : Signature.Public_key_hash.t;
-      }
-    | Invalid_drain_delegate_no_consensus_key of Implicit_account_repr.t
-    | Invalid_drain_delegate_noop of Implicit_account_repr.t
-    | Invalid_drain_delegate_insufficient_funds_for_burn_or_fees of {
-        delegate : Implicit_account_repr.t;
-        destination : Implicit_account_repr.t;
-        min_amount : Tez.t;
-      }
-    | Conflicting_drain_delegate of {
-        delegate : Implicit_account_repr.t;
-        conflict : operation_conflict;
-      }
     | Aggregate_denunciation_not_implemented
 end
 

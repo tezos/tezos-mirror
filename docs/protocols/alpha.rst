@@ -47,15 +47,37 @@ Gas improvements
 Breaking Changes
 ----------------
 
+- Removed the ``Drain_delegate`` operation: the active consensus key
+  of a delegate can no longer transfer the spendable balance of the
+  delegate to another account. The operation tag ``9`` is no longer
+  used. The ``drain delegate`` commands of ``octez-client`` are
+  removed accordingly. (MR :gl:`!349`)
+
 RPC Changes
 -----------
+
+- The operation kind ``drain_delegate`` no longer appears in the schemas
+  of the RPCs that accept or return operations or operation receipts,
+  following the removal of the ``Drain_delegate`` operation. (MR
+  :gl:`!349`)
 
 Operation receipts
 ------------------
 
+- Removed the receipt of the ``Drain_delegate`` operation, which no
+  longer exists. (MR :gl:`!349`)
+
 
 Errors
 ------
+
+- Removed the errors of the ``Drain_delegate`` operation, which no
+  longer exists: ``operation.drain_delegate_key_on_unregistered_delegate``,
+  ``operation.invalid_drain.inactive_key``,
+  ``operation.invalid_drain.no_consensus_key``,
+  ``operation.invalid_drain.noop``,
+  ``operation.invalid_drain.insufficient_funds_for_burn_or_fees`` and
+  ``validate.operation.conflicting_drain``. (MR :gl:`!349`)
 
 
 Protocol parameters

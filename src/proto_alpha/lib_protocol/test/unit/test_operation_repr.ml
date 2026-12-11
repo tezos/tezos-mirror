@@ -149,6 +149,19 @@ module Test_operation_repr = struct
     test_split_signatures
       "Operation list of length > 1 should only contain manager operations."
     @@ fun op_bytes prefix suffix -> [op_bytes; op_bytes; prefix; suffix]
+
+  (* Read only the tag. A recognised case would either decode or ask for
+     its payload. Only an unassigned outer tag fails with [Unexpected_tag 9]. *)
+  let test_tag_of_drain_delegate_is_unused () =
+    let open Lwt_result_syntax in
+    match Data_encoding.Binary.of_string contents_encoding "\x09" with
+    | Error (Unexpected_tag 9) -> return_unit
+    | Error err ->
+        failwith
+          "Expected unknown operation tag 9, got %a"
+          Data_encoding.Binary.pp_read_error
+          err
+    | Ok _ -> failwith "Operation tag 9 is assigned"
 end
 
 let tests =
@@ -185,6 +198,10 @@ let tests =
       "protocol_data_encoding: multiple non manager"
       `Quick
       Test_operation_repr.test_multiple_non_manager;
+    tztest
+      "contents_encoding: the tag of Drain_delegate is unused"
+      `Quick
+      Test_operation_repr.test_tag_of_drain_delegate_is_unused;
   ]
 
 let () =

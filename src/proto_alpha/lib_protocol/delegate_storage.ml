@@ -334,42 +334,6 @@ let set_frozen_deposits_limit ctxt delegate limit =
     (Contract_repr.Implicit delegate)
     limit
 
-let spendable_balance ctxt delegate =
-  let contract = Contract_repr.Implicit delegate in
-  Storage.Contract.Spendable_balance.get ctxt contract
-
-let drain ctxt ~delegate ~destination =
-  let open Lwt_result_syntax in
-  let destination_contract = Contract_repr.Implicit destination in
-  let*! is_destination_allocated =
-    Contract_storage.allocated ctxt destination_contract
-  in
-  let delegate_contract = Contract_repr.Implicit delegate in
-  let* ctxt, _, balance_updates1 =
-    if not is_destination_allocated then
-      Fees_storage.burn_origination_fees
-        ctxt
-        ~storage_limit:(Z.of_int (Constants_storage.origination_size ctxt))
-        ~payer:(`Contract delegate_contract)
-    else return (ctxt, Z.zero, [])
-  in
-  let* manager_balance = spendable_balance ctxt delegate in
-  let*? one_percent = Tez_repr.(manager_balance /? 100L) in
-  let fees = Tez_repr.(max one one_percent) in
-  let*? transferred = Tez_repr.(manager_balance -? fees) in
-  let* ctxt, balance_updates2 =
-    Token.transfer
-      ctxt
-      (`Contract delegate_contract)
-      (`Contract destination_contract)
-      transferred
-  in
-  return
-    ( ctxt,
-      not is_destination_allocated,
-      fees,
-      balance_updates1 @ balance_updates2 )
-
 module For_RPC = struct
   let full_balance ctxt delegate =
     let open Lwt_result_syntax in

@@ -2691,129 +2691,6 @@ module Anonymous = struct
     in
     {vs with anonymous_state = {vs.anonymous_state with dal_entrapments_seen}}
 
-  let check_drain_delegate info ~check_signature
-      (operation : Kind.drain_delegate Operation.t) =
-    let open Lwt_result_syntax in
-    let (Single (Drain_delegate {delegate; destination; consensus_key})) =
-      operation.protocol_data.contents
-    in
-    let*! is_registered = Delegate.registered info.ctxt delegate in
-    let* () =
-      fail_unless
-        is_registered
-        (Drain_delegate_on_unregistered_delegate delegate)
-    in
-    let* active_pk = Delegate.Consensus_key.active_pubkey info.ctxt delegate in
-    let* () =
-      fail_unless
-        (Signature.Public_key_hash.equal active_pk.consensus_pkh consensus_key)
-        (Invalid_drain_delegate_inactive_key
-           {
-             delegate;
-             consensus_key;
-             active_consensus_key = active_pk.consensus_pkh;
-           })
-    in
-    let* () =
-      fail_when
-        (* FIXME-PA *)
-        (Signature.Public_key_hash.equal
-           active_pk.consensus_pkh
-           (Implicit_account_repr.Forbidden.to_pkh delegate))
-        (Invalid_drain_delegate_no_consensus_key delegate)
-    in
-    let* () =
-      fail_when
-        Implicit_account_repr.(destination = delegate)
-        (Invalid_drain_delegate_noop delegate)
-    in
-    let*! is_destination_allocated =
-      Contract.allocated info.ctxt (Contract.Implicit destination)
-    in
-    let* balance =
-      Contract.get_balance info.ctxt (Contract.Implicit delegate)
-    in
-    let*? origination_burn =
-      if is_destination_allocated then Ok Tez.zero
-      else
-        let cost_per_byte = Constants.cost_per_byte info.ctxt in
-        let origination_size = Constants.origination_size info.ctxt in
-        Tez.(cost_per_byte *? Int64.of_int origination_size)
-    in
-    let* drain_fees =
-      let*? one_percent = Tez.(balance /? 100L) in
-      return Tez.(max one one_percent)
-    in
-    let*? min_amount = Tez.(origination_burn +? drain_fees) in
-    let* () =
-      fail_when
-        Tez.(balance < min_amount)
-        (Invalid_drain_delegate_insufficient_funds_for_burn_or_fees
-           {delegate; destination; min_amount})
-    in
-    let check_signature =
-      if check_signature then
-        [
-          (fun () ->
-            Operation.check_signature
-              info.ctxt
-              active_pk.consensus_pk
-              info.chain_id
-              operation);
-        ]
-      else []
-    in
-    return check_signature
-
-  let check_drain_delegate_conflict state oph
-      (operation : Kind.drain_delegate Operation.t) =
-    let (Single (Drain_delegate {delegate; _})) =
-      operation.protocol_data.contents
-    in
-    match
-      Implicit_account_repr.Map.find_opt
-        delegate
-        state.manager_state.managers_seen
-    with
-    | None -> ok_unit
-    | Some existing ->
-        Error (Operation_conflict {existing; new_operation = oph})
-
-  let wrap_drain_delegate_conflict (operation : Kind.drain_delegate Operation.t)
-      =
-    let (Single (Drain_delegate {delegate; _})) =
-      operation.protocol_data.contents
-    in
-    function
-    | Ok () -> ok_unit
-    | Error conflict ->
-        result_error (Conflicting_drain_delegate {delegate; conflict})
-
-  let add_drain_delegate state oph (operation : Kind.drain_delegate Operation.t)
-      =
-    let (Single (Drain_delegate {delegate; _})) =
-      operation.protocol_data.contents
-    in
-    let managers_seen =
-      Implicit_account_repr.Map.add
-        delegate
-        oph
-        state.manager_state.managers_seen
-    in
-    {state with manager_state = {managers_seen}}
-
-  let remove_drain_delegate state (operation : Kind.drain_delegate Operation.t)
-      =
-    let (Single (Drain_delegate {delegate; _})) =
-      operation.protocol_data.contents
-    in
-    let managers_seen =
-      Implicit_account_repr.Map.remove
-        delegate
-        state.manager_state.managers_seen
-    in
-    {state with manager_state = {managers_seen}}
-
   let check_seed_nonce_revelation vi
       (operation : Kind.seed_nonce_revelation operation) =
     let open Lwt_result_syntax in
@@ -3773,8 +3650,6 @@ let check_operation ?(check_signature = true) info (type kind)
   | Single (Dal_entrapment_evidence _) ->
       Anonymous.check_dal_entrapment_evidence info operation
       |> no_pending_checks
-  | Single (Drain_delegate _) ->
-      Anonymous.check_drain_delegate info ~check_signature operation
   | Single (Seed_nonce_revelation _) ->
       Anonymous.check_seed_nonce_revelation info operation |> no_pending_checks
   | Single (Vdf_revelation _) ->
@@ -3844,11 +3719,6 @@ let check_operation_conflict (type kind) operation_conflict_state oph
         operation_conflict_state
         oph
         operation
-  | Single (Drain_delegate _) ->
-      Anonymous.check_drain_delegate_conflict
-        operation_conflict_state
-        oph
-        operation
   | Single (Seed_nonce_revelation _) ->
       Anonymous.check_seed_nonce_revelation_conflict
         operation_conflict_state
@@ -3900,8 +3770,6 @@ let add_valid_operation operation_conflict_state oph (type kind)
         operation_conflict_state
         oph
         operation
-  | Single (Drain_delegate _) ->
-      Anonymous.add_drain_delegate operation_conflict_state oph operation
   | Single (Seed_nonce_revelation _) ->
       Anonymous.add_seed_nonce_revelation operation_conflict_state oph operation
   | Single (Vdf_revelation _) ->
@@ -3941,8 +3809,6 @@ let remove_operation operation_conflict_state (type kind)
       Anonymous.remove_dal_entrapment_evidence
         operation_conflict_state
         operation
-  | Single (Drain_delegate _) ->
-      Anonymous.remove_drain_delegate operation_conflict_state operation
   | Single (Seed_nonce_revelation _) ->
       Anonymous.remove_seed_nonce_revelation operation_conflict_state operation
   | Single (Vdf_revelation _) ->
@@ -4108,20 +3974,6 @@ let validate_operation ?(check_signature = true)
           in
           let operation_state =
             add_dal_entrapment_evidence operation_state oph operation
-          in
-          return {info; operation_state; block_state}
-      | Single (Drain_delegate _) ->
-          let open Anonymous in
-          let* pending_checks =
-            check_drain_delegate info ~check_signature operation
-          in
-          let*? () = resolve_checks pending_checks in
-          let*? () =
-            check_drain_delegate_conflict operation_state oph operation
-            |> wrap_drain_delegate_conflict operation
-          in
-          let operation_state =
-            add_drain_delegate operation_state oph operation
           in
           return {info; operation_state; block_state}
       | Single (Seed_nonce_revelation _) ->

@@ -141,16 +141,6 @@ val set_frozen_deposits_limit :
   Tez_repr.t option ->
   Raw_context.t Lwt.t
 
-val spendable_balance :
-  Raw_context.t -> Implicit_account_repr.t -> Tez_repr.t tzresult Lwt.t
-
-val drain :
-  Raw_context.t ->
-  delegate:Implicit_account_repr.t ->
-  destination:Implicit_account_repr.t ->
-  (Raw_context.t * bool * Tez_repr.t * Receipt_repr.balance_updates) tzresult
-  Lwt.t
-
 (** The functions in this module are considered too costly to be used in
     the protocol.
     They are meant to be used only to answer RPC calls.

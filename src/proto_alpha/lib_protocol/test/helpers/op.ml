@@ -1449,20 +1449,6 @@ let update_consensus_key = update_consensus_or_companion ~kind:Consensus
 
 let update_companion_key = update_consensus_or_companion ~kind:Companion
 
-let drain_delegate ctxt ~consensus_key ~delegate ~destination =
-  let open Lwt_result_syntax in
-  let contents =
-    Single (Drain_delegate {consensus_key; delegate; destination})
-  in
-  let* account =
-    (* FIXME-PA *)
-    Context.Contract.manager
-      ctxt
-      (Contract.Implicit
-         (Protocol.Implicit_account_repr.Forbidden.of_pkh consensus_key))
-  in
-  sign ctxt account.sk (Context.branch ctxt) (Contents_list contents)
-
 let zk_rollup_publish ?force_reveal ?counter ?fee ?gas_limit ?storage_limit ctxt
     (src : Contract.t) ~zk_rollup ~ops =
   let open Lwt_result_syntax in

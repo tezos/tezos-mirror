@@ -1777,6 +1777,102 @@ let test_reveal_migration () =
 
       return ()
 
+let test_pending_drain_delegate ~migrate_from ~migrate_to =
+  Test.register
+    ~__FILE__
+    ~title:"protocol migration discards a pending drain_delegate"
+    ~tags:[team; "protocol"; "migration"; "drain_delegate"]
+  @@ fun () ->
+  let delegate = Constant.bootstrap2 in
+  let consensus_key = Constant.bootstrap4 in
+  let destination = Constant.bootstrap3 in
+  let bootstrap_accounts =
+    [
+      (Constant.bootstrap1, None);
+      ( delegate,
+        Some
+          {
+            Protocol.default_bootstrap_parameters with
+            consensus_key = Some consensus_key;
+          } );
+      (destination, None);
+    ]
+  in
+  let* parameter_file =
+    Protocol.write_parameter_file
+      ~overwrite_bootstrap_accounts:(Some bootstrap_accounts)
+      ~base:(Right (migrate_from, None))
+      []
+  in
+  let migration_level =
+    JSON.(parse_file parameter_file |-> "blocks_per_cycle" |> as_int)
+  in
+  let* client, node =
+    Local_helpers.activate_protocol
+      ~parameter_file
+      ~migrate_from
+      ~migrate_to
+      ~migration_level
+  in
+  let* () =
+    Client.bake_until_level ~target_level:(migration_level - 1) client
+  in
+  let* branch = Client.RPC.call client @@ RPC.get_chain_block_hash () in
+  let drain =
+    Operation.make
+      ~branch
+      ~signer:consensus_key
+      ~kind:Anonymous
+      (`A
+         [
+           `O
+             [
+               ("kind", `String "drain_delegate");
+               ("delegate", `String delegate.public_key_hash);
+               ("consensus_key", `String consensus_key.public_key_hash);
+               ("destination", `String destination.public_key_hash);
+             ];
+         ])
+  in
+  let* signature = Operation.sign drain client in
+  let* (`Hex bytes) = Operation.hex ~signature drain client in
+  let inject = RPC.post_injection_operation (Data (`String bytes)) in
+  let* oph = Client.RPC.call client inject |> Lwt.map JSON.as_string in
+  let mempool () = Mempool.get_mempool ~operation_hash:[oph] client in
+  let* before = mempool () in
+  Mempool.check_mempool ~validated:[oph] before ;
+  (* Leave the validated U026 operation pending when the prevalidator changes. *)
+  (* Updating the stored head can precede replacement of the prevalidator. *)
+  let migration_processed =
+    Node.wait_for node "head_increment.v0" (fun event ->
+        if JSON.(event |-> "level" |> as_int_opt) = Some migration_level then
+          Some ()
+        else None)
+  in
+  let* () = Client.bake_for_and_wait ~ignore_node_mempool:true client in
+  let* () = migration_processed in
+  let* () =
+    block_check ~expected_block_type:`Migration ~migrate_from ~migrate_to client
+  in
+  let* included =
+    Client.RPC.call client @@ RPC.get_chain_block_operation_hashes ()
+  in
+  if List.exists (List.mem oph) included then
+    Test.fail "The migration block unexpectedly included drain_delegate %s" oph ;
+  let* after = mempool () in
+  Mempool.check_mempool after ;
+  let*? rejected = Client.RPC.spawn client inject in
+  let* () =
+    Process.check_error
+      ~msg:(rex "Operation parsing error in prevalidation")
+      rejected
+  in
+  let* () = Client.bake_for_and_wait client in
+  let* metadata = Client.RPC.call client @@ RPC.get_chain_block_metadata () in
+  Check.((metadata.protocol = Protocol.hash migrate_to) string)
+    ~error_msg:"Expected the next block to be produced by %R, got %L" ;
+  unit
+
 let test_tz4_manager_operation ~with_empty_mempool =
   let migrate_from = Protocol.(previous_protocol S023) in
   match migrate_from with
@@ -2180,6 +2276,8 @@ let test_swrr_method_activation ~migrate_from ~migrate_to =
   check_baking_rights_against_swrr ~blocks_per_cycle client
 
 let register ~migrate_from ~migrate_to =
+  if migrate_from = Protocol.U026 then
+    test_pending_drain_delegate ~migrate_from ~migrate_to ;
   test_migration_for_whole_cycle ~migrate_from ~migrate_to ;
   test_migration_with_bakers ~migrate_from ~migrate_to () ;
   test_forked_migration_bakers ~migrate_from ~migrate_to ;

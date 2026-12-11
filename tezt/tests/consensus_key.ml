@@ -93,6 +93,17 @@ open Helpers
    function that identifies which error should happen, to avoid the
    tests succeeding for wrong reasons. *)
 
+(* The [Drain_delegate] operation only exists up to protocol 026. *)
+let drain_delegate_max_protocol = 026
+
+let drain_delegate_supported protocol =
+  Protocol.number protocol <= drain_delegate_max_protocol
+
+(* [when_drain_delegate_supported protocol f] runs [f] if [protocol] has
+   the [Drain_delegate] operation, and does nothing otherwise. *)
+let when_drain_delegate_supported protocol f =
+  if drain_delegate_supported protocol then f () else unit
+
 let test_update_consensus_key =
   Protocol.register_regression_test
     ~__FILE__
@@ -307,6 +318,7 @@ let test_update_consensus_key =
       client
   in
 
+  when_drain_delegate_supported protocol @@ fun () ->
   Log.info "Invalid drain: unregistered delegate." ;
   let* () =
     Client.drain_delegate
@@ -639,11 +651,12 @@ let transfer ?hooks ?(expect_failure = false)
   in
   Client.bake_for_and_wait ~keys:[baker] client
 
-let register ?(regression = true) title test =
+let register ?(regression = true) ?supports title test =
   Protocol.(if regression then register_regression_test else register_test)
     ~__FILE__
     ~title
     ~tags:[team; "consensus_key"]
+    ?supports
   @@ fun protocol ->
   let parameters =
     (* we update paramaters for faster testing: no need to wait
@@ -934,10 +947,103 @@ let test_update_consensus_key_with_external_pop =
   in
   unit
 
+(* Guards the removal of the [Drain_delegate] operation: protocols after
+   [drain_delegate_max_protocol] must reject it, both as the JSON kind
+   ["drain_delegate"] and as the binary tag 9 of the operation contents
+   encoding. That tag is deliberately left unused (see [Operation_repr])
+   and must not be reused: the unit test "the tag of Drain_delegate is
+   unused" of [test_operation_repr.ml] checks that no case takes it. *)
+let test_drain_delegate_is_rejected =
+  Protocol.register_test
+    ~__FILE__
+    ~title:"drain delegate is rejected"
+    ~tags:[team; "consensus_key"; "drain_delegate"]
+    ~supports:(Protocol.From_protocol (drain_delegate_max_protocol + 1))
+  @@ fun protocol ->
+  let* _node, client = Client.init_with_protocol ~protocol `Client () in
+  let consensus_key = Constant.bootstrap2 in
+  let delegate = Constant.bootstrap1 in
+  let destination = Constant.bootstrap3 in
+  let* branch = Client.RPC.call client @@ RPC.get_chain_block_hash () in
+
+  Log.info "The JSON kind \"drain_delegate\" matches no operation." ;
+  let json =
+    `O
+      [
+        ("branch", `String branch);
+        ( "contents",
+          `A
+            [
+              `O
+                [
+                  ("kind", `String "drain_delegate");
+                  ("consensus_key", `String consensus_key.public_key_hash);
+                  ("delegate", `String delegate.public_key_hash);
+                  ("destination", `String destination.public_key_hash);
+                ];
+            ] );
+      ]
+  in
+  let* () =
+    let*? process =
+      Client.RPC.spawn client
+      @@ RPC.post_chain_block_helpers_forge_operations ~data:(Data json) ()
+    in
+    (* Every field is well-formed, so no case can match only because none
+       has this kind. *)
+    Process.check_error
+      ~msg:(rex "Failed to parse the request body: No case matched")
+      process
+  in
+
+  Log.info "An operation whose contents start with tag 9 does not parse." ;
+  (* Binary layout of a signed drain in protocol 026: branch (32 bytes),
+     tag 9, then the consensus key, the delegate and the destination
+     (21 bytes each), then a 64-byte signature. The branch is the head, so
+     the injection reaches the parsing of the protocol data; the signature
+     is never checked since the parsing fails first. *)
+  let pkh_bytes (key : Account.key) =
+    Data_encoding.Binary.to_bytes_exn
+      Tezos_crypto.Signature.Public_key_hash.encoding
+      (Tezos_crypto.Signature.Public_key_hash.of_b58check_exn
+         key.public_key_hash)
+  in
+  let raw =
+    Bytes.concat
+      Bytes.empty
+      [
+        Tezos_crypto.Hashed.Block_hash.(to_bytes (of_b58check_exn branch));
+        Bytes.make 1 '\009';
+        pkh_bytes consensus_key;
+        pkh_bytes delegate;
+        pkh_bytes destination;
+        Bytes.make 64 '\000';
+      ]
+  in
+  Check.((Bytes.length raw = 32 + 1 + (3 * 21) + 64) int)
+    ~error_msg:"Unexpected size for a drain operation: got %L, expected %R." ;
+  let (`Hex hex) = Hex.of_bytes raw in
+  let* () =
+    let*? process =
+      Client.RPC.spawn client
+      @@ RPC.post_injection_operation (Data (`String hex))
+    in
+    Process.check_error
+      ~msg:(rex "Operation parsing error in prevalidation")
+      process
+  in
+
+  Log.info "The client has no drain delegate command." ;
+  Client.spawn_command
+    client
+    ["drain"; "delegate"; delegate.alias; "to"; consensus_key.alias]
+  |> Process.check_error ~msg:(rex "Unrecognized command")
+
 let register ~protocols =
   let () =
     test_update_consensus_key protocols ;
-    test_update_consensus_key_with_external_pop protocols
+    test_update_consensus_key_with_external_pop protocols ;
+    test_drain_delegate_is_rejected protocols
   in
   let () =
     register
@@ -1004,6 +1110,7 @@ let register ~protocols =
   in
   let () =
     register
+      ~supports:(Protocol.Until_protocol drain_delegate_max_protocol)
       "Test drain delegate with (baker = delegate & consensus = destination)"
       (fun protocol client baker_0 _baker_1 account_0 _account_1 _account_2 ->
         let delegate = baker_0 in
@@ -1020,6 +1127,7 @@ let register ~protocols =
   in
   let () =
     register
+      ~supports:(Protocol.Until_protocol drain_delegate_max_protocol)
       "Test drain delegate with (baker = delegate & consensus <> destination)"
       (fun protocol client baker_0 _baker_1 account_0 account_1 _account_2 ->
         let delegate = baker_0 in
@@ -1036,6 +1144,7 @@ let register ~protocols =
   in
   let () =
     register
+      ~supports:(Protocol.Until_protocol drain_delegate_max_protocol)
       "Test drain delegate with (baker <> delegate & consensus = destination)"
       (fun protocol client baker_0 baker_1 account_0 _account_1 _account_2 ->
         let delegate = baker_0 in
@@ -1052,6 +1161,7 @@ let register ~protocols =
   in
   let () =
     register
+      ~supports:(Protocol.Until_protocol drain_delegate_max_protocol)
       "Test drain delegate with (baker <> delegate & consensus <> destination)"
       (fun protocol client baker_0 baker_1 account_0 account_1 _account_2 ->
         let delegate = baker_0 in

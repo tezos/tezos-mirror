@@ -12,6 +12,18 @@
     Subject:      Behavior of Simple.emit when the emission is cancelled
 *)
 
+let test_event_name = "test_emit_cancellation"
+
+(* The sinks below only handle the event of this file. When a sink is
+   activated, [Internal_event.All_sinks.activate] replays to it the events
+   recorded with [emit_at_top_level]; whether there are such events depends on
+   what ran before in the same process (e.g. [Event_loop.main_run] records
+   one). A sink failing on those would make the activation itself fail,
+   outside of the [Simple.emit] call that the tests are about. *)
+let is_test_event (type a) (definition : a Internal_event.event_definition) =
+  let module Definition = (val definition) in
+  String.equal Definition.name test_event_name
+
 (* A sink whose [handle] fails with [Lwt.Canceled] as an exception (via
    [Lwt.fail]).  This is distinct from a *cancelled* promise: [Lwt.try_bind]'s
    exception handler is only invoked when the inner promise *fails* with an
@@ -24,7 +36,7 @@ module Canceled_fail_sink : Internal_event.SINK with type t = unit = struct
 
   let configure _ = Lwt.return_ok ()
 
-  let should_handle ?section:_ () _ = true
+  let should_handle ?section:_ () definition = is_test_event definition
 
   let handle () _ ?section:_ _ = Lwt.fail Lwt.Canceled
 
@@ -40,7 +52,7 @@ module Failing_sink : Internal_event.SINK with type t = unit = struct
 
   let configure _ = Lwt.return_ok ()
 
-  let should_handle ?section:_ () _ = true
+  let should_handle ?section:_ () definition = is_test_event definition
 
   let handle () _ ?section:_ _ = Lwt.fail (Failure "test failure from sink")
 
@@ -54,7 +66,7 @@ let () =
 let test_event =
   Internal_event.Simple.declare_0
     ~section:["test"; "internal_event"]
-    ~name:"test_emit_cancellation"
+    ~name:test_event_name
     ~msg:"test event for cancellation testing"
     ()
 
