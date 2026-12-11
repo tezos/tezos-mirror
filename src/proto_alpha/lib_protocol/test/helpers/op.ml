@@ -50,7 +50,7 @@ let raw_sign (type kind) _ctxt ?(watermark = Signature.Generic_operation)
   in
   match (contents, sk, companion_key) with
   | ( Single (Attestation {dal_content = Some {attestations = dal_content}; _}),
-      (Bls _ : Signature.secret_key),
+      (Bls _ | Bls48 _ : Signature.secret_key),
       Some companion_key ) -> (
       let* companion_signer = Account.find companion_key.companion_key_pkh in
       let consensus_sig = Signature.sign ~watermark sk bytes in
@@ -76,7 +76,27 @@ let raw_sign (type kind) _ctxt ?(watermark = Signature.Generic_operation)
           match dal_dependent_bls_sig_opt with
           | Some sign -> return (Bls sign : Signature.signature)
           | _ -> assert false)
-      | _ -> assert false)
+      | ( Bls48 consensus_pk,
+          Bls48 companion_pk,
+          Bls48 consensus_sig,
+          Bls48 companion_sig ) -> (
+          match
+            Alpha_context.Dal.Attestations.Dal_dependent_signing.Bls48
+            .aggregate_sig
+              ~subgroup_check:false
+              ~consensus_pk
+              ~companion_pk
+              ~consensus_sig
+              ~companion_sig
+              ~op:bytes
+              dal_content
+          with
+          | Some sign -> return (Bls48 sign : Signature.signature)
+          | None -> assert false)
+      | _ ->
+          (* A companion key of the other scheme: sign with the consensus
+             key alone, which the protocol refuses. *)
+          return consensus_sig)
   | _ -> return (Signature.sign ~watermark sk bytes)
 
 let sign ctxt ?(companion_key : Delegate_services.companion_key option)

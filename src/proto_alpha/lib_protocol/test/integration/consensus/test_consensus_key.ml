@@ -482,6 +482,76 @@ let test_attestation_with_tz7_consensus_key () =
   let* (_good_block : Block.t) = Block.bake ~operation:aggregate b in
   return_unit
 
+(* BLS48-581 (tz7) companion keys. *)
+
+let test_tz7_companion_key () =
+  let open Lwt_result_syntax in
+  let* genesis, contract = Context.init_with_constants1 constants in
+  let delegate = Context.Contract.pkh contract in
+  let companion = Account.new_account ~algo:Bls48 () in
+  let* inc = Incremental.begin_construction genesis in
+  let* operation =
+    Op.update_companion_key
+      (B genesis)
+      (Contract.Implicit delegate)
+      companion.pk
+  in
+  let* (_i : Incremental.t) =
+    Incremental.validate_operation
+      ~expect_failure:
+        (Error_helpers.expect_missing_bls_proof
+           ~loc:__LOC__
+           ~kind_pk:Companion_pk
+           ~pk:companion.pk
+           ~source_pkh:(Implicit_account_repr.Forbidden.to_pkh delegate))
+      inc
+      operation
+  in
+  let* operation =
+    Op.update_companion_key
+      ~proof_signer:
+        (Contract.Implicit
+           (Implicit_account_repr.Forbidden.of_pkh companion.pkh))
+      (B genesis)
+      (Contract.Implicit delegate)
+      companion.pk
+  in
+  let* (_i : Incremental.t) = Incremental.add_operation inc operation in
+  return_unit
+
+let test_tz7_companion_key_flag_off () =
+  let open Lwt_result_syntax in
+  let* genesis, contract =
+    Context.init_with_constants1
+      {constants with tz7_consensus_key_enable = false}
+  in
+  let delegate = Context.Contract.pkh contract in
+  let companion = Account.new_account ~algo:Bls48 () in
+  let* operation =
+    Op.update_companion_key
+      ~proof_signer:
+        (Contract.Implicit
+           (Implicit_account_repr.Forbidden.of_pkh companion.pkh))
+      (B genesis)
+      (Contract.Implicit delegate)
+      companion.pk
+  in
+  let* inc = Incremental.begin_construction genesis in
+  let* (_i : Incremental.t) =
+    Incremental.validate_operation
+      ~expect_failure:(fun errs ->
+        Assert.expect_error ~loc:__LOC__ errs (function
+          | [
+              Delegate_consensus_key.Invalid_consensus_key_update_tz7
+                (_, Companion);
+            ] ->
+              true
+          | _ -> false))
+      inc
+      operation
+  in
+  return_unit
+
 let tests =
   Tztest.
     [
@@ -509,6 +579,11 @@ let tests =
         "attestation with tz7 ck"
         `Quick
         test_attestation_with_tz7_consensus_key;
+      tztest "tz7 companion key" `Quick test_tz7_companion_key;
+      tztest
+        "tz7 companion key refused when the flag is off"
+        `Quick
+        test_tz7_companion_key_flag_off;
     ]
 
 let () =

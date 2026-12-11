@@ -279,7 +279,15 @@ let begin_test ?(bootstrap_info_list = ([] : bootstrap_info list))
             in
             let companion_key =
               if not x.companion_key_flag then None
-              else Some (Account.new_account ~algo:Bls ~rng_state ())
+              else
+                (* The companion key has the scheme of the consensus key:
+                   tz7 for a tz7 consensus key, tz4 otherwise. *)
+                let algo : Signature.algo =
+                  match x.consensus_key_algo_opt with
+                  | Some Bls48 -> Bls48
+                  | _ -> Bls
+                in
+                Some (Account.new_account ~algo ~rng_state ())
             in
             {
               name = x.name;

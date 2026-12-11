@@ -325,7 +325,7 @@ let update_companion_key_ ?proof_signer ?(force_no_signer = false) ~ck_name
     | true, _, _ -> None
     | false, Some proof_signer_name, _ ->
         Some (State.find_account proof_signer_name state).contract
-    | false, None, Signature.Bls _ ->
+    | false, None, (Signature.Bls _ | Bls48 _) ->
         (* FIXME-PA *)
         Some
           (Protocol.Alpha_context.Contract.Implicit

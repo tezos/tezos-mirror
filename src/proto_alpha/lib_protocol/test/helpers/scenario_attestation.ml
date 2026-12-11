@@ -376,18 +376,42 @@ let attest_aggreg_with ?(delegates_with_dal = ([] : (string * Z.t) list))
             (state, [], [])
             delegates
         in
-        (* Fails to produce an attestation if one of the delegates has no slot for the block *)
-        let* op = Op.attestations_aggregate ~committee_with_dal block in
-        (* Check metadata *)
-        let state =
-          State.add_current_block_check
-            (check_attestation_aggregate_metadata
-               ~kind
-               expected_metadata_committee)
-            state
+        (* One aggregate per BLS scheme. *)
+        let is_tz7 (pkh : Signature.Public_key_hash.t) =
+          match pkh with Bls48 _ -> true | _ -> false
         in
-        let state = State.add_pending_operations [op] state in
-        return (block, state))
+        let by_scheme tz7 =
+          List.filter
+            (fun ((slot : Op.attesting_slot), _) ->
+              is_tz7 slot.consensus_pkh = tz7)
+            committee_with_dal
+        in
+        let metadata_by_scheme tz7 =
+          List.filter
+            (fun (k : Alpha_context.Consensus_key.t) ->
+              is_tz7 k.consensus_pkh = tz7)
+            expected_metadata_committee
+        in
+        List.fold_left_es
+          (fun (block, state) tz7 ->
+            match by_scheme tz7 with
+            | [] -> return (block, state)
+            | committee_with_dal ->
+                (* Fails to produce an attestation if one of the delegates
+                   has no slot for the block *)
+                let* op = Op.attestations_aggregate ~committee_with_dal block in
+                (* Check metadata *)
+                let state =
+                  State.add_current_block_check
+                    (check_attestation_aggregate_metadata
+                       ~kind
+                       (metadata_by_scheme tz7))
+                    state
+                in
+                let state = State.add_pending_operations [op] state in
+                return (block, state))
+          (block, state)
+          [false; true])
 
 let key_for_metadata_of_delegate_rights
     {RPC.Attestation_rights.delegate; consensus_key; _} =

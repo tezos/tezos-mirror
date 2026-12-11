@@ -450,7 +450,10 @@ let test_consensus_threshold =
 
 (* === DAL content in attestations tests === *)
 
-let test_include_valid_dal_content =
+(* [scheme] is the one of the consensus and companion keys of
+   "delegate_1" and "delegate_2": [`Tz4], [`Tz7], or [`Mixed] (a tz4
+   "delegate_1" and a tz7 "delegate_2"). *)
+let include_valid_dal_content ~scheme =
   (* 32 slots *)
   let number_of_slots =
     Default_parameters.constants_mainnet.dal.number_of_slots
@@ -536,13 +539,24 @@ let test_include_valid_dal_content =
   --> begin_test
         ~abaab_activation_levels:[Some 0; None]
         ~bootstrap_info_list:
-          [make "delegate_1" ~algo:Bls; make "delegate_2" ~algo:Bls]
+          (let tz4 name = make name ~algo:Bls in
+           let tz7 name =
+             make name ~algo:Not_Bls_or_Mldsa44 ~consensus_key:(Some Bls48)
+           in
+           match scheme with
+           | `Tz4 -> [tz4 "delegate_1"; tz4 "delegate_2"]
+           | `Tz7 -> [tz7 "delegate_1"; tz7 "delegate_2"]
+           | `Mixed -> [tz4 "delegate_1"; tz7 "delegate_2"])
         ["delegate_3"]
   --> next_block
-  (* setup companion keys *)
-  --> add_account ~algo:Bls "companion_1"
+  (* setup companion keys, of the scheme of the consensus keys *)
+  --> add_account
+        ~algo:(match scheme with `Tz7 -> Bls48 | `Tz4 | `Mixed -> Bls)
+        "companion_1"
   --> update_companion_key ~ck_name:"companion_1" "delegate_1"
-  --> add_account ~algo:Bls "companion_2"
+  --> add_account
+        ~algo:(match scheme with `Tz4 -> Bls | `Tz7 | `Mixed -> Bls48)
+        "companion_2"
   --> update_companion_key ~ck_name:"companion_2" "delegate_2"
   (* Wait for companion key activation *)
   --> wait_n_cycles (consensus_rights_delay + 1)
@@ -592,8 +606,70 @@ let test_include_valid_dal_content =
                Z.to_string
                valid_dal_contents)
   --> next_block
-  --> check_aggregated_committee ~kind:Attestation ["delegate_1"; "delegate_2"]
+  --> (match scheme with
+      | `Tz4 | `Tz7 ->
+          check_aggregated_committee
+            ~kind:Attestation
+            ["delegate_1"; "delegate_2"]
+      | `Mixed ->
+          check_aggregated_committee ~kind:Attestation ["delegate_1"]
+          --> check_aggregated_committee ~kind:Attestation ["delegate_2"])
   --> check_delegate_attested "delegate_3"
+
+let test_include_valid_dal_content = include_valid_dal_content ~scheme:`Tz4
+
+let test_include_valid_dal_content_tz7 = include_valid_dal_content ~scheme:`Tz7
+
+let test_include_valid_dal_content_tz4_and_tz7 =
+  include_valid_dal_content ~scheme:`Mixed
+
+(* A tz7 consensus key with a tz4 companion key cannot attest with DAL
+   content: the companion key must be of the scheme of the consensus key. *)
+let test_dal_content_tz7_with_tz4_companion =
+  let consensus_rights_delay =
+    Default_parameters.constants_mainnet.consensus_rights_delay
+  in
+  let attestation_lags =
+    Default_parameters.constants_mainnet.dal.attestation_lags
+  in
+  (* Slot 0 attested at the first lag: prefix 1, then the chunk of the lag
+     with its [is_last] bit and the bit of slot 0. *)
+  let dal_content =
+    Z.(logor one (shift_left (of_int 3) (List.length attestation_lags)))
+  in
+  init_constants ()
+  --> set
+        S.Dal.number_of_slots
+        Default_parameters.constants_mainnet.dal.number_of_slots
+  --> set S.Dal.attestation_lags attestation_lags
+  --> set S.consensus_rights_delay consensus_rights_delay
+  --> begin_test
+        ~abaab_activation_levels:[Some 0; None]
+        ~bootstrap_info_list:
+          [
+            make
+              "delegate_1"
+              ~algo:Not_Bls_or_Mldsa44
+              ~consensus_key:(Some Bls48);
+          ]
+        ["delegate_2"]
+  --> next_block
+  --> add_account ~algo:Bls "companion_1"
+  --> update_companion_key ~ck_name:"companion_1" "delegate_1"
+  --> wait_n_cycles (consensus_rights_delay + 1)
+  --> assert_failure
+        ~loc:__LOC__
+        ~expected_error:(fun _ errs ->
+          Assert.expect_error ~loc:__LOC__ errs (function
+            | [
+                Protocol.Validate_errors.Consensus
+                .Missing_companion_key_for_bls_dal
+                  _;
+              ] ->
+                true
+            | _ -> false))
+        (attest_aggreg_with ~delegates_with_dal:[("delegate_1", dal_content)] []
+        --> next_block)
 
 (* === BLS48-581 (tz7) consensus keys === *)
 
@@ -851,6 +927,12 @@ let tests =
        ("Test consensus threshold", test_consensus_threshold);
        (* TODO: invalid cases *)
        ("Test include valid dal content", test_include_valid_dal_content);
+       ( "Test include valid dal content (tz7)",
+         test_include_valid_dal_content_tz7 );
+       ( "Test include valid dal content (tz4 and tz7)",
+         test_include_valid_dal_content_tz4_and_tz7 );
+       ( "Test dal content of tz7 with a tz4 companion",
+         test_dal_content_tz7_with_tz4_companion );
        ("Test attest aggreg (tz7)", test_attest_aggreg_tz7);
        ("Test preattest aggreg (tz7)", test_preattest_aggreg_tz7);
        ("Test attest all (tz4, tz7 and others)", test_attest_all_mixed);
