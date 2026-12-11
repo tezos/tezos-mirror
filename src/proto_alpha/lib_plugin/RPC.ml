@@ -4651,8 +4651,12 @@ module Validators = struct
                }
                acc
              ->
+            (* A companion key is used along a BLS consensus key: tz4, or
+               tz7. *)
             let companion_key =
-              match consensus_key with Bls _ -> companion_key | _ -> None
+              match consensus_key with
+              | Bls _ | Bls48 _ -> companion_key
+              | _ -> None
             in
             {
               delegate;
