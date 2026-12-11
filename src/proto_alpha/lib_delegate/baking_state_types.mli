@@ -68,7 +68,13 @@ module Key : sig
 
   val pp : Format.formatter -> t -> unit
 
+  (** [is_bls k] is whether [k] is a BLS12-381 (tz4) or a BLS48-581 (tz7)
+      key: the keys which sign consensus operations in BLS mode. *)
   val is_bls : t -> bool
+
+  (** [same_bls_scheme k k'] is whether [k] and [k'] are both tz4 or both
+      tz7 keys. *)
+  val same_bls_scheme : t -> t -> bool
 
   module Set : Set.S with type elt = t
 end

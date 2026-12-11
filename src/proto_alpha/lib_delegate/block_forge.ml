@@ -407,6 +407,38 @@ let apply_with_context ~chain_id ~faked_protocol_data ~user_activated_upgrades
     in
     return (shell_header, operations, manager_operations_infos, payload_hash)
 
+(* Consensus operations are aggregated per BLS scheme, BLS12-381
+   (tz4) and BLS48-581 (tz7): a block has at most one aggregate of
+   (pre)attestations per scheme. *)
+type bls_scheme = Tz4 | Tz7
+
+let bls_schemes = [Tz4; Tz7]
+
+let is_of_scheme scheme (signature : Signature.t) =
+  match (scheme, signature) with
+  | Tz4, Bls _ | Tz7, Bls48 _ -> true
+  | (Tz4 | Tz7), _ -> false
+
+(* We disable the subgroup check for better performance, as operations
+   come from the mempool where it has already been checked. *)
+let aggregate_signatures scheme (signatures : Signature.t list) :
+    Signature.t option =
+  match scheme with
+  | Tz4 ->
+      Signature.Bls.aggregate_signature_opt
+        ~subgroup_check:false
+        (List.filter_map
+           (function (Bls s : Signature.t) -> Some s | _ -> None)
+           signatures)
+      |> Option.map Signature.of_bls
+  | Tz7 ->
+      Signature.Bls48.aggregate_signature_opt
+        ~subgroup_check:false
+        (List.filter_map
+           (function (Bls48 s : Signature.t) -> Some s | _ -> None)
+           signatures)
+      |> Option.map Signature.of_bls48
+
 (* [aggregate_preattestations preattestations] constructs a single
    Preattestations_aggregate operation from the given list of [preattestations].
 
@@ -414,13 +446,13 @@ let apply_with_context ~chain_id ~faked_protocol_data ~user_activated_upgrades
    preattestations are assumed to target the same branch, level, round, and
    block payload hash. The list is assumed to be conflict-free: i.e., each
    delegate contributes at most one preattestation. *)
-let aggregate_preattestations eligible_preattestations =
+let aggregate_preattestations ~scheme eligible_preattestations =
   let open Result_syntax in
   let aggregate =
     List.fold_left
       (fun acc ({shell; protocol_data} : Kind.preattestation Operation.t) ->
         match (protocol_data.contents, protocol_data.signature) with
-        | Single (Preattestation consensus_content), Some (Bls signature) -> (
+        | Single (Preattestation consensus_content), Some signature -> (
             let {slot; level; round; block_payload_hash} = consensus_content in
             match acc with
             | None ->
@@ -437,16 +469,12 @@ let aggregate_preattestations eligible_preattestations =
   match aggregate with
   | None -> return_none
   | Some (shell, consensus_content, committee, signatures) -> (
-      (* We disable the subgroup check for better performance, as operations
-         come from the mempool where it has already been checked. *)
-      match
-        Signature.Bls.aggregate_signature_opt ~subgroup_check:false signatures
-      with
+      match aggregate_signatures scheme signatures with
       | Some signature ->
           let contents =
             Single (Preattestations_aggregate {consensus_content; committee})
           in
-          let protocol_data = {contents; signature = Some (Bls signature)} in
+          let protocol_data = {contents; signature = Some signature} in
           return (Some {shell; protocol_data = Operation_data protocol_data})
       | None -> tzfail Baking_errors.Signature_aggregation_failure)
 
@@ -457,7 +485,7 @@ let aggregate_preattestations eligible_preattestations =
    are assumed to target the same branch, level, round, and block payload hash.
    The list is assumed to be conflict-free: i.e., each delegate contributes at
    most one attestation. *)
-let aggregate_attestations eligible_attestations =
+let aggregate_attestations_of_list ~scheme eligible_attestations =
   let open Result_syntax in
   let aggregate =
     List.fold_left
@@ -467,7 +495,7 @@ let aggregate_attestations eligible_attestations =
         in
         let signature =
           match protocol_data.signature with
-          | Some (Bls signature) -> signature
+          | Some signature -> signature
           | _ -> assert false
           (* Should not happen because the precondition stipulates
              that eligible attestations only have BLS signatures. *)
@@ -487,16 +515,12 @@ let aggregate_attestations eligible_attestations =
   match aggregate with
   | None -> return_none
   | Some (shell, consensus_content, committee, signatures) -> (
-      (* We disable the subgroup check for better performance, as operations
-         come from the mempool where it has already been checked. *)
-      match
-        Signature.Bls.aggregate_signature_opt ~subgroup_check:false signatures
-      with
+      match aggregate_signatures scheme signatures with
       | Some signature ->
           let contents =
             Single (Attestations_aggregate {consensus_content; committee})
           in
-          let protocol_data = {contents; signature = Some (Bls signature)} in
+          let protocol_data = {contents; signature = Some signature} in
           return (Some {shell; protocol_data = Operation_data protocol_data})
       | None -> tzfail Baking_errors.Signature_aggregation_failure)
 
@@ -504,7 +528,7 @@ let aggregate_attestations eligible_attestations =
    operations as follows :
    - a list of tz4 attestations eligible for aggregation
    - a Prioritized_operation_set of remaining operations *)
-let partition_consensus_operations_on_proposal consensus_operations =
+let partition_consensus_operations_on_proposal ~scheme consensus_operations =
   let open Operation_pool in
   Prioritized_operation_set.fold
     (fun operation
@@ -517,7 +541,8 @@ let partition_consensus_operations_on_proposal consensus_operations =
         Prioritized_operation.packed operation
       in
       match (protocol_data.contents, protocol_data.signature) with
-      | Single (Attestation _), Some (Bls _) ->
+      | Single (Attestation _), Some signature
+        when is_of_scheme scheme signature ->
           let attestation : Kind.attestation Operation.t =
             {shell; protocol_data}
           in
@@ -528,7 +553,8 @@ let partition_consensus_operations_on_proposal consensus_operations =
             attestation :: eligible_attestations,
             remaining_operations )
       | ( Single (Attestations_aggregate {consensus_content; committee}),
-          Some (Bls signature) ) ->
+          Some signature )
+        when is_of_scheme scheme signature ->
           let attestations_aggregate_opt =
             Some
               (shell, consensus_content, committee, signature, packed_operation)
@@ -553,7 +579,7 @@ let partition_consensus_operations_on_proposal consensus_operations =
    - a list of attestations eligible for aggregation
    - a list of preattestations eligible for aggregation
    - a list containing all other remaining consensus operations *)
-let partition_consensus_operations_on_reproposal consensus_operations =
+let partition_consensus_operations_on_reproposal ~scheme consensus_operations =
   List.fold_left
     (fun ( attestations_aggregate_opt,
            preattestations_aggregate_opt,
@@ -565,7 +591,8 @@ let partition_consensus_operations_on_reproposal consensus_operations =
       let {shell; protocol_data = Operation_data protocol_data} = operation in
       let {contents; signature} = protocol_data in
       match (contents, signature) with
-      | Single (Preattestation _), Some (Bls _) ->
+      | Single (Preattestation _), Some signature
+        when is_of_scheme scheme signature ->
           let op : Kind.preattestation Operation.t = {shell; protocol_data} in
           let eligible_preattestations = op :: eligible_preattestations in
           ( attestations_aggregate_opt,
@@ -573,7 +600,8 @@ let partition_consensus_operations_on_reproposal consensus_operations =
             eligible_attestations,
             eligible_preattestations,
             other_operations )
-      | Single (Attestation _), Some (Bls _) ->
+      | Single (Attestation _), Some signature
+        when is_of_scheme scheme signature ->
           let op : Kind.attestation Operation.t = {shell; protocol_data} in
           let eligible_attestations = op :: eligible_attestations in
           ( attestations_aggregate_opt,
@@ -582,7 +610,8 @@ let partition_consensus_operations_on_reproposal consensus_operations =
             eligible_preattestations,
             other_operations )
       | ( Single (Preattestations_aggregate {consensus_content; committee}),
-          Some (Bls signature) ) ->
+          Some signature )
+        when is_of_scheme scheme signature ->
           let preattestations_aggregate_opt =
             Some (shell, consensus_content, committee, signature, operation)
           in
@@ -592,7 +621,8 @@ let partition_consensus_operations_on_reproposal consensus_operations =
             eligible_preattestations,
             other_operations )
       | ( Single (Attestations_aggregate {consensus_content; committee}),
-          Some (Bls signature) ) ->
+          Some signature )
+        when is_of_scheme scheme signature ->
           let attestations_aggregate_opt =
             Some (shell, consensus_content, committee, signature, operation)
           in
@@ -655,7 +685,7 @@ let filter_best_attestations_per_slot attestations =
 
 module SlotSet : Set.S with type elt = Slot.t = Set.Make (Slot)
 
-let aggregate_attestations aggregate_opt eligible_attestations =
+let aggregate_attestations ~scheme aggregate_opt eligible_attestations =
   let open Result_syntax in
   let eligible_attestations =
     filter_best_attestations_per_slot eligible_attestations
@@ -666,7 +696,7 @@ let aggregate_attestations aggregate_opt eligible_attestations =
       (* The proposal did not contain an aggregate. Since additional eligible
          attestations are available, we must aggregate them and include the
          result in the reproposal. *)
-      aggregate_attestations eligible_attestations
+      aggregate_attestations_of_list ~scheme eligible_attestations
   | Some (_, _, _, _, operation), [] -> return_some operation
   | Some (shell, consensus_content, committee, signature, _), _ :: _ -> (
       (* The proposal already contains an aggregate.
@@ -683,24 +713,22 @@ let aggregate_attestations aggregate_opt eligible_attestations =
              ->
             match (protocol_data.contents, protocol_data.signature) with
             | ( Single (Attestation {consensus_content; dal_content}),
-                Some (Bls signature) )
-              when not (SlotSet.mem consensus_content.slot aggregated_slots) ->
+                Some signature )
+              when is_of_scheme scheme signature
+                   && not (SlotSet.mem consensus_content.slot aggregated_slots)
+              ->
                 ( (consensus_content.slot, dal_content) :: slots,
                   signature :: signatures )
             | _ -> acc)
           (committee, [signature])
           eligible_attestations
       in
-      (* We disable the subgroup check for better performance, as operations
-         come from the mempool where it has already been checked. *)
-      match
-        Signature.Bls.aggregate_signature_opt ~subgroup_check:false signatures
-      with
+      match aggregate_signatures scheme signatures with
       | Some signature ->
           let contents =
             Single (Attestations_aggregate {consensus_content; committee})
           in
-          let protocol_data = {contents; signature = Some (Bls signature)} in
+          let protocol_data = {contents; signature = Some signature} in
           let attestations_aggregate =
             {shell; protocol_data = Operation_data protocol_data}
           in
@@ -714,23 +742,33 @@ let aggregate_attestations aggregate_opt eligible_attestations =
    block_payload_hash. *)
 let aggregate_attestations_on_proposal attestations =
   let open Result_syntax in
-  let attestations_aggregate_opt, eligible_attestations, remaining_attestations
-      =
-    partition_consensus_operations_on_proposal attestations
-  in
-  let* aggregate_opt =
-    aggregate_attestations attestations_aggregate_opt eligible_attestations
-  in
-  match aggregate_opt with
-  | Some aggregate ->
-      let open Operation_pool in
-      return
-      @@ Prioritized_operation_set.add
-           (Prioritized_operation.extern ~priority:1 aggregate)
-           remaining_attestations
-  | None -> return remaining_attestations
+  (* One pass per scheme: the operations of the other scheme, and its
+     aggregate, are among the remaining ones. *)
+  List.fold_left_e
+    (fun attestations scheme ->
+      let ( attestations_aggregate_opt,
+            eligible_attestations,
+            remaining_attestations ) =
+        partition_consensus_operations_on_proposal ~scheme attestations
+      in
+      let* aggregate_opt =
+        aggregate_attestations
+          ~scheme
+          attestations_aggregate_opt
+          eligible_attestations
+      in
+      match aggregate_opt with
+      | Some aggregate ->
+          let open Operation_pool in
+          return
+          @@ Prioritized_operation_set.add
+               (Prioritized_operation.extern ~priority:1 aggregate)
+               remaining_attestations
+      | None -> return remaining_attestations)
+    attestations
+    bls_schemes
 
-let aggregate_preattestations_on_reproposal aggregate_opt
+let aggregate_preattestations_on_reproposal ~scheme aggregate_opt
     eligible_preattestations =
   let open Result_syntax in
   match (aggregate_opt, eligible_preattestations) with
@@ -739,7 +777,7 @@ let aggregate_preattestations_on_reproposal aggregate_opt
       (* The proposal did not contain an aggregate. Since additional eligible
          preattestations are available, we must aggregate them and include the
          result in the reproposal. *)
-      aggregate_preattestations eligible_preattestations
+      aggregate_preattestations ~scheme eligible_preattestations
   | Some (_, _, _, _, operation), [] -> return_some operation
   | Some (shell, consensus_content, committee, signature, _), _ :: _ -> (
       (* The proposal already contains an aggregate.
@@ -755,23 +793,21 @@ let aggregate_preattestations_on_reproposal aggregate_opt
                ({protocol_data; _} : Kind.preattestation operation)
              ->
             match (protocol_data.contents, protocol_data.signature) with
-            | Single (Preattestation consensus_content), Some (Bls signature)
-              when not (SlotSet.mem consensus_content.slot aggregated_slots) ->
+            | Single (Preattestation consensus_content), Some signature
+              when is_of_scheme scheme signature
+                   && not (SlotSet.mem consensus_content.slot aggregated_slots)
+              ->
                 (consensus_content.slot :: slots, signature :: signatures)
             | _ -> acc)
           (committee, [signature])
           eligible_preattestations
       in
-      (* We disable the subgroup check for better performance, as operations
-         come from the mempool where it has already been checked. *)
-      match
-        Signature.Bls.aggregate_signature_opt ~subgroup_check:false signatures
-      with
+      match aggregate_signatures scheme signatures with
       | Some signature ->
           let contents =
             Single (Preattestations_aggregate {consensus_content; committee})
           in
-          let protocol_data = {contents; signature = Some (Bls signature)} in
+          let protocol_data = {contents; signature = Some signature} in
           let preattestations_aggregate =
             {shell; protocol_data = Operation_data protocol_data}
           in
@@ -785,20 +821,25 @@ let aggregate_preattestations_on_reproposal aggregate_opt
 
    All operations are assumed to target the same branch, level, round and
    block_payload_hash. *)
-let aggregate_consensus_operations_on_reproposal consensus_operations =
+let aggregate_consensus_operations_on_reproposal_of_scheme ~scheme
+    consensus_operations =
   let open Result_syntax in
   let ( attestations_aggregate_opt,
         preattestations_aggregate_opt,
         eligible_attestations,
         eligible_preattestations,
         other_operations ) =
-    partition_consensus_operations_on_reproposal consensus_operations
+    partition_consensus_operations_on_reproposal ~scheme consensus_operations
   in
   let* attestations_aggregate_opt =
-    aggregate_attestations attestations_aggregate_opt eligible_attestations
+    aggregate_attestations
+      ~scheme
+      attestations_aggregate_opt
+      eligible_attestations
   in
   let* preattestations_aggregate_opt =
     aggregate_preattestations_on_reproposal
+      ~scheme
       preattestations_aggregate_opt
       eligible_preattestations
   in
@@ -811,6 +852,17 @@ let aggregate_consensus_operations_on_reproposal consensus_operations =
   | None, Some preattestations_aggregate ->
       return (preattestations_aggregate :: other_operations)
   | None, None -> return other_operations
+
+(* One pass per scheme: the operations of the other scheme, and its
+   aggregates, are among the other operations. *)
+let aggregate_consensus_operations_on_reproposal consensus_operations =
+  List.fold_left_e
+    (fun consensus_operations scheme ->
+      aggregate_consensus_operations_on_reproposal_of_scheme
+        ~scheme
+        consensus_operations)
+    consensus_operations
+    bls_schemes
 
 (* [forge] a new [unsigned_block] in accordance with [simulation_kind] and
    [simulation_mode] *)
