@@ -90,10 +90,10 @@ depends: [
   "dream" {= "1.0.0~alpha8-octez"}
   "dream-httpaf" {= "1.0.0~alpha4-octez"}
   "dream-pure" {= "1.0.0~alpha2"}
-  "dune" {= "3.20.2"}
-  "dune-build-info" {= "3.20.2"}
+  "dune" {= "3.24.2"}
+  "dune-build-info" {= "3.24.2"}
   "dune-compiledb" {= "0.6.0"}
-  "dune-configurator" {= "3.20.2"}
+  "dune-configurator" {= "3.24.2"}
   "dune-private-libs" {= "3.20.2"}
   "dune-site" {= "3.20.2"}
   "duration" {= "0.2.1"}
@@ -255,7 +255,7 @@ depends: [
   "sexplib" {= "v0.16.0"}
   "sexplib0" {= "v0.16.0"}
   "sqlite3" {= "5.3.1"}
-  "ssl" {= "0.7.0"}
+  "ssl" {= "0.8.1"}
   "stdcompat" {= "21.1"}
   "stdint" {= "0.7.2"}
   "stdio" {= "v0.16.0"}
