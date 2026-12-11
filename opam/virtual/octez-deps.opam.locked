@@ -24,7 +24,6 @@ depends: [
   "astring" {= "0.8.5"}
   "atomic" {= "base"}
   "backoff" {= "0.1.1"}
-  "bam" {= "0.4"}
   "base" {= "v0.16.4"}
   "base-bigarray" {= "base"}
   "base-bytes" {= "base"}
@@ -268,7 +267,6 @@ depends: [
   "tar-unix" {= "2.6.0"}
   "terminal" {= "0.5.0"}
   "tezt" {= "4.3.0"}
-  "tezt-bam" {= "0.4"}
   "thread-local-storage" {= "0.2"}
   "thread-table" {= "1.0.0"}
   "time_now" {= "v0.16.0"}

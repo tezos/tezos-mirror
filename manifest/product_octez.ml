@@ -1590,7 +1590,6 @@ let _octez_stdlib_unix_test =
     ]
     ~path:"src/lib_stdlib_unix/test/"
     ~opam:"octez-libs"
-    ~preprocess:(ppses [ppx_hash])
     ~deps:
       [
         octez_error_monad |> open_ |> open_ ~m:"TzLwtreslib";
@@ -1599,7 +1598,7 @@ let _octez_stdlib_unix_test =
         octez_test_helpers |> open_;
         qcheck_alcotest;
         alcotezt;
-        tezt_bam;
+        qcheck_core;
       ]
 
 let octez_dal_config =
@@ -5954,7 +5953,6 @@ let _octez_dal_node_lib_test =
     ["test_storage"; "test_skip_shards"; "test_committee_fetch"]
     ~path:"src/lib_dal_node/test/"
     ~opam:"tezos-dal-node-lib"
-    ~preprocess:(ppses [ppx_hash])
     ~with_macos_security_framework:true
     ~deps:
       [
@@ -5964,7 +5962,7 @@ let _octez_dal_node_lib_test =
         octez_error_monad |> open_ |> open_ ~m:"TzLwtreslib";
         octez_dal_node_lib |> open_;
         octez_test_helpers |> open_;
-        tezt_bam;
+        qcheck_core;
       ]
 
 let octez_node_config =

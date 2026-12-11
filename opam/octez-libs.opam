@@ -91,7 +91,6 @@ depends: [
   "octez-rustzcash-deps" { with-test & = version }
   "octez-rust-deps" { with-test & = version }
   "bigstring" {with-test}
-  "tezt-bam" { with-test & >= "0.3" }
 ]
 conflicts: [
   "checkseum" { = "0.5.0" }

@@ -357,8 +357,6 @@ let crowbar = external_lib "crowbar" V.(at_least "0.2")
 
 let ppx_hash = external_lib "ppx_hash" V.True
 
-let tezt_bam = external_lib "tezt-bam" V.(at_least "0.3")
-
 let tezt_lib =
   external_lib
     "tezt"

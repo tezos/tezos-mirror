@@ -20,46 +20,34 @@
 let number_of_slots = 32
 
 module Helpers = struct
-  open Ppx_hash_lib.Std.Hash.Builtin
-  open Bam.Std
-  open Bam.Std.Syntax
+  open QCheck2.Gen
   open Tezos_dal_node_lib.Dal_proto_types
   open Tezos_dal_node_services.Types
+
+  let ( let* ) = ( >>= )
 
   (* Generate levels. *)
   module Level = struct
     type t = level
 
-    let hash_fold_t = hash_fold_int32
-
-    let min = 0l
-
-    (* Arbitrary value. *)
-    let max = 100_000l
-
-    let gen = int32 ~min ~max ()
+    (* Arbitrary upper bound. *)
+    let gen = int_bound 100_000 >|= Int32.of_int
   end
 
   (* In the following we approximate the size of the data used by the store. *)
 
-  (* Helper to hash bytes on which relies ppx_hash. *)
-  let hash_fold_bytes state b = hash_fold_string state (Bytes.to_string b)
+  let gen_bytes size = bytes_size ~gen:(char_range 'a' 'z') size
 
   module Skip_list_hash = struct
     include Skip_list_hash
 
-    let hash_fold_t state t =
-      let bytes = Data_encoding.Binary.to_bytes_exn Skip_list_hash.encoding t in
-      hash_fold_bytes state bytes
-
     (* A pointer hash is 32 bytes length. *)
     let gen =
-      let size = return 32 in
-      let* data = bytes ~size ~char:(char ~printable:true ()) () in
+      let* data = gen_bytes (pure 32) in
       (* To write the data size we perform {to/of}_bytes_exn. *)
       let bytes = Data_encoding.(Binary.to_bytes_exn bytes) data in
       let t = Data_encoding.Binary.of_bytes_exn Skip_list_hash.encoding bytes in
-      return t
+      pure t
 
     let pp fmt t =
       Format.fprintf
@@ -71,20 +59,14 @@ module Helpers = struct
   module Skip_list_cell = struct
     include Skip_list_cell
 
-    let hash_fold_t state t =
-      let bytes = Data_encoding.Binary.to_bytes_exn Skip_list_cell.encoding t in
-      hash_fold_bytes state bytes
-
     (* We support at most 64 back-pointers, each of which takes 32
        bytes. *)
     let gen =
-      let sizes = Stdlib.List.init 65 (fun i -> (1, return @@ (32 * i))) in
-      let size = oneof sizes in
-      let* data = bytes ~size ~char:(char ~printable:true ()) () in
+      let* data = gen_bytes (int_bound 64 >|= fun i -> 32 * i) in
       (* To write the data size we perform {to/of}_bytes_exn. *)
       let bytes = Data_encoding.(Binary.to_bytes_exn bytes) data in
       let t = Data_encoding.Binary.of_bytes_exn Skip_list_cell.encoding bytes in
-      return t
+      pure t
 
     (* This can be pretty large, the data is then truncated. *)
     let pp fmt t =
@@ -157,15 +139,11 @@ module Helpers = struct
         }
       | Find of {skip_list_hash : Skip_list_hash.t}
       | Remove of {attested_level : Level.t}
-    [@@deriving hash]
 
-    let gen_Insert ?level () =
-      return @@ fun state ->
-      let* attested_level = Option.fold ~none:Level.gen ~some:return level in
+    let gen_insert ?level state =
+      let* attested_level = Option.fold ~none:Level.gen ~some:pure level in
       let* payload =
-        list
-          ~size:(return number_of_slots)
-          (pair Skip_list_hash.gen Skip_list_cell.gen)
+        list_repeat number_of_slots (pair Skip_list_hash.gen Skip_list_cell.gen)
       in
       let payload = List.mapi (fun i (h, c) -> (h, c, i)) payload in
       let hashes =
@@ -184,21 +162,19 @@ module Helpers = struct
           removed_hashes = new_removed_hashes;
         }
       in
-      return (Some (new_state, Insert {attested_level; payload}))
+      pure (Some (new_state, Insert {attested_level; payload}))
 
-    let gen_Find =
-      return @@ fun state ->
+    let gen_find state =
       match LevelMap.choose_opt state.State.registered_hashes with
-      | None -> return None
+      | None -> pure None
       | Some (_attested_level, removed_hashes) -> (
           match HashSet.choose_opt removed_hashes with
-          | None -> return None
-          | Some skip_list_hash -> return (Some (state, Find {skip_list_hash})))
+          | None -> pure None
+          | Some skip_list_hash -> pure (Some (state, Find {skip_list_hash})))
 
-    let gen_Remove =
-      return @@ fun state ->
+    let gen_remove state =
       match LevelMap.choose_opt state.State.registered_hashes with
-      | None -> return None
+      | None -> pure None
       | Some (attested_level, removed_hashes) ->
           let new_registered_hashes =
             LevelMap.remove attested_level state.registered_hashes
@@ -212,7 +188,7 @@ module Helpers = struct
               removed_hashes = new_removed_hashes;
             }
           in
-          return (Some (new_state, Remove {attested_level}))
+          pure (Some (new_state, Remove {attested_level}))
 
     let pp_action_insert_payload_item fmt (hash, cell, slot_index) =
       Format.fprintf
@@ -246,8 +222,7 @@ module Helpers = struct
           Format.fprintf fmt "remove attested level %ld" attested_level
   end
 
-  type scenario = {state : State.t; [@hash.ignore] actions : Action.t list}
-  [@@deriving hash]
+  type scenario = {state : State.t; actions : Action.t list}
 
   let pp fmt {state; actions} =
     Format.fprintf
@@ -270,17 +245,18 @@ module Helpers = struct
       operate on payloads introduced by prior [insert] actions. *)
   let gen_with_state ?(insert_dist = 1) ?(find_dist = 1) ?(remove_dist = 1)
       state n =
-    let open Bam.Std.Syntax in
     assert (n >= 0) ;
     let rec loop l acc state n =
-      if n = 0 then return {state; actions = List.rev acc}
+      if n = 0 then pure {state; actions = List.rev acc}
       else
         let choices =
-          (insert_dist, Action.gen_Insert ~level:l ())
-          :: (find_dist, Action.gen_Find)
-          :: [(remove_dist, Action.gen_Remove)]
+          [
+            (insert_dist, Action.gen_insert ~level:l);
+            (find_dist, Action.gen_find);
+            (remove_dist, Action.gen_remove);
+          ]
         in
-        let* choice = Bam.Std.oneof choices in
+        let* choice = frequencyl choices in
         let* res = choice state in
         match res with
         | None -> loop l acc state n

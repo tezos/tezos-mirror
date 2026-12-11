@@ -28,16 +28,8 @@ open Error_monad
    shrinker of the test always tries to replace any parallel action by
    a sequential one.
 
-   However, it seems that in practice, while running the property
-   multiple times on the same generated value, we get the same result
-   most of the time.
-
-   When we do not, [tezt-bam] may detect this and you'll get an error
-   message saying that some non-determinism was detected. tezt-bam
-   does not allow you at the moment to rerun the test specifically on
-   this value, but this may be a good feature to add in [tezt-bam]
-   (for example running the same example multiple times to observe the
-   failure).
+   Use Tezt's [--seed] to reproduce the generated scenarios. This seed
+   does not control the order in which the scheduler runs promises.
 
    It may also happen that there is a deadlock, in that case it is
    tempting to add a timeout so that the test does not run forever.
@@ -51,21 +43,6 @@ open Error_monad
    KVS that must be fixed. It is likely related to the strategy used
    by the KVS to ensure the number of opened files is below some limit
    (check the [add_lru] function)
-
-   The default strategy for the generator seems adequate, but probably
-   could be optimised. Feel free to use [--aggressive <n>] to get
-   better counter-examples. Some comments are left in the file below
-   when the shrinking strategy actually matters.
-
-   [tezt-bam] is not smart! So you can assume when it applies that the
-   distribution is uniform. If you think some corner-cases are checked
-   too often or not enough, this must be handled by hand.
-
-   The PPX associated with [tezt-bam] (the [@deriving gen] attribute)
-   does not do smart things either. It will produce the naive
-   generator you would write for the given type (it uses the
-   underlying "monad", and reads records/ADT from left to right or top
-   to bottom). The default behaviour can be tuned with attributes.
 
    If you observe any error while running this test, you may likely
    need to rely on "hello-debugging" to understand what is going on.
@@ -201,9 +178,7 @@ module R : S = struct
 end
 
 module Helpers = struct
-  open Ppx_hash_lib.Std.Hash.Builtin
-  open Bam.Std
-  open Bam.Std.Syntax
+  open QCheck2.Gen
 
   (* Ideally, we would like to generate those values for a given
      range. However in practice, taking those constants is more than
@@ -222,38 +197,21 @@ module Helpers = struct
 
   let make_file id = Printf.sprintf "file_%d" id
 
-  type filename = string [@@deriving hash]
+  let gen_filename = int_bound (number_of_files_max - 1) >|= make_file
 
-  (* With [tezt-bam], the generator names are codified. They should
-     start with [gen_] followed by the name of the type, except if the
-     type is called [t] in that case the name is just [gen]. *)
-  let gen_filename =
-    let* n = int ~min:0 ~max:(number_of_files_max - 1) () in
-    return (make_file n)
+  type key = string * int
 
-  type key = filename * int [@@deriving hash]
+  let gen_key = pair gen_filename (int_bound (key_max - 1))
 
-  let gen_key =
-    let* filename = gen_filename in
-    let* key = int ~min:0 ~max:(key_max - 1) () in
-    return (filename, key)
+  type value = string
 
-  type value = String.t
-
-  (* A value of size one is well enough to test reads/writes. One
-     could update this test to test the case where the size of a value
-     is more than 4KiB. *)
-  let gen_value = string ~size:(return 1) ()
+  let gen_value = string_size ~gen:(char_range 'a' 'z') (pure value_size)
 
   type write_payload = {key : key; override : bool; default : bool}
-  [@@deriving hash]
 
   let gen_write_payload =
-    let open Bam.Std in
-    let* key = gen_key in
-    let* override = bool () in
-    let* default = bool () in
-    return {key; override; default}
+    triple gen_key bool bool >|= fun (key, override, default) ->
+    {key; override; default}
 
   let pp_write_payload fmt {key = file, key; override; default} =
     Format.fprintf
@@ -264,43 +222,22 @@ module Helpers = struct
       override
       default
 
-  (* The generator associated with this type will have a default
-     shrinking where the first constructor value is considered as
-     smaller than the second one, ...
-
-     As a consequence, the shrinking strategy will try to replace any
-     action by [Count_values] first, then [Read_value], ... *)
   type action =
-    | Count_values of filename
+    | Count_values of string
     | Read_value of key
     | Write_value of write_payload
-    | Remove_file of filename
+    | Remove_file of string
     | Read_values of key list
-  [@@deriving hash]
 
   let gen_action =
-    let open Bam.Std in
-    let count_values =
-      let* filename = gen_filename in
-      return (Count_values filename)
-    in
-    let read_value =
-      let* key = gen_key in
-      return (Read_value key)
-    in
-    let write_value =
-      let* write_payload = gen_write_payload in
-      return (Write_value write_payload)
-    in
-    let remove_file =
-      let* filename = gen_filename in
-      return (Remove_file filename)
-    in
-    let read_values =
-      let* keys = list ~size:(int ~max:5 ()) gen_key in
-      return (Read_values keys)
-    in
-    oneofg [count_values; read_value; write_value; remove_file; read_values]
+    oneof
+      [
+        (gen_filename >|= fun filename -> Count_values filename);
+        (gen_key >|= fun key -> Read_value key);
+        (gen_write_payload >|= fun payload -> Write_value payload);
+        (gen_filename >|= fun filename -> Remove_file filename);
+        (list_size (int_bound 5) gen_key >|= fun keys -> Read_values keys);
+      ]
 
   let pp_action fmt = function
     | Write_value payload -> Format.fprintf fmt "W%a" pp_write_payload payload
@@ -317,11 +254,9 @@ module Helpers = struct
     | Remove_file file -> Format.fprintf fmt "REMOVE[file=%s]" file
     | Count_values file -> Format.fprintf fmt "COUNT[file=%s]" file
 
-  type bind = Sequential | Parallel [@@deriving hash]
+  type bind = Sequential | Parallel
 
-  let gen_bind =
-    let open Bam.Std in
-    oneofl [Sequential; Parallel]
+  let gen_bind = oneofl [Sequential; Parallel]
 
   type parameters = {
     number_of_files : int;
@@ -329,17 +264,13 @@ module Helpers = struct
     read_values_seq_size : int;
     lru_size : int;
     value_size : int; (* in bytes *)
-    values : (key, value) Stdlib.Hashtbl.t; [@hash.ignore]
-    overwritten : (key, value) Stdlib.Hashtbl.t; [@hash.ignore]
+    values : (key, value) Stdlib.Hashtbl.t;
+    overwritten : (key, value) Stdlib.Hashtbl.t;
   }
-  [@@deriving hash]
 
   let gen_parameters =
-    let* number_of_files =
-      int ~min:number_of_files_max ~max:number_of_files_max ()
-    in
-    let* number_of_keys_per_file = int ~min:key_max ~max:key_max () in
-    let* read_values_seq_size = int ~min:1 ~max:key_max () in
+    let number_of_files = number_of_files_max in
+    let number_of_keys_per_file = key_max in
     let lru_size = max 0 (number_of_files - 2) in
     let all_keys =
       Stdlib.List.init number_of_files (fun file ->
@@ -347,25 +278,22 @@ module Helpers = struct
               (make_file file, key)))
       |> List.flatten
     in
-    (* The trick here is to declare an internal generator that we will
-       use twice just below. *)
-    let values_gen =
-      let* values = list ~size:(return (List.length all_keys)) gen_value in
-      let bindings = Stdlib.List.combine all_keys values in
-      return (bindings |> List.to_seq |> Stdlib.Hashtbl.of_seq)
+    let gen_values =
+      list_repeat (List.length all_keys) gen_value >|= fun values ->
+      Stdlib.List.combine all_keys values
+      |> List.to_seq |> Stdlib.Hashtbl.of_seq
     in
-    let* values = values_gen in
-    let* overwritten = values_gen in
-    return
-      {
-        number_of_files;
-        number_of_keys_per_file;
-        read_values_seq_size;
-        lru_size;
-        value_size;
-        values;
-        overwritten;
-      }
+    triple (int_range 1 key_max) gen_values gen_values
+    >|= fun (read_values_seq_size, values, overwritten) ->
+    {
+      number_of_files;
+      number_of_keys_per_file;
+      read_values_seq_size;
+      lru_size;
+      value_size;
+      values;
+      overwritten;
+    }
 
   let keys files_max keys_max =
     Stdlib.List.init (files_max - 1) (fun file ->
@@ -400,31 +328,10 @@ module Helpers = struct
      the next bind waits for the previous promises running or is done
      in parallel. This datatype does not allow to bind sequentially a
      group of parallel actions though. *)
-  type scenario = action * (bind * action) list [@@deriving hash]
+  type scenario = action * (bind * action) list
 
   let gen_scenario =
-    let open Bam.Std in
-    let bind_list =
-      (* The default shrinking strategy for list is [Prefix], this
-         means the shrinking will always tries to shrink to a prefix
-         of the list and reducing values of the list according to the
-         shrinking strategy of [value_gen].
-
-         It may not be always a good strategy, but it seems to work
-         pretty-well in practice. If you have to debug this test and
-         are not satisfied with counter-examples found by the
-         tezt-bam, you are invided to play with the various shrinking
-         strategies that are implemented with [tezt-bam]. *)
-      list
-        ~shrinker:Shrinker.Prefix
-          (* You can play with those values. I recommend not to
-             make it too low, since from past experience, the generator
-             may not detect issues that are detected with higher
-             values. *)
-        ~size:(int ~min:1 ~max:50 ())
-        (pair gen_bind gen_action)
-    in
-    pair gen_action bind_list
+    pair gen_action (list_size (int_range 1 50) (pair gen_bind gen_action))
 
   (* This printer is not ideal because it does not reflect well what
      is executed in parallel, what is not. Instead, we just print the
@@ -467,7 +374,18 @@ let run_scenario
       ~number_of_keys_per_file:4096
       ()
   in
-  let* left = L.init ~lru_size ~root_dir in
+  let with_store ~lru_size f =
+    let* store = L.init ~lru_size ~root_dir in
+    Lwt.try_bind
+      (fun () -> f store)
+      (fun result ->
+        let*! closed = L.close store in
+        Lwt.return (Result.bind result (fun () -> closed)))
+      (fun exn ->
+        let*! _ = L.close store in
+        Lwt.reraise exn)
+  in
+  with_store ~lru_size @@ fun left ->
   let* right = R.init ~lru_size ~root_dir in
   let action, next_actions = scenario in
   let compare_tzresult finalization pp_while pp_val left_result right_result =
@@ -571,20 +489,13 @@ let run_scenario
             right_result
     in
     let finalize () =
-      let* left = L.init ~lru_size:number_of_files ~root_dir in
-      let* () =
-        Seq.ES.iter
-          (fun (file, key) ->
-            let*! left_result = L.read_value left file_layout file key in
-            let*! right_result = R.read_value right file_layout file key in
-            compare_result
-              ~finalization:true
-              (file, key)
-              left_result
-              right_result)
-          (keys number_of_files number_of_keys_per_file |> Array.to_seq)
-      in
-      L.close left |> Lwt.map Result.ok
+      with_store ~lru_size:number_of_files @@ fun left ->
+      Seq.ES.iter
+        (fun (file, key) ->
+          let*! left_result = L.read_value left file_layout file key in
+          let*! right_result = R.read_value right file_layout file key in
+          compare_result ~finalization:true (file, key) left_result right_result)
+        (keys number_of_files number_of_keys_per_file |> Array.to_seq)
     in
     match next_actions with
     | [] ->
@@ -594,8 +505,7 @@ let run_scenario
             (function Ok () -> return_unit | Error err -> fail err)
             promises_running_seq
         in
-        let* _ = finalize () in
-        return (left, right)
+        finalize ()
     | (Sequential, action) :: next_actions ->
         let* () = promise in
         let* () =
@@ -629,9 +539,7 @@ let run_scenario
         let promises_running_seq = Seq_s.cons_s promise promises_running_seq in
         run_actions action next_actions promises_running_seq
   in
-  let* result = run_actions action next_actions Seq_s.empty in
-  let*! _ = L.close left in
-  return result
+  run_actions action next_actions Seq_s.empty
 
 let pp fmt (scenario, parameters) =
   Format.fprintf
@@ -642,36 +550,29 @@ let pp fmt (scenario, parameters) =
     pp_scenario
     scenario
 
-module SS = Set.Make (struct
-  type t = scenario * parameters
-
-  let compare = compare
-end)
-
-let set = ref SS.empty
-
-module SI = Set.Make (Int)
-
-let count = ref SI.empty
-
-let printed = ref false
-
-let sequential_test =
-  let open Tezt_bam in
-  let property (scenario, parameters) =
-    let promise = run_scenario parameters scenario in
-    match Lwt_main.run promise with
-    | Ok _ -> Ok ()
-    | Error err ->
-        Error (`Fail (Format.asprintf "%a" Error_monad.pp_print_trace err))
+(* The previous 20-second budget ran about 1,600 cases locally. *)
+let () =
+  let count = 2000 in
+  let title = "key-value store sequential writes/reads" in
+  Tezt_core.Test.register ~__FILE__ ~title ~tags:["kvs"; "qcheck"] ~seed:Random
+  @@ fun () ->
+  let seen = Stdlib.Hashtbl.create count in
+  let property =
+    QCheck2.Test.make
+      ~name:title
+      ~count
+      ~print:(Format.asprintf "%a" pp)
+      QCheck2.Gen.(pair gen_scenario gen_parameters)
+      (fun (scenario, parameters) ->
+        match Lwt_main.run (run_scenario parameters scenario) with
+        | Ok () ->
+            Stdlib.Hashtbl.replace seen scenario () ;
+            true
+        | Error err ->
+            QCheck2.Test.fail_reportf "%a" Error_monad.pp_print_trace err)
   in
-  Pbt.register
-    ~pp
-    ~hash:[%hash: scenario * parameters]
-    ~stop_after:(`Timeout 20.)
-    ~title:"key-value store sequential writes/reads"
-    ~__FILE__
-    ~tags:["kvs"]
-    ~gen:(Bam.Std.pair gen_scenario gen_parameters)
-    ~property
-    ()
+  QCheck2.Test.check_exn ~rand:(Random.get_state ()) property ;
+  let distinct = Stdlib.Hashtbl.length seen in
+  if distinct < 50 || 10 * distinct < count then
+    Tezt_core.Test.fail "Only %d distinct scenarios out of %d" distinct count ;
+  Lwt.return_unit
