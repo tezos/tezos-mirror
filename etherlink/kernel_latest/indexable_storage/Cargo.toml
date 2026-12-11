@@ -11,7 +11,7 @@ license = "MIT"
 [dependencies]
 thiserror.workspace = true
 tezos-smart-rollup-keyspace.workspace = true
-tezos-storage.workspace = true
+tezosx-types.workspace = true
 
 [dev-dependencies]
 tezos-evm-runtime.workspace = true

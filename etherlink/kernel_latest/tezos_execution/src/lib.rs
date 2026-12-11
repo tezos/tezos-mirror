@@ -46,8 +46,7 @@ use tezos_evm_runtime::snapshot::SnapshotError;
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::PublicKey;
 use tezos_smart_rollup_host::storage::StorageV1;
-use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
-use tezos_storage::error::Error as StorageError;
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError, KeySpaceLoader};
 use tezos_tezlink::lazy_storage_diff::LazyStorageDiffList;
 use tezos_tezlink::operation::{
     ManagerOperationContentConv, ManagerOperationField as _, Operation,
@@ -1632,7 +1631,7 @@ where
                     MeteredReadError::Storage(err) => err.into(),
                 })?;
             let exec_ctx = ExecCtx::create(
-                tc_ctx.rk.tez_accounts_mut(),
+                tc_ctx.rk.tez_accounts(),
                 sender_account,
                 &dest_account,
                 amount,
@@ -1898,12 +1897,12 @@ pub enum AliasUpgradeError {
     /// own storage typed against the shared code; a storage-type change would
     /// brick every alias at its next execution.
     StorageTypeChanged,
-    /// Durable-storage failure while reading or writing the slot.
-    Storage(StorageError),
+    /// The write of the new implementation failed.
+    Storage(KeySpaceError),
 }
 
-impl From<StorageError> for AliasUpgradeError {
-    fn from(e: StorageError) -> Self {
+impl From<KeySpaceError> for AliasUpgradeError {
+    fn from(e: KeySpaceError) -> Self {
         Self::Storage(e)
     }
 }
@@ -1983,8 +1982,7 @@ pub fn upgrade_alias_implementation(
     }
 
     // One write upgrades every alias.
-    account_storage::write_alias_implementation(tez_accounts, new_code)
-        .map_err(StorageError::from)?;
+    account_storage::write_alias_implementation(tez_accounts, new_code)?;
     Ok(())
 }
 

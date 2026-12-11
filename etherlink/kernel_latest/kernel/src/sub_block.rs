@@ -20,7 +20,7 @@ use crate::{
     error::Error,
     fees::DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER,
     gas_price::base_fee_per_gas,
-    retrieve_da_fee,
+    read_or_init_da_fee,
     storage::{self, read_michelson_to_evm_gas_multiplier, read_sequencer_pool_address},
     upgrade,
 };
@@ -161,7 +161,7 @@ fn block_constants(
 ) -> Result<TezosXBlockConstants, Error> {
     let coinbase =
         read_sequencer_pool_address(bk.common_world_state()).unwrap_or_default();
-    let da_fee_per_byte = retrieve_da_fee(bk.evm_world_state_mut())?;
+    let da_fee_per_byte = read_or_init_da_fee(bk.evm_world_state_mut())?;
     let minimum_base_fee_per_gas = config.get_limits().minimum_base_fee_per_gas;
     let base_fee_per_gas =
         base_fee_per_gas(bk.common_world_state(), timestamp, minimum_base_fee_per_gas);

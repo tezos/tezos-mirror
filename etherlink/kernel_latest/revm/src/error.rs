@@ -15,10 +15,10 @@ use revm::{
     interpreter::Gas,
     primitives::B256,
 };
+use tezos_data_encoding::enc::BinError;
 use tezos_evm_runtime::runtime_keyspaces::BigMapError;
 use tezos_evm_runtime::snapshot::SnapshotError;
 use tezos_indexable_storage::IndexableStorageError;
-use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_keyspace::{ErrorKind, KeyError, KeySpaceError, ReadKind};
 use tezosx_interfaces::{KernelStorageError, TezosXRuntimeError};
 use tezosx_token::TokenError;
@@ -28,8 +28,6 @@ use thiserror::Error;
 /// Failures from the EVM database when reading or writing storage
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum EvmDbError {
-    #[error("Runtime error: {0}")]
-    Runtime(#[from] RuntimeError),
     #[error(transparent)]
     Key(#[from] KeyError),
     #[error(transparent)]
@@ -39,8 +37,20 @@ pub enum EvmDbError {
         hash: B256,
         source: BytecodeDecodeError,
     },
+    /// The code of a legacy account does not validate during the migration of
+    /// the account.
+    #[error("Legacy bytecode at {hash} failed validation: {source}")]
+    InvalidLegacyBytecode {
+        /// The code hash of the account.
+        hash: B256,
+        /// Why the code does not validate.
+        source: BytecodeDecodeError,
+    },
     #[error("Bytes from storage had length {actual}, expected {expected}")]
     UnexpectedBytesLength { expected: usize, actual: usize },
+    /// The origin of an account info record does not encode.
+    #[error("Account origin does not encode: {0}")]
+    OriginEncoding(BinError),
     #[error("Account balance overflow: balance={current}, amount={amount}")]
     BalanceOverflow { current: Wei, amount: Wei },
     #[error("Account balance underflow: balance={current}, amount={amount}")]
@@ -60,7 +70,6 @@ impl DBErrorMarker for EvmDbError {}
 impl IntoWithRemainder for EvmDbError {
     fn into_with_remainder(self, gas: Gas) -> CustomPrecompileError {
         match self {
-            EvmDbError::Runtime(e) => e.into_with_remainder(gas),
             // A stored value that does not decode is a fault of the state,
             // not of the call.
             EvmDbError::KeySpace(e)
@@ -70,6 +79,14 @@ impl IntoWithRemainder for EvmDbError {
                 ) =>
             {
                 CustomPrecompileAbort::KeySpaceRead(e).into()
+            }
+            EvmDbError::InvalidLegacyBytecode { hash, source } => {
+                CustomPrecompileAbort::InvalidBytecode { hash, source }.into()
+            }
+            // An origin that cannot encode is a fault of the stored state,
+            // not a fault of the precompile call.
+            EvmDbError::OriginEncoding(source) => {
+                CustomPrecompileAbort::InvalidOrigin(source).into()
             }
             other => CustomPrecompileError::Revert(other.to_string(), gas),
         }
@@ -84,8 +101,6 @@ impl IntoWithRemainder for EvmDbError {
 /// - validation
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum EvmKernelError {
-    #[error("Runtime error: {0}")]
-    Runtime(#[from] RuntimeError),
     #[error(transparent)]
     Key(#[from] KeyError),
     #[error(transparent)]
@@ -198,7 +213,8 @@ impl From<EvmDbError> for KernelStorageError {
 impl From<EvmDbError> for TezosXRuntimeError {
     fn from(value: EvmDbError) -> Self {
         match value {
-            EvmDbError::Runtime(err) => TezosXRuntimeError::Runtime(err),
+            EvmDbError::Key(err) => TezosXRuntimeError::Key(err),
+            EvmDbError::KeySpace(err) => TezosXRuntimeError::KeySpace(err),
             other => TezosXRuntimeError::Storage(other.into()),
         }
     }
@@ -207,7 +223,8 @@ impl From<EvmDbError> for TezosXRuntimeError {
 impl From<EvmKernelError> for TezosXRuntimeError {
     fn from(value: EvmKernelError) -> Self {
         match value {
-            EvmKernelError::Runtime(err) => TezosXRuntimeError::Runtime(err),
+            EvmKernelError::Key(err) => TezosXRuntimeError::Key(err),
+            EvmKernelError::KeySpace(err) => err.into(),
             EvmKernelError::Snapshot(err) => {
                 TezosXRuntimeError::Snapshot(err.to_string())
             }
@@ -249,6 +266,23 @@ mod tests {
         ))
     }
 
+    #[test]
+    fn invalid_bytecode_outside_migration_reverts() {
+        use revm::{bytecode::Bytecode, primitives::Bytes};
+
+        let source =
+            Bytecode::new_raw_checked(Bytes::from_static(&[0xef, 1, 0])).unwrap_err();
+        let error = EvmDbError::InvalidBytecode {
+            hash: B256::ZERO,
+            source,
+        };
+        let gas = Gas::new(73);
+        assert!(matches!(
+            error.into_with_remainder(gas),
+            CustomPrecompileError::Revert(_, remaining) if remaining == gas
+        ));
+    }
+
     /// Makes sure that a stored value that does not decode aborts the
     /// precompile call.
     #[test]
@@ -271,6 +305,17 @@ mod tests {
         assert!(matches!(
             error.into_with_remainder(Gas::new(0)),
             CustomPrecompileError::Revert(_, _)
+        ));
+    }
+
+    /// Makes sure that an origin encoding error aborts the precompile call.
+    #[test]
+    fn origin_encoding_error_aborts() {
+        let origin =
+            EvmDbError::OriginEncoding(BinError::custom("invalid origin".to_string()));
+        assert!(matches!(
+            origin.into_with_remainder(Gas::new(0)),
+            CustomPrecompileError::Abort(CustomPrecompileAbort::InvalidOrigin(_))
         ));
     }
 }

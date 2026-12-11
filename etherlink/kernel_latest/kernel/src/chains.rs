@@ -9,7 +9,6 @@ use crate::{
     bridge::{execute_tezlink_deposit, Deposit},
     configuration::EVM_CHAIN_ID,
     delayed_inbox::DelayedInbox,
-    error,
     fees::{DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER, MINIMUM_BASE_FEE_PER_GAS},
     journal::{
         inside_top_level_call_from_tezos_operation, with_tezosx_journal, TezosXHashes,
@@ -50,7 +49,7 @@ use tezos_execution::{
 use tezos_smart_rollup::types::Timestamp;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
-use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError, KeySpaceLoader};
 use tezos_tezlink::{
     block::{AppliedOperation, TezBlock},
     enc_wrappers::BlockNumber,
@@ -391,15 +390,15 @@ pub struct TezosXBlockConstants {
 
 fn read_or_init_michelson_to_evm_gas_multiplier(
     evm_world_state: &mut impl KeySpace,
-) -> u64 {
+) -> Result<u64, KeySpaceError> {
     match read_michelson_to_evm_gas_multiplier(evm_world_state) {
-        Some(value) => value,
+        Some(value) => Ok(value),
         None => {
-            let _ = store_michelson_to_evm_gas_multiplier(
+            store_michelson_to_evm_gas_multiplier(
                 evm_world_state,
                 DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER,
-            );
-            DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER
+            )?;
+            Ok(DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER)
         }
     }
 }
@@ -431,7 +430,7 @@ impl TezosXChainConfig {
             .to_mutez_exact()
             .map_err(|_| crate::Error::InvalidConversion)?;
         let michelson_to_evm_gas_multiplier =
-            read_or_init_michelson_to_evm_gas_multiplier(evm_world_state);
+            read_or_init_michelson_to_evm_gas_multiplier(evm_world_state)?;
         Ok(TezosXBlockConstants {
             evm_runtime_block_constants: block_in_progress.constants(
                 self.evm_chain_id,
@@ -487,9 +486,9 @@ impl TezosXChainConfig {
                 // operations and Ethereum transactions, prefixed by
                 // 0x00 or 0x01 respectively.
                 let Some((tag, tx_common)) = bytes.split_first() else {
-                    return Err(error::Error::NomReadError(
-                        "Unexpected empty transaction.".to_string(),
-                    ))?;
+                    return Err(
+                        DecoderError::Custom("Unexpected empty transaction.").into()
+                    );
                 };
                 match RuntimeId::try_from(*tag) {
                     Ok(RuntimeId::Tezos) => {
@@ -829,8 +828,7 @@ impl TezosXChainConfig {
 }
 
 fn tezos_operation_from_bytes(bytes: &[u8]) -> anyhow::Result<TezlinkOperation> {
-    let operation = Operation::nom_read_exact(bytes)
-        .map_err(|decode_error| error::Error::NomReadError(decode_error.to_string()))?;
+    let operation = Operation::nom_read_exact(bytes)?;
     let tx_hash = operation.hash()?.into();
     Ok(TezlinkOperation {
         tx_hash,
@@ -1279,6 +1277,18 @@ mod tests {
         let encoded = rlp::encode(&content);
         let decoded: TezlinkContent = rlp::decode(&encoded).unwrap();
         assert_eq!(decoded, content);
+    }
+
+    #[test]
+    fn a_tezos_operation_that_does_not_decode_keeps_its_decoding_error() {
+        use tezos_data_encoding::nom::error::NomReadExactError;
+
+        let error =
+            TezosXChainConfig::transaction_from_bytes(&[0x00, 0xff], 1).unwrap_err();
+        assert!(
+            error.downcast_ref::<NomReadExactError>().is_some(),
+            "unexpected error: {error:?}"
+        );
     }
 
     #[test]

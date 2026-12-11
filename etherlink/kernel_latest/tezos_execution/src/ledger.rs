@@ -7,13 +7,12 @@
 
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup_keyspace::{KeyError, KeySpace, KeySpaceError};
-use tezos_storage::error::StorageReadErrorKind;
 use tezos_tezlink::operation_result::{Balance, BalanceUpdate, UpdateOrigin};
 use tezosx_token::{
     AccountRef, Change, Sink, Source, TezosHolder, TezosLedger, TokenError,
     TransferUpdates,
 };
-use tezosx_types::Mutez;
+use tezosx_types::{Mutez, StorageReadErrorKind};
 
 use crate::account_storage::{TezosAccount, TezosOriginatedAccount};
 use crate::context;

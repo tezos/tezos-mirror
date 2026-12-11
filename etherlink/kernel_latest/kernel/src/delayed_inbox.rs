@@ -405,7 +405,7 @@ impl DelayedInbox {
     ) -> Result<bool> {
         // Every read below resolves against the threaded `/base` handle.
         let now = read_last_info_per_level_timestamp(base)?;
-        let configured_timeout = storage::delayed_inbox_timeout(base)?;
+        let configured_timeout = storage::read_delayed_inbox_timeout_or_default(base);
         // Apply the two-week floor until the sunset, except on the sandbox chain.
         let floored = evm_chain_id != U256::from(EVM_CHAIN_ID)
             && now.as_u64() < DELAYED_INBOX_TIMEOUT_FLOOR_SUNSET;
@@ -415,7 +415,7 @@ impl DelayedInbox {
             configured_timeout
         };
         let current_level = storage::read_l1_level(base)?;
-        let min_levels = storage::delayed_inbox_min_levels(base)?;
+        let min_levels = storage::read_delayed_inbox_min_levels_or_default(base);
         let popped =
             self.first_if_timed_out(base, now, timeout, current_level, min_levels)?;
         Ok(popped.is_some())

@@ -25,7 +25,6 @@ use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeyError, KeySpace, KeySpaceError, KeySpaceLoader};
-use tezos_storage::error::StorageReadErrorKind;
 use tezos_tezlink::block::AppliedOperation;
 use tezos_tezlink::operation_result::{
     ApplyOperationError, ContentResult, InternalOperationSum, TransferError,
@@ -42,9 +41,10 @@ use tezosx_interfaces::{
     X_TEZOS_TIMESTAMP,
 };
 use tezosx_journal::TezosXJournal;
-use tezosx_types::Mutez;
+use tezosx_types::{Mutez, StorageReadErrorKind};
 
 use crate::account_storage::TezosAccount;
+use crate::context::OriginReadError;
 use crate::mir_ctx::{
     HasContractAccount, HasCracChainDepth, HasCrossRuntime, HasDelegatedStorageCost,
     HasOperationGas, HasOriginLookup, HasSourcePublicKey,
@@ -1733,9 +1733,7 @@ where
             TezosXRuntimeError::OutOfGas => mir::interpreter::InterpretError::OutOfGas,
             TezosXRuntimeError::RuntimeNotFound(_)
             | TezosXRuntimeError::ConversionError(_)
-            | TezosXRuntimeError::Runtime(_)
             | TezosXRuntimeError::Storage(_)
-            | TezosXRuntimeError::Path(_)
             | TezosXRuntimeError::Custom(_)
             | TezosXRuntimeError::BadRequest(_)
             | TezosXRuntimeError::NotFound(_)
@@ -2134,8 +2132,7 @@ where
         fn read_origin_for_address(
             &self,
             address: &AddressHash,
-        ) -> Result<Option<tezosx_interfaces::Origin>, tezos_storage::error::Error>
-        {
+        ) -> Result<Option<tezosx_interfaces::Origin>, OriginReadError> {
             crate::context::read_origin_for_address(self.tez_accounts, address)
         }
     }
@@ -5403,7 +5400,7 @@ pub(crate) mod tests {
         fn read_origin_for_address(
             &self,
             _address: &AddressHash,
-        ) -> Result<Option<Origin>, tezos_storage::error::Error> {
+        ) -> Result<Option<Origin>, OriginReadError> {
             Ok(self.0.clone())
         }
     }

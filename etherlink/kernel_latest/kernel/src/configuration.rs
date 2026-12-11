@@ -33,7 +33,7 @@ use tezos_evm_runtime::runtime::evm_node_flag;
 use tezos_evm_runtime::runtime_keyspaces::BlueprintKeyspaces;
 use tezos_smart_rollup_encoding::public_key::PublicKey;
 use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError};
-use tezos_storage::error::StorageReadErrorKind;
+use tezosx_types::StorageReadErrorKind;
 
 /// EVM chain id of the sandbox chain that the test suites run on.
 pub const EVM_CHAIN_ID: u32 = 1337;

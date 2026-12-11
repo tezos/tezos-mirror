@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 use revm_interpreter::Gas;
-use tezos_smart_rollup_host::runtime::RuntimeError;
+use tezos_data_encoding::enc::BinError;
 use tezos_smart_rollup_keyspace::KeySpaceError;
 use tezosx_types::StorageReadErrorKind;
 use thiserror::Error;
@@ -13,11 +13,18 @@ use thiserror::Error;
 /// never caught by the provider.
 #[derive(Debug, Error)]
 pub enum CustomPrecompileAbort {
-    #[error("Runtime error: {0}")]
-    Runtime(RuntimeError),
+    /// Bytecode in a legacy account failed validation during migration.
+    #[error("Bytecode at {hash} failed validation: {source}")]
+    InvalidBytecode {
+        hash: alloy_primitives::B256,
+        source: revm_interpreter::bytecode::BytecodeDecodeError,
+    },
     /// A keyspace read failed.
     #[error(transparent)]
     KeySpaceRead(#[from] KeySpaceError<StorageReadErrorKind>),
+    /// An account origin cannot encode.
+    #[error("account origin cannot encode: {0}")]
+    InvalidOrigin(#[from] BinError),
     #[error("cross-runtime call block abort: {0}")]
     Crac(String),
 }
@@ -43,15 +50,4 @@ impl From<CustomPrecompileAbort> for CustomPrecompileError {
 /// attaching the remaining `gas` to revert outcomes.
 pub trait IntoWithRemainder {
     fn into_with_remainder(self, gas: Gas) -> CustomPrecompileError;
-}
-
-impl IntoWithRemainder for RuntimeError {
-    fn into_with_remainder(self, gas: Gas) -> CustomPrecompileError {
-        match self {
-            RuntimeError::PathNotFound => {
-                CustomPrecompileError::Revert("Path not found".to_string(), gas)
-            }
-            other => CustomPrecompileError::Abort(CustomPrecompileAbort::Runtime(other)),
-        }
-    }
 }

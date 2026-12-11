@@ -365,7 +365,7 @@ where
 /// keeps propagating as a `5xx`. Rather than flattening it all into
 /// `Custom`, the storage/runtime variants reuse the typed `EvmDbError` /
 /// `EvmKernelError` → `TezosXRuntimeError` translations (c840d70cfcc4) so a
-/// storage fault stays tagged `Storage`/`Runtime`; only the genuinely
+/// storage fault stays tagged `Storage`/`Key`/`KeySpace`; only the genuinely
 /// opaque `EVMError::Header`/`Custom`/`CustomAny` fall back to `Custom`. The match is
 /// intentionally exhaustive (no `_`): a new `EvmRunError`/`EVMError`
 /// variant must fail to compile so a human classifies it instead of
@@ -380,8 +380,9 @@ fn classify_evm_run_error(context: &str, e: EvmRunError) -> TezosXRuntimeError {
         EvmRunError::RevmDB(EVMError::Transaction(_)) => {
             TezosXRuntimeError::BadRequest(message)
         }
-        // Storage / runtime faults: reuse the typed translations so they
-        // keep their `Storage` / `Runtime` tag instead of becoming `Custom`.
+        // Storage / runtime faults: reuse the typed translations so they keep
+        // their `Storage` / `Key` / `KeySpace` tag instead of
+        // becoming `Custom`.
         EvmRunError::DB(db) | EvmRunError::RevmDB(EVMError::Database(db)) => db.into(),
         EvmRunError::Kernel(kernel) => kernel.into(),
         // No richer typing available for these → keep them opaque.

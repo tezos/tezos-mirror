@@ -1271,9 +1271,9 @@ dependencies = [
  "rlp",
  "tezos-evm-logging-latest",
  "tezos-smart-rollup-encoding",
- "tezos-smart-rollup-host",
  "tezos-smart-rollup-keyspace",
  "tezos_crypto_rs",
+ "tezos_data_encoding",
  "tezos_ethereum_latest",
  "tezosx-types",
  "thiserror 1.0.69",
@@ -1320,7 +1320,6 @@ dependencies = [
  "tezos-smart-rollup-keyspace",
  "tezos-smart-rollup-mock",
  "tezos-smart-rollup-panic-hook",
- "tezos-smart-rollup-storage",
  "tezos-storage-latest",
  "tezos-tracing-latest",
  "tezos_crypto_rs",
@@ -3423,7 +3422,7 @@ dependencies = [
  "tezos-evm-runtime-latest",
  "tezos-smart-rollup-host",
  "tezos-smart-rollup-keyspace",
- "tezos-storage-latest",
+ "tezosx-types",
  "thiserror 1.0.69",
 ]
 
@@ -3452,7 +3451,6 @@ dependencies = [
  "tezos-smart-rollup-host",
  "tezos-smart-rollup-macros",
  "tezos-smart-rollup-mock",
- "tezos-smart-rollup-storage",
  "tezos_data_encoding",
 ]
 
@@ -3578,28 +3576,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "tezos-smart-rollup-storage"
-version = "0.2.2"
-dependencies = [
- "tezos-smart-rollup-debug",
- "tezos-smart-rollup-host",
- "thiserror 2.0.18",
-]
-
-[[package]]
 name = "tezos-storage-latest"
 version = "0.1.0"
 dependencies = [
- "num-bigint",
- "rlp",
  "tezos-evm-runtime-latest",
  "tezos-smart-rollup-host",
  "tezos-smart-rollup-keyspace",
- "tezos-smart-rollup-storage",
  "tezos_crypto_rs",
  "tezos_data_encoding",
  "tezosx-types",
- "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -3821,7 +3806,6 @@ dependencies = [
  "nom",
  "num-bigint",
  "primitive-types",
- "tezos-smart-rollup-host",
  "tezos-smart-rollup-keyspace",
  "tezos_crypto_rs",
  "tezos_data_encoding",

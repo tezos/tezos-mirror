@@ -325,9 +325,8 @@ where
     }
 }
 
-// A precompile read that returns a `PrecompileStateError` aborts only on a
-// runtime error other than a missing path. `ticketer` returns a `KeySpaceError`,
-// which the outbox precompile turns into an abort.
+// A precompile read that returns a `PrecompileStateError` reverts. `ticketer`
+// returns a `KeySpaceError`, which the outbox precompile turns into an abort.
 impl<Host, R: Registry<Journal = tezosx_journal::TezosXJournal>>
     DatabasePrecompileStateChanges for EtherlinkVMDB<'_, '_, Host, R>
 where

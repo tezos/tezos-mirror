@@ -11,9 +11,11 @@ use revm::{
 use rlp::{Decodable, Rlp};
 use tezos_crypto_rs::hash::ContractKt1Hash;
 use tezos_crypto_rs::public_key::PublicKey;
-use tezos_data_encoding::{enc::BinWriter, nom::NomReader};
+use tezos_data_encoding::{
+    enc::{BinError, BinWriter},
+    nom::NomReader,
+};
 use tezos_ethereum::keyspace::{KeySpaceExtHash, KeySpaceExtU256};
-use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_keyspace::extensions::{KeySpaceExtNum, KeySpaceExtRlp};
 use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceError, ReadKind};
 use tezos_storage::keyspace::KeySpaceExtB58;
@@ -163,15 +165,15 @@ impl AccountOrigin {
     /// Byte representation used as the fourth field of the info
     /// record: the tag, followed by the binary [`AliasInfo`] payload
     /// for the `Alias` arm.
-    fn to_bytes(&self) -> Result<Vec<u8>, rlp::DecoderError> {
+    ///
+    /// Errors with the [`BinError`] of the payload when it does not encode.
+    fn to_bytes(&self) -> Result<Vec<u8>, BinError> {
         match self {
             AccountOrigin::Unclassified => Ok(vec![Self::UNCLASSIFIED_TAG]),
             AccountOrigin::Native => Ok(vec![Self::NATIVE_TAG]),
             AccountOrigin::Alias(alias_info) => {
                 let mut bytes = vec![Self::ALIAS_TAG];
-                alias_info.bin_write(&mut bytes).map_err(|_| {
-                    rlp::DecoderError::Custom("Alias payload failed to encode")
-                })?;
+                alias_info.bin_write(&mut bytes)?;
                 Ok(bytes)
             }
         }
@@ -273,10 +275,7 @@ impl AccountInfo {
     }
 
     fn rlp_bytes_checked(&self) -> Result<Vec<u8>, EvmDbError> {
-        let origin_bytes = self
-            .origin
-            .to_bytes()
-            .map_err(|_| RuntimeError::DecodingError)?;
+        let origin_bytes = self.origin.to_bytes().map_err(EvmDbError::OriginEncoding)?;
         let mut s = rlp::RlpStream::new();
         s.begin_list(4);
         s.append(&self.balance.to_le_bytes::<32>().as_slice());
@@ -466,7 +465,10 @@ impl StorageAccount {
             CodeStorage::add(
                 eth_accounts,
                 Bytecode::new_raw_checked(Bytes::from(bytes))
-                    .map_err(|_| RuntimeError::DecodingError)?
+                    .map_err(|source| EvmDbError::InvalidLegacyBytecode {
+                        hash: info.code_hash,
+                        source,
+                    })?
                     .original_byte_slice(),
                 Some(info.code_hash),
             )?;
@@ -1017,6 +1019,32 @@ mod test {
             let read_back = account.info(eth_accounts).unwrap().origin;
             assert_eq!(read_back, origin);
         }
+    }
+
+    #[test]
+    fn invalid_legacy_bytecode_aborts_the_precompile() {
+        use crate::storage::world_state_handler::{StorageAccount, CODE};
+        use evm_types::{
+            CustomPrecompileAbort, CustomPrecompileError, IntoWithRemainder,
+        };
+        use revm::interpreter::Gas;
+        use revm::primitives::Address;
+
+        let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let eth_accounts = rk.eth_accounts_mut();
+        let account = StorageAccount::from_address(&Address::ZERO).unwrap();
+        // The EIP-7702 prefix without the delegate address that must follow it.
+        eth_accounts
+            .set(&account.segment_key(&CODE).unwrap(), [0xef, 0x01, 0x00])
+            .unwrap();
+
+        let err = account.info(eth_accounts).unwrap_err();
+        assert!(matches!(
+            err.into_with_remainder(Gas::new(0)),
+            CustomPrecompileError::Abort(CustomPrecompileAbort::InvalidBytecode { hash, .. })
+                if hash == KECCAK_EMPTY
+        ));
     }
 
     // In-place upgrades follow the production transitions, which only

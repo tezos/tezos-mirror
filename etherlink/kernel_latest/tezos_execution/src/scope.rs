@@ -172,6 +172,7 @@ fn safe_copy_error(err: SafeCopyError) -> OperationError {
         }
         SafeCopyError::Storage(err) => OperationError::RuntimeError(err),
         SafeCopyError::BigMap(BigMapError::UnsupportedInSafeCopy)
+        | SafeCopyError::Path(_)
         | SafeCopyError::SavepointsOpen(_)
         | SafeCopyError::ResumedUnderSavepoints(_)
         | SafeCopyError::NotACopy

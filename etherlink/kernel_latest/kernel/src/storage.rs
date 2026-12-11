@@ -25,7 +25,6 @@ use tezos_evm_runtime::runtime_keyspaces::{
     load_in_safe_copy, COMMON_WORLD_STATE_KEYSPACE_NAME,
 };
 use tezos_indexable_storage::KeyspaceIndexableStorage;
-use tezos_smart_rollup::host::RuntimeError;
 use tezos_smart_rollup_encoding::public_key_hash::PublicKeyHash;
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
 #[cfg(test)]
@@ -39,7 +38,7 @@ use tezos_smart_rollup_keyspace::{
 use tezos_storage::keyspace::KeySpaceExtB58;
 use tezosx_types::StorageReadErrorKind;
 
-use crate::error::{ChunkedTransactionError, Error};
+use crate::error::ChunkedTransactionError;
 use rlp::{Decodable, DecoderError, Encodable, Rlp, RlpStream};
 use tezos_ethereum::rlp_helpers::{
     check_is_list, decode_tx_hash, FromRlpBytes, VersionedEncoding,
@@ -691,28 +690,31 @@ pub fn store_sequencer_pool_address(
     common_world_state.set(&SEQUENCER_POOL_KEY, address.to_fixed_bytes())
 }
 
-/// The error a missing key reads as, for the integer accessors that require
-/// one to be present.
-fn path_not_found() -> tezos_storage::error::Error {
-    tezos_storage::error::Error::Runtime(RuntimeError::PathNotFound)
+/// Reads the last L1 level seen from `/base`.
+///
+/// Errors with [`StorageReadErrorKind::NotFound`] when it is absent or holds
+/// fewer than 4 bytes.
+pub fn read_l1_level(
+    base: &impl KeySpace,
+) -> Result<u32, KeySpaceError<StorageReadErrorKind>> {
+    base.get_le(&L1_LEVEL_KEY).ok_or_else(|| {
+        KeySpaceError::read(
+            base.name(),
+            &L1_LEVEL_KEY,
+            ReadKind::Ext(StorageReadErrorKind::NotFound),
+        )
+    })
 }
 
-pub fn read_l1_level(base: &impl KeySpace) -> Result<u32, Error> {
-    base.get_le(&L1_LEVEL_KEY)
-        .ok_or_else(|| path_not_found().into())
-}
-
-pub fn store_l1_level(base: &mut impl KeySpace, level: u32) -> Result<(), Error> {
-    base.store_le(&L1_LEVEL_KEY, &level)?;
-    Ok(())
+pub fn store_l1_level(base: &mut impl KeySpace, level: u32) -> Result<(), KeySpaceError> {
+    base.store_le(&L1_LEVEL_KEY, &level)
 }
 
 pub fn store_last_info_per_level_timestamp(
     base: &mut impl KeySpace,
     timestamp: Timestamp,
-) -> Result<(), Error> {
-    base.store_le(&INFO_PER_LEVEL_TIMESTAMP_KEY, &timestamp.i64())?;
-    Ok(())
+) -> Result<(), KeySpaceError> {
+    base.store_le(&INFO_PER_LEVEL_TIMESTAMP_KEY, &timestamp.i64())
 }
 
 /// Reads the timestamp of the last info-per-level message from `/base`.
@@ -760,13 +762,12 @@ pub fn read_maximum_allowed_ticks(base: &impl KeySpace) -> Option<u64> {
     base.get_le(&MAXIMUM_ALLOWED_TICKS_KEY)
 }
 
-pub fn enter_stage_one(base: &mut impl KeySpace) -> Result<(), Error> {
-    base.set(&STAGE_ONE_WITNESS_KEY, b"").map_err(Error::from)
+pub fn enter_stage_one(base: &mut impl KeySpace) -> Result<(), KeySpaceError> {
+    base.set(&STAGE_ONE_WITNESS_KEY, b"")
 }
 
-pub fn leave_stage_one(base: &mut impl KeySpace) -> Result<(), Error> {
+pub fn leave_stage_one(base: &mut impl KeySpace) {
     base.delete(&STAGE_ONE_WITNESS_KEY);
-    Ok(())
 }
 
 pub fn inside_stage_one(base: &impl KeySpace) -> bool {
@@ -824,23 +825,33 @@ pub fn read_storage_version(
     }
 }
 
-pub fn read_kernel_version(base: &impl KeySpace) -> Result<String, Error> {
+/// Reads the version of the kernel that last ran, from `/base`, or `None` when
+/// it is absent.
+///
+/// Errors with [`StorageReadErrorKind::InvalidUtf8`] when the value is not UTF-8
+/// text.
+pub fn read_kernel_version(
+    base: &impl KeySpace,
+) -> Result<Option<String>, KeySpaceError<StorageReadErrorKind>> {
     match base.get(&KERNEL_VERSION_KEY) {
-        Some(bytes) => {
-            let kernel_version =
-                std::str::from_utf8(&bytes).map_err(|_| Error::InvalidConversion)?;
-            Ok(kernel_version.to_owned())
-        }
-        None => Err(RuntimeError::PathNotFound.into()),
+        None => Ok(None),
+        Some(bytes) => String::from_utf8(bytes).map(Some).map_err(|err| {
+            KeySpaceError::read(
+                base.name(),
+                &KERNEL_VERSION_KEY,
+                ReadKind::Ext(StorageReadErrorKind::InvalidUtf8(err)),
+            )
+        }),
     }
 }
 
+/// Writes `kernel_version` as the version of the kernel that last ran, in
+/// `/base`. Errors when the write fails.
 pub fn store_kernel_version(
     base: &mut impl KeySpace,
     kernel_version: &str,
-) -> Result<(), Error> {
+) -> Result<(), KeySpaceError> {
     base.set(&KERNEL_VERSION_KEY, kernel_version.as_bytes())
-        .map_err(Error::from)
 }
 
 // DO NOT RENAME: function name is used during benchmark
@@ -1002,7 +1013,7 @@ pub fn store_event(base: &mut impl KeySpace, event: &Event) -> anyhow::Result<()
         .map_err(Into::into)
 }
 
-pub fn delayed_inbox_timeout(base: &impl KeySpace) -> anyhow::Result<u64> {
+pub fn read_delayed_inbox_timeout_or_default(base: &impl KeySpace) -> u64 {
     // The default timeout is 12 hours
     let default_timeout: u64 = 43200;
     let timeout: u64 = base.get_le_or(&DELAYED_INBOX_TIMEOUT_KEY, default_timeout);
@@ -1021,10 +1032,10 @@ pub fn delayed_inbox_timeout(base: &impl KeySpace) -> anyhow::Result<u64> {
             timeout / 3600
         );
     }
-    Ok(timeout)
+    timeout
 }
 
-pub fn delayed_inbox_min_levels(base: &impl KeySpace) -> anyhow::Result<u32> {
+pub fn read_delayed_inbox_min_levels_or_default(base: &impl KeySpace) -> u32 {
     let default_min_levels: u32 = 720;
     let min_levels: u32 =
         base.get_le_or(&DELAYED_INBOX_MIN_LEVELS_KEY, default_min_levels);
@@ -1037,7 +1048,7 @@ pub fn delayed_inbox_min_levels(base: &impl KeySpace) -> anyhow::Result<u32> {
     } else {
         log!(Debug, "Using delayed inbox minimum levels: {}", min_levels);
     }
-    Ok(min_levels)
+    min_levels
 }
 
 pub fn read_tracer_input(base: &impl KeySpace) -> anyhow::Result<Option<TracerInput>> {
@@ -1064,10 +1075,12 @@ pub fn is_enable_fa_bridge(base: &impl KeySpace) -> bool {
     base.contains(&ENABLE_FA_BRIDGE_KEY)
 }
 
-pub fn max_blueprint_lookahead_in_seconds(base: &impl KeySpace) -> anyhow::Result<i64> {
-    Ok(base
-        .get_le(&MAX_BLUEPRINT_LOOKAHEAD_IN_SECONDS_KEY)
-        .ok_or_else(path_not_found)?)
+/// Reads the maximum time, in seconds, that a blueprint timestamp can be
+/// ahead of the last L1 timestamp seen, from `/base`.
+///
+/// Returns `None` when it is absent or holds fewer than 8 bytes.
+pub fn max_blueprint_lookahead_in_seconds(base: &impl KeySpace) -> Option<i64> {
+    base.get_le(&MAX_BLUEPRINT_LOOKAHEAD_IN_SECONDS_KEY)
 }
 
 /// Smart Contract of the delayed bridge
@@ -1283,7 +1296,7 @@ pub(crate) mod tests {
 
         assert_eq!(super::read_delayed_transaction_bridge(&base).unwrap(), None);
         assert_eq!(super::read_maximum_allowed_ticks(&base), None);
-        assert!(super::max_blueprint_lookahead_in_seconds(&base).is_err());
+        assert_eq!(super::max_blueprint_lookahead_in_seconds(&base), None);
         assert!(!super::is_enable_fa_bridge(&base));
         assert!(!super::enable_dal(&base, false));
         assert!(!super::is_legacy_dal_signals_disabled(&base));
@@ -1390,8 +1403,8 @@ pub(crate) mod tests {
             )
             .unwrap();
 
-        assert_eq!(super::delayed_inbox_timeout(&base).unwrap(), 3600);
-        assert_eq!(super::delayed_inbox_min_levels(&base).unwrap(), 120);
+        assert_eq!(super::read_delayed_inbox_timeout_or_default(&base), 3600);
+        assert_eq!(super::read_delayed_inbox_min_levels_or_default(&base), 120);
         assert!(super::enable_tezos_runtime(&base));
         assert!(super::enable_michelson_gas_refund(&base));
     }
@@ -1404,8 +1417,8 @@ pub(crate) mod tests {
         let mut host = MockKernelHost::default();
         let base = load_base(&mut host).unwrap();
 
-        assert_eq!(super::delayed_inbox_timeout(&base).unwrap(), 43200);
-        assert_eq!(super::delayed_inbox_min_levels(&base).unwrap(), 720);
+        assert_eq!(super::read_delayed_inbox_timeout_or_default(&base), 43200);
+        assert_eq!(super::read_delayed_inbox_min_levels_or_default(&base), 720);
         assert!(!super::enable_tezos_runtime(&base));
         assert!(!super::enable_michelson_gas_refund(&base));
     }
@@ -1455,7 +1468,10 @@ pub(crate) mod tests {
         assert!(base.contains(&super::STORAGE_VERSION_KEY));
 
         super::store_kernel_version(&mut base, "kernel-test").unwrap();
-        assert_eq!(super::read_kernel_version(&base).unwrap(), "kernel-test");
+        assert_eq!(
+            super::read_kernel_version(&base).unwrap().as_deref(),
+            Some("kernel-test")
+        );
         assert_eq!(
             rk.host_mut()
                 .store_read_all(&RefPath::assert_from(b"/base/kernel_version"))
@@ -1517,6 +1533,36 @@ pub(crate) mod tests {
                 999
             )))
         ));
+    }
+
+    #[test]
+    fn read_kernel_version_of_an_absent_or_non_utf8_value() {
+        use tezos_smart_rollup_keyspace::{ErrorKind, ReadKind};
+        use tezosx_types::StorageReadErrorKind;
+
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        assert_eq!(super::read_kernel_version(&base).unwrap(), None);
+
+        base.set(&super::KERNEL_VERSION_KEY, [0xff]).unwrap();
+        let error = super::read_kernel_version(&base).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::Read(ReadKind::Ext(StorageReadErrorKind::InvalidUtf8(_)))
+        ));
+    }
+
+    #[test]
+    fn store_kernel_version_if_changed_replaces_a_non_utf8_version() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        base.set(&super::KERNEL_VERSION_KEY, [0xff]).unwrap();
+
+        crate::store_kernel_version_if_changed(&mut base).unwrap();
+        assert_eq!(
+            super::read_kernel_version(&base).unwrap().as_deref(),
+            Some(crate::KERNEL_VERSION)
+        );
     }
 
     #[test]

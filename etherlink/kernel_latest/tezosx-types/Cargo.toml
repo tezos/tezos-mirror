@@ -12,7 +12,6 @@ license = "MIT"
 primitive-types.workspace = true
 tezos_data_encoding.workspace = true
 tezos_crypto_rs.workspace = true
-tezos-smart-rollup-host.workspace = true
 tezos-smart-rollup-keyspace.workspace = true
 tezosx-constants.workspace = true
 http.workspace = true

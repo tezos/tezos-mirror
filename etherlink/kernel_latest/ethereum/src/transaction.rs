@@ -30,7 +30,6 @@ pub enum TransactionStatus {
 
 pub enum TransactionDecodingError {
     InvalidEncoding,
-    InvalidVectorLength,
 }
 
 impl TryFrom<&u8> for TransactionStatus {

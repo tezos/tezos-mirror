@@ -52,7 +52,7 @@ use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::fmt;
 
-use tezos_smart_rollup_host::path::{concat, OwnedPath, RefPath};
+use tezos_smart_rollup_host::path::{concat, OwnedPath, PathError, RefPath};
 use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader, KeySpaceLoaderError, Name};
@@ -354,12 +354,14 @@ impl<Host: KeySpaceLoader + StorageV1> BigMaps<Host> {
     /// holds no big map, and refuses every access to one, see
     /// [`Self::get_or_load`].
     ///
-    /// Errors with the error of the durable storage: nothing is copied.
+    /// Errors with [`SafeCopyError::Path`] if a big maps root exceeds the
+    /// path size limit, or with [`SafeCopyError::Storage`] with the error of
+    /// the durable storage: nothing is copied.
     fn copy_to(
         &self,
         host: &mut RawHost<&mut Host>,
         to: &OwnedPath,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<(), SafeCopyError> {
         if !BIG_MAPS_IN_DURABLE_TREE {
             return Ok(());
         }
@@ -367,7 +369,8 @@ impl<Host: KeySpaceLoader + StorageV1> BigMaps<Host> {
         if host.host.store_has(&from)?.is_none() {
             return Ok(());
         }
-        host.host.store_copy(&from, &big_maps_root(Some(to))?)
+        host.host.store_copy(&from, &big_maps_root(Some(to))?)?;
+        Ok(())
     }
 
     /// Promotes the big maps of a safe copy of the handle, stored under
@@ -380,7 +383,8 @@ impl<Host: KeySpaceLoader + StorageV1> BigMaps<Host> {
     ///
     /// Errors with [`SafeCopyError::BigMap`] if a map cannot be loaded or
     /// backed up, see [`Self::load_missing`]. Errors with
-    /// [`SafeCopyError::Storage`] if the move fails. Nothing is moved then.
+    /// [`SafeCopyError::Path`] or [`SafeCopyError::Storage`] if the move
+    /// fails, see [`Self::move_from`]. Nothing is moved then.
     fn promote(
         &mut self,
         copy: LoadedMaps<Host::KeySpace>,
@@ -405,20 +409,25 @@ impl<Host: KeySpaceLoader + StorageV1> BigMaps<Host> {
     ///
     /// Moves no big map without the `irmin-compat` feature: a safe copy
     /// holds none, see [`Self::copy_to`].
+    ///
+    /// Errors with [`SafeCopyError::Path`] if a big maps root exceeds the
+    /// path size limit, or with [`SafeCopyError::Storage`] with the error of
+    /// the durable storage.
     fn move_from(
         &self,
         host: &mut RawHost<&mut Host>,
         from: &OwnedPath,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<(), SafeCopyError> {
         if !BIG_MAPS_IN_DURABLE_TREE {
             return Ok(());
         }
         let from = big_maps_root(Some(from))?;
         let to = big_maps_root(host.prefix.as_ref())?;
         if host.host.store_has(&from)?.is_none() {
-            return delete_if_present(host.host, &to);
+            return Ok(delete_if_present(host.host, &to)?);
         }
-        host.host.store_move(&from, &to)
+        host.host.store_move(&from, &to)?;
+        Ok(())
     }
 }
 
@@ -655,9 +664,9 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
 
     /// The prefix of a safe copy of `self`: `/tmp` and `self`'s prefix.
     ///
-    /// Errors with [`RuntimeError::PathNotFound`] if it exceeds the path size
-    /// limit.
-    fn copy_prefix(&self) -> Result<OwnedPath, RuntimeError> {
+    /// Errors with the [`PathError`] of the concatenation if it exceeds the
+    /// path size limit.
+    fn copy_prefix(&self) -> Result<OwnedPath, PathError> {
         copy_prefix_of(self.host.prefix.as_ref())
     }
 
@@ -734,9 +743,10 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     /// [`Self::promote_from`], once its savepoints are released through the
     /// journal, or by [`Self::revert_safe`].
     ///
-    /// Errors with [`SafeCopyError::Loader`], writing nothing, or with
-    /// [`SafeCopyError::Storage`] if the deletion or the copy of the big maps
-    /// fails: no keyspace is copied then.
+    /// Errors with [`SafeCopyError::Path`] if a path of the copy exceeds the
+    /// path size limit, or with [`SafeCopyError::Loader`], writing nothing,
+    /// or with [`SafeCopyError::Storage`] if the deletion or the copy of the
+    /// big maps fails: no keyspace is copied then.
     pub fn start_safe(&mut self) -> Result<RuntimeKeyspaces<'_, Host>, SafeCopyError> {
         let (mut keyspaces, prefix) = self.load_copy()?;
         delete_if_present(self.host.host, &prefix)?;
@@ -760,8 +770,9 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     /// [`SafeCopyError::ResumedUnderSavepoints`] if a Michelson savepoint is
     /// open on `self`: the copy has not loaded the big maps it wrote before
     /// it was resumed, so that promoting it could not back them up for the
-    /// savepoints of `self`. Errors with [`SafeCopyError::Loader`] or
-    /// [`SafeCopyError::Storage`].
+    /// savepoints of `self`. Errors with [`SafeCopyError::Path`] if the
+    /// prefix of the copy exceeds the path size limit, or with
+    /// [`SafeCopyError::Loader`] or [`SafeCopyError::Storage`].
     pub fn resume_safe(&mut self) -> Result<RuntimeKeyspaces<'_, Host>, SafeCopyError> {
         match self.michelson_savepoints() {
             0 => (),
@@ -787,6 +798,8 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     /// savepoint before the move, and keeps them. Without the `irmin-compat`
     /// feature, the copy holds no big map and none is moved.
     ///
+    /// Errors with [`SafeCopyError::Path`] if the copy prefix or a big maps
+    /// root exceeds the path size limit. Nothing is moved in that case.
     /// Errors with [`SafeCopyError::BigMap`] if a map of `self` cannot be
     /// loaded or backed up, or with [`SafeCopyError::Storage`] if the move
     /// of the big maps fails: nothing is moved then. Errors with
@@ -854,6 +867,9 @@ pub enum SafeCopyError {
     BigMap(#[from] BigMapError),
     #[error("safe copy storage error: {0}")]
     Storage(#[from] RuntimeError),
+    /// A path of the safe copy exceeds the path size limit.
+    #[error("safe copy path error: {0}")]
+    Path(#[from] PathError),
     #[error("safe copy promoted with {0} savepoints open")]
     SavepointsOpen(usize),
     #[error("safe copy resumed by a handle with {0} savepoints open")]
@@ -883,25 +899,23 @@ fn delete_if_present(
 /// storage is then Irmin's, where a keyspace is stored at the durable path of
 /// its name. Under NDS it is not, and no durable path holds the big maps.
 ///
-/// Errors with [`RuntimeError::PathNotFound`] if it exceeds the path size
-/// limit.
-fn big_maps_root(prefix: Option<&OwnedPath>) -> Result<OwnedPath, RuntimeError> {
+/// Errors with the [`PathError`] of the concatenation if it exceeds the path
+/// size limit.
+fn big_maps_root(prefix: Option<&OwnedPath>) -> Result<OwnedPath, PathError> {
     match prefix {
         None => Ok(OwnedPath::from(BIG_MAPS_ROOT_PATH)),
-        Some(prefix) => {
-            concat(prefix, &BIG_MAPS_ROOT_PATH).map_err(|_| RuntimeError::PathNotFound)
-        }
+        Some(prefix) => concat(prefix, &BIG_MAPS_ROOT_PATH),
     }
 }
 
 /// The prefix of a safe copy of a handle with `prefix`: `/tmp` and `prefix`.
 ///
-/// Errors with [`RuntimeError::PathNotFound`] if it exceeds the path size
-/// limit.
-fn copy_prefix_of(prefix: Option<&OwnedPath>) -> Result<OwnedPath, RuntimeError> {
+/// Errors with the [`PathError`] of the concatenation if it exceeds the path
+/// size limit.
+fn copy_prefix_of(prefix: Option<&OwnedPath>) -> Result<OwnedPath, PathError> {
     match prefix {
         None => Ok(OwnedPath::from(TMP_PATH)),
-        Some(prefix) => concat(&TMP_PATH, prefix).map_err(|_| RuntimeError::PathNotFound),
+        Some(prefix) => concat(&TMP_PATH, prefix),
     }
 }
 

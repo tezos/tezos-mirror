@@ -26,7 +26,7 @@ use mir::gas::Gas;
 use mir::parser::Parser;
 use primitive_types::{H160, H256, U256};
 use revm_etherlink::storage::block_scope::{BlockScope, Close, Opening};
-use rlp::Rlp;
+use rlp::{Decodable, DecoderError, Rlp};
 use std::collections::HashMap;
 use tezos_crypto_rs::hash::OperationHash;
 use tezos_crypto_rs::public_key_hash::PublicKeyHash;
@@ -207,6 +207,31 @@ where
     }
 }
 
+/// The input of [`tezosx_simulate_fn`], an rlp list of two fields.
+struct TezosXSimulationInput {
+    /// Whether the simulation skips the check of the transaction signature.
+    skip_signature_check: bool,
+    /// The transaction, in the format of a version 1 blueprint: the tag of
+    /// its runtime, then its encoding.
+    transaction_bytes: Vec<u8>,
+}
+
+impl Decodable for TezosXSimulationInput {
+    fn decode(decoder: &Rlp) -> Result<Self, DecoderError> {
+        if decoder.item_count()? != 2 {
+            return Err(DecoderError::RlpIncorrectListLen);
+        }
+        let mut it = decoder.iter();
+        let skip_signature_check =
+            decode_field_bool(&next(&mut it)?, "skip_signature_check")?;
+        let transaction_bytes = decode_field(&next(&mut it)?, "transaction_bytes")?;
+        Ok(TezosXSimulationInput {
+            skip_signature_check,
+            transaction_bytes,
+        })
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]
 pub extern "C" fn tezosx_simulate() {
@@ -223,48 +248,29 @@ where
     let Some(mut bk) = load_keyspaces_or_log(&mut kernel_host) else {
         return;
     };
-    let input = match bk.base().get(&TEZOSX_SIMULATION_INPUT_KEY) {
-        Some(bytes) => bytes,
-        None => {
+    let input = match bk
+        .base()
+        .read_rlp::<TezosXSimulationInput>(&TEZOSX_SIMULATION_INPUT_KEY)
+    {
+        Ok(Some(input)) => input,
+        Ok(None) => {
             log!(Error, "Tezos X simulation input not found");
             return;
         }
+        Err(err) => {
+            log!(
+                Error,
+                "Tezos X simulation: failed to decode input: {:?}",
+                err
+            );
+            return;
+        }
     };
-
-    // Input is RLP-encoded as a list: [skip_signature_check, transaction_bytes].
+    let TezosXSimulationInput {
+        skip_signature_check,
+        transaction_bytes,
+    } = input;
     // Fees checks are always skipped during simulation.
-
-    if input.is_empty() {
-        log!(Error, "Tezos X simulation: empty input");
-        return;
-    }
-
-    let rlp = Rlp::new(&input);
-    let mut it = rlp.iter();
-    let skip_signature_check: bool =
-        match next(&mut it).and_then(|f| decode_field_bool(&f, "skip_signature_check")) {
-            Ok(v) => v,
-            Err(err) => {
-                log!(
-                    Error,
-                    "Tezos X simulation: failed to decode input: {:?}",
-                    err
-                );
-                return;
-            }
-        };
-    let transaction_bytes: Vec<u8> =
-        match next(&mut it).and_then(|f| decode_field(&f, "transaction_bytes")) {
-            Ok(v) => v,
-            Err(err) => {
-                log!(
-                    Error,
-                    "Tezos X simulation: failed to decode input: {:?}",
-                    err
-                );
-                return;
-            }
-        };
 
     log!(
         Debug,
@@ -289,7 +295,14 @@ where
         }
     };
     let blueprint_header = match read_current_blueprint_header(rk.common_world_state()) {
-        Ok(h) => h,
+        Ok(Some(h)) => h,
+        Ok(None) => {
+            log!(
+                Error,
+                "Tezos X simulation: no blueprint header, no block was produced"
+            );
+            return;
+        }
         Err(err) => {
             log!(
                 Error,
@@ -691,9 +704,12 @@ where
     let Some(mut bk) = load_keyspaces_or_log(&mut kernel_host) else {
         return;
     };
-    let input = bk.base().get(&TEZOSX_RUN_CODE_INPUT_KEY);
-    // Only fetched with an input: it may persist default chain ids.
-    let request = input.map(|payload| (payload, fetch_tezosx_configuration(&mut bk)));
+    let input = bk
+        .base()
+        .read_nom::<RunCodeInput>(&TEZOSX_RUN_CODE_INPUT_KEY);
+    // Only fetched with a decoded input: it may persist default chain ids.
+    let request = input
+        .map(|input| input.map(|input| (input, fetch_tezosx_configuration(&mut bk))));
     // `RuntimeKeyspaces::init` reloads the world states, so release them from
     // `bk`.
     let mut base = bk.into_base();
@@ -701,12 +717,15 @@ where
         // Reported through the error channel rather than leaving the node
         // to fail on an absent result key. `Host`, not `Execution`: the
         // caller's script is not what is wrong.
-        None => RunCodeResult::HostError("run_code input not found".to_string()),
-        Some((_, Err(err))) => RunCodeResult::HostError(format!(
+        Ok(None) => RunCodeResult::HostError("run_code input not found".to_string()),
+        Err(err) => {
+            RunCodeResult::ExecutionError(format!("cannot decode the input: {err}"))
+        }
+        Ok(Some((_, Err(err)))) => RunCodeResult::HostError(format!(
             "cannot read the chain configuration: {err}"
         )),
-        Some((payload, Ok(chain_config))) => {
-            run_code_from_input(&mut kernel_host, &chain_config, &payload).into()
+        Ok(Some((input, Ok(chain_config)))) => {
+            run_code_from_input(&mut kernel_host, &chain_config, input).into()
         }
     };
     if let Err(err) = base.store_bin(&TEZOSX_RUN_CODE_RESULT_KEY, &result) {
@@ -780,19 +799,16 @@ fn run_code_params(
     })
 }
 
-/// Decode and validate the input, build the block environment, and run the
-/// script on the runtime keyspaces of `host`.
+/// Validate the input, build the block environment, and run the script on the
+/// runtime keyspaces of `host`.
 fn run_code_from_input<Host>(
     host: &mut Host,
     chain_config: &TezosXChainConfig,
-    payload: &[u8],
+    input: RunCodeInput,
 ) -> Result<RunCodeOutput, RunCodeError>
 where
     Host: StorageV1 + KeySpaceLoader,
 {
-    let input = RunCodeInput::nom_read_exact(payload)
-        .map_err(|e| RunCodeError::Execution(format!("cannot decode the input: {e}")))?;
-
     let mut rk = RuntimeKeyspaces::init(host).map_err(|err| {
         RunCodeError::Host(format!("cannot load the runtime keyspaces: {err:?}"))
     })?;
@@ -801,6 +817,9 @@ where
     let blueprint_header = read_current_blueprint_header(rk.common_world_state())
         .map_err(|err| {
             RunCodeError::Host(format!("cannot read the blueprint header: {err:?}"))
+        })?
+        .ok_or_else(|| {
+            RunCodeError::Host("no blueprint header, no block was produced".to_owned())
         })?;
 
     let params = run_code_params(
@@ -1062,11 +1081,17 @@ where
     let Some(mut bk) = load_keyspaces_or_log(&mut kernel_host) else {
         return;
     };
-    let result = match bk.base().get(&TEZOSX_COMPUTE_ALIAS_INPUT_KEY) {
-        None => ComputeAliasResult::Error("compute_alias input not found".to_string()),
-        Some(payload) => match fetch_tezosx_configuration(&mut bk) {
+    let input = bk
+        .base()
+        .read_nom::<ComputeAliasInput>(&TEZOSX_COMPUTE_ALIAS_INPUT_KEY);
+    let result = match input {
+        Ok(None) => {
+            ComputeAliasResult::Error("compute_alias input not found".to_string())
+        }
+        Err(err) => ComputeAliasResult::Error(format!("cannot decode the input: {err}")),
+        Ok(Some(input)) => match fetch_tezosx_configuration(&mut bk) {
             Ok(chain_config) => {
-                compute_alias_from_input(&chain_config.init_registry(), &payload)
+                compute_alias_from_input(&chain_config.init_registry(), input)
             }
             Err(err) => ComputeAliasResult::Error(format!(
                 "cannot read the chain configuration: {err:?}"
@@ -1087,14 +1112,8 @@ where
 
 fn compute_alias_from_input(
     registry: &impl Registry,
-    payload: &[u8],
+    input: ComputeAliasInput,
 ) -> ComputeAliasResult {
-    let input = match ComputeAliasInput::nom_read_exact(payload) {
-        Ok(input) => input,
-        Err(err) => {
-            return ComputeAliasResult::Error(format!("cannot decode the input: {err}"))
-        }
-    };
     let source_runtime = match input.target_runtime {
         RuntimeId::Tezos => RuntimeId::Ethereum,
         RuntimeId::Ethereum => RuntimeId::Tezos,
@@ -1245,16 +1264,16 @@ mod tests {
             .unwrap();
             drop(rk);
             let mut bk = load_keyspaces(host).unwrap();
-            let payload = encode(&RunCodeInput {
+            let input = RunCodeInput {
                 script: micheline_bytes(script),
                 storage: micheline_bytes(storage),
                 input: micheline_bytes(input),
                 gas: None,
                 ..full_input()
-            });
+            };
             let chain_config = fetch_tezosx_configuration(&mut bk).unwrap();
             drop(bk);
-            run_code_from_input(host, &chain_config, &payload)
+            run_code_from_input(host, &chain_config, input)
         }
 
         /// The returned storage names the big map the run allocated.
@@ -1788,13 +1807,18 @@ mod tests {
 #[cfg(test)]
 mod compute_alias_tests {
     use super::{
-        compute_alias_from_input, ComputeAliasInput, ComputeAliasResult, RuntimeId,
+        compute_alias_from_input, tezosx_compute_alias_fn, ComputeAliasInput,
+        ComputeAliasResult, RuntimeId, TEZOSX_COMPUTE_ALIAS_INPUT_KEY,
+        TEZOSX_COMPUTE_ALIAS_RESULT_KEY,
     };
+    use crate::load_base;
     use crate::registry_impl::RegistryImpl;
     use primitive_types::U256;
     use tezos_crypto_rs::hash::ChainId;
     use tezos_data_encoding::enc::BinWriter;
     use tezos_data_encoding::nom::NomReader;
+    use tezos_evm_runtime::runtime::MockKernelHost;
+    use tezos_smart_rollup_keyspace::KeySpace;
 
     const TZ1: &str = "tz1aygVpocoeEMU89vXk92sMHqPYFNZVgvrh";
     /// Recoverable alias of [`TZ1`], from tz-alias-recovery's `frozen.json`.
@@ -1814,14 +1838,11 @@ mod compute_alias_tests {
     }
 
     fn compute(target_runtime: RuntimeId, native_address: &str) -> ComputeAliasResult {
-        let mut payload = Vec::new();
-        ComputeAliasInput {
+        let input = ComputeAliasInput {
             target_runtime,
             native_address: native_address.to_string(),
-        }
-        .bin_write(&mut payload)
-        .expect("the input encodes");
-        compute_alias_from_input(&registry(), &payload)
+        };
+        compute_alias_from_input(&registry(), input)
     }
 
     #[test]
@@ -1885,11 +1906,17 @@ mod compute_alias_tests {
 
     #[test]
     fn undecodable_input_is_an_error() {
-        let result = compute_alias_from_input(&registry(), &[0x07]);
-        assert!(
-            matches!(result, ComputeAliasResult::Error(_)),
-            "expected an error, got {result:?}"
-        );
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        base.set(&TEZOSX_COMPUTE_ALIAS_INPUT_KEY, [0x07]).unwrap();
+        drop(base);
+
+        tezosx_compute_alias_fn(&mut host.host);
+
+        let base = load_base(&mut host).unwrap();
+        let result = base.get(&TEZOSX_COMPUTE_ALIAS_RESULT_KEY).unwrap();
+        // The tag of `ComputeAliasResult::Error`, see `ERROR_RESULT`.
+        assert_eq!(result.first(), Some(&0x01));
     }
 }
 

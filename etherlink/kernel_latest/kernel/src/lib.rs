@@ -136,7 +136,7 @@ where
         configuration,
         chain_config.get_evm_chain_id(),
     );
-    leave_stage_one(bk.base_mut())?;
+    leave_stage_one(bk.base_mut());
     res
 }
 mod state_hash;
@@ -164,15 +164,23 @@ where
     storage_migration(host, bk)
 }
 
-fn set_kernel_version(base: &mut impl KeySpace) -> Result<(), Error> {
+/// Writes [`KERNEL_VERSION`] in `base` unless `base` already holds it. Fails
+/// when the write fails.
+///
+/// A stored version that is not UTF-8 text is logged, then replaced.
+fn store_kernel_version_if_changed(
+    base: &mut impl KeySpace,
+) -> Result<(), KeySpaceError> {
     match read_kernel_version(base) {
-        Ok(kernel_version) => {
-            if kernel_version != KERNEL_VERSION {
-                store_kernel_version(base, KERNEL_VERSION)?
-            };
-            Ok(())
+        Ok(Some(version)) if version == KERNEL_VERSION => Ok(()),
+        Ok(_) => store_kernel_version(base, KERNEL_VERSION),
+        Err(err) => {
+            log!(
+                Error,
+                "Replacing the kernel version that does not read: {err}"
+            );
+            store_kernel_version(base, KERNEL_VERSION)
         }
-        Err(_) => store_kernel_version(base, KERNEL_VERSION),
     }
 }
 
@@ -220,7 +228,9 @@ fn retrieve_base_fee_per_gas(
     }
 }
 
-fn retrieve_da_fee(evm_world_state: &mut impl KeySpace) -> Result<U256, Error> {
+fn read_or_init_da_fee(
+    evm_world_state: &mut impl KeySpace,
+) -> Result<U256, KeySpaceError> {
     match read_da_fee(evm_world_state) {
         Some(da_fee) => Ok(da_fee),
         None => {
@@ -242,7 +252,7 @@ where
         retrieve_minimum_base_fee_per_gas(rk.evm_world_state_mut());
     let base_fee_per_gas =
         retrieve_base_fee_per_gas(rk.evm_world_state(), minimum_base_fee_per_gas);
-    let da_fee = retrieve_da_fee(rk.evm_world_state_mut())?;
+    let da_fee = read_or_init_da_fee(rk.evm_world_state_mut())?;
     let block_fees = tezos_ethereum::block::BlockFees::new(
         minimum_base_fee_per_gas,
         base_fee_per_gas,
@@ -298,7 +308,7 @@ where
             // at every kernel run.
             // The alternative is to enforce every new kernels use the
             // installer configuration to initialize this value.
-            set_kernel_version(bk.base_mut())?;
+            store_kernel_version_if_changed(bk.base_mut())?;
         }
         // If the migration is still in progress or was finished, we abort the
         // current kernel run.
@@ -308,7 +318,7 @@ where
         Ok(MigrationStatus::Done) => {
             // If a migration was finished, we update the kernel version
             // in the storage.
-            set_kernel_version(bk.base_mut())?;
+            store_kernel_version_if_changed(bk.base_mut())?;
             let configuration = fetch_configuration(&bk);
             log!(Info, "Configuration after migration: {}", configuration);
             return Ok(SingleRunStatus::Reboot);

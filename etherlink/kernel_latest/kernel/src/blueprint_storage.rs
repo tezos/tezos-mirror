@@ -6,7 +6,7 @@
 use crate::blueprint::Blueprint;
 use crate::chains::{ExperimentalFeatures, TezosXChainConfig, TezosXTransaction};
 use crate::configuration::{Configuration, ConfigurationMode, SequencerConfig};
-use crate::error::{Error, StorageError};
+use crate::error::Error;
 use crate::l2block::L2Block;
 use crate::sequencer_blueprint::{
     BlueprintWithDelayedHashes, UnsignedSequencerBlueprint,
@@ -32,11 +32,11 @@ use tezos_evm_runtime::runtime_keyspaces::BlueprintKeyspaces;
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup::types::Timestamp;
 use tezos_smart_rollup_core::MAX_INPUT_MESSAGE_SIZE;
-use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_keyspace::extensions::{KeySpaceExtNum, KeySpaceExtRlp};
-use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError};
+use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceError, ReadKind};
 use tezos_tezlink::block::TezBlock;
 use tezos_tezlink::protocol::{Protocol, INITIAL_PROTOCOL};
+use tezosx_types::StorageReadErrorKind;
 
 // Relative key (under the `/base` keyspace) of the current blueprint
 // generation. This generation number is used to decide if a blueprint is
@@ -47,7 +47,8 @@ use tezos_tezlink::protocol::{Protocol, INITIAL_PROTOCOL};
 const BLUEPRINT_CURRENT_GENERATION_KEY: Key = Key::from_static(b"/blueprints/generation");
 
 // Key to the current block header, inside the `/common_world_state` keyspace.
-const CURRENT_BLOCK_HEADER_KEY: Key = Key::from_static(b"/current_block_header");
+pub(crate) const CURRENT_BLOCK_HEADER_KEY: Key =
+    Key::from_static(b"/current_block_header");
 
 // The current Tezos block header is read and written through the
 // `/tez/world_state` keyspace at this relative key.
@@ -189,47 +190,44 @@ impl From<L2Block> for BlockHeader<ChainHeader> {
 // to the `/base` prefix (`/blueprints/<n>/...`) that resolve, once concatenated
 // with the prefix, to the historical durable paths. This is the sole definition
 // of that shape; a sub-key passes its own suffix, the blueprint itself none.
-fn blueprint_key(number: U256, suffix: &str) -> Result<Key, StorageError> {
-    Key::try_from(format!("/blueprints/{number}{suffix}")).map_err(StorageError::from)
+fn blueprint_key(number: U256, suffix: &str) -> Result<Key, KeyError> {
+    Key::try_from(format!("/blueprints/{number}{suffix}"))
 }
 
 // The blueprint's own key, with no sub-key appended.
-fn blueprint_root_key(number: U256) -> Result<Key, StorageError> {
+fn blueprint_root_key(number: U256) -> Result<Key, KeyError> {
     blueprint_key(number, "")
 }
 
-fn blueprint_chunk_key(number: U256, chunk_index: u16) -> Result<Key, StorageError> {
+fn blueprint_chunk_key(number: U256, chunk_index: u16) -> Result<Key, KeyError> {
     blueprint_key(number, &format!("/{chunk_index}"))
 }
 
-fn blueprint_nb_chunks_key(number: U256) -> Result<Key, StorageError> {
+fn blueprint_nb_chunks_key(number: U256) -> Result<Key, KeyError> {
     blueprint_key(number, "/nb_chunks")
 }
 
-fn blueprint_generation_key(number: U256) -> Result<Key, StorageError> {
+fn blueprint_generation_key(number: U256) -> Result<Key, KeyError> {
     blueprint_key(number, "/generation")
 }
 
 // The blueprint accessors below read and write `/base/blueprints` through the
 // `/base` keyspace that their caller passes.
 
-fn read_current_generation_or_default(
-    base: &impl KeySpace,
-    default: U256,
-) -> Result<U256, Error> {
-    Ok(base.get_u256_le_or(&BLUEPRINT_CURRENT_GENERATION_KEY, default))
+// The current generation of the blueprints, zero when it is absent.
+fn read_current_generation_or_zero(base: &impl KeySpace) -> U256 {
+    base.get_u256_le_or(&BLUEPRINT_CURRENT_GENERATION_KEY, U256::zero())
 }
 
 fn store_current_generation(
     base: &mut impl KeySpace,
     generation: &U256,
-) -> Result<(), Error> {
+) -> Result<(), KeySpaceError> {
     base.store_u256_le(&BLUEPRINT_CURRENT_GENERATION_KEY, generation)
-        .map_err(Error::from)
 }
 
 fn increment_current_generation(base: &mut impl KeySpace) -> Result<(), Error> {
-    let current_generation = read_current_generation_or_default(base, U256::zero())?;
+    let current_generation = read_current_generation_or_zero(base);
     let new_generation =
         current_generation
             .checked_add(U256::one())
@@ -240,13 +238,13 @@ fn increment_current_generation(base: &mut impl KeySpace) -> Result<(), Error> {
     Ok(())
 }
 
-fn read_blueprint_generation_or_default(
+// The generation of the blueprint `number`, zero when it is absent.
+fn read_blueprint_generation_or_zero(
     base: &impl KeySpace,
     number: U256,
-    default: U256,
-) -> Result<U256, Error> {
+) -> Result<U256, KeyError> {
     let key = blueprint_generation_key(number)?;
-    Ok(base.get_u256_le_or(&key, default))
+    Ok(base.get_u256_le_or(&key, U256::zero()))
 }
 
 fn store_blueprint_generation(
@@ -258,10 +256,18 @@ fn store_blueprint_generation(
     base.store_u256_le(&key, generation).map_err(Error::from)
 }
 
+// Reads the number of chunks of the blueprint `number`, a little-endian `u16`.
+// Errors with `StorageReadErrorKind::NotFound` when it is absent or holds fewer
+// than 2 bytes.
 fn read_blueprint_nb_chunks(base: &impl KeySpace, number: U256) -> Result<u16, Error> {
     let key = blueprint_nb_chunks_key(number)?;
     base.get_le(&key).ok_or_else(|| {
-        tezos_storage::error::Error::Runtime(RuntimeError::PathNotFound).into()
+        KeySpaceError::read(
+            base.name(),
+            &key,
+            ReadKind::Ext(StorageReadErrorKind::NotFound),
+        )
+        .into()
     })
 }
 
@@ -289,7 +295,7 @@ pub fn store_sequencer_blueprint(
     blueprint: UnsignedSequencerBlueprint,
 ) -> Result<(), Error> {
     store_blueprint_nb_chunks(base, blueprint.number, blueprint.nb_chunks)?;
-    let current_generation = read_current_generation_or_default(base, U256::zero())?;
+    let current_generation = read_current_generation_or_zero(base);
     store_blueprint_generation(base, blueprint.number, &current_generation)?;
     let store_blueprint = StoreBlueprint::SequencerChunk(blueprint.chunk);
     store_blueprint_chunk(
@@ -306,7 +312,7 @@ pub fn store_inbox_blueprint_by_number(
     number: U256,
 ) -> Result<(), Error> {
     store_blueprint_nb_chunks(base, number, 1)?;
-    let current_generation = read_current_generation_or_default(base, U256::zero())?;
+    let current_generation = read_current_generation_or_zero(base);
     store_blueprint_generation(base, number, &current_generation)?;
     let store_blueprint = StoreBlueprint::InboxBlueprint(blueprint);
     store_blueprint_chunk(base, number, 0, &store_blueprint)
@@ -318,21 +324,16 @@ pub fn store_inbox_blueprint(
     base: &mut impl KeySpace,
     blueprint: Blueprint,
 ) -> anyhow::Result<()> {
-    let number = read_next_blueprint_number(common_world_state)?;
+    let number = read_next_blueprint_number_or_zero(common_world_state)?;
     Ok(store_inbox_blueprint_by_number(base, blueprint, number)?)
 }
 
 #[inline(always)]
-pub fn read_next_blueprint_number(
+pub fn read_next_blueprint_number_or_zero(
     common_world_state: &impl KeySpace,
-) -> Result<U256, Error> {
-    match read_current_blueprint_header(common_world_state) {
-        Ok(blueprint_header) => Ok(blueprint_header.number + 1),
-        Err(Error::Storage(StorageError::Runtime(RuntimeError::PathNotFound))) => {
-            Ok(U256::zero())
-        }
-        Err(err) => Err(err),
-    }
+) -> Result<U256, KeySpaceError> {
+    Ok(read_current_blueprint_header(common_world_state)?
+        .map_or(U256::zero(), |blueprint_header| blueprint_header.number + 1))
 }
 
 impl Encodable for EVMBlockHeader {
@@ -448,28 +449,29 @@ impl<H: Decodable> Decodable for BlockHeader<H> {
 pub fn store_current_block_header(
     common_world_state: &mut impl KeySpace,
     current_block_header: &BlockHeader<ChainHeader>,
-) -> Result<(), Error> {
-    common_world_state
-        .store_rlp(&CURRENT_BLOCK_HEADER_KEY, current_block_header)
-        .map_err(Error::from)
+) -> Result<(), KeySpaceError> {
+    common_world_state.store_rlp(&CURRENT_BLOCK_HEADER_KEY, current_block_header)
 }
 
+/// Reads the header of the current block from `common_world_state`.
+///
+/// Returns `None` when no block was produced. Errors when it does not decode.
 pub fn read_current_block_header<H: Decodable>(
     common_world_state: &impl KeySpace,
-) -> Result<BlockHeader<H>, Error> {
-    common_world_state
-        .read_rlp(&CURRENT_BLOCK_HEADER_KEY)?
-        .ok_or_else(|| {
-            tezos_storage::error::Error::Runtime(RuntimeError::PathNotFound).into()
-        })
+) -> Result<Option<BlockHeader<H>>, KeySpaceError> {
+    common_world_state.read_rlp(&CURRENT_BLOCK_HEADER_KEY)
 }
 
+/// Reads the blueprint header of the current block from `common_world_state`.
+///
+/// Returns `None` when no block was produced. Errors when it does not decode.
 pub fn read_current_blueprint_header(
     common_world_state: &impl KeySpace,
-) -> Result<BlueprintHeader, Error> {
-    let block_header =
-        read_current_block_header::<rlp_helpers::IgnoredField>(common_world_state)?;
-    Ok(block_header.blueprint_header)
+) -> Result<Option<BlueprintHeader>, KeySpaceError> {
+    Ok(
+        read_current_block_header::<rlp_helpers::IgnoredField>(common_world_state)?
+            .map(|block_header| block_header.blueprint_header),
+    )
 }
 
 /// The number of the next blueprint, with the timestamp and chain header of the current block.
@@ -492,23 +494,22 @@ impl NextBlueprintInfo {
 }
 
 /// Reads the info of the blueprint after the current block header; genesis if there is no header.
-pub fn read_next_blueprint_info(
+pub fn read_next_blueprint_info_or_genesis(
     common_world_state: &impl KeySpace,
-) -> Result<NextBlueprintInfo, Error> {
-    match read_current_block_header::<EVMBlockHeader>(common_world_state) {
-        Ok(BlockHeader {
-            blueprint_header,
-            chain_header,
-        }) => Ok(NextBlueprintInfo {
-            number: blueprint_header.number + 1,
-            previous_timestamp: blueprint_header.timestamp,
-            previous_chain_header: chain_header,
-        }),
-        Err(Error::Storage(StorageError::Runtime(RuntimeError::PathNotFound))) => {
-            Ok(NextBlueprintInfo::genesis())
-        }
-        Err(err) => Err(err),
-    }
+) -> Result<NextBlueprintInfo, KeySpaceError> {
+    Ok(
+        match read_current_block_header::<EVMBlockHeader>(common_world_state)? {
+            Some(BlockHeader {
+                blueprint_header,
+                chain_header,
+            }) => NextBlueprintInfo {
+                number: blueprint_header.number + 1,
+                previous_timestamp: blueprint_header.timestamp,
+                previous_chain_header: chain_header,
+            },
+            None => NextBlueprintInfo::genesis(),
+        },
+    )
 }
 
 pub fn store_current_tez_block_header(
@@ -780,16 +781,15 @@ fn invalidate_blueprint(
     delete_blueprint(base, number)
 }
 
-// Reads a single blueprint chunk through the `/base` keyspace.
+// Reads a single blueprint chunk through the `/base` keyspace, `None` when it
+// was not received.
 fn read_blueprint_chunk(
     base: &impl KeySpace,
     number: U256,
     chunk_index: u16,
-) -> Result<StoreBlueprint, Error> {
+) -> Result<Option<StoreBlueprint>, Error> {
     let key = blueprint_chunk_key(number, chunk_index)?;
-    base.read_rlp(&key)?.ok_or_else(|| {
-        tezos_storage::error::Error::Runtime(RuntimeError::PathNotFound).into()
-    })
+    Ok(base.read_rlp(&key)?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -809,14 +809,9 @@ fn read_all_chunks_and_validate(
         return Ok((None, 0));
     };
     for i in 0..nb_chunks {
-        let chunk = read_blueprint_chunk(base, number, i);
-        let stored_chunk = match chunk {
-            Ok(chunk) => chunk,
-            Err(Error::Storage(StorageError::Runtime(RuntimeError::PathNotFound))) => {
-                delete_blueprint(base, number)?;
-                return Ok((None, 0));
-            }
-            Err(err) => return Err(err.into()),
+        let Some(stored_chunk) = read_blueprint_chunk(base, number, i)? else {
+            delete_blueprint(base, number)?;
+            return Ok((None, 0));
         };
         // The tick model is based on the size of the chunk, we overapproximate it.
         size += MAX_INPUT_MESSAGE_SIZE;
@@ -873,9 +868,8 @@ pub fn read_blueprint(
     let exists = blueprint_exists(base, number)?;
     if exists {
         let nb_chunks = read_blueprint_nb_chunks(base, number)?;
-        let current_generation = read_current_generation_or_default(base, U256::zero())?;
-        let blueprint_generation =
-            read_blueprint_generation_or_default(base, number, U256::zero())?;
+        let current_generation = read_current_generation_or_zero(base);
+        let blueprint_generation = read_blueprint_generation_or_zero(base, number)?;
         // If the generation is not the current one, the blueprint is stale
         if blueprint_generation < current_generation {
             invalidate_blueprint(base, number, &BlueprintValidity::StaleBlueprint)?;
@@ -905,7 +899,7 @@ pub fn read_next_blueprint(
     bk: &mut BlueprintKeyspaces<impl KeySpace>,
     config: &mut Configuration,
 ) -> anyhow::Result<(Option<Blueprint>, usize)> {
-    let next = read_next_blueprint_info(bk.common_world_state())?;
+    let next = read_next_blueprint_info_or_genesis(bk.common_world_state())?;
     read_blueprint(bk.base_mut(), config, &next)
 }
 
@@ -955,7 +949,7 @@ mod tests {
     use tezos_ethereum::transaction::TRANSACTION_HASH_SIZE;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_smart_rollup_encoding::public_key::PublicKey;
-    use tezos_smart_rollup_host::path::{concat, OwnedPath, RefPath};
+    use tezos_smart_rollup_host::path::{concat, OwnedPath, PathError, RefPath};
     use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_tezlink::protocol::TARGET_TEZOS_PROTOCOL;
 
@@ -968,12 +962,12 @@ mod tests {
         RefPath::assert_from(b"/tez/world_state/current_chain_header");
     const EVM_BLUEPRINTS: RefPath = RefPath::assert_from(b"/base/blueprints");
 
-    fn blueprint_path(number: U256) -> Result<OwnedPath, StorageError> {
+    fn blueprint_path(number: U256) -> Result<OwnedPath, PathError> {
         let number_as_path: Vec<u8> = format!("/{number}").into();
         // The key being an integer value, it will always be valid as a path,
         // `assert_from` cannot fail.
         let number_subkey = RefPath::assert_from(&number_as_path);
-        concat(&EVM_BLUEPRINTS, &number_subkey).map_err(StorageError::from)
+        concat(&EVM_BLUEPRINTS, &number_subkey)
     }
 
     fn test_invalid_sequencer_blueprint_is_removed(enable_dal: bool) {
@@ -1079,7 +1073,7 @@ mod tests {
         assert!(blueprint.0.is_none());
 
         // Next number should be 0, as we didn't read one
-        let number = read_next_blueprint_number(bk.common_world_state())
+        let number = read_next_blueprint_number_or_zero(bk.common_world_state())
             .expect("Should be able to read next blueprint number");
         assert!(number.is_zero());
 
@@ -1179,8 +1173,9 @@ mod tests {
             rk.host().store_read_all(&CURRENT_BLOCK_HEADER).unwrap(),
             block_header.rlp_bytes().to_vec()
         );
-        let read =
-            read_current_block_header::<EVMBlockHeader>(rk.common_world_state()).unwrap();
+        let read = read_current_block_header::<EVMBlockHeader>(rk.common_world_state())
+            .unwrap()
+            .unwrap();
         assert_eq!(read.blueprint_header.number, 7.into());
         assert_eq!(read.blueprint_header.timestamp, Timestamp::from(10));
         assert!(rk
@@ -1196,7 +1191,7 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert_eq!(
-            read_next_blueprint_info(rk.common_world_state()).unwrap(),
+            read_next_blueprint_info_or_genesis(rk.common_world_state()).unwrap(),
             NextBlueprintInfo::genesis()
         );
 
@@ -1217,7 +1212,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            read_next_blueprint_info(rk.common_world_state()).unwrap(),
+            read_next_blueprint_info_or_genesis(rk.common_world_state()).unwrap(),
             NextBlueprintInfo {
                 number: 8.into(),
                 previous_timestamp: Timestamp::from(10),
@@ -1228,7 +1223,7 @@ mod tests {
         rk.common_world_state_mut()
             .set(&CURRENT_BLOCK_HEADER_KEY, b"not a header")
             .unwrap();
-        assert!(read_next_blueprint_info(rk.common_world_state()).is_err());
+        assert!(read_next_blueprint_info_or_genesis(rk.common_world_state()).is_err());
     }
 
     /// The current Tezos block header resolves to
@@ -1299,11 +1294,13 @@ mod tests {
         // ...and the migrated readers read the same values back.
         assert_eq!(read_blueprint_nb_chunks(&base, number).unwrap(), nb_chunks);
         assert_eq!(
-            read_blueprint_generation_or_default(&base, number, U256::one()).unwrap(),
-            U256::zero()
+            base.get_u256_le(&blueprint_generation_key(number).unwrap()),
+            Some(U256::zero())
         );
         assert_eq!(
-            read_blueprint_chunk(&base, number, chunk_index).unwrap(),
+            read_blueprint_chunk(&base, number, chunk_index)
+                .unwrap()
+                .unwrap(),
             StoreBlueprint::SequencerChunk(chunk)
         );
 
@@ -1312,6 +1309,27 @@ mod tests {
         delete_blueprint(&mut base, number).unwrap();
         assert!(!blueprint_exists(&base, number).unwrap());
         assert!(rk.host_mut().store_read_all(&chunk_path).is_err());
+    }
+
+    #[test]
+    fn missing_sequencer_chunk_removes_the_partial_blueprint() {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        let next = NextBlueprintInfo::genesis();
+        let first = UnsignedSequencerBlueprint {
+            chunk: vec![7],
+            number: next.number,
+            nb_chunks: 2,
+            chunk_index: 0,
+            chain_id: None,
+        };
+        store_sequencer_blueprint(&mut base, first).unwrap();
+        assert!(blueprint_exists(&base, next.number).unwrap());
+        assert_eq!(
+            read_blueprint(&mut base, &Configuration::default(), &next).unwrap(),
+            (None, 0)
+        );
+        assert!(!blueprint_exists(&base, next.number).unwrap());
     }
 
     #[test]

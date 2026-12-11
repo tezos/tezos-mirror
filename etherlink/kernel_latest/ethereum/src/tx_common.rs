@@ -30,9 +30,6 @@ use crate::{
 
 #[derive(Error, Debug, PartialEq)]
 pub enum SigError {
-    #[error("Error decoding RLP encoded byte array: {0}")]
-    DecoderError(#[from] DecoderError),
-
     #[error("Error extracting a slice")]
     SlicingError,
 
