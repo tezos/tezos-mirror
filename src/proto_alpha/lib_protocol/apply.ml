@@ -1033,7 +1033,11 @@ let apply_manager_operation : type kind.
                 fail_unless
                   (Signature.pop_verify bls_public_key (Bls.to_bytes proof))
                   (Validate_errors.Manager.Incorrect_bls_proof
-                     {kind = Manager_pk; public_key; proof})
+                     {
+                       kind = Manager_pk;
+                       public_key;
+                       proof = Signature.Bls proof;
+                     })
               in
               return ctxt
           | _, _ -> return ctxt
@@ -1465,31 +1469,74 @@ let apply_manager_operation : type kind.
         (* Cryptographic verification of the BLS proof of possession.
            See the comment in the Reveal case above. *)
         let* ctxt =
+          let check ~algo ~size ~verified proof =
+            let*? ctxt =
+              let gas_cost_for_sig_check =
+                let open Saturation_repr.Syntax in
+                Operation_costs.serialization_cost size
+                + Michelson_v1_gas.Cost_of.Interpreter.check_signature_on_algo
+                    algo
+                    size
+              in
+              Gas.consume ctxt gas_cost_for_sig_check
+            in
+            let* () =
+              fail_unless
+                verified
+                (Validate_errors.Manager.Incorrect_bls_proof
+                   {
+                     kind = Operation_repr.consensus_to_public_key_kind kind;
+                     public_key;
+                     proof;
+                   })
+            in
+            return ctxt
+          in
           match (public_key, proof) with
-          | Bls bls_public_key, Some proof ->
-              let*? ctxt =
-                let gas_cost_for_sig_check =
-                  let open Saturation_repr.Syntax in
-                  let size = Bls.Public_key.size bls_public_key in
-                  Operation_costs.serialization_cost size
-                  + Michelson_v1_gas.Cost_of.Interpreter.check_signature_on_algo
-                      Bls
-                      size
-                in
-                Gas.consume ctxt gas_cost_for_sig_check
-              in
-              let* () =
-                fail_unless
-                  (Signature.pop_verify bls_public_key (Bls.to_bytes proof))
-                  (Validate_errors.Manager.Incorrect_bls_proof
-                     {
-                       kind = Operation_repr.consensus_to_public_key_kind kind;
-                       public_key;
-                       proof;
-                     })
-              in
-              return ctxt
-          | _, _ -> return ctxt
+          | Bls bls_public_key, Some (Bls bls_proof as proof) ->
+              check
+                ~algo:Bls
+                ~size:(Bls.Public_key.size bls_public_key)
+                ~verified:
+                  (Signature.pop_verify bls_public_key (Bls.to_bytes bls_proof))
+                proof
+          | Bls48 bls48_public_key, Some (Bls48 bls48_proof as proof) ->
+              check
+                ~algo:Bls48
+                ~size:(Bls48.Public_key.size bls48_public_key)
+                ~verified:
+                  (Signature.pop_verify_bls48
+                     bls48_public_key
+                     (Bls48.to_bytes bls48_proof))
+                proof
+          (* Validation refuses the cases below; they are refused here too,
+             so that a BLS key is never registered without a proof of
+             possession of its scheme, on which aggregation relies. *)
+          | (Bls _ | Bls48 _), Some proof ->
+              tzfail
+                (Validate_errors.Manager.Incorrect_bls_proof
+                   {
+                     kind = Operation_repr.consensus_to_public_key_kind kind;
+                     public_key;
+                     proof;
+                   })
+          | (Bls _ | Bls48 _), None ->
+              tzfail
+                (Validate_errors.Manager.Missing_bls_proof
+                   {
+                     kind = Operation_repr.consensus_to_public_key_kind kind;
+                     source;
+                     public_key;
+                   })
+          | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _), Some _ ->
+              tzfail
+                (Validate_errors.Manager.Unused_bls_proof
+                   {
+                     kind = Operation_repr.consensus_to_public_key_kind kind;
+                     source;
+                     public_key;
+                   })
+          | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _), None -> return ctxt
         in
         (* Register key *)
         let* ctxt =

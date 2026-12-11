@@ -126,7 +126,7 @@ let test_tz4_consensus_key () =
         let signature =
           Signature.Bls.sign sk (Bls12_381_signature.MinPk.pk_to_bytes pk)
         in
-        Some signature
+        Some (Signature.of_bls signature)
     | _ -> None
   in
   let* operation_with_incorrect_ciphersuite =

@@ -3165,14 +3165,35 @@ module Manager = struct
     | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _), None ->
         return_unit
 
-  let check_update_consensus_key _vi remaining_gas source
-      (public_key : Signature.Public_key.t) proof
+  let check_update_consensus_key vi remaining_gas source
+      (public_key : Signature.Public_key.t) (proof : Signature.t option)
       (kind : Operation_repr.consensus_key_kind) =
     let open Result_syntax in
     let* () = Delegate.Consensus_key.check_not_tz5 kind public_key in
-    let* () = Delegate.Consensus_key.check_not_tz7 kind public_key in
+    let* () =
+      Delegate.Consensus_key.check_not_tz7
+        ~tz7_consensus_key_enable:(Constants.tz7_consensus_key_enable vi.ctxt)
+        kind
+        public_key
+    in
+    (* Gas budget reservation for the [pop_verify] performed at apply
+       time. See the comment in {!check_bls_proof_for_manager_pk} above
+       for rationale. *)
+    let reserve_gas_for_proof ~algo ~size =
+      let gas_cost_for_sig_check =
+        let open Saturation_repr.Syntax in
+        Operation_costs.serialization_cost size
+        + Michelson_v1_gas.Cost_of.Interpreter.check_signature_on_algo algo size
+      in
+      let* (_ : Gas.Arith.fp) =
+        record_trace
+          Insufficient_gas_for_manager
+          (Gas.consume_from (Gas.Arith.fp remaining_gas) gas_cost_for_sig_check)
+      in
+      return_unit
+    in
     match (public_key, proof, kind) with
-    | Bls _bls_public_key, None, kind ->
+    | (Bls _ | Bls48 _), None, kind ->
         result_error
           (Validate_errors.Manager.Missing_bls_proof
              {
@@ -3180,40 +3201,39 @@ module Manager = struct
                source;
                public_key;
              })
-    | Bls bls_public_key, Some _, _kind ->
-        (* Gas budget reservation for the [pop_verify] performed at
-           apply time. See the comment in
-           {!check_bls_proof_for_manager_pk} above for rationale. *)
-        let gas_cost_for_sig_check =
-          let open Saturation_repr.Syntax in
-          let size = Bls.Public_key.size bls_public_key in
-          Operation_costs.serialization_cost size
-          + Michelson_v1_gas.Cost_of.Interpreter.check_signature_on_algo
-              Bls
-              size
-        in
-        let* (_ : Gas.Arith.fp) =
-          record_trace
-            Insufficient_gas_for_manager
-            (Gas.consume_from
-               (Gas.Arith.fp remaining_gas)
-               gas_cost_for_sig_check)
-        in
-        return_unit
-    | ( (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _),
+    | Bls48 _, Some _, Operation_repr.Companion ->
+        (* BLS48-581 companion keys come with the DAL support of tz7. *)
+        result_error
+          (Validate_errors.Manager.Update_companion_key_not_tz4
+             {source; public_key})
+    | Bls bls_public_key, Some (Bls _), _kind ->
+        reserve_gas_for_proof
+          ~algo:Bls
+          ~size:(Bls.Public_key.size bls_public_key)
+    | Bls48 bls48_public_key, Some (Bls48 _), _kind ->
+        reserve_gas_for_proof
+          ~algo:Bls48
+          ~size:(Bls48.Public_key.size bls48_public_key)
+    | (Bls _ | Bls48 _), Some proof, kind ->
+        (* A proof of possession of another scheme than the key's. *)
+        result_error
+          (Validate_errors.Manager.Incorrect_bls_proof
+             {
+               kind = Operation_repr.consensus_to_public_key_kind kind;
+               public_key;
+               proof;
+             })
+    | ( (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _),
         _,
         Operation_repr.Companion ) ->
         result_error
           (Validate_errors.Manager.Update_companion_key_not_tz4
              {source; public_key})
-    | ( (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _),
-        Some _proof,
-        Consensus ) ->
+    | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _), Some _proof, Consensus ->
         result_error
           (Validate_errors.Manager.Unused_bls_proof
              {kind = Consensus_pk; source; public_key})
-    | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _), None, Consensus
-      ->
+    | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _), None, Consensus ->
         return_unit
 
   let validate_sc_rollup_refute ctxt source rollup opponent refutation =

@@ -76,10 +76,13 @@ val pkh : pk -> t
 val check_not_tz5 :
   Operation_repr.consensus_key_kind -> Signature.public_key -> unit tzresult
 
-(** [check_not_tz7 kind pk] checks that [pk] is not a BLS48-581 key, which
-    cannot be a consensus or companion key yet. *)
+(** [check_not_tz7 ~tz7_consensus_key_enable kind pk] checks that [pk] is not
+    a BLS48-581 key, unless [tz7_consensus_key_enable]. *)
 val check_not_tz7 :
-  Operation_repr.consensus_key_kind -> Signature.public_key -> unit tzresult
+  tz7_consensus_key_enable:bool ->
+  Operation_repr.consensus_key_kind ->
+  Signature.public_key ->
+  unit tzresult
 
 (** Initialize the consensus key when registering a delegate. *)
 val init :

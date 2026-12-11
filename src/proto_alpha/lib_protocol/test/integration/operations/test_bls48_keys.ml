@@ -15,10 +15,12 @@
                 accounts and the BLS48-581 keys, key hashes and signatures
                 of Michelson are refused; with it, [CHECK_SIGNATURE]
                 checks them, and their decodings and checks are charged
-                their measured cost. A tz7 key cannot be a consensus key
-                nor a delegate yet, whatever the flags, nor a bootstrap
-                consensus key. tz7 public keys are decoded lazily from
-                binary: their point is checked where they are revealed or
+                their measured cost. A tz7 key can be a consensus key,
+                set by [Update_consensus_key] with a proof of possession or
+                by the bootstrap parameters, only with
+                [tz7_consensus_key_enable]; a tz7 account cannot be a
+                delegate. tz7 public keys are decoded lazily from binary:
+                their point is checked where they are revealed or
                 typechecked.
 *)
 
@@ -60,8 +62,10 @@ let invalid_tz7_public_key =
   let bytes = Bytes.cat (Bytes.make 1 '\007') (Bytes.make 73 '\255') in
   Data_encoding.Binary.of_bytes_exn Signature.Public_key.encoding bytes
 
-(* The flags are unset in the default constants of every network. *)
-let test_flags_unset_by_default () =
+(* The flags are unset in the default constants of every network, except
+   [tz7_consensus_key_enable], which is set in the sandbox and test
+   constants. *)
+let test_flags_by_default () =
   let open Lwt_result_syntax in
   let open Tezos_protocol_alpha_parameters.Default_parameters in
   List.iter_es
@@ -72,7 +76,7 @@ let test_flags_unset_by_default () =
       Assert.equal_bool
         ~loc:(__LOC__ ^ " " ^ name)
         c.tz7_consensus_key_enable
-        false)
+        (name <> "mainnet"))
     [
       ("mainnet", constants_mainnet);
       ("sandbox", constants_sandbox);
@@ -111,33 +115,26 @@ let test_transfer_to_tz7 () =
   let* (_ : Incremental.t) = Incremental.validate_operation inc operation in
   return_unit
 
-(* A tz7 consensus key is rejected, whatever the flags. *)
+(* Without [tz7_consensus_key_enable], a tz7 consensus key is
+   rejected. *)
 let test_consensus_key () =
   let open Lwt_result_syntax in
-  List.iter_es
-    (fun enable ->
-      let* blk, contract =
-        Context.init1
-          ~consensus_threshold_size:0
-          ~tz7_account_enable:enable
-          ~tz7_consensus_key_enable:enable
-          ()
-      in
-      let account = bls48_account () in
-      let* operation = Op.update_consensus_key (B blk) contract account.pk in
-      let* inc = Incremental.begin_construction blk in
-      let* (_ : Incremental.t) =
-        Incremental.validate_operation
-          ~expect_failure:
-            (expect_error ~loc:__LOC__ (function
-              | Delegate_consensus_key.Invalid_consensus_key_update_tz7 _ ->
-                  true
-              | _ -> false))
-          inc
-          operation
-      in
-      return_unit)
-    [false; true]
+  let* blk, contract =
+    Context.init1 ~consensus_threshold_size:0 ~tz7_consensus_key_enable:false ()
+  in
+  let account = bls48_account () in
+  let* operation = Op.update_consensus_key (B blk) contract account.pk in
+  let* inc = Incremental.begin_construction blk in
+  let* (_ : Incremental.t) =
+    Incremental.validate_operation
+      ~expect_failure:
+        (expect_error ~loc:__LOC__ (function
+          | Delegate_consensus_key.Invalid_consensus_key_update_tz7 _ -> true
+          | _ -> false))
+      inc
+      operation
+  in
+  return_unit
 
 (* Delegating to a tz7 account is rejected: it cannot be a delegate. *)
 let test_delegate_to_tz7 () =
@@ -164,8 +161,8 @@ let test_delegate_to_tz7 () =
   in
   return_unit
 
-(* A bootstrap account cannot get a tz7 consensus key from the parameters
-   either, whatever the flags: they carry no proof of possession. *)
+(* A bootstrap account gets a tz7 consensus key from the parameters only
+   with [tz7_consensus_key_enable], as through [Update_consensus_key]. *)
 let test_bootstrap_consensus_key () =
   let open Lwt_result_syntax in
   List.iter_es
@@ -174,25 +171,39 @@ let test_bootstrap_consensus_key () =
       let*! res =
         Context.init2
           ~consensus_threshold_size:0
-          ~tz7_account_enable:enable
           ~tz7_consensus_key_enable:enable
           ~bootstrap_consensus_keys:[Some account.pk; None]
           ()
       in
       match res with
-      | Ok _ ->
-          failwith
-            "%s: a tz7 bootstrap consensus key was accepted (flags: %b)"
-            __LOC__
-            enable
+      | Ok (blk, (baker, _)) ->
+          if not enable then
+            failwith
+              "%s: a tz7 bootstrap consensus key was accepted without the flag"
+              __LOC__
+          else
+            let* {active_consensus_key; _} =
+              Context.Delegate.info (B blk) (Context.Contract.pkh baker)
+            in
+            Assert.equal_bool
+              ~loc:__LOC__
+              (Signature.Public_key_hash.equal active_consensus_key account.pkh)
+              true
       | Error trace ->
-          expect_error_in_trace
-            ~loc:__LOC__
-            (function
-              | Delegate_consensus_key.Invalid_consensus_key_update_tz7 _ ->
-                  true
-              | _ -> false)
-            trace)
+          if enable then
+            failwith
+              "%s: a tz7 bootstrap consensus key was refused with the flag:@,%a"
+              __LOC__
+              Error_monad.pp_print_trace
+              trace
+          else
+            expect_error_in_trace
+              ~loc:__LOC__
+              (function
+                | Delegate_consensus_key.Invalid_consensus_key_update_tz7 _ ->
+                    true
+                | _ -> false)
+              trace)
     [false; true]
 
 (* Without [tz7_account_enable], a tz7 account can neither be the source of
@@ -799,10 +810,7 @@ let test_michelson_key_invalid_point () =
 
 let tests =
   [
-    Tztest.tztest
-      "tz7 flags are unset by default"
-      `Quick
-      test_flags_unset_by_default;
+    Tztest.tztest "tz7 flags by default" `Quick test_flags_by_default;
     Tztest.tztest
       "transfer to tz7 needs tz7_account_enable"
       `Quick
@@ -810,7 +818,7 @@ let tests =
     Tztest.tztest "tz7 consensus key is rejected" `Quick test_consensus_key;
     Tztest.tztest "delegating to tz7 is rejected" `Quick test_delegate_to_tz7;
     Tztest.tztest
-      "tz7 bootstrap consensus key is rejected"
+      "tz7 bootstrap consensus key needs tz7_consensus_key_enable"
       `Quick
       test_bootstrap_consensus_key;
     Tztest.tztest

@@ -125,11 +125,15 @@ Protocol parameters
   decoding 990 gas (public keys) and 76 gas (signatures in Base58Check;
   0.11 gas in binary), Base58Check encoding of a signature 250 gas, and
   ``CHECK_SIGNATURE`` 110,000 gas plus 0.019 gas per byte of message (a
-  message whose hash is not cached). ``tz7_consensus_key_enable`` gates
-  nothing yet: whatever the flags, a ``tz7`` key cannot be a consensus or
-  companion key (``delegate.consensus_key.tz7``), nor a ``tz7`` account a
-  delegate (``delegate.tz7_cannot_be_a_delegate``), nor the consensus key
-  of a bootstrap account. A ``tz7`` public key is decoded lazily from
+  message whose hash is not cached). ``tz7_consensus_key_enable``, set in
+  the sandbox and test parameters, gates ``tz7`` consensus keys: once it is
+  set, ``Update_consensus_key`` accepts a ``tz7`` key with a proof of
+  possession of its scheme, and the bootstrap parameters a ``tz7``
+  consensus key (without a proof, as a ``tz4`` one). While it is unset,
+  such a key fails with ``delegate.consensus_key.tz7``. A ``tz7`` companion
+  key is refused whatever the flags. A ``tz7`` account cannot be a delegate
+  (``delegate.tz7_cannot_be_a_delegate``), whatever the flags. A ``tz7``
+  public key is decoded lazily from
   binary, so that an operation is not charged its check before it is
   validated: a ``Reveal`` checks it (for 990 gas), and fails with
   ``validate.operation.invalid_tz7_public_key`` if it is not a point of the

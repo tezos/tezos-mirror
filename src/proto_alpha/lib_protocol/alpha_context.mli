@@ -2526,7 +2526,10 @@ module Delegate : sig
       Operation_repr.consensus_key_kind -> Signature.public_key -> unit tzresult
 
     val check_not_tz7 :
-      Operation_repr.consensus_key_kind -> Signature.public_key -> unit tzresult
+      tz7_consensus_key_enable:bool ->
+      Operation_repr.consensus_key_kind ->
+      Signature.public_key ->
+      unit tzresult
 
     val active_pubkey :
       context -> Implicit_account_repr.t -> Consensus_key.pk tzresult Lwt.t
@@ -5248,7 +5251,7 @@ and _ manager_operation =
       -> Kind.increase_paid_storage manager_operation
   | Update_consensus_key : {
       public_key : Signature.Public_key.t;
-      proof : Bls.t option;
+      proof : Signature.t option;
       kind : Operation_repr.consensus_key_kind;
     }
       -> Kind.update_consensus_key manager_operation

@@ -1661,7 +1661,7 @@ module Manager = struct
     | Incorrect_bls_proof of {
         kind : Operation_repr.public_key_kind;
         public_key : public_key;
-        proof : Bls.t;
+        proof : Signature.t;
       }
     | Unused_bls_proof of {
         kind : Operation_repr.public_key_kind;
@@ -1818,13 +1818,13 @@ module Manager = struct
           kind
           Signature.Public_key.pp
           pk
-          Bls.pp
+          Signature.pp
           proof)
       Data_encoding.(
         obj3
           (req "kind" Operation_repr.public_key_kind_encoding)
           (req "public_key" Signature.Public_key.encoding)
-          (req "proof" Bls.encoding))
+          (req "proof" Signature.encoding))
       (function
         | Incorrect_bls_proof {kind; public_key; proof} ->
             Some (kind, public_key, proof)

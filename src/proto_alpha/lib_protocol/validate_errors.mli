@@ -268,7 +268,7 @@ module Manager : sig
     | Incorrect_bls_proof of {
         kind : Operation_repr.public_key_kind;
         public_key : public_key;
-        proof : Bls.t;
+        proof : Signature.t;
       }
     | Unused_bls_proof of {
         kind : Operation_repr.public_key_kind;

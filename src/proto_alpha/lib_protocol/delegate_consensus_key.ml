@@ -221,16 +221,14 @@ let check_not_tz5 kind : Signature.Public_key.t -> unit tzresult =
   | Mldsa44 pk -> tzfail (Invalid_consensus_key_update_tz5 (pk, kind))
   | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Bls48 _ -> return_unit
 
-(* TODO: !534
-   A BLS48-581 consensus or companion key needs a proof of possession, as a
-   BLS12-381 one does, and [Update_consensus_key] cannot carry it yet: these
-   keys are refused whatever [tz7_consensus_key_enable], until it can.
-*)
-let check_not_tz7 kind : Signature.Public_key.t -> unit tzresult =
+let check_not_tz7 ~tz7_consensus_key_enable kind :
+    Signature.Public_key.t -> unit tzresult =
   let open Result_syntax in
   function
-  | Bls48 pk -> tzfail (Invalid_consensus_key_update_tz7 (pk, kind))
-  | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ -> return_unit
+  | Bls48 pk when not tz7_consensus_key_enable ->
+      tzfail (Invalid_consensus_key_update_tz7 (pk, kind))
+  | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Bls48 _ | Mldsa44 _ ->
+      return_unit
 
 let check_is_not_another_delegate ctxt kind pkh delegate =
   let open Lwt_result_syntax in
@@ -262,9 +260,15 @@ let init ctxt delegate pk =
 
 let init_bootstrap ctxt delegate pk =
   let open Lwt_result_syntax in
-  (* As for [Update_consensus_key]: the parameters cannot carry a proof of
-     possession either. *)
-  let*? () = check_not_tz7 Consensus pk in
+  (* As for [Update_consensus_key]. The parameters carry no proof of
+     possession, of a tz4 key as of a tz7 one: their author is trusted. *)
+  let*? () =
+    check_not_tz7
+      ~tz7_consensus_key_enable:
+        (Constants_storage.tz7_consensus_key_enable ctxt)
+      Consensus
+      pk
+  in
   (* bootstrap account should be self delegate *)
   (* FIXME-PA *)
   let*! ctxt =

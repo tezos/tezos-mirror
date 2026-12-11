@@ -1424,13 +1424,42 @@ let update_consensus_or_companion ~kind ?force_reveal ?counter ?fee ?gas_limit
         match account.sk with
         | Bls sk ->
             return_some
-            @@ Signature.Bls.of_bytes_exn (Signature.Bls.pop_prove sk)
+            @@ Signature.of_bls
+                 (Signature.Bls.of_bytes_exn (Signature.Bls.pop_prove sk))
+        | Bls48 sk ->
+            return_some
+            @@ Signature.of_bls48
+                 (Signature.Bls48.of_bytes_exn (Signature.Bls48.pop_prove sk))
         | _ ->
             failwith
               "Can't forge an Update_consensus_key with a non-BLS proof of \
                possession.")
   in
   let proof = match forge_proof with Some proof -> proof | None -> proof in
+  (* The check of a tz7 proof of possession costs more than the default
+     ([High]) limit: by default, add its cost, as reserved at validation.
+     ([Max] would leave room for one such operation per block.) *)
+  let gas_limit =
+    match (gas_limit, (public_key : Signature.Public_key.t)) with
+    | None, Bls48 pk ->
+        let size = Signature.Bls48.Public_key.size pk in
+        let proof_check_milligas =
+          Saturation_repr.to_int
+            Saturation_repr.(
+              add
+                (Operation_costs.serialization_cost size)
+                (Michelson_v1_gas.Cost_of.Interpreter.check_signature_on_algo
+                   Bls48
+                   size))
+        in
+        Some
+          (Custom_gas
+             (Gas.Arith.integral_of_int_exn
+                (Gas.Arith.integral_to_z default_high_gas_limit
+                |> Z.to_int
+                |> ( + ) ((proof_check_milligas + 999) / 1000))))
+    | _ -> gas_limit
+  in
   let* to_sign_op =
     manager_operation
       ?force_reveal
