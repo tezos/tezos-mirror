@@ -25,22 +25,30 @@
  (modules Embedded_cmis_env Embedded_cmis_register Packer Compiler Defaults))
 
 (rule
- (targets embedded-interfaces-env)
- (deps (package octez-proto-libs))
- (action
-  (with-stdout-to
-   %{targets}
-   (run
-    bin/cmis_of_cma.exe
-    %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs.cmxa}))))
-
-(rule
  (targets embedded_cmis_env.ml)
- (deps (package octez-proto-libs))
  (action
   (run
    %{bin:ocp-ocamlres} -format variants -o %{targets}
-   %{read-strings:embedded-interfaces-env})))
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V0.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V1.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V2.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V3.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V4.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V5.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V6.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V7.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V8.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V9.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V10.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V11.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V12.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V13.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V14.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V15.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V16.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V17.cmi}
+   %{lib:octez-proto-libs.protocol-environment.sigs:tezos_protocol_environment_sigs__V18.cmi})))
 
 (rule
  (targets embedded_cmis_register.ml)
