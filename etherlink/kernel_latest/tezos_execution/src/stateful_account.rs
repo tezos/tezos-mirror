@@ -8,10 +8,8 @@
 //! A stateful account is an implicit account whose manager operations are
 //! authorized by a *keyring* of named keys instead of its manager key.
 //!
-//! The keyring holds keys of the schemes whose operation signatures the
-//! Michelson runtime verifies: a new variant of [`PublicKey`] must be
-//! accepted or refused explicitly here. BLS keys are accepted only with the
-//! `bls` feature.
+//! The keyring holds keys of any scheme of [`PublicKey`]: BLS keys exist
+//! only with the `bls` feature.
 
 use std::collections::VecDeque;
 
@@ -23,7 +21,7 @@ use tezos_tezlink::operation_result::StatefulAccountError;
 pub const MAX_KEYS: usize = 10;
 
 /// A keyring: 1 to [`MAX_KEYS`] keys with distinct [`KeyName`]s, one of
-/// them [`DEFAULT_KEY_NAME`], and no BLS key without the `bls` feature.
+/// them [`DEFAULT_KEY_NAME`].
 ///
 /// [`Keyring::new`] and the changes of a keyring check these rules.
 /// They are enforced whenever a keyring checks its inputs
@@ -34,21 +32,6 @@ pub struct Keyring {
     // A deque: L1 adds keys first, which `push_front` does without moving
     // the other keys.
     keys: VecDeque<(KeyName, PublicKey)>,
-}
-
-/// Fails with [`StatefulAccountError::UnsupportedKeyScheme`] when `key` is a
-/// BLS key and the `bls` feature is off.
-#[cfg_attr(feature = "bls", allow(unused_variables))]
-fn check_scheme(name: &KeyName, key: &PublicKey) -> Result<(), StatefulAccountError> {
-    match key {
-        PublicKey::Ed25519(_) | PublicKey::Secp256k1(_) | PublicKey::P256(_) => Ok(()),
-        #[cfg(feature = "bls")]
-        PublicKey::Bls(_) => Ok(()),
-        #[cfg(not(feature = "bls"))]
-        PublicKey::Bls(_) => {
-            Err(StatefulAccountError::UnsupportedKeyScheme(name.to_string()))
-        }
-    }
 }
 
 impl Keyring {
@@ -65,9 +48,6 @@ impl Keyring {
     /// 4. [`StatefulAccountError::DuplicateKeyName`], for the first name given
     ///    twice
     /// 5. [`StatefulAccountError::MissingDefaultKey`]
-    /// 6. [`StatefulAccountError::UnsupportedKeyScheme`], for the first BLS key
-    ///    when the `bls` feature is off (a rule of the Michelson runtime, not
-    ///    of L1)
     pub fn new(keys: Vec<(String, PublicKey)>) -> Result<Self, StatefulAccountError> {
         if keys.is_empty() {
             return Err(StatefulAccountError::EmptyKeyList);
@@ -96,9 +76,6 @@ impl Keyring {
         if !keys.iter().any(|(name, _)| name == DEFAULT_KEY_NAME) {
             return Err(StatefulAccountError::MissingDefaultKey);
         }
-        for (name, key) in &keys {
-            check_scheme(name, key)?;
-        }
         Ok(Self {
             keys: VecDeque::from(keys),
         })
@@ -106,8 +83,6 @@ impl Keyring {
 
     /// Returns the keyring `{default: key}`.
     ///
-    /// Fails with [`StatefulAccountError::UnsupportedKeyScheme`] when `key`
-    /// is a BLS key and the `bls` feature is off.
     pub fn of_default_key(key: PublicKey) -> Result<Self, StatefulAccountError> {
         Self::new(vec![(DEFAULT_KEY_NAME.to_string(), key)])
     }
@@ -137,8 +112,7 @@ impl Keyring {
     /// keyring is full, [`StatefulAccountError::InvalidKeyName`], then the
     /// rules on the set of [`Self::new`]
     /// ([`StatefulAccountError::DuplicateKeyName`] when the keyring has a key
-    /// named `name`, [`StatefulAccountError::UnsupportedKeyScheme`]). The
-    /// keyring is unchanged on error.
+    /// named `name`). The keyring is unchanged on error.
     pub fn add_key(
         &mut self,
         name: &str,
@@ -152,7 +126,6 @@ impl Keyring {
         if self.find(name.as_str()).is_some() {
             return Err(StatefulAccountError::DuplicateKeyName(name.to_string()));
         }
-        check_scheme(&name, &key)?;
         self.keys.push_front((name, key));
         Ok(())
     }
@@ -210,6 +183,7 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg(feature = "bls")]
     fn bls_key() -> PublicKey {
         PublicKey::from_b58check(
             "BLpk1yoPpFtFF3jGUSn2GrGzgHVcj1cm5o6HTMwiqSjiTNFSJskXFady9nrdhoZzrG6ybXiTSK5G",
@@ -326,28 +300,15 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "bls")]
     #[test]
-    fn a_keyring_has_bls_keys_only_with_the_bls_feature() {
+    fn a_keyring_has_bls_keys_with_the_bls_feature() {
         let keys = vec![named("default", key1()), named("k2", bls_key())];
-        #[cfg(not(feature = "bls"))]
-        {
-            assert_eq!(
-                Keyring::of_default_key(bls_key()),
-                Err(StatefulAccountError::UnsupportedKeyScheme("default".into()))
-            );
-            assert_eq!(
-                Keyring::new(keys),
-                Err(StatefulAccountError::UnsupportedKeyScheme("k2".into()))
-            );
-        }
-        #[cfg(feature = "bls")]
-        {
-            let keyring = Keyring::new(keys).unwrap();
-            assert_eq!(
-                entries(&keyring),
-                vec![("default", &key1()), ("k2", &bls_key())]
-            );
-        }
+        let keyring = Keyring::new(keys).unwrap();
+        assert_eq!(
+            entries(&keyring),
+            vec![("default", &key1()), ("k2", &bls_key())]
+        );
     }
 
     #[test]
@@ -394,25 +355,15 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "bls")]
     #[test]
-    fn add_key_adds_bls_keys_only_with_the_bls_feature() {
+    fn add_key_adds_bls_keys_with_the_bls_feature() {
         let mut keyring = Keyring::of_default_key(key1()).unwrap();
-        #[cfg(not(feature = "bls"))]
-        {
-            assert_eq!(
-                keyring.add_key("k2", bls_key()),
-                Err(StatefulAccountError::UnsupportedKeyScheme("k2".into()))
-            );
-            assert_eq!(entries(&keyring), vec![("default", &key1())]);
-        }
-        #[cfg(feature = "bls")]
-        {
-            keyring.add_key("k2", bls_key()).unwrap();
-            assert_eq!(
-                entries(&keyring),
-                vec![("k2", &bls_key()), ("default", &key1())]
-            );
-        }
+        keyring.add_key("k2", bls_key()).unwrap();
+        assert_eq!(
+            entries(&keyring),
+            vec![("k2", &bls_key()), ("default", &key1())]
+        );
     }
 
     // As L1's `%add_key`: the number of keys, the name, then the set.
@@ -425,7 +376,7 @@ mod tests {
         );
         let mut keyring = Keyring::of_default_key(key1()).unwrap();
         assert_eq!(
-            keyring.add_key("default", bls_key()),
+            keyring.add_key("default", key2()),
             Err(StatefulAccountError::DuplicateKeyName("default".into()))
         );
     }
@@ -513,11 +464,6 @@ mod tests {
         assert_eq!(
             Keyring::new(vec![named("a", key1()), named("a", key2())]),
             Err(StatefulAccountError::DuplicateKeyName("a".into()))
-        );
-        // The default key before the schemes.
-        assert_eq!(
-            Keyring::new(vec![named("a", bls_key())]),
-            Err(StatefulAccountError::MissingDefaultKey)
         );
     }
 }

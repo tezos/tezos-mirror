@@ -1137,9 +1137,11 @@ pub mod interpret_cost {
                 V::Key(k) => match k {
                     PublicKey::Ed25519(..) => 33,
                     PublicKey::Secp256k1(..) | PublicKey::P256(..) => 34,
+                    #[cfg(feature = "bls")]
                     PublicKey::Bls(..) => 49,
                 },
                 V::Signature(s) => match s {
+                    #[cfg(feature = "bls")]
                     crate::ast::Signature::Bls(..) => 96,
                     _ => 64,
                 },
@@ -1320,12 +1322,6 @@ pub mod interpret_cost {
             }
             #[cfg(feature = "bls")]
             PublicKey::Bls(..) => 1_570_000_u32.saturating_add(len.saturating_mul(35)),
-            #[cfg(not(feature = "bls"))]
-            PublicKey::Bls(..) => {
-                return Err(CryptoError::Unsupported(
-                    "bls feature disabled, tz4 signature verification not supported",
-                ))
-            }
         };
 
         Ok(cost)

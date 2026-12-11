@@ -45,6 +45,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   instead of a `NomError` that borrows the input. Its `Display` renders the same text as `convert_error`.
 - Add `Display` for `BoundedEncodingKind`.
 - `nom::error::NomReadExactError` implements `std::error::Error`.
+- `crypto`: the `Bls` variants of `PublicKey` and `Signature` exist only with the `bls` feature.
+  Without it, BLS keys and signatures fail to decode, and `CryptoError::Unsupported` is removed.
 
 ### Fixed
 
