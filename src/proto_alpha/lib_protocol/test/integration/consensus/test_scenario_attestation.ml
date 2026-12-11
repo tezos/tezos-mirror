@@ -595,6 +595,238 @@ let test_include_valid_dal_content =
   --> check_aggregated_committee ~kind:Attestation ["delegate_1"; "delegate_2"]
   --> check_delegate_attested "delegate_3"
 
+(* === BLS48-581 (tz7) consensus keys === *)
+
+(* Delegates with tz7 consensus keys: a tz7 key cannot be the key of an
+   account, only a consensus key. *)
+let begin_test_tz7 ?bootstrap_info_list ?force_attest_all ?force_preattest_all
+    ?disable_default_checks names =
+  begin_test
+    ~abaab_activation_levels:[Some 0; None]
+    ?bootstrap_info_list
+    ~default_algo:Not_Bls_or_Mldsa44
+    ~default_consensus_key:(Some Bls48)
+    ?force_attest_all
+    ?force_preattest_all
+    ?disable_default_checks
+    names
+
+let test_attest_aggreg_tz7 =
+  init_constants ()
+  --> begin_test_tz7 ["delegate1"; "delegate2"] ~force_attest_all:false
+  --> next_block
+  --> attest_aggreg_with ["delegate1"; "delegate2"]
+  --> next_block
+  --> check_aggregated_committee ~kind:Attestation ["delegate1"; "delegate2"]
+  --> check_delegate_didnt_attest "delegate1"
+  --> check_delegate_didnt_attest "delegate2"
+
+let test_preattest_aggreg_tz7 =
+  init_constants ()
+  --> begin_test_tz7 ["delegate1"; "delegate2"] ~force_preattest_all:false
+  --> set_baked_round 1 --> next_block
+  --> finalize_payload ~payload_round:0 ()
+  --> preattest_aggreg_with ["delegate1"; "delegate2"]
+  --> finalize_block
+  --> check_aggregated_committee ~kind:Preattestation ["delegate1"; "delegate2"]
+  --> check_delegate_didnt_preattest "delegate1"
+  --> check_delegate_didnt_preattest "delegate2"
+
+(* Bakers of the three kinds: a tz4 delegate, a delegate with a tz7
+   consensus key, and a delegate with a non-BLS key. *)
+let mixed_bakers =
+  [
+    make "tz4" ~algo:Bls;
+    make "tz7" ~algo:Not_Bls_or_Mldsa44 ~consensus_key:(Some Bls48);
+    make "tz7_bis" ~algo:Not_Bls_or_Mldsa44 ~consensus_key:(Some Bls48);
+    make "classic" ~algo:Not_Bls_or_Mldsa44;
+  ]
+
+(* Each block carries a tz4 aggregate, a tz7 aggregate and a standalone
+   attestation, over several cycles. *)
+let test_attest_all_mixed =
+  init_constants ()
+  --> begin_test
+        ~abaab_activation_levels:[Some 0; None]
+        ~bootstrap_info_list:mixed_bakers
+        []
+        ~force_attest_all:true
+  --> next_block --> next_block
+  --> check_aggregated_committee ~kind:Attestation ["tz4"]
+  --> check_aggregated_committee ~kind:Attestation ["tz7"; "tz7_bis"]
+  --> check_delegate_attested "classic"
+  --> wait_n_cycles 3
+  --> check_aggregated_committee ~kind:Attestation ["tz4"]
+  --> check_aggregated_committee ~kind:Attestation ["tz7"; "tz7_bis"]
+  --> check_delegate_attested "classic"
+
+let test_preattest_all_mixed =
+  init_constants ()
+  --> begin_test
+        ~abaab_activation_levels:[Some 0; None]
+        ~bootstrap_info_list:mixed_bakers
+        []
+        ~force_preattest_all:true
+  --> set_baked_round ~payload_round:0 1
+  --> next_block
+  --> check_aggregated_committee ~kind:Preattestation ["tz4"]
+  --> check_aggregated_committee ~kind:Preattestation ["tz7"; "tz7_bis"]
+  --> check_delegate_preattested "classic"
+
+(* A delegate updates its consensus key to a tz7 key; once it is active,
+   it attests in the tz7 aggregate. *)
+let test_update_consensus_key_to_tz7 =
+  init_constants ()
+  --> begin_test
+        ~abaab_activation_levels:[Some 0; None]
+        ~bootstrap_info_list:
+          [make "delegate" ~algo:Not_Bls_or_Mldsa44; make "tz4" ~algo:Bls]
+        []
+        ~force_attest_all:true
+  --> add_account ~algo:Bls48 "ck_tz7"
+  --> update_consensus_key ~ck_name:"ck_tz7" "delegate"
+  --> next_block --> next_block
+  (* Before the activation, it attests with its former key *)
+  --> check_delegate_attested "delegate"
+  --> wait_n_cycles_f (fun (_, state) ->
+          state.State.constants.consensus_rights_delay + 1)
+  --> next_block --> next_block
+  --> check_aggregated_committee ~kind:Attestation ["delegate"]
+  --> check_aggregated_committee ~kind:Attestation ["tz4"]
+  --> wait_n_cycles 2
+
+let test_attestation_rewards_tz7 =
+  let abaab_activation_levels = [Some 0; None] in
+  init_constants_for_attestation_rewards
+  --> (Tag "tz7 (solo)"
+       --> begin_test_tz7
+             ["delegate"]
+             ~disable_default_checks:true
+             ~force_attest_all:true
+      |+ Tag "tz7 (with others)"
+         --> begin_test_tz7
+               ["delegate"; "bozo1"; "bozo2"]
+               ~disable_default_checks:true
+               ~force_attest_all:true
+      |+ Tag "tz7 (with tz4 and others)"
+         --> begin_test
+               ~abaab_activation_levels
+               ~bootstrap_info_list:mixed_bakers
+               ["delegate"]
+               ~default_algo:Not_Bls_or_Mldsa44
+               ~default_consensus_key:(Some Bls48)
+               ~disable_default_checks:true
+               ~force_attest_all:true)
+  --> dawn_of_next_cycle
+  --> exec_metadata (check_attestation_rewards "delegate")
+  --> exec_metadata
+        (check_missed_attestation_rewards ~check_not_found:true "delegate")
+
+let test_missed_attestations_rewards_tz7 =
+  init_constants_for_attestation_rewards
+  --> begin_test_tz7 ["delegate"; "bozo1"; "bozo2"] ~disable_default_checks:true
+  --> snapshot_balances "init" ["delegate"]
+  --> next_block
+  --> (Tag "attest once (solo)" --> attest_aggreg_with ["delegate"]
+      |+ Tag "attest once (with others)"
+         --> attest_aggreg_with ["delegate"; "bozo1"; "bozo2"]
+      |+ Tag "no attest" --> noop)
+  --> dawn_of_next_cycle
+  --> exec_metadata (check_missed_attestation_rewards "delegate")
+  --> exec_metadata (check_attestation_rewards ~check_not_found:true "delegate")
+
+let test_forbidden_delegate_tries_to_attest_but_fails_miserably_tz7_edition =
+  let expected_error (_, state) errs =
+    let delegate = State.find_account "delegate" state in
+    Error_helpers.expect_forbidden_delegate
+      ~loc:__LOC__
+      ~delegate:delegate.contract
+      errs
+  in
+  init_constants ()
+  --> begin_test_tz7
+        ["delegate"; "baker"; "attester"]
+        ~force_preattest_all:false
+        ~force_attest_all:false
+  --> set_baker ~min_round:1 "baker"
+  --> double_attest "delegate" --> make_denunciations () --> next_block
+  --> assert_failure ~expected_error (next_block_with_baker "delegate")
+  --> assert_failure
+        ~expected_error
+        (finalize_payload ~payload_round:0 ()
+        --> preattest_aggreg_with ~payload_round:0 ["delegate"; "attester"])
+  --> assert_failure
+        ~expected_error
+        (attest_aggreg_with ["delegate"; "attester"] --> next_block)
+
+let test_attestations_keep_activation_status_tz7 =
+  let open Lwt_result_syntax in
+  let accounts = ["delegate"; "baker"; "attester"] in
+  init_constants ()
+  --> (Tag "tz7, attest"
+       --> begin_test_tz7
+             accounts
+             ~force_preattest_all:false
+             ~force_attest_all:true
+      |+ Tag "tz7, preattest"
+         --> begin_test_tz7
+               accounts
+               ~force_preattest_all:true
+               ~force_attest_all:false)
+  --> set_baker ~min_round:1 "baker"
+  --> set_payload_round (Some 0)
+  --> wait_n_cycles_f (fun (_, state) ->
+          state.State.constants.consensus_rights_delay
+          + state.State.constants.tolerated_inactivity_period + 2)
+  --> exec_unit (fun (block, state) ->
+          let src = State.find_account "delegate" state in
+          let* b =
+            Context.Delegate.deactivated
+              (B block)
+              (Protocol.Implicit_account_repr.Forbidden.of_pkh src.pkh)
+          in
+          Assert.is_true ~loc:__LOC__ (not b))
+
+(* Both aggregates count towards the consensus threshold. *)
+let test_consensus_threshold_tz4_and_tz7 =
+  let not_enough_attestations ~loc _ errs =
+    Assert.expect_error ~loc errs (function
+      | [
+          Protocol.Validate_errors.Block.Not_enough_attestations
+            {required = _; provided = _};
+        ] ->
+          true
+      | _ -> false)
+  in
+  init_constants ()
+  --> set S.consensus_committee_size 1000
+  --> set S.consensus_threshold_size 999
+  --> begin_test
+        ~abaab_activation_levels:[Some 0; None]
+        ~bootstrap_info_list:
+          [
+            make "tz4" ~algo:Bls;
+            make "tz7" ~algo:Not_Bls_or_Mldsa44 ~consensus_key:(Some Bls48);
+          ]
+        []
+  --> next_block --> attest_aggreg_with ["tz4"] --> attest_aggreg_with ["tz7"]
+  --> next_block
+  (* Without the tz7 aggregate, the block is invalid; the pending tz4
+     aggregate remains pending. *)
+  --> attest_aggreg_with ["tz4"]
+  --> assert_failure
+        ~loc:__LOC__
+        ~expected_error:(not_enough_attestations ~loc:__LOC__)
+        next_block
+  --> attest_aggreg_with ["tz7"] --> next_block
+  (* Without the tz4 aggregate, the block is invalid too. *)
+  --> attest_aggreg_with ["tz7"]
+  --> assert_failure
+        ~loc:__LOC__
+        ~expected_error:(not_enough_attestations ~loc:__LOC__)
+        next_block
+  --> attest_aggreg_with ["tz4"] --> next_block
+
 let tests =
   tests_of_scenarios
   @@ [
@@ -619,6 +851,21 @@ let tests =
        ("Test consensus threshold", test_consensus_threshold);
        (* TODO: invalid cases *)
        ("Test include valid dal content", test_include_valid_dal_content);
+       ("Test attest aggreg (tz7)", test_attest_aggreg_tz7);
+       ("Test preattest aggreg (tz7)", test_preattest_aggreg_tz7);
+       ("Test attest all (tz4, tz7 and others)", test_attest_all_mixed);
+       ("Test preattest all (tz4, tz7 and others)", test_preattest_all_mixed);
+       ("Test update consensus key to tz7", test_update_consensus_key_to_tz7);
+       ("Test attestation rewards (tz7)", test_attestation_rewards_tz7);
+       ( "Test missed attestation rewards (tz7)",
+         test_missed_attestations_rewards_tz7 );
+       ( "Test forbidden delegate cannot attest (tz7)",
+         test_forbidden_delegate_tries_to_attest_but_fails_miserably_tz7_edition
+       );
+       ( "Test (pre)attestations keep delegate active (tz7)",
+         test_attestations_keep_activation_status_tz7 );
+       ( "Test consensus threshold (tz4 and tz7)",
+         test_consensus_threshold_tz4_and_tz7 );
      ]
 
 let () =

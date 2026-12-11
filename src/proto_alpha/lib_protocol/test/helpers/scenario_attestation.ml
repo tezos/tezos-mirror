@@ -99,6 +99,21 @@ let check_attestation_metadata ?(check_not_found = false) ~kind delegate_pkh
          ""
          op_metadata)
 
+(* Whether [pkh] is a BLS key, tz4 or tz7: its (pre)attestations are
+   aggregated, in one aggregate per scheme. *)
+let is_bls_any (pkh : Signature.Public_key_hash.t) =
+  match pkh with Bls _ | Bls48 _ -> true | _ -> false
+
+(* [split_by_scheme rights] splits the BLS [rights] into the tz4 ones and
+   the tz7 ones, keeping their order. *)
+let split_by_scheme rights =
+  List.partition
+    (fun {RPC.Attestation_rights.consensus_key; _} ->
+      match (consensus_key : Signature.Public_key_hash.t) with
+      | Bls48 _ -> false
+      | _ -> true)
+    rights
+
 let check_attestation_aggregate_metadata ?(check_not_found = false) ~kind
     ?(expect_same_order = true) committee_expect :
     Block.full_metadata -> t -> unit tzresult Lwt.t =
@@ -334,8 +349,7 @@ let attest_aggreg_with ?(delegates_with_dal = ([] : (string * Z.t) list))
               in
               let consensus_pkh = consensus_key_info.active.consensus_key_pkh in
               let* () =
-                if Signature.Public_key_hash.is_bls consensus_pkh then
-                  return_unit
+                if is_bls_any consensus_pkh then return_unit
                 else failwith "Cannot aggregate with non-BLS key"
               in
               (* Update the activity of the committee *)
@@ -426,7 +440,7 @@ let attest_with_all_ : t -> t tzresult Lwt.t =
               state
           in
           let state = update_activity delegate_name block state in
-          if Signature.Public_key_hash.is_bls consensus_pkh then
+          if is_bls_any consensus_pkh then
             (* Just add the delegate to the committee; aggregation and
                metadata check will be handled below. *)
             return (state, delegate_rights :: bls_committee)
@@ -448,24 +462,29 @@ let attest_with_all_ : t -> t tzresult Lwt.t =
         (state, [])
         non_forbidden_delegates_rights
     in
+    let tz4_committee, tz7_committee = split_by_scheme bls_committee in
     let* state =
-      if List.is_empty bls_committee then return state
-      else
-        (* Add aggregated attestation and metadata check. *)
-        let committee =
-          List.map Op.attesting_slot_of_delegate_rights bls_committee
-        in
-        let* op = Op.attestations_aggregate ~committee block in
-        let state = State.add_pending_operations [op] state in
-        let expected_committee =
-          List.map key_for_metadata_of_delegate_rights bls_committee
-        in
-        let state =
-          State.add_current_block_check
-            (check_attestation_aggregate_metadata ~kind expected_committee)
-            state
-        in
-        return state
+      List.fold_left_es
+        (fun state bls_committee ->
+          if List.is_empty bls_committee then return state
+          else
+            (* Add aggregated attestation and metadata check. *)
+            let committee =
+              List.map Op.attesting_slot_of_delegate_rights bls_committee
+            in
+            let* op = Op.attestations_aggregate ~committee block in
+            let state = State.add_pending_operations [op] state in
+            let expected_committee =
+              List.map key_for_metadata_of_delegate_rights bls_committee
+            in
+            let state =
+              State.add_current_block_check
+                (check_attestation_aggregate_metadata ~kind expected_committee)
+                state
+            in
+            return state)
+        state
+        [tz4_committee; tz7_committee]
     in
     return (block, state)
 
@@ -572,8 +591,7 @@ let preattest_aggreg_with ?payload_round (delegates : string list) :
               in
               let consensus_pkh = consensus_key_info.active.consensus_key_pkh in
               let* () =
-                if Signature.Public_key_hash.is_bls consensus_pkh then
-                  return_unit
+                if is_bls_any consensus_pkh then return_unit
                 else failwith "Cannot aggregate non-BLS preattestation"
               in
               (* Update the activity of the committee *)
@@ -666,7 +684,7 @@ let preattest_with_all_ ?payload_round : t_incr -> t_incr tzresult Lwt.t =
           let state =
             update_activity delegate_name (Incremental.predecessor incr) state
           in
-          if Signature.Public_key_hash.is_bls consensus_pkh then
+          if is_bls_any consensus_pkh then
             (* Just add the delegate to the committee; aggregation and
                metadata check will be handled below. *)
             return (incr, state, delegate_rights :: bls_committee)
@@ -688,23 +706,28 @@ let preattest_with_all_ ?payload_round : t_incr -> t_incr tzresult Lwt.t =
         (incr, state, [])
         non_forbidden_delegates_rights
     in
-    if List.is_empty bls_committee then return (incr, state)
-    else
-      (* Add aggregated preattestation and metadata check. *)
-      let committee =
-        List.map Op.attesting_slot_of_delegate_rights bls_committee
-      in
-      let* op = Op.preattestations_aggregate ~committee fake_block in
-      let* incr = Incremental.add_operation incr op in
-      let expected_committee =
-        List.map key_for_metadata_of_delegate_rights bls_committee
-      in
-      let state =
-        State.add_current_block_check
-          (check_attestation_aggregate_metadata ~kind expected_committee)
-          state
-      in
-      return (incr, state)
+    let tz4_committee, tz7_committee = split_by_scheme bls_committee in
+    List.fold_left_es
+      (fun (incr, state) bls_committee ->
+        if List.is_empty bls_committee then return (incr, state)
+        else
+          (* Add aggregated preattestation and metadata check. *)
+          let committee =
+            List.map Op.attesting_slot_of_delegate_rights bls_committee
+          in
+          let* op = Op.preattestations_aggregate ~committee fake_block in
+          let* incr = Incremental.add_operation incr op in
+          let expected_committee =
+            List.map key_for_metadata_of_delegate_rights bls_committee
+          in
+          let state =
+            State.add_current_block_check
+              (check_attestation_aggregate_metadata ~kind expected_committee)
+              state
+          in
+          return (incr, state))
+      (incr, state)
+      [tz4_committee; tz7_committee]
 
 let force_attest_all flag =
   exec_state (fun (_block, state) ->

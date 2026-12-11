@@ -94,6 +94,7 @@ type algo =
   | Not_Bls_or_Mldsa44
   | Mldsa44
   | Not_Mldsa44
+  | Bls48  (** BLS48-581 (tz7): only for consensus keys. *)
 
 let algo_to_algo ~rng_state = function
   | Ed25519 -> Some Signature.Ed25519
@@ -101,6 +102,7 @@ let algo_to_algo ~rng_state = function
   | P256 -> Some P256
   | Bls -> Some Bls
   | Mldsa44 -> Some Mldsa44
+  | Bls48 -> Some Bls48
   | Any_algo -> None
   | Not_Bls_or_Mldsa44 -> (
       match Random.State.int rng_state 3 with

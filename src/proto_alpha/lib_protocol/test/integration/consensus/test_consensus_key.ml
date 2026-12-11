@@ -274,6 +274,214 @@ let test_attestation_with_consensus_key () =
   let* (_good_block : Block.t) = Block.bake ~operation:attestation b in
   return_unit
 
+(* BLS48-581 (tz7) consensus keys. *)
+
+let expect_forbidden_tz7_consensus_key ~loc errs =
+  Assert.expect_error ~loc errs (function
+    | [Delegate_consensus_key.Invalid_consensus_key_update_tz7 (_, Consensus)]
+      ->
+        true
+    | _ -> false)
+
+let test_tz7_consensus_key () =
+  let open Lwt_result_syntax in
+  let* genesis, contract = Context.init_with_constants1 constants in
+  let delegate = Context.Contract.pkh contract in
+  let consensus_account = Account.new_account ~algo:Bls48 () in
+  let consensus_pk = consensus_account.pk in
+  let* inc = Incremental.begin_construction genesis in
+  (* Without a proof of possession *)
+  let* operation =
+    Op.update_consensus_key
+      (B genesis)
+      (Contract.Implicit delegate)
+      consensus_pk
+  in
+  let* (_i : Incremental.t) =
+    Incremental.validate_operation
+      ~expect_failure:
+        (Error_helpers.expect_missing_bls_proof
+           ~loc:__LOC__
+           ~kind_pk:Consensus_pk
+           ~pk:consensus_pk
+           ~source_pkh:(Implicit_account_repr.Forbidden.to_pkh delegate))
+      inc
+      operation
+  in
+  (* With a tz7 proof made by another key *)
+  let proof_signer = Account.new_account ~algo:Bls48 () in
+  let* operation =
+    Op.update_consensus_key
+      ~proof_signer:
+        (Contract.Implicit
+           (Implicit_account_repr.Forbidden.of_pkh proof_signer.pkh))
+      (B genesis)
+      (Contract.Implicit delegate)
+      consensus_pk
+  in
+  let* (_i : Incremental.t) =
+    Incremental.add_operation
+      ~expect_apply_failure:
+        (Error_helpers.expect_incorrect_bls_proof
+           ~loc:__LOC__
+           ~kind_pk:Consensus_pk
+           ~pk:consensus_pk)
+      inc
+      operation
+  in
+  (* With a tz4 proof: the proof must be of the scheme of the key *)
+  let tz4_signer = Account.new_account ~algo:Bls () in
+  let* operation =
+    Op.update_consensus_key
+      ~proof_signer:
+        (Contract.Implicit
+           (Implicit_account_repr.Forbidden.of_pkh tz4_signer.pkh))
+      (B genesis)
+      (Contract.Implicit delegate)
+      consensus_pk
+  in
+  let* (_i : Incremental.t) =
+    Incremental.validate_operation
+      ~expect_failure:
+        (Error_helpers.expect_incorrect_bls_proof
+           ~loc:__LOC__
+           ~kind_pk:Consensus_pk
+           ~pk:consensus_pk)
+      inc
+      operation
+  in
+  (* With a correct proof *)
+  let* operation =
+    Op.update_consensus_key
+      ~proof_signer:
+        (Contract.Implicit
+           (Implicit_account_repr.Forbidden.of_pkh consensus_account.pkh))
+      (B genesis)
+      (Contract.Implicit delegate)
+      consensus_pk
+  in
+  let* (_i : Incremental.t) = Incremental.add_operation inc operation in
+  return_unit
+
+(* A tz4 key with a tz7 proof is refused too. *)
+let test_tz4_consensus_key_with_tz7_proof () =
+  let open Lwt_result_syntax in
+  let* genesis, contract = Context.init_with_constants1 constants in
+  let delegate = Context.Contract.pkh contract in
+  let consensus_account = Account.new_account ~algo:Bls () in
+  let tz7_signer = Account.new_account ~algo:Bls48 () in
+  let* operation =
+    Op.update_consensus_key
+      ~proof_signer:
+        (Contract.Implicit
+           (Implicit_account_repr.Forbidden.of_pkh tz7_signer.pkh))
+      (B genesis)
+      (Contract.Implicit delegate)
+      consensus_account.pk
+  in
+  let* inc = Incremental.begin_construction genesis in
+  let* (_i : Incremental.t) =
+    Incremental.validate_operation
+      ~expect_failure:
+        (Error_helpers.expect_incorrect_bls_proof
+           ~loc:__LOC__
+           ~kind_pk:Consensus_pk
+           ~pk:consensus_account.pk)
+      inc
+      operation
+  in
+  return_unit
+
+(* Without [tz7_consensus_key_enable], tz7 consensus keys are
+   refused. *)
+let test_tz7_consensus_key_flag_off () =
+  let open Lwt_result_syntax in
+  let* genesis, contract =
+    Context.init_with_constants1
+      {constants with tz7_consensus_key_enable = false}
+  in
+  let delegate = Context.Contract.pkh contract in
+  let consensus_account = Account.new_account ~algo:Bls48 () in
+  let* operation =
+    Op.update_consensus_key
+      ~proof_signer:
+        (Contract.Implicit
+           (Implicit_account_repr.Forbidden.of_pkh consensus_account.pkh))
+      (B genesis)
+      (Contract.Implicit delegate)
+      consensus_account.pk
+  in
+  let* inc = Incremental.begin_construction genesis in
+  let* (_i : Incremental.t) =
+    Incremental.validate_operation
+      ~expect_failure:(expect_forbidden_tz7_consensus_key ~loc:__LOC__)
+      inc
+      operation
+  in
+  return_unit
+
+(* A tz7 key cannot be the key of a delegate (an account), only its
+   consensus key: a tz7 delegate is refused at bootstrap. *)
+let test_tz7_delegate_refused_at_bootstrap () =
+  let open Lwt_result_syntax in
+  let tz7_account = Account.new_account ~algo:Bls48 () in
+  let*? others = Account.generate_accounts 2 in
+  let*! res =
+    Block.genesis (Account.make_bootstrap_accounts (tz7_account :: others))
+  in
+  Assert.error ~loc:__LOC__ res (function
+    | Environment.Ecoproto_error
+        (Delegate_storage.Contract.Tz7_cannot_be_a_delegate _) ->
+        true
+    | _ -> false)
+
+(* A delegate whose consensus key becomes a tz7 key attests with it, in an
+   aggregate. Its unaggregated attestations are valid in the mempool only. *)
+let test_attestation_with_tz7_consensus_key () =
+  let open Lwt_result_wrap_syntax in
+  let* genesis, contract = Context.init_with_constants1 constants in
+  let delegate = Context.Contract.pkh contract in
+  let consensus_account = Account.new_account ~algo:Bls48 () in
+  let* update =
+    Op.update_consensus_key
+      ~proof_signer:
+        (Contract.Implicit
+           (Implicit_account_repr.Forbidden.of_pkh consensus_account.pkh))
+      (B genesis)
+      (Contract.Implicit delegate)
+      consensus_account.pk
+  in
+  let* b = Block.bake ~operation:update genesis in
+  let* b =
+    Block.bake_until_n_cycle_end (constants.consensus_rights_delay + 1) b
+  in
+  let* b = Block.bake b in
+  let* attester = Context.get_attester (B b) in
+  let* () =
+    Assert.equal_pkh
+      ~loc:__LOC__
+      (Implicit_account_repr.Forbidden.of_pkh attester.consensus_key)
+      (Implicit_account_repr.Forbidden.of_pkh consensus_account.pkh)
+  in
+  (* There is only one delegate, so its minimal slot is zero. *)
+  let*?@ slot = Slot.of_int 0 in
+  let attesting_slot = {Op.slot; consensus_pkh = consensus_account.pkh} in
+  let* attestation = Op.attestation ~attesting_slot b in
+  let* inc = Incremental.begin_construction ~mempool_mode:true b in
+  let* inc = Incremental.add_operation inc attestation in
+  let* (_ : Block.t) = Incremental.finalize_block inc in
+  let*! res = Block.bake ~operation:attestation b in
+  let* () =
+    Assert.proto_error
+      ~loc:__LOC__
+      res
+      (Error_helpers.unaggregated_eligible_attestation
+         ~kind:Validate_errors.Consensus.Attestation)
+  in
+  let* aggregate = Op.attestations_aggregate ~scheme:Tz7 b in
+  let* (_good_block : Block.t) = Block.bake ~operation:aggregate b in
+  return_unit
+
 let tests =
   Tztest.
     [
@@ -284,6 +492,23 @@ let tests =
         `Quick
         test_consensus_key_with_unused_proof;
       tztest "attestation with ck" `Quick test_attestation_with_consensus_key;
+      tztest "tz7 consensus key" `Quick test_tz7_consensus_key;
+      tztest
+        "tz4 consensus key with a tz7 proof"
+        `Quick
+        test_tz4_consensus_key_with_tz7_proof;
+      tztest
+        "tz7 consensus key refused when the flag is off"
+        `Quick
+        test_tz7_consensus_key_flag_off;
+      tztest
+        "tz7 delegate refused at bootstrap"
+        `Quick
+        test_tz7_delegate_refused_at_bootstrap;
+      tztest
+        "attestation with tz7 ck"
+        `Quick
+        test_attestation_with_tz7_consensus_key;
     ]
 
 let () =
