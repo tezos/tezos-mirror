@@ -78,6 +78,7 @@ test:
 # Setting RUST_MIN_STACK is needed otherwise some tests will panic by reaching
 # Rust's max stack size.
 	@RUST_MIN_STACK=104857600 RUST_TEST_THREADS=1 cargo test --features testing ${TESTNAME}
+	@cargo test -p tezos-evm-runtime-latest --no-default-features --lib ${TESTNAME}
 
 .PHONY: check
 check:
@@ -91,6 +92,9 @@ check:
 # proptest, whose own dependencies (getrandom, wait-timeout) have no wasm32
 # implementation. Hence one clippy per set of flags.
 	@cargo clippy --target wasm32-unknown-unknown ${WASM_MEMBERS} -- --deny warnings
+# The runs above enable the default 'irmin-compat' feature of the runtime,
+# which cfg's out its code for NDS. Lint that code too.
+	@cargo clippy -p tezos-evm-runtime-latest --no-default-features --all-targets -- --deny warnings
 
 .PHONY: check-all
 check-all: check
