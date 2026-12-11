@@ -868,9 +868,9 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     ///
     /// Errors with [`SafeCopyError::Path`] if a path of the copy exceeds the
     /// path size limit, or with [`SafeCopyError::Loader`], writing nothing,
-    /// or with [`SafeCopyError::Storage`] if the copy of the big maps fails:
-    /// no keyspace is copied then. Errors with [`SafeCopyError::KeySpace`] if
-    /// the mark cannot be written.
+    /// or, with `irmin-compat`, with [`SafeCopyError::Storage`] if the copy
+    /// of the big maps fails: no keyspace is copied then. Errors with
+    /// [`SafeCopyError::KeySpace`] if the mark cannot be written.
     pub fn start_safe(&mut self) -> Result<RuntimeKeyspaces<'_, Host>, SafeCopyError> {
         let (mut keyspaces, prefix) = self.load_copy()?;
         self.big_maps.copy_to(&mut self.host, &prefix)?;
@@ -927,8 +927,9 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     /// Errors with [`SafeCopyError::Path`] if the copy prefix or a big maps
     /// root exceeds the path size limit. Nothing is moved in that case.
     /// Errors with [`SafeCopyError::BigMap`] if a map of `self` cannot be
-    /// loaded or backed up, or with [`SafeCopyError::Storage`] if the move
-    /// of the big maps fails: nothing is moved then.
+    /// loaded or backed up, or, with `irmin-compat`, with
+    /// [`SafeCopyError::Storage`] if the move of the big maps fails: nothing
+    /// is moved then.
     pub fn promote_from(
         &mut self,
         keyspaces: CopyKeyspaces<Host::KeySpace>,
@@ -960,9 +961,9 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     /// reset the journal that counts these savepoints.
     ///
     /// Errors with [`SafeCopyError::NotACopy`] if `self` has no prefix: the
-    /// handle is dropped and nothing is released, cleared or deleted. Errors
-    /// with [`SafeCopyError::Path`] or [`SafeCopyError::Storage`] if the
-    /// deletion fails.
+    /// handle is dropped and nothing is released, cleared or deleted. With
+    /// `irmin-compat`, errors with [`SafeCopyError::Path`] or
+    /// [`SafeCopyError::Storage`] if the deletion fails.
     pub fn revert_safe(mut self) -> Result<(), SafeCopyError> {
         if self.host.prefix.is_none() {
             return Err(SafeCopyError::NotACopy);
@@ -1004,6 +1005,9 @@ pub enum SafeCopyError {
     Loader(#[from] KeySpaceLoaderError),
     #[error("safe copy big map error: {0}")]
     BigMap(#[from] BigMapError),
+    /// The durable storage failed on the tree of the big maps of the copy,
+    /// the only durable access of a safe copy, with `irmin-compat` only.
+    #[cfg(feature = "irmin-compat")]
     #[error("safe copy storage error: {0}")]
     Storage(#[from] RuntimeError),
     /// A path of the safe copy exceeds the path size limit.

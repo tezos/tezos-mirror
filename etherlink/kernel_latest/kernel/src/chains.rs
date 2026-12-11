@@ -1125,9 +1125,6 @@ where
                     log!(Error, "Found an invalid operation, dropping it: {}", err);
                     return Ok(crate::apply::ExecutionResult::Invalid);
                 }
-                Err(OperationError::RuntimeError(err)) => {
-                    return Err(err.into());
-                }
                 Err(OperationError::KeySpace(err)) => {
                     return Err(err.into());
                 }

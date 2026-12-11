@@ -170,7 +170,8 @@ fn safe_copy_error(err: SafeCopyError) -> OperationError {
         SafeCopyError::Loader(err) | SafeCopyError::BigMap(BigMapError::Loader(err)) => {
             OperationError::KeySpace(err)
         }
-        SafeCopyError::Storage(err) => OperationError::RuntimeError(err),
+        #[cfg(feature = "irmin-compat")]
+        SafeCopyError::Storage(_) => OperationError::BlockAbort(err.to_string()),
         SafeCopyError::BigMap(BigMapError::UnsupportedInSafeCopy)
         | SafeCopyError::Path(_)
         | SafeCopyError::KeySpace(_)

@@ -57,6 +57,11 @@ mir = { workspace = true, features = ["text-parser"] }
 rpds = { git = "https://github.com/trilitech/rpds", rev = "c5d2c8b68c6125c2a43bdf803e3aaa627ae997f6" }
 
 [features]
+default = ["irmin-compat"]
+# The durable storage is Irmin's: a safe copy reaches it for the tree of its
+# big maps, and can fail with `SafeCopyError::Storage`. Keep it on whenever
+# the runtime has it: the match on that error needs it.
+irmin-compat = ["tezos-evm-runtime/irmin-compat"]
 # BLS keys and signatures: without it, the SDK and the Michelson runtime have
 # none.
 bls = ["mir/bls", "tezos_crypto_rs/bls"]
