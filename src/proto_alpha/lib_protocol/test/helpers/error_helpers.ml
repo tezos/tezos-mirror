@@ -208,6 +208,10 @@ let non_bls_key_in_aggregate = function
   | Validate_errors.Consensus.Non_bls_key_in_aggregate -> true
   | _ -> false
 
+let non_bls_signature_in_aggregate = function
+  | Validate_errors.Consensus.Non_bls_signature_in_aggregate -> true
+  | _ -> false
+
 let unaggregated_eligible_attestation ?kind = function
   | Validate_errors.Consensus.Unaggregated_eligible_operation {kind = kind'; _}
     ->

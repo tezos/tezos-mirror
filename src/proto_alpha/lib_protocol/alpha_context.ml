@@ -239,7 +239,7 @@ module Operation = struct
       (* Operations signed by BLS keys use a dedicated serialization encoding,
          which differs only for attestations and preattestations. *)
       match key with
-      | Bls _ -> bls_mode_unsigned_encoding
+      | Bls _ | Bls48 _ -> bls_mode_unsigned_encoding
       | _ -> unsigned_encoding
     in
     check_signature encoding key chain_id op

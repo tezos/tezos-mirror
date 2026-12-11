@@ -141,6 +141,7 @@ module Consensus = struct
     | Aggregate_in_mempool
     | Aggregate_not_implemented
     | Non_bls_key_in_aggregate
+    | Non_bls_signature_in_aggregate
     | Public_key_aggregation_failure
     | Unaggregated_eligible_operation of {
         kind : consensus_operation_kind;
@@ -415,6 +416,19 @@ module Consensus = struct
       Data_encoding.empty
       (function Non_bls_key_in_aggregate -> Some () | _ -> None)
       (fun () -> Non_bls_key_in_aggregate) ;
+    register_error_kind
+      `Permanent
+      ~id:"validate.non_bls_signature_in_aggregate"
+      ~title:"Non BLS signature in aggregate"
+      ~description:
+        "A consensus aggregate operation has no signature, or a non-BLS one"
+      ~pp:(fun ppf () ->
+        Format.fprintf
+          ppf
+          "Ill-formed aggregation: the signature is missing or not a BLS one")
+      Data_encoding.empty
+      (function Non_bls_signature_in_aggregate -> Some () | _ -> None)
+      (fun () -> Non_bls_signature_in_aggregate) ;
     register_error_kind
       `Permanent
       ~id:"validate.public_key_aggregation_failure"

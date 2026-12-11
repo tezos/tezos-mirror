@@ -518,11 +518,13 @@ let test_preattestations_aggregate_non_bls_delegate () =
   let* attesting_slot =
     Op.get_attesting_slot_with_non_bls_key ~attested_block:block'
   in
-  (* Craft a preattestation for this attester to retrieve a signature and a
-     triplet {level, round, block_payload_hash} *)
-  let* {shell; protocol_data = {contents; signature}} =
+  (* Craft a preattestation for this attester to retrieve a triplet
+     {level, round, block_payload_hash}. The aggregate gets a BLS signature:
+     a non-BLS one is refused before the keys are checked. *)
+  let* {shell; protocol_data = {contents; signature = _}} =
     Op.raw_preattestation ~attesting_slot block'
   in
+  let signature = Some (Bls Signature.Bls.zero : Signature.t) in
   match contents with
   | Single (Preattestation consensus_content) ->
       let {level; round; block_payload_hash; _} :
@@ -560,11 +562,13 @@ let test_attestations_aggregate_non_bls_delegate () =
   let* attesting_slot =
     Op.get_attesting_slot_with_non_bls_key ~attested_block:block
   in
-  (* Craft an attestation for this attester to retrieve a signature and a
-     triplet {level, round, block_payload_hash} *)
-  let* {shell; protocol_data = {contents; signature}} =
+  (* Craft an attestation for this attester to retrieve a triplet
+     {level, round, block_payload_hash}. The aggregate gets a BLS signature:
+     a non-BLS one is refused before the keys are checked. *)
+  let* {shell; protocol_data = {contents; signature = _}} =
     Op.raw_attestation ~attesting_slot block
   in
+  let signature = Some (Bls Signature.Bls.zero : Signature.t) in
   let (Single
          (Attestation
             {consensus_content = {level; round; block_payload_hash; _}; _})) =

@@ -87,6 +87,7 @@ module Consensus : sig
     | Aggregate_in_mempool
     | Aggregate_not_implemented
     | Non_bls_key_in_aggregate
+    | Non_bls_signature_in_aggregate
     | Public_key_aggregation_failure
     | Unaggregated_eligible_operation of {
         kind : consensus_operation_kind;

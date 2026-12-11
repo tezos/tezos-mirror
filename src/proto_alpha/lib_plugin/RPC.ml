@@ -4864,7 +4864,9 @@ module S = struct
 
   let tz4_baker_number_ratio =
     RPC_service.get_service
-      ~description:"Returns the ratio of active bakers using a tz4."
+      ~description:
+        "Returns the ratio of active bakers using a BLS consensus key (tz4 or \
+         tz7), which activates All Bakers Attest."
       ~query:cycle_query
       ~output:Data_encoding.(string Plain)
       RPC_path.(path / "tz4_baker_number_ratio")
@@ -4987,8 +4989,8 @@ let register () =
         List.fold_left
           (fun acc Stake_distribution.{consensus_pk; _} ->
             match consensus_pk.Consensus_key.consensus_pk with
-            | Bls _ -> acc + 1
-            | _ -> acc)
+            | Bls _ | Bls48 _ -> acc + 1
+            | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ -> acc)
           0
           stake_info_list
       in

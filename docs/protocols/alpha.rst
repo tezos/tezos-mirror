@@ -130,7 +130,10 @@ Protocol parameters
   set, ``Update_consensus_key`` accepts a ``tz7`` key with a proof of
   possession of its scheme, and the bootstrap parameters a ``tz7``
   consensus key (without a proof, as a ``tz4`` one). While it is unset,
-  such a key fails with ``delegate.consensus_key.tz7``. A ``tz7`` companion
+  such a key fails with ``delegate.consensus_key.tz7``. A block carries one
+  attestation aggregate and one preattestation aggregate per BLS scheme
+  (``tz4`` and ``tz7``), and bakers with a ``tz7`` consensus key count
+  towards the activation of All Bakers Attest. A ``tz7`` companion
   key is refused whatever the flags. A ``tz7`` account cannot be a delegate
   (``delegate.tz7_cannot_be_a_delegate``), whatever the flags. A ``tz7``
   public key is decoded lazily from

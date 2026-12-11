@@ -83,6 +83,11 @@ type consensus_state = {
   attestations_seen : Operation_hash.t Consensus_conflict_map.t;
   attestations_aggregate_seen : Operation_hash.t option;
   preattestations_aggregate_seen : Operation_hash.t option;
+  (* A block carries one aggregate per BLS scheme: the fields above are
+     those of the BLS12-381 (tz4) aggregates, these ones those of the
+     BLS48-581 (tz7) aggregates. *)
+  attestations_aggregate_bls48_seen : Operation_hash.t option;
+  preattestations_aggregate_bls48_seen : Operation_hash.t option;
 }
 
 let consensus_conflict_map_encoding =
@@ -106,29 +111,43 @@ let consensus_state_encoding =
               attestations_seen;
               attestations_aggregate_seen;
               preattestations_aggregate_seen;
+              attestations_aggregate_bls48_seen;
+              preattestations_aggregate_bls48_seen;
             }
           ->
          ( preattestations_seen,
            attestations_seen,
            attestations_aggregate_seen,
-           preattestations_aggregate_seen ))
+           preattestations_aggregate_seen,
+           attestations_aggregate_bls48_seen,
+           preattestations_aggregate_bls48_seen ))
        (fun ( preattestations_seen,
               attestations_seen,
               attestations_aggregate_seen,
-              preattestations_aggregate_seen )
+              preattestations_aggregate_seen,
+              attestations_aggregate_bls48_seen,
+              preattestations_aggregate_bls48_seen )
           ->
          {
            preattestations_seen;
            attestations_seen;
            attestations_aggregate_seen;
            preattestations_aggregate_seen;
+           attestations_aggregate_bls48_seen;
+           preattestations_aggregate_bls48_seen;
          })
-       (obj4
+       (obj6
           (req "preattestations_seen" consensus_conflict_map_encoding)
           (req "attestations_seen" consensus_conflict_map_encoding)
           (req "attestations_aggregate_seen" (option Operation_hash.encoding))
           (req
              "preattestations_aggregate_seen"
+             (option Operation_hash.encoding))
+          (req
+             "attestations_aggregate_bls48_seen"
+             (option Operation_hash.encoding))
+          (req
+             "preattestations_aggregate_bls48_seen"
              (option Operation_hash.encoding)))
 
 let empty_consensus_state =
@@ -137,6 +156,8 @@ let empty_consensus_state =
     attestations_seen = Consensus_conflict_map.empty;
     attestations_aggregate_seen = None;
     preattestations_aggregate_seen = None;
+    attestations_aggregate_bls48_seen = None;
+    preattestations_aggregate_bls48_seen = None;
   }
 
 type voting_state = {
@@ -501,6 +522,66 @@ let get_initial_ctxt {info; _} = info.ctxt
 module Consensus = struct
   open Validate_errors.Consensus
 
+  (* The BLS scheme of a (pre)attestations aggregate. A block carries at
+     most one aggregate of each kind per scheme. The scheme of an aggregate
+     is the one of its signature; all the consensus keys of its committee
+     must be of that scheme. A missing or non-BLS signature has no scheme:
+     the aggregate is refused. *)
+  type aggregate_scheme = Scheme_bls12 | Scheme_bls48
+
+  let aggregate_scheme_of_signature :
+      Signature.t option -> aggregate_scheme tzresult = function
+    | Some (Bls _) -> Ok Scheme_bls12
+    | Some (Bls48 _) -> Ok Scheme_bls48
+    | Some (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Unknown _) | None ->
+        Result_syntax.tzfail Non_bls_signature_in_aggregate
+
+  let check_key_in_aggregate scheme (consensus_pk : Signature.Public_key.t) =
+    match (scheme, consensus_pk) with
+    | Scheme_bls12, Bls _ | Scheme_bls48, Bls48 _ -> Result_syntax.return_unit
+    | _ -> Result_syntax.tzfail Non_bls_key_in_aggregate
+
+  (* [aggregate_public_keys scheme pks weighted_pks] aggregates the keys
+     [pks], of [scheme], and the keys [weighted_pks] with their weights.
+     Weighted keys are the companion keys of BLS12-381 aggregates. *)
+  let aggregate_public_keys scheme (pks : Signature.Public_key.t list)
+      weighted_pks : Signature.Public_key.t option =
+    (* We disable subgroup check (for better performances) since public
+       keys are retreived from the context and assumed valid. *)
+    let subgroup_check = false in
+    match scheme with
+    | Scheme_bls12 ->
+        let pks =
+          List.filter_map
+            (fun (pk : Signature.Public_key.t) ->
+              match pk with Bls pk -> Some pk | _ -> None)
+            pks
+        in
+        let aggregated_pk_opt =
+          if List.is_empty weighted_pks then
+            Bls.aggregate_public_key_opt ~subgroup_check pks
+          else
+            Option.bind
+              (Bls.aggregate_public_key_weighted_opt
+                 ~subgroup_check
+                 weighted_pks)
+            @@ fun aggregated_weighted_pks ->
+            Bls.aggregate_public_key_opt
+              ~subgroup_check
+              (aggregated_weighted_pks :: pks)
+        in
+        Option.map (fun pk : Signature.Public_key.t -> Bls pk) aggregated_pk_opt
+    | Scheme_bls48 ->
+        let pks =
+          List.filter_map
+            (fun (pk : Signature.Public_key.t) ->
+              match pk with Bls48 pk -> Some pk | _ -> None)
+            pks
+        in
+        Option.map
+          (fun pk : Signature.Public_key.t -> Bls48 pk)
+          (Bls48.aggregate_public_key_opt ~subgroup_check pks)
+
   let check_delegate_is_not_forbidden ctxt delegate_pkh =
     fail_when
       (Delegate.is_forbidden_delegate ctxt delegate_pkh)
@@ -687,7 +768,7 @@ module Consensus = struct
       match vi.mode with
       | Application _ | Partial_validation _ | Construction _ -> (
           match consensus_key.consensus_pk with
-          | Bls _ ->
+          | Bls _ | Bls48 _ ->
               (* A preattestation with a BLS signature must be included in a
                  Preattestations_aggregate, even if there is only one in the
                  block. *)
@@ -854,6 +935,11 @@ module Consensus = struct
                   return
                     (Signature.Bls dal_dependent_bls_pk
                       : Signature.Public_key.t)))
+      | Bls48 _, Some _ ->
+          (* DAL content in a tz7 attestation requires a tz7 companion key,
+             not supported yet. *)
+          tzfail
+            (Missing_companion_key_for_bls_dal (Consensus_key.pkh consensus_key))
       | _ ->
           (* When the consensus key is non-BLS, we use the old behavior: the
              signed content (which includes the dal_content if any) is signed by
@@ -891,7 +977,7 @@ module Consensus = struct
               consensus_content.slot
           in
           match details.consensus_key.consensus_pk with
-          | Bls _ ->
+          | Bls _ | Bls48 _ ->
               (* An attestation with a BLS signature must be included in an
                  Attestations_aggregate, even if there is only one in the block.
               *)
@@ -1056,8 +1142,12 @@ module Consensus = struct
     let operation_state = add_attestation operation_state oph operation in
     return {info; operation_state; block_state}
 
-  let check_attestations_aggregate_conflict vs oph =
-    match vs.consensus_state.attestations_aggregate_seen with
+  let check_attestations_aggregate_conflict vs scheme oph =
+    match
+      match scheme with
+      | Scheme_bls12 -> vs.consensus_state.attestations_aggregate_seen
+      | Scheme_bls48 -> vs.consensus_state.attestations_aggregate_bls48_seen
+    with
     | None -> ok_unit
     | Some existing ->
         Error (Operation_conflict {existing; new_operation = oph})
@@ -1070,15 +1160,16 @@ module Consensus = struct
             Conflicting_consensus_operation
               {kind = Attestations_aggregate; conflict})
 
-  let add_attestations_aggregate operation_state oph =
-    {
-      operation_state with
-      consensus_state =
-        {
-          operation_state.consensus_state with
-          attestations_aggregate_seen = Some oph;
-        };
-    }
+  let add_attestations_aggregate operation_state scheme oph =
+    let consensus_state = operation_state.consensus_state in
+    let consensus_state =
+      match scheme with
+      | Scheme_bls12 ->
+          {consensus_state with attestations_aggregate_seen = Some oph}
+      | Scheme_bls48 ->
+          {consensus_state with attestations_aggregate_bls48_seen = Some oph}
+    in
+    {operation_state with consensus_state}
 
   let check_attestations_aggregate_signature info pks weighted_pks
       ({shell; protocol_data = {contents = Single content; signature}} :
@@ -1088,21 +1179,8 @@ module Consensus = struct
     let {level; round; block_payload_hash} : consensus_aggregate_content =
       consensus_content
     in
-    let aggregated_pk_opt =
-      (* We disable subgroup check (for better performances) since
-         public keys are retreived from the context and assumed
-         valid. *)
-      let subgroup_check = false in
-      if List.is_empty weighted_pks then
-        Bls.aggregate_public_key_opt ~subgroup_check pks
-      else
-        Option.bind
-          (Bls.aggregate_public_key_weighted_opt ~subgroup_check weighted_pks)
-        @@ fun aggregated_weighted_pks ->
-        Bls.aggregate_public_key_opt
-          ~subgroup_check
-          (aggregated_weighted_pks :: pks)
-    in
+    let* scheme = aggregate_scheme_of_signature signature in
+    let aggregated_pk_opt = aggregate_public_keys scheme pks weighted_pks in
     let* aggregated_pk =
       match aggregated_pk_opt with
       | Some aggregated_pk -> return aggregated_pk
@@ -1123,11 +1201,7 @@ module Consensus = struct
       in
       {shell; protocol_data = {contents; signature}}
     in
-    Operation.check_signature
-      info.ctxt
-      (Bls aggregated_pk)
-      info.chain_id
-      attestation
+    Operation.check_signature info.ctxt aggregated_pk info.chain_id attestation
 
   let check_preattestations_aggregate_signature info public_keys
       ({shell; protocol_data = {contents = Single content; signature}} :
@@ -1137,9 +1211,8 @@ module Consensus = struct
     let {level; round; block_payload_hash} : consensus_aggregate_content =
       consensus_content
     in
-    (* We disable subgroup check (for better performances) since public keys are
-       retreived from the context and assumed valid. *)
-    match Bls.aggregate_public_key_opt ~subgroup_check:false public_keys with
+    let*? scheme = aggregate_scheme_of_signature signature in
+    match aggregate_public_keys scheme public_keys [] with
     | None ->
         (* This is never supposed to happen since keys are assumed valid. *)
         tzfail Validate_errors.Consensus.Public_key_aggregation_failure
@@ -1157,7 +1230,7 @@ module Consensus = struct
         let*? () =
           Operation.check_signature
             info.ctxt
-            (Bls public_keys_aggregate)
+            public_keys_aggregate
             info.chain_id
             preattestation
         in
@@ -1165,17 +1238,20 @@ module Consensus = struct
 
   let handle_attestations_aggregate_conflicts
       {info; operation_state; block_state} oph
-      ({shell; protocol_data = {contents = Single content; _}} :
+      ({shell; protocol_data = {contents = Single content; signature}} :
         Kind.attestations_aggregate operation) =
     let open Lwt_result_syntax in
+    let*? scheme = aggregate_scheme_of_signature signature in
     (* Check that no other Attestations_aggregate operation was previously
        recorded in the operation state *)
     let*? () =
-      check_attestations_aggregate_conflict operation_state oph
+      check_attestations_aggregate_conflict operation_state scheme oph
       |> wrap_attestations_aggregate_conflict
     in
     (* Record the aggregate in the operation state *)
-    let operation_state = add_attestations_aggregate operation_state oph in
+    let operation_state =
+      add_attestations_aggregate operation_state scheme oph
+    in
     (* Check for attestations conflicts and register each attestations in the
        operation state *)
     let (Attestations_aggregate {consensus_content; committee}) = content in
@@ -1205,8 +1281,12 @@ module Consensus = struct
     in
     return {info; operation_state; block_state}
 
-  let check_preattestations_aggregate_conflict vs oph =
-    match vs.consensus_state.preattestations_aggregate_seen with
+  let check_preattestations_aggregate_conflict vs scheme oph =
+    match
+      match scheme with
+      | Scheme_bls12 -> vs.consensus_state.preattestations_aggregate_seen
+      | Scheme_bls48 -> vs.consensus_state.preattestations_aggregate_bls48_seen
+    with
     | None -> ok_unit
     | Some existing ->
         Error (Operation_conflict {existing; new_operation = oph})
@@ -1219,29 +1299,33 @@ module Consensus = struct
             Conflicting_consensus_operation
               {kind = Preattestations_aggregate; conflict})
 
-  let add_preattestations_aggregate operation_state oph =
-    {
-      operation_state with
-      consensus_state =
-        {
-          operation_state.consensus_state with
-          preattestations_aggregate_seen = Some oph;
-        };
-    }
+  let add_preattestations_aggregate operation_state scheme oph =
+    let consensus_state = operation_state.consensus_state in
+    let consensus_state =
+      match scheme with
+      | Scheme_bls12 ->
+          {consensus_state with preattestations_aggregate_seen = Some oph}
+      | Scheme_bls48 ->
+          {consensus_state with preattestations_aggregate_bls48_seen = Some oph}
+    in
+    {operation_state with consensus_state}
 
   let handle_preattestations_aggregate_conflicts
       {info; operation_state; block_state} oph
-      ({shell; protocol_data = {contents = Single content; _}} :
+      ({shell; protocol_data = {contents = Single content; signature}} :
         Kind.preattestations_aggregate operation) =
     let open Lwt_result_syntax in
+    let*? scheme = aggregate_scheme_of_signature signature in
     (* Check that no other Preattestations_aggregate operation was previously
        recorded in the operation state *)
     let*? () =
-      check_preattestations_aggregate_conflict operation_state oph
+      check_preattestations_aggregate_conflict operation_state scheme oph
       |> wrap_preattestations_aggregate_conflict
     in
     (* Record the aggregate in the operation state *)
-    let operation_state = add_preattestations_aggregate operation_state oph in
+    let operation_state =
+      add_preattestations_aggregate operation_state scheme oph
+    in
     (* Check for preattestations conflicts and register each operation in the
        operation state *)
     let (Preattestations_aggregate {consensus_content; committee}) = content in
@@ -1271,9 +1355,10 @@ module Consensus = struct
 
   let validate_preattestations_aggregate ~check_signature info operation_state
       block_state oph
-      ({protocol_data = {contents = Single content; _}; _} as op :
+      ({protocol_data = {contents = Single content; signature}; _} as op :
         Kind.preattestations_aggregate operation) =
     let open Lwt_result_syntax in
+    let*? scheme = aggregate_scheme_of_signature signature in
     match info.mode with
     | Mempool ->
         (* Aggregate operations are built at baking time and should not be
@@ -1329,13 +1414,12 @@ module Consensus = struct
               let* () =
                 check_delegate_is_not_forbidden info.ctxt consensus_key.delegate
               in
-              match consensus_key.consensus_pk with
-              | Bls pk ->
-                  return
-                    ( pk :: public_keys,
-                      Attesting_power.add attesting_power total_attesting_power
-                    )
-              | _ -> tzfail Validate_errors.Consensus.Non_bls_key_in_aggregate)
+              let*? () =
+                check_key_in_aggregate scheme consensus_key.consensus_pk
+              in
+              return
+                ( consensus_key.consensus_pk :: public_keys,
+                  Attesting_power.add attesting_power total_attesting_power ))
             ([], Attesting_power.zero)
             committee
         in
@@ -1371,9 +1455,10 @@ module Consensus = struct
 
   let validate_attestations_aggregate ~check_signature info operation_state
       block_state oph
-      ({protocol_data = {contents = Single content; _}; shell} as op :
+      ({protocol_data = {contents = Single content; signature}; shell} as op :
         Kind.attestations_aggregate operation) =
     let open Lwt_result_syntax in
+    let*? scheme = aggregate_scheme_of_signature signature in
     match info.mode with
     | Mempool ->
         (* Attestations_aggregate operations are built at baking time and
@@ -1440,12 +1525,15 @@ module Consensus = struct
               let total_power =
                 Attesting_power.add attesting_power total_power
               in
-              match consensus_key.consensus_pk with
-              | Bls consensus_pk -> (
-                  let pks = consensus_pk :: pks in
-                  match (dal, consensus_key.companion_pk) with
-                  | None, _ -> return (pks, weighted_pks, total_power)
-                  | Some {attestations = dal_attestations}, Some companion_pk ->
+              let*? () =
+                check_key_in_aggregate scheme consensus_key.consensus_pk
+              in
+              let pks = consensus_key.consensus_pk :: pks in
+              match (consensus_key.consensus_pk, dal) with
+              | _, None -> return (pks, weighted_pks, total_power)
+              | Bls consensus_pk, Some {attestations = dal_attestations} -> (
+                  match consensus_key.companion_pk with
+                  | Some companion_pk ->
                       let weight =
                         Dal.Attestations.Dal_dependent_signing.weight
                           ~consensus_pk
@@ -1454,17 +1542,25 @@ module Consensus = struct
                           dal_attestations
                       in
                       if Z.(equal weight one) then
-                        return (companion_pk :: pks, weighted_pks, total_power)
+                        return
+                          ( (Bls companion_pk : Signature.Public_key.t) :: pks,
+                            weighted_pks,
+                            total_power )
                       else
                         let weighted_pks =
                           (weight, companion_pk) :: weighted_pks
                         in
                         return (pks, weighted_pks, total_power)
-                  | Some _, None ->
+                  | None ->
                       tzfail
                         (Missing_companion_key_for_bls_dal
                            (Consensus_key.pkh consensus_key)))
-              | _ -> tzfail Validate_errors.Consensus.Non_bls_key_in_aggregate)
+              | _, Some _ ->
+                  (* DAL content in a tz7 attestation requires a tz7
+                     companion key, not supported yet. *)
+                  tzfail
+                    (Missing_companion_key_for_bls_dal
+                       (Consensus_key.pkh consensus_key)))
             ([], [], Attesting_power.zero)
             committee
         in
@@ -1962,9 +2058,17 @@ module Anonymous = struct
                   ~attested_level
                   slot
               in
-              match consensus_key.consensus_pk with
-              | Bls pk -> return (ctxt, pk :: public_keys)
-              | _ -> tzfail Validate_errors.Consensus.Non_bls_key_in_aggregate)
+              let*? () =
+                let open Result_syntax in
+                let* scheme =
+                  Consensus.aggregate_scheme_of_signature
+                    op.protocol_data.signature
+                in
+                Consensus.check_key_in_aggregate
+                  scheme
+                  consensus_key.consensus_pk
+              in
+              return (ctxt, consensus_key.consensus_pk :: public_keys))
             (vi.ctxt, [])
             committee
         in
@@ -1998,12 +2102,22 @@ module Anonymous = struct
                   ~attested_level:(Level.from_raw vi.ctxt level)
                   slot
               in
-              match consensus_key.consensus_pk with
-              | Bls consensus_pk -> (
-                  let pks = consensus_pk :: pks in
-                  match (dal, consensus_key.companion_pk) with
-                  | None, _ -> return (ctxt, pks, weighted_pks)
-                  | Some {attestations = dal_attestation}, Some companion_pk ->
+              let*? () =
+                let open Result_syntax in
+                let* scheme =
+                  Consensus.aggregate_scheme_of_signature
+                    op.protocol_data.signature
+                in
+                Consensus.check_key_in_aggregate
+                  scheme
+                  consensus_key.consensus_pk
+              in
+              let pks = consensus_key.consensus_pk :: pks in
+              match (consensus_key.consensus_pk, dal) with
+              | _, None -> return (ctxt, pks, weighted_pks)
+              | Bls consensus_pk, Some {attestations = dal_attestation} -> (
+                  match consensus_key.companion_pk with
+                  | Some companion_pk ->
                       let weight =
                         Dal.Attestations.Dal_dependent_signing.weight
                           ~consensus_pk
@@ -2015,12 +2129,16 @@ module Anonymous = struct
                         (weight, companion_pk) :: weighted_pks
                       in
                       return (ctxt, pks, weighted_pks)
-                  | Some _, None ->
+                  | None ->
                       tzfail
                         (Validate_errors.Consensus
                          .Missing_companion_key_for_bls_dal
                            (Consensus_key.pkh consensus_key)))
-              | _ -> tzfail Validate_errors.Consensus.Non_bls_key_in_aggregate)
+              | _, Some _ ->
+                  (* tz7 companion keys are not supported yet. *)
+                  tzfail
+                    (Validate_errors.Consensus.Missing_companion_key_for_bls_dal
+                       (Consensus_key.pkh consensus_key)))
             (vi.ctxt, [], [])
             committee
         in
