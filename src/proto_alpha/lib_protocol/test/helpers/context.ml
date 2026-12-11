@@ -180,18 +180,22 @@ let get_attester_n ctxt n =
   (* TODO ABAAB: check the rounds are used as rounds, not as attestation slots *)
   (attester.delegate, attester.rounds)
 
-let attester_has_bls_key {consensus_key; _} =
-  Signature.Public_key_hash.is_bls consensus_key
+type bls_scheme = Tz4 | Tz7
 
-let get_attesters_with_bls_key ctxt =
+let attester_has_bls_key ?(scheme = Tz4) {consensus_key; _} =
+  match (scheme, (consensus_key : Signature.Public_key_hash.t)) with
+  | Tz4, Bls _ | Tz7, Bls48 _ -> true
+  | _ -> false
+
+let get_attesters_with_bls_key ?scheme ctxt =
   let open Lwt_result_syntax in
   let* attesters = get_attesters ctxt in
-  return (List.filter attester_has_bls_key attesters)
+  return (List.filter (attester_has_bls_key ?scheme) attesters)
 
-let get_attester_with_bls_key ctxt =
+let get_attester_with_bls_key ?scheme ctxt =
   let open Lwt_result_syntax in
   let* attesters = get_attesters ctxt in
-  List.find_opt attester_has_bls_key attesters
+  List.find_opt (attester_has_bls_key ?scheme) attesters
   |> WithExceptions.Option.get ~loc:__LOC__
   |> return
 

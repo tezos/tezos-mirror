@@ -125,6 +125,13 @@ let check_all_bakers_attested ~kind =
             match x.consensus_pkh with Bls _ -> true | _ -> false)
           active_bakers
       in
+      (* tz7 bakers attest in an aggregate of their own. *)
+      let active_bakers_tz7, active_bakers_non_tz4 =
+        List.partition
+          (fun (x : Protocol.Alpha_context.Consensus_key.t) ->
+            match x.consensus_pkh with Bls48 _ -> true | _ -> false)
+          active_bakers_non_tz4
+      in
       let* () =
         List.iter_es
           (fun (x : Protocol.Alpha_context.Consensus_key.t) ->
@@ -136,6 +143,16 @@ let check_all_bakers_attested ~kind =
               (Stdlib.Option.get state.State.previous_metadata)
               (block, state))
           active_bakers_non_tz4
+      in
+      let* () =
+        match active_bakers_tz7 with
+        | [] -> return_unit
+        | _ :: _ ->
+            check_attestation_aggregate_metadata
+              ~kind
+              active_bakers_tz7
+              (Stdlib.Option.get state.State.previous_metadata)
+              (block, state)
       in
       check_attestation_aggregate_metadata
         ~kind
@@ -308,6 +325,30 @@ let test_activation_threshold =
                 ~loc:__LOC__
                 ["50.00%"; "50.00%"; "50.00%"]
           --> check_abaab_activation_level ~loc:__LOC__ (Some 40l)
+         |+ Tag "new tz7 consensus key"
+            (* A tz7 consensus key counts as a tz4 one. *)
+            --> add_account ~algo:Bls48 "consensus_tz7"
+            --> update_consensus_key ~ck_name:"consensus_tz7" "baker_small_1"
+            --> check_tz4_baker_number_ratio
+                  ~loc:__LOC__
+                  ["42.85%"; "42.85%"; "42.85%"]
+            --> check_abaab_activation_level ~loc:__LOC__ None
+            --> next_cycle
+            (* 4 bakers with a tz4 or tz7 consensus key out of 7: 57.1428% *)
+            --> check_tz4_baker_number_ratio
+                  ~loc:__LOC__
+                  ["42.85%"; "42.85%"; "57.14%"]
+            --> check_abaab_activation_level ~loc:__LOC__ (Some 40l)
+            (* Wait until activation *)
+            --> next_cycle
+            --> check_tz4_baker_number_ratio
+                  ~loc:__LOC__
+                  ["42.85%"; "57.14%"; "57.14%"]
+            --> next_cycle
+            --> check_tz4_baker_number_ratio
+                  ~loc:__LOC__
+                  ["57.14%"; "57.14%"; "57.14%"]
+            --> check_abaab_activation_level ~loc:__LOC__ (Some 40l)
          |+ Tag "new tz4 consensus key"
             --> add_account ~algo:Bls "consensus_tz4"
             --> update_consensus_key ~ck_name:"consensus_tz4" "baker_small_1"

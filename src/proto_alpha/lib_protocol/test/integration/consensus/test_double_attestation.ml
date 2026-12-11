@@ -625,7 +625,7 @@ let test_invalid_double_attestation_duplicate_in_committee () =
   let* blk_a = Block.bake blk_1 in
   let* blk_b = Block.bake blk_2 in
   let* attesting_slot =
-    Op.get_attesting_slot_with_bls_key ~attested_block:blk_a
+    Op.get_attesting_slot_with_bls_key ~attested_block:blk_a ()
   in
   let* op1 = Op.raw_attestation ~attesting_slot blk_a in
   let* op2 =

@@ -71,16 +71,21 @@ val get_first_different_attesters : t -> (attester * attester) tzresult Lwt.t
 val get_attester_n :
   t -> int -> (Implicit_account_repr.t * Round.t list) tzresult Lwt.t
 
+(** The BLS scheme of a consensus key: BLS12-381 (tz4) or BLS48-581 (tz7). *)
+type bls_scheme = Tz4 | Tz7
+
 (** Whether the {!type-attester}'s **consensus key** is a BLS key. *)
-val attester_has_bls_key : attester -> bool
+val attester_has_bls_key : ?scheme:bls_scheme -> attester -> bool
 
 (** Same as {!get_attesters} but returns only attesters with a BLS
     consensus key. *)
-val get_attesters_with_bls_key : t -> attester list tzresult Lwt.t
+val get_attesters_with_bls_key :
+  ?scheme:bls_scheme -> t -> attester list tzresult Lwt.t
 
 (** Returns an attester with a BLS consensus key (the first eligible
     attester returned by {!get_attesters}). *)
-val get_attester_with_bls_key : t -> attester tzresult Lwt.t
+val get_attester_with_bls_key :
+  ?scheme:bls_scheme -> t -> attester tzresult Lwt.t
 
 (** Counts the number of attesting slots that the given delegate has
     in the requested level. If ommited, [level] defaults to the next

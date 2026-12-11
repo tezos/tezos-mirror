@@ -14,22 +14,52 @@
 
 open Protocol
 
-(* Init genesis with 8 accounts including at least 5 BLS *)
-let init_genesis_with_some_bls_accounts ?policy ?dal_enable () =
+(* [bls_delegates scheme n] are [n] delegates with BLS consensus keys of
+   [scheme]: tz4 delegates, or delegates whose consensus keys are tz7 keys
+   (a tz7 key cannot be the key of an account). They come with the
+   consensus key of each, [None] for a tz4 delegate. *)
+let bls_delegates (scheme : Context.bls_scheme) n =
+  let open Result_syntax in
+  List.init ~when_negative_length:[] n (fun _ ->
+      match scheme with
+      | Tz4 -> (Account.new_account ~algo:Signature.Bls (), None)
+      | Tz7 ->
+          let consensus_key = Account.new_account ~algo:Signature.Bls48 () in
+          (Account.new_account ~algo:Signature.Ed25519 (), Some consensus_key.pk))
+  |> function
+  | Ok l -> return l
+  | Error _ as e -> e
+
+let genesis_with_bls_delegates ?policy ?dal_enable schemes =
   let open Lwt_result_syntax in
   let*? random_accounts = Account.generate_accounts 3 in
-  let*? bls_accounts =
-    List.init ~when_negative_length:[] 5 (fun _ ->
-        Account.new_account ~algo:Signature.Bls ())
+  let*? bls_delegates =
+    let open Result_syntax in
+    let* l = List.map_e (fun scheme -> bls_delegates scheme 5) schemes in
+    return (List.concat l)
   in
   let bootstrap_accounts =
-    Account.make_bootstrap_accounts (random_accounts @ bls_accounts)
+    Account.make_bootstrap_accounts
+      ~bootstrap_consensus_keys:
+        (List.map (fun _ -> None) random_accounts @ List.map snd bls_delegates)
+      (random_accounts @ List.map fst bls_delegates)
   in
   let* genesis =
     Block.genesis ?dal_enable ~consensus_threshold_size:0 bootstrap_accounts
   in
   let* b = Block.bake ?policy genesis in
   return (genesis, b)
+
+(* Init genesis with 8 accounts including at least 5 with BLS consensus
+   keys of [scheme]. *)
+let init_genesis_with_some_bls_accounts ?(scheme = Context.Tz4) ?policy
+    ?dal_enable () =
+  genesis_with_bls_delegates ?policy ?dal_enable [scheme]
+
+(* The zero signature of [scheme]. *)
+let bls_zero : Context.bls_scheme -> Signature.t = function
+  | Tz4 -> Bls Signature.Bls.zero
+  | Tz7 -> Bls48 Signature.Bls48.zero
 
 let find_preattestations_aggregate_result receipt =
   let result_opt =
@@ -193,16 +223,18 @@ let check_aggregate_result (type kind) (kind : kind aggregate) ~attesters
     Unlike {!check_attestations_aggregate_validation_and_application},
     only tests in application mode because making a context that
     accepts preattestations is slightly more complicated. *)
-let check_preattestations_aggregate_validation_and_application ~loc ~attesters
-    ?attesting_slots ~preattested_block ~preattested_block_predecessor ?error ()
-    =
+let check_preattestations_aggregate_validation_and_application ?scheme ~loc
+    ~attesters ?attesting_slots ~preattested_block
+    ~preattested_block_predecessor ?error () =
   let open Lwt_result_syntax in
   let committee =
     match attesting_slots with
     | Some v -> v
     | None -> List.map Op.attesting_slot_of_attester attesters
   in
-  let* operation = Op.preattestations_aggregate ~committee preattested_block in
+  let* operation =
+    Op.preattestations_aggregate ?scheme ~committee preattested_block
+  in
   let*! res =
     Block.bake_with_metadata
       ~policy:(By_round 1)
@@ -229,8 +261,8 @@ let check_preattestations_aggregate_validation_and_application ~loc ~attesters
     {!check_attestations_aggregate_result} on the operation's
     metadata, otherwise checks that the error identified by [error] is
     returned. *)
-let check_attestations_aggregate_validation_and_application ~loc ~attesters
-    ?attesting_slots ~attested_block ?error () =
+let check_attestations_aggregate_validation_and_application ?scheme ~loc
+    ~attesters ?attesting_slots ~attested_block ?error () =
   let open Lwt_result_syntax in
   (* It would be nice to test with various DAL contents, but this
        would require setting up delegates with companion keys. *)
@@ -239,7 +271,9 @@ let check_attestations_aggregate_validation_and_application ~loc ~attesters
     | Some v -> v
     | None -> List.map Op.attesting_slot_of_attester attesters
   in
-  let* operation = Op.attestations_aggregate ~committee attested_block in
+  let* operation =
+    Op.attestations_aggregate ?scheme ~committee attested_block
+  in
   let check_after_block_mode =
     match error with
     | None -> Some (check_aggregate_result Attestation ~attesters)
@@ -255,13 +289,14 @@ let check_attestations_aggregate_validation_and_application ~loc ~attesters
     ~predecessor:attested_block
     operation
 
-let test_aggregate_basic () =
+let test_aggregate_basic ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, b1 = init_genesis_with_some_bls_accounts () in
+  let* _genesis, b1 = init_genesis_with_some_bls_accounts ~scheme () in
   let* b2 = Block.bake b1 in
-  let* attesters = Context.get_attesters_with_bls_key (B b2) in
+  let* attesters = Context.get_attesters_with_bls_key ~scheme (B b2) in
   let* () =
     check_preattestations_aggregate_validation_and_application
+      ~scheme
       ~loc:__LOC__
       ~attesters
       ~preattested_block:b2
@@ -269,53 +304,70 @@ let test_aggregate_basic () =
       ()
   in
   check_attestations_aggregate_validation_and_application
+    ~scheme
     ~loc:__LOC__
     ~attesters
     ~attested_block:b2
     ()
 
-let test_attestations_aggregate_with_a_single_delegate () =
+let test_attestations_aggregate_with_a_single_delegate ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, attested_block = init_genesis_with_some_bls_accounts () in
-  let* attester = Context.get_attester_with_bls_key (B attested_block) in
+  let* _genesis, attested_block =
+    init_genesis_with_some_bls_accounts ~scheme ()
+  in
+  let* attester =
+    Context.get_attester_with_bls_key ~scheme (B attested_block)
+  in
   check_attestations_aggregate_validation_and_application
+    ~scheme
     ~loc:__LOC__
     ~attesters:[attester]
     ~attested_block
     ()
 
-let test_preattestations_aggregate_with_a_single_delegate () =
+let test_preattestations_aggregate_with_a_single_delegate ~scheme () =
   let open Lwt_result_syntax in
   let* _genesis, preattested_block_predecessor =
-    init_genesis_with_some_bls_accounts ()
+    init_genesis_with_some_bls_accounts ~scheme ()
   in
   let* preattested_block = Block.bake preattested_block_predecessor in
-  let* attester = Context.get_attester_with_bls_key (B preattested_block) in
+  let* attester =
+    Context.get_attester_with_bls_key ~scheme (B preattested_block)
+  in
   check_preattestations_aggregate_validation_and_application
+    ~scheme
     ~loc:__LOC__
     ~attesters:[attester]
     ~preattested_block
     ~preattested_block_predecessor
     ()
 
-let test_attestations_aggregate_with_multiple_delegates () =
+let test_attestations_aggregate_with_multiple_delegates ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, attested_block = init_genesis_with_some_bls_accounts () in
-  let* attesters = Context.get_attesters_with_bls_key (B attested_block) in
+  let* _genesis, attested_block =
+    init_genesis_with_some_bls_accounts ~scheme ()
+  in
+  let* attesters =
+    Context.get_attesters_with_bls_key ~scheme (B attested_block)
+  in
   check_attestations_aggregate_validation_and_application
+    ~scheme
     ~loc:__LOC__
     ~attesters
     ~attested_block
     ()
 
-let test_preattestations_aggregate_with_multiple_delegates () =
+let test_preattestations_aggregate_with_multiple_delegates ~scheme () =
   let open Lwt_result_syntax in
   let* _genesis, preattested_block_predecessor =
-    init_genesis_with_some_bls_accounts ()
+    init_genesis_with_some_bls_accounts ~scheme ()
   in
   let* preattested_block = Block.bake preattested_block_predecessor in
-  let* attesters = Context.get_attesters_with_bls_key (B preattested_block) in
+  let* attesters =
+    Context.get_attesters_with_bls_key ~scheme (B preattested_block)
+  in
   check_preattestations_aggregate_validation_and_application
+    ~scheme
     ~loc:__LOC__
     ~attesters
     ~preattested_block
@@ -325,13 +377,15 @@ let test_preattestations_aggregate_with_multiple_delegates () =
 (* Preattestations/atttestations aggregate where one of the slots is
    not the first slot of its delegate (but still belongs to the
    delegate). *)
-let test_non_canonical_slot () =
+let test_non_canonical_slot ~scheme () =
   let open Lwt_result_syntax in
   let* _genesis, attested_block_predecessor =
-    init_genesis_with_some_bls_accounts ()
+    init_genesis_with_some_bls_accounts ~scheme ()
   in
   let* attested_block = Block.bake attested_block_predecessor in
-  let* attesters = Context.get_attesters_with_bls_key (B attested_block) in
+  let* attesters =
+    Context.get_attesters_with_bls_key ~scheme (B attested_block)
+  in
   let attester, other_attester =
     match attesters with
     | x1 :: x2 :: _ -> (x1, x2)
@@ -359,6 +413,7 @@ let test_non_canonical_slot () =
     (fun (attesters, attesting_slots) ->
       let* () =
         check_preattestations_aggregate_validation_and_application
+          ~scheme
           ~loc:__LOC__
           ~attesters
           ~attesting_slots
@@ -368,6 +423,7 @@ let test_non_canonical_slot () =
           ()
       in
       check_attestations_aggregate_validation_and_application
+        ~scheme
         ~loc:__LOC__
         ~attesters
         ~attesting_slots
@@ -378,13 +434,15 @@ let test_non_canonical_slot () =
 
 (* Preattestations/atttestations aggregate where a delegate uses a
    slot that does not belong to it. *)
-let test_not_owned_slot () =
+let test_not_owned_slot ~scheme () =
   let open Lwt_result_syntax in
   let* _genesis, attested_block_predecessor =
-    init_genesis_with_some_bls_accounts ()
+    init_genesis_with_some_bls_accounts ~scheme ()
   in
   let* attested_block = Block.bake attested_block_predecessor in
-  let* attesters = Context.get_attesters_with_bls_key (B attested_block) in
+  let* attesters =
+    Context.get_attesters_with_bls_key ~scheme (B attested_block)
+  in
   let attester, other_attester, third_attester =
     match attesters with
     | x1 :: x2 :: x3 :: _ -> (x1, x2, x3)
@@ -415,6 +473,7 @@ let test_not_owned_slot () =
     (fun (attesters, attesting_slots) ->
       let* () =
         check_preattestations_aggregate_validation_and_application
+          ~scheme
           ~loc:__LOC__
           ~attesters
           ~attesting_slots
@@ -424,6 +483,7 @@ let test_not_owned_slot () =
           ()
       in
       check_attestations_aggregate_validation_and_application
+        ~scheme
         ~loc:__LOC__
         ~attesters
         ~attesting_slots
@@ -433,13 +493,15 @@ let test_not_owned_slot () =
     attesters_and_slots_to_test
 
 (* Preattestations/atttestations aggregate with a duplicate slot. *)
-let test_duplicate_slot () =
+let test_duplicate_slot ~scheme () =
   let open Lwt_result_syntax in
   let* _genesis, attested_block_predecessor =
-    init_genesis_with_some_bls_accounts ()
+    init_genesis_with_some_bls_accounts ~scheme ()
   in
   let* attested_block = Block.bake attested_block_predecessor in
-  let* attesters = Context.get_attesters_with_bls_key (B attested_block) in
+  let* attesters =
+    Context.get_attesters_with_bls_key ~scheme (B attested_block)
+  in
   let attester, other_attester =
     match attesters with
     | x1 :: x2 :: _ -> (x1, x2)
@@ -461,6 +523,7 @@ let test_duplicate_slot () =
     (fun attesters ->
       let* () =
         check_preattestations_aggregate_validation_and_application
+          ~scheme
           ~loc:__LOC__
           ~attesters
           ~preattested_block:attested_block
@@ -469,6 +532,7 @@ let test_duplicate_slot () =
           ()
       in
       check_attestations_aggregate_validation_and_application
+        ~scheme
         ~loc:__LOC__
         ~attesters
         ~attested_block
@@ -476,12 +540,12 @@ let test_duplicate_slot () =
         ())
     attesters_to_test
 
-let test_attestations_aggregate_invalid_signature () =
+let test_attestations_aggregate_invalid_signature ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, block = init_genesis_with_some_bls_accounts () in
-  let* op = Op.attestations_aggregate block in
+  let* _genesis, block = init_genesis_with_some_bls_accounts ~scheme () in
+  let* op = Op.attestations_aggregate ~scheme block in
   let op_with_signature_zero =
-    Op.set_op_signature op (Some (Bls Signature.Bls.zero))
+    Op.set_op_signature op (Some (bls_zero scheme))
   in
   Op.check_validation_and_application_all_modes_different_outcomes
     ~loc:__LOC__
@@ -491,13 +555,13 @@ let test_attestations_aggregate_invalid_signature () =
     ~predecessor:block
     op_with_signature_zero
 
-let test_preattestations_aggregate_invalid_signature () =
+let test_preattestations_aggregate_invalid_signature ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, block = init_genesis_with_some_bls_accounts () in
+  let* _genesis, block = init_genesis_with_some_bls_accounts ~scheme () in
   let* block' = Block.bake block in
-  let* op = Op.preattestations_aggregate block' in
+  let* op = Op.preattestations_aggregate ~scheme block' in
   let op_with_signature_zero =
-    Op.set_op_signature op (Some (Bls Signature.Bls.zero))
+    Op.set_op_signature op (Some (bls_zero scheme))
   in
   let*! res =
     let round_zero = Alpha_context.Round.zero in
@@ -510,21 +574,67 @@ let test_preattestations_aggregate_invalid_signature () =
   in
   Assert.proto_error ~loc:__LOC__ res Error_helpers.invalid_signature
 
-let test_preattestations_aggregate_non_bls_delegate () =
+(* An aggregate whose signature is missing, or is not a BLS one, has no
+   scheme: it is refused, in every mode, rather than taken as a tz4 one. *)
+let test_aggregate_without_bls_signature ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, block = init_genesis_with_some_bls_accounts () in
+  let* _genesis, block = init_genesis_with_some_bls_accounts ~scheme () in
+  let* block' = Block.bake block in
+  let ed25519 = Account.new_account ~algo:Ed25519 () in
+  let signatures =
+    [
+      None;
+      Some (Signature.Unknown (Bytes.make 64 '\000'));
+      Some (Signature.sign ed25519.sk (Bytes.of_string "aggregate"));
+    ]
+  in
+  let check op =
+    List.iter_es
+      (fun signature ->
+        Op.check_validation_and_application_all_modes_different_outcomes
+          ~loc:__LOC__
+          ~application_error:Error_helpers.non_bls_signature_in_aggregate
+          ~construction_error:Error_helpers.non_bls_signature_in_aggregate
+          ~mempool_error:Error_helpers.non_bls_signature_in_aggregate
+          ~predecessor:block
+          (Op.set_op_signature op signature))
+      signatures
+  in
+  let* attestations = Op.attestations_aggregate ~scheme block in
+  let* () = check attestations in
+  let* preattestations = Op.preattestations_aggregate ~scheme block' in
+  List.iter_es
+    (fun signature ->
+      let*! res =
+        let round_zero = Alpha_context.Round.zero in
+        Block.bake
+          ~policy:(By_round 1)
+          ~payload_round:round_zero
+          ~locked_round:round_zero
+          ~operation:(Op.set_op_signature preattestations signature)
+          block
+      in
+      Assert.proto_error
+        ~loc:__LOC__
+        res
+        Error_helpers.non_bls_signature_in_aggregate)
+    signatures
+
+let test_preattestations_aggregate_non_bls_delegate ~scheme () =
+  let open Lwt_result_syntax in
+  let* _genesis, block = init_genesis_with_some_bls_accounts ~scheme () in
   let* block' = Block.bake block in
   (* Find an attester with a non-BLS consensus key. *)
   let* attesting_slot =
     Op.get_attesting_slot_with_non_bls_key ~attested_block:block'
   in
   (* Craft a preattestation for this attester to retrieve a triplet
-     {level, round, block_payload_hash}. The aggregate gets a BLS signature:
-     a non-BLS one is refused before the keys are checked. *)
+     {level, round, block_payload_hash}. The aggregate gets a BLS signature
+     of [scheme]: a non-BLS one is refused before the keys are checked. *)
   let* {shell; protocol_data = {contents; signature = _}} =
     Op.raw_preattestation ~attesting_slot block'
   in
-  let signature = Some (Bls Signature.Bls.zero : Signature.t) in
+  let signature = Some (bls_zero scheme) in
   match contents with
   | Single (Preattestation consensus_content) ->
       let {level; round; block_payload_hash; _} :
@@ -555,20 +665,20 @@ let test_preattestations_aggregate_non_bls_delegate () =
       in
       Assert.proto_error ~loc:__LOC__ res Error_helpers.non_bls_key_in_aggregate
 
-let test_attestations_aggregate_non_bls_delegate () =
+let test_attestations_aggregate_non_bls_delegate ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, block = init_genesis_with_some_bls_accounts () in
+  let* _genesis, block = init_genesis_with_some_bls_accounts ~scheme () in
   (* Find an attester with a non-BLS consensus key. *)
   let* attesting_slot =
     Op.get_attesting_slot_with_non_bls_key ~attested_block:block
   in
   (* Craft an attestation for this attester to retrieve a triplet
-     {level, round, block_payload_hash}. The aggregate gets a BLS signature:
-     a non-BLS one is refused before the keys are checked. *)
+     {level, round, block_payload_hash}. The aggregate gets a BLS signature
+     of [scheme]: a non-BLS one is refused before the keys are checked. *)
   let* {shell; protocol_data = {contents; signature = _}} =
     Op.raw_attestation ~attesting_slot block
   in
-  let signature = Some (Bls Signature.Bls.zero : Signature.t) in
+  let signature = Some (bls_zero scheme) in
   let (Single
          (Attestation
             {consensus_content = {level; round; block_payload_hash; _}; _})) =
@@ -598,10 +708,14 @@ let test_attestations_aggregate_non_bls_delegate () =
   in
   List.iter_es check_non_bls_aggregate_refused Dal_helpers.various_dal_contents
 
-let test_attestations_aggregate_dal_without_companion_key () =
+let test_attestations_aggregate_dal_without_companion_key ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, attested_block = init_genesis_with_some_bls_accounts () in
-  let* attesting_slot = Op.get_attesting_slot_with_bls_key ~attested_block in
+  let* _genesis, attested_block =
+    init_genesis_with_some_bls_accounts ~scheme ()
+  in
+  let* attesting_slot =
+    Op.get_attesting_slot_with_bls_key ~scheme ~attested_block ()
+  in
   List.iter_es
     (fun dal_content ->
       let* op =
@@ -618,11 +732,11 @@ let test_attestations_aggregate_dal_without_companion_key () =
         op)
     (List.filter Option.is_some Dal_helpers.various_dal_contents)
 
-let test_multiple_aggregates_per_block_forbidden () =
+let test_multiple_aggregates_per_block_forbidden ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, block = init_genesis_with_some_bls_accounts () in
+  let* _genesis, block = init_genesis_with_some_bls_accounts ~scheme () in
   (* Retrieve delegates with BLS keys that have at least one slot *)
-  let* committee = Op.default_committee ~attested_block:block in
+  let* committee = Op.default_committee ~scheme ~attested_block:block () in
   (* Craft one attestations_aggregate per attester *)
   let* aggregates =
     List.map_es
@@ -643,11 +757,11 @@ let test_multiple_aggregates_per_block_forbidden () =
   in
   (* Craft one preattestations_aggregate per attester *)
   let* block' = Block.bake block in
-  let* committee = Op.default_committee ~attested_block:block' in
+  let* committee = Op.default_committee ~scheme ~attested_block:block' () in
   let* aggregates =
     List.map_es
       (fun attesting_slot ->
-        Op.preattestations_aggregate ~committee:[attesting_slot] block')
+        Op.preattestations_aggregate ~scheme ~committee:[attesting_slot] block')
       committee
   in
   (* Bake a block containing the multiple aggregates and expect an error *)
@@ -666,12 +780,12 @@ let test_multiple_aggregates_per_block_forbidden () =
     (Error_helpers.conflicting_consensus_operation
        ~kind:Validate_errors.Consensus.Preattestations_aggregate)
 
-let test_eligible_preattestation_must_be_aggregated () =
+let test_eligible_preattestation_must_be_aggregated ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, block = init_genesis_with_some_bls_accounts () in
+  let* _genesis, block = init_genesis_with_some_bls_accounts ~scheme () in
   let* block' = Block.bake block in
   let* attesting_slot =
-    Op.get_attesting_slot_with_bls_key ~attested_block:block'
+    Op.get_attesting_slot_with_bls_key ~scheme ~attested_block:block' ()
   in
   let* operation = Op.preattestation ~attesting_slot block' in
   (* Operation is valid in the Mempool *)
@@ -694,11 +808,11 @@ let test_eligible_preattestation_must_be_aggregated () =
     (Error_helpers.unaggregated_eligible_attestation
        ~kind:Validate_errors.Consensus.Preattestation)
 
-let test_eligible_attestation_must_be_aggregated () =
+let test_eligible_attestation_must_be_aggregated ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, block = init_genesis_with_some_bls_accounts () in
+  let* _genesis, block = init_genesis_with_some_bls_accounts ~scheme () in
   let* attesting_slot =
-    Op.get_attesting_slot_with_bls_key ~attested_block:block
+    Op.get_attesting_slot_with_bls_key ~scheme ~attested_block:block ()
   in
   let* operation = Op.attestation ~attesting_slot block in
   (* Operation is valid in the Mempool *)
@@ -715,9 +829,9 @@ let test_eligible_attestation_must_be_aggregated () =
 (* TODO: https://gitlab.com/tezos/tezos/-/issues/7827
    Also test this behaviour for attestations with DAL contents. *)
 
-let test_empty_committee () =
+let test_empty_committee ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, block = init_genesis_with_some_bls_accounts () in
+  let* _genesis, block = init_genesis_with_some_bls_accounts ~scheme () in
   (* Crafting an attestations_aggregate with an empty committee *)
   let* consensus_content =
     let* attestation = Op.raw_attestation block in
@@ -731,7 +845,7 @@ let test_empty_committee () =
   let contents =
     Alpha_context.Attestations_aggregate {consensus_content; committee = []}
   in
-  let signature = Some Signature.(of_bls Signature.Bls.zero) in
+  let signature = Some (bls_zero scheme) in
   let operation = Op.pack_operation (B block) signature (Single contents) in
   (* Baking with the attestations_aggregate and expecting an error *)
   let*! res = Block.bake ~operation block in
@@ -774,22 +888,22 @@ let test_empty_committee () =
   in
   return_unit
 
-let test_metadata_committee_is_correctly_ordered () =
+let test_metadata_committee_is_correctly_ordered ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, block = init_genesis_with_some_bls_accounts () in
+  let* _genesis, block = init_genesis_with_some_bls_accounts ~scheme () in
   (* Craft an attestations_aggregate including at least 3 delegates *)
   let* attestations, attestation_committee =
-    let* committee = Op.default_committee ~attested_block:block in
+    let* committee = Op.default_committee ~scheme ~attested_block:block () in
     assert (List.length committee > 2) ;
-    let* aggregate = Op.attestations_aggregate ~committee block in
+    let* aggregate = Op.attestations_aggregate ~scheme ~committee block in
     return (aggregate, committee)
   in
   (* Craft a preattestations_aggregate including at least 3 delegates *)
   let* preattestations, preattestation_committee =
     let* block' = Block.bake block in
-    let* committee = Op.default_committee ~attested_block:block' in
+    let* committee = Op.default_committee ~scheme ~attested_block:block' () in
     assert (List.length committee > 2) ;
-    let* aggregate = Op.preattestations_aggregate ~committee block' in
+    let* aggregate = Op.preattestations_aggregate ~scheme ~committee block' in
     return (aggregate, committee)
   in
   (* Bake a block including both aggregates *)
@@ -911,16 +1025,20 @@ let test_preattestation_signature_for_attestation_non_bls () =
   in
   test_preattestation_signature_for_attestation ~attesting_slot ~attested_block
 
-let test_preattestation_signature_for_attestation_bls () =
+let test_preattestation_signature_for_attestation_bls ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, attested_block = init_genesis_with_some_bls_accounts () in
-  let* attesting_slot = Op.get_attesting_slot_with_bls_key ~attested_block in
+  let* _genesis, attested_block =
+    init_genesis_with_some_bls_accounts ~scheme ()
+  in
+  let* attesting_slot =
+    Op.get_attesting_slot_with_bls_key ~scheme ~attested_block ()
+  in
   test_preattestation_signature_for_attestation ~attesting_slot ~attested_block
 
-let test_signature_bls_attestation_with_different_slot () =
+let test_signature_bls_attestation_with_different_slot ~scheme () =
   let open Lwt_result_wrap_syntax in
-  let* _genesis, block = init_genesis_with_some_bls_accounts () in
-  let* attester = Context.get_attester_with_bls_key (B block) in
+  let* _genesis, block = init_genesis_with_some_bls_accounts ~scheme () in
+  let* attester = Context.get_attester_with_bls_key ~scheme (B block) in
   let consensus_pkh = attester.consensus_key in
   let* csts = Context.get_constants (B block) in
   let committee_size = csts.parametric.consensus_committee_size in
@@ -946,10 +1064,14 @@ let test_signature_bls_attestation_with_different_slot () =
     (Op.get_op_signature op_attestation1)
     (Op.get_op_signature op_attestation2)
 
-let test_signature_bls_attestation_with_different_level () =
+let test_signature_bls_attestation_with_different_level ~scheme () =
   let open Lwt_result_syntax in
-  let* _genesis, attested_block = init_genesis_with_some_bls_accounts () in
-  let* attesting_slot = Op.get_attesting_slot_with_bls_key ~attested_block in
+  let* _genesis, attested_block =
+    init_genesis_with_some_bls_accounts ~scheme ()
+  in
+  let* attesting_slot =
+    Op.get_attesting_slot_with_bls_key ~scheme ~attested_block ()
+  in
   let*? level1 = Context.get_level (B attested_block) in
   let level2 = Alpha_context.Raw_level.add level1 1 in
   let* op_attestation1 =
@@ -966,82 +1088,319 @@ let test_signature_bls_attestation_with_different_level () =
     (Op.get_op_signature op_attestation1)
     (Op.get_op_signature op_attestation2)
 
-let tests =
+(* Blocks with one aggregate per BLS scheme. *)
+
+(* Genesis with 3 random delegates, 5 tz4 delegates and 5 delegates with
+   tz7 consensus keys. *)
+let init_genesis_with_tz4_and_tz7_accounts () =
+  genesis_with_bls_delegates [Tz4; Tz7]
+
+let committees_of_receipt receipt =
+  List.filter_map
+    (function
+      | Tezos_protocol_alpha__Protocol.Apply_results.Operation_metadata
+          {
+            contents =
+              Single_result
+                ( Attestations_aggregate_result {committee; _}
+                | Preattestations_aggregate_result {committee; _} );
+          } ->
+          Some
+            (List.map
+               (fun ((key : Alpha_context.Consensus_key.t), _) ->
+                 key.consensus_pkh)
+               committee)
+      | _ -> None)
+    receipt
+
+let check_committees ~loc ~expected receipt =
+  let sort = List.sort Signature.Public_key_hash.compare in
+  let found = committees_of_receipt receipt in
+  Assert.assert_equal_list
+    ~loc
+    (fun l1 l2 ->
+      List.equal Signature.Public_key_hash.equal (sort l1) (sort l2))
+    "committees"
+    (Format.pp_print_list Signature.Public_key_hash.pp)
+    expected
+    found
+
+let consensus_pkhs attesters =
+  List.map (fun {Context.consensus_key; _} -> consensus_key) attesters
+
+(* A block with a tz4 attestations aggregate and a tz7 attestations
+   aggregate is valid, and both aggregates are applied. Same for
+   preattestations aggregates. *)
+let test_tz4_and_tz7_aggregates_in_one_block () =
+  let open Lwt_result_syntax in
+  let* _genesis, block = init_genesis_with_tz4_and_tz7_accounts () in
+  let* tz4_attesters =
+    Context.get_attesters_with_bls_key ~scheme:Tz4 (B block)
+  in
+  let* tz7_attesters =
+    Context.get_attesters_with_bls_key ~scheme:Tz7 (B block)
+  in
+  let* () =
+    if List.is_empty tz4_attesters || List.is_empty tz7_attesters then
+      failwith "Expected attesters with tz4 and tz7 consensus keys"
+    else return_unit
+  in
+  let* tz4_aggregate = Op.attestations_aggregate ~scheme:Tz4 block in
+  let* tz7_aggregate = Op.attestations_aggregate ~scheme:Tz7 block in
+  let* _, (_, receipt) =
+    Block.bake_with_metadata ~operations:[tz4_aggregate; tz7_aggregate] block
+  in
+  let* () =
+    check_committees
+      ~loc:__LOC__
+      ~expected:[consensus_pkhs tz4_attesters; consensus_pkhs tz7_attesters]
+      receipt
+  in
+  (* Preattestations aggregates *)
+  let* block' = Block.bake block in
+  let* tz4_preattesters =
+    Context.get_attesters_with_bls_key ~scheme:Tz4 (B block')
+  in
+  let* tz7_preattesters =
+    Context.get_attesters_with_bls_key ~scheme:Tz7 (B block')
+  in
+  let* tz4_aggregate = Op.preattestations_aggregate ~scheme:Tz4 block' in
+  let* tz7_aggregate = Op.preattestations_aggregate ~scheme:Tz7 block' in
+  let round_zero = Alpha_context.Round.zero in
+  let* _, (_, receipt) =
+    Block.bake_with_metadata
+      ~policy:(By_round 1)
+      ~payload_round:round_zero
+      ~locked_round:round_zero
+      ~operations:[tz4_aggregate; tz7_aggregate]
+      block
+  in
+  check_committees
+    ~loc:__LOC__
+    ~expected:[consensus_pkhs tz4_preattesters; consensus_pkhs tz7_preattesters]
+    receipt
+
+(* With both tz4 and tz7 delegates, a block still carries at most one
+   aggregate of each kind per scheme. *)
+let test_two_aggregates_of_a_scheme_with_both_schemes () =
+  let open Lwt_result_syntax in
+  let* _genesis, block = init_genesis_with_tz4_and_tz7_accounts () in
+  List.iter_es
+    (fun scheme ->
+      let* committee = Op.default_committee ~scheme ~attested_block:block () in
+      let* aggregates =
+        List.map_es
+          (fun attesting_slot ->
+            Op.attestations_aggregate ~committee:[attesting_slot] block)
+          committee
+      in
+      let* other_scheme_aggregate =
+        Op.attestations_aggregate
+          ~scheme:(match scheme with Context.Tz4 -> Tz7 | Tz7 -> Tz4)
+          block
+      in
+      let*! res =
+        Block.bake ~operations:(other_scheme_aggregate :: aggregates) block
+      in
+      Assert.proto_error
+        ~loc:__LOC__
+        res
+        (Error_helpers.conflicting_consensus_operation
+           ~kind:Validate_errors.Consensus.Attestations_aggregate))
+    [Tz4; Tz7]
+
+(* An aggregate is of the scheme of its signature: a committee member
+   whose consensus key is of the other scheme is refused. *)
+let test_key_of_other_scheme_in_aggregate () =
+  let open Lwt_result_syntax in
+  let* _genesis, block = init_genesis_with_tz4_and_tz7_accounts () in
+  let* block' = Block.bake block in
+  List.iter_es
+    (fun (scheme, other_scheme) ->
+      (* Attestations aggregate *)
+      let* intruder =
+        Op.get_attesting_slot_with_bls_key
+          ~scheme:other_scheme
+          ~attested_block:block
+          ()
+      in
+      let* ({shell; protocol_data = {contents; signature}} :
+             Alpha_context.Kind.attestations_aggregate Alpha_context.operation)
+          =
+        Op.raw_attestations_aggregate ~scheme block
+      in
+      let (Single (Attestations_aggregate {consensus_content; committee})) =
+        contents
+      in
+      let contents : _ Alpha_context.contents_list =
+        Single
+          (Attestations_aggregate
+             {
+               consensus_content;
+               committee = committee @ [(intruder.slot, None)];
+             })
+      in
+      let operation : operation =
+        {shell; protocol_data = Operation_data {contents; signature}}
+      in
+      let* () =
+        Op.check_validation_and_application_all_modes_different_outcomes
+          ~loc:__LOC__
+          ~application_error:Error_helpers.non_bls_key_in_aggregate
+          ~construction_error:Error_helpers.non_bls_key_in_aggregate
+          ~mempool_error:Error_helpers.aggregate_in_mempool
+          ~predecessor:block
+          operation
+      in
+      (* Preattestations aggregate *)
+      let* intruder =
+        Op.get_attesting_slot_with_bls_key
+          ~scheme:other_scheme
+          ~attested_block:block'
+          ()
+      in
+      let* ({shell; protocol_data = {contents; signature}} :
+             Alpha_context.Kind.preattestations_aggregate
+             Alpha_context.operation) =
+        Op.raw_preattestations_aggregate ~scheme block'
+      in
+      let (Single (Preattestations_aggregate {consensus_content; committee})) =
+        contents
+      in
+      let contents : _ Alpha_context.contents_list =
+        Single
+          (Preattestations_aggregate
+             {consensus_content; committee = committee @ [intruder.slot]})
+      in
+      let operation : operation =
+        {shell; protocol_data = Operation_data {contents; signature}}
+      in
+      let*! res =
+        let round_zero = Alpha_context.Round.zero in
+        Block.bake
+          ~policy:(By_round 1)
+          ~payload_round:round_zero
+          ~locked_round:round_zero
+          ~operation
+          block
+      in
+      Assert.proto_error ~loc:__LOC__ res Error_helpers.non_bls_key_in_aggregate)
+    [(Context.Tz4, Context.Tz7); (Tz7, Tz4)]
+
+let tests_for_scheme scheme =
+  let suffix = match scheme with Context.Tz4 -> "" | Tz7 -> " (tz7)" in
   [
-    Tztest.tztest "test_aggregate_basic" `Quick test_aggregate_basic;
     Tztest.tztest
-      "test_preattestations_aggregate_with_a_single_delegate"
+      ("test_aggregate_basic" ^ suffix)
       `Quick
-      test_preattestations_aggregate_with_a_single_delegate;
+      (test_aggregate_basic ~scheme);
     Tztest.tztest
-      "test_attestations_aggregate_with_a_single_delegate"
+      ("test_preattestations_aggregate_with_a_single_delegate" ^ suffix)
       `Quick
-      test_attestations_aggregate_with_a_single_delegate;
+      (test_preattestations_aggregate_with_a_single_delegate ~scheme);
     Tztest.tztest
-      "test_preattestations_aggregate_with_multiple_delegates"
+      ("test_attestations_aggregate_with_a_single_delegate" ^ suffix)
       `Quick
-      test_preattestations_aggregate_with_multiple_delegates;
+      (test_attestations_aggregate_with_a_single_delegate ~scheme);
     Tztest.tztest
-      "test_attestations_aggregate_with_multiple_delegates"
+      ("test_preattestations_aggregate_with_multiple_delegates" ^ suffix)
       `Quick
-      test_attestations_aggregate_with_multiple_delegates;
-    Tztest.tztest "KO non canonical slot" `Quick test_non_canonical_slot;
-    Tztest.tztest "KO not owned slot" `Quick test_not_owned_slot;
-    Tztest.tztest "KO duplicate slot" `Quick test_duplicate_slot;
+      (test_preattestations_aggregate_with_multiple_delegates ~scheme);
     Tztest.tztest
-      "test_preattestations_aggregate_invalid_signature"
+      ("test_attestations_aggregate_with_multiple_delegates" ^ suffix)
       `Quick
-      test_preattestations_aggregate_invalid_signature;
+      (test_attestations_aggregate_with_multiple_delegates ~scheme);
     Tztest.tztest
-      "test_attestations_aggregate_invalid_signature"
+      ("KO non canonical slot" ^ suffix)
       `Quick
-      test_attestations_aggregate_invalid_signature;
+      (test_non_canonical_slot ~scheme);
     Tztest.tztest
-      "test_preattestations_aggregate_non_bls_delegate"
+      ("KO not owned slot" ^ suffix)
       `Quick
-      test_preattestations_aggregate_non_bls_delegate;
+      (test_not_owned_slot ~scheme);
     Tztest.tztest
-      "test_attestations_aggregate_non_bls_delegate"
+      ("KO duplicate slot" ^ suffix)
       `Quick
-      test_attestations_aggregate_non_bls_delegate;
+      (test_duplicate_slot ~scheme);
     Tztest.tztest
-      "KO DAL without companion key"
+      ("test_preattestations_aggregate_invalid_signature" ^ suffix)
       `Quick
-      test_attestations_aggregate_dal_without_companion_key;
+      (test_preattestations_aggregate_invalid_signature ~scheme);
     Tztest.tztest
-      "test_multiple_aggregates_per_block_forbidden"
+      ("test_attestations_aggregate_invalid_signature" ^ suffix)
       `Quick
-      test_multiple_aggregates_per_block_forbidden;
+      (test_attestations_aggregate_invalid_signature ~scheme);
     Tztest.tztest
-      "test_eligible_preattestation_must_be_aggregated"
+      ("test_preattestations_aggregate_non_bls_delegate" ^ suffix)
       `Quick
-      test_eligible_preattestation_must_be_aggregated;
+      (test_preattestations_aggregate_non_bls_delegate ~scheme);
     Tztest.tztest
-      "test_eligible_attestation_must_be_aggregated"
+      ("test_attestations_aggregate_non_bls_delegate" ^ suffix)
       `Quick
-      test_eligible_attestation_must_be_aggregated;
-    Tztest.tztest "test_empty_committee" `Quick test_empty_committee;
+      (test_attestations_aggregate_non_bls_delegate ~scheme);
     Tztest.tztest
-      "test_metadata_committee_is_correctly_ordered"
+      ("KO DAL without companion key" ^ suffix)
       `Quick
-      test_metadata_committee_is_correctly_ordered;
+      (test_attestations_aggregate_dal_without_companion_key ~scheme);
     Tztest.tztest
-      "Use preattestation signature for attestation (non BLS)"
+      ("test_multiple_aggregates_per_block_forbidden" ^ suffix)
       `Quick
-      test_preattestation_signature_for_attestation_non_bls;
+      (test_multiple_aggregates_per_block_forbidden ~scheme);
     Tztest.tztest
-      "Use preattestation signature for attestation (BLS)"
+      ("test_eligible_preattestation_must_be_aggregated" ^ suffix)
       `Quick
-      test_preattestation_signature_for_attestation_bls;
+      (test_eligible_preattestation_must_be_aggregated ~scheme);
     Tztest.tztest
-      "Signatures for bls attestations with different slots are equal"
+      ("test_eligible_attestation_must_be_aggregated" ^ suffix)
       `Quick
-      test_signature_bls_attestation_with_different_slot;
+      (test_eligible_attestation_must_be_aggregated ~scheme);
     Tztest.tztest
-      "Signatures for bls attestations with different levels are different"
+      ("KO aggregate without a BLS signature" ^ suffix)
       `Quick
-      test_signature_bls_attestation_with_different_level;
+      (test_aggregate_without_bls_signature ~scheme);
+    Tztest.tztest
+      ("test_empty_committee" ^ suffix)
+      `Quick
+      (test_empty_committee ~scheme);
+    Tztest.tztest
+      ("test_metadata_committee_is_correctly_ordered" ^ suffix)
+      `Quick
+      (test_metadata_committee_is_correctly_ordered ~scheme);
+    Tztest.tztest
+      ("Use preattestation signature for attestation (BLS)" ^ suffix)
+      `Quick
+      (test_preattestation_signature_for_attestation_bls ~scheme);
+    Tztest.tztest
+      ("Signatures for bls attestations with different slots are equal" ^ suffix)
+      `Quick
+      (test_signature_bls_attestation_with_different_slot ~scheme);
+    Tztest.tztest
+      ("Signatures for bls attestations with different levels are different"
+     ^ suffix)
+      `Quick
+      (test_signature_bls_attestation_with_different_level ~scheme);
   ]
+
+let tests =
+  tests_for_scheme Tz4 @ tests_for_scheme Tz7
+  @ [
+      Tztest.tztest
+        "Use preattestation signature for attestation (non BLS)"
+        `Quick
+        test_preattestation_signature_for_attestation_non_bls;
+      Tztest.tztest
+        "tz4 and tz7 aggregates in one block"
+        `Quick
+        test_tz4_and_tz7_aggregates_in_one_block;
+      Tztest.tztest
+        "KO two aggregates of a scheme, with both schemes"
+        `Quick
+        test_two_aggregates_of_a_scheme_with_both_schemes;
+      Tztest.tztest
+        "KO key of the other scheme in an aggregate"
+        `Quick
+        test_key_of_other_scheme_in_aggregate;
+    ]
 
 let () =
   Alcotest_lwt.run ~__FILE__ Protocol.name [("aggregate", tests)]
