@@ -263,6 +263,11 @@ Some failures should be catchable inside Solidity (EVM revert → 4xx); others s
 
 A 4xx for a storage-consistency failure means a Solidity `try/catch` swallows what should abort the block.
 
+### 4.5 Keep the class of each failure when an error changes
+**Severity:** critical | **Kind:** domain + safety
+
+A change of an error type or of a variant can move a failure from one class to another without anyone noticing. For example, a precompile reverts on some errors and aborts on others, and the `IntoWithRemainder` impl of each error type decides which. When an error changes, check that each failure keeps its class. A change of class is a behavior change of its own: give it its own commit, and list it in the MR description, case by case (absent, does not decode, too short, host error, older data), with whether a live network can reach it.
+
 ### 4.9 Migration discipline: paths, dual-writes, embedded paths, frozen constants
 **Severity:** critical | **Kind:** domain | **Frequency:** ~32
 
@@ -451,6 +456,41 @@ HTTP error responses that embed error messages as plain strings are hard to test
 Reference:
 
 - MR [21546](https://gitlab.com/tezos/tezos/-/merge_requests/21546): "Returning a raw string as the body makes it impossible to distinguish failure modes programmatically; use a structured error type instead."
+
+---
+
+## 7. KeySpace storage and errors
+
+### 7.1 One accessor per stored value
+**Severity:** important | **Kind:** architecture + convention
+
+A stored value has one key and one accessor. The key is a `Key::from_static(b"/<relative path>")` relative to its keyspace, and its doc names that keyspace. The accessor is one `pub fn read_<value>(ks: &impl KeySpace)`, and its body is one call to an extension helper. It returns what that helper returns: `Option<T>` for an integer, `Result<Option<T>, KeySpaceError>` for RLP or nom, `Result<Option<T>, KeySpaceError<StorageReadErrorKind>>` for base58. The kernel, revm and the configuration call that same function.
+
+Reference:
+
+- MR [23104](https://gitlab.com/tezos/tezos/-/merge_requests/23104): the ticketer moved onto a keyspace behind one `read_ticketer`, the model for every keyspace migration.
+
+### 7.2 Use the extension helpers
+**Severity:** important | **Kind:** convention
+
+A `get` followed by `rlp::decode`, `nom_read_exact`, `from_le_bytes` or `String::from_utf8` is a hand-written reader. Use the helper of the encoding: `read_rlp` / `store_rlp` / `store_rlp_list`, `read_nom` / `store_bin`, `KeySpaceExtNum`, `KeySpaceExtU256`, `KeySpaceExtB58`. `read_rlp` and `read_nom` build the `KeySpaceError` with the keyspace and the key, so a decoding failure says where it happened. The fixed-size readers (`KeySpaceExtNum`, `KeySpaceExtU256`, `get_b58_kt1`) return `None` for a value that is too short, as for an absent key. A type with a custom wire format gets a `Decodable` or `NomReader` impl, and the accessor stays one helper call. The only exceptions are decoders that the helpers cannot express, such as a gas-metered Micheline decode or a versioned encoding with a tag byte.
+
+### 7.3 Absence is `Ok(None)`, never a made-up error
+**Severity:** important | **Kind:** safety + style
+
+An absent value is `Ok(None)` in the accessor. It is never a made-up host error such as `RuntimeError::PathNotFound` or `RuntimeError::DecodingError`: a caller then cannot tell a missing value from a broken host, and every caller pays for a wide error type. A caller for whom absence is an error maps `None` to `KeySpaceError::read(ks.name(), &KEY, ReadKind::Ext(StorageReadErrorKind::NotFound))`. A reader that falls back to a default says it in its name: `_or_zero`, `_or_default`, `_or_genesis`, `read_or_init_`. Its doc names every case that gets the default. On top of a fixed-size reader, a value that is too short gets it too, not only an absent one.
+
+### 7.4 Return the smallest error, carried to every caller
+**Severity:** important | **Kind:** architecture + safety
+
+Each function returns only the errors that its body can produce: `KeyError` for a key builder, `KeySpaceError` for a read, `KeySpaceError<StorageReadErrorKind>` for a read that adds a kind of its own such as `NotFound` or `InvalidBase58`, or a small enum of the accessor when it fails in two ways. The narrowed type goes through every direct and indirect caller in the same commit: traits, implementations, mocks and precompile error enums.
+
+`RuntimeError` is the error of the SDK host functions (`read_input`, `store_copy`, `store_move`, `store_delete`, `store_get_hash`). It stays at those calls, and no accessor builds it or carries it.
+
+### 7.5 Build fixed keys once
+**Severity:** important | **Kind:** architecture
+
+A key built at each call from data that never changes, such as a fixed root and a constant suffix, is a constant or a field of its struct. Build it once in the constructor, store it, and return it as `&Key` with no `Result`. Then drop the `?`, the `map_err`, the `Result` of functions that can no longer fail, and the error variants that only this computation fed. The same holds for any fallible value computed only from fields fixed at construction.
 
 ---
 

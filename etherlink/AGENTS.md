@@ -54,6 +54,7 @@ Best practices to follow when writing or modifying code under `etherlink/`. Thes
 - **Distinguish EVM gas, Michelson gas, milligas, and the multiplier**, and read `michelson_to_evm_gas_multiplier` from storage rather than hardcoding.
 - **Wei ↔ mutez is floor division** (`wei / 10^12`); centralize helpers and use explicit `Wei` / `Mutez` types.
 - **Map error scope to HTTP status correctly**: 4xx is catchable revert, 5xx aborts the blueprint — storage/infra failures must be 5xx.
+- **Keep the class of each failure when an error changes**: check the `IntoWithRemainder` impls, and give each change of class (revert, abort) its own commit and its own line in the MR description, with whether a live network can reach it.
 - **Migration discipline**: hardcode path bytes (no live constants), no dual-writes, handle structures embedding their own path, and regenerate `failed_migration.wasm`.
 
 ## 6. MR process & scoping
@@ -80,6 +81,17 @@ Best practices to follow when writing or modifying code under `etherlink/`. Thes
 - **Always emit `X-Tezos-*` response headers on every code path**, including errors.
 - **Kernel entry points** must distinguish transient (abort the block) from permanent errors; never silently swallow with `?`.
 - **Use structured error enums**, not stringly-typed HTTP bodies.
+
+## 8. KeySpace storage and errors
+
+> How kernel code reads and writes durable storage through the KeySpace API, and which errors those accessors return.
+
+- **One accessor per stored value**: one `Key::from_static` relative to its keyspace, whose doc names that keyspace, and one `read_<value>` / `store_<value>` that the kernel, revm and the configuration all call.
+- **Use the extension helpers** (`read_rlp` / `store_rlp` / `store_rlp_list`, `read_nom` / `store_bin`, `KeySpaceExtNum`, `KeySpaceExtU256`, `KeySpaceExtB58`) instead of a `get` followed by a hand decode, a length check or a path concatenation.
+- **Absence is `Ok(None)`, never a made-up error**: no fake `RuntimeError::PathNotFound` or `DecodingError`. A caller that needs the value maps `None` to `StorageReadErrorKind::NotFound`. A reader with a default says it in its name (`_or_zero`, `_or_default`, `read_or_init_`), and its doc names every case that gets the default, a too-short value included.
+- **Return the smallest error the function produces** (`KeyError`, `KeySpaceError`, `KeySpaceError<StorageReadErrorKind>` only for the kinds it adds, or a small enum of the accessor), and carry it through every caller in the same commit.
+- **Build fixed keys once**: a key made only of constants or of fields fixed at construction is a constant or a field returned as `&Key`, not a `Result` computed at each call.
+- **`RuntimeError` stays at the host calls**: it is the error of the SDK host functions (`read_input`, `store_copy`, `store_move`, `store_delete`, `store_get_hash`), and accessors never build it or carry it.
 
 ---
 
