@@ -382,21 +382,39 @@ let commands base_dir require_auth : Client_context.full Tezos_clic.command list
           Handler.Authorized_key.add ~force:false cctxt name key);
       command
         ~group:bls_group
-        ~desc:"Create a BLS proof of possession for a secret key"
+        ~desc:
+          "Create a BLS proof of possession for a secret key: a BLS12-381 \
+           (tz4) or a BLS48-581 (tz7) one."
         (args1
            (arg
-              ~doc:"Change the public key to sign for the proof"
+              ~doc:"Change the public key to sign for the proof (tz4 keys only)"
               ~long:"override-public-key"
               ~placeholder:"OVERRIDE_PUBLIC_KEY"
               bls_pk_param))
         (prefixes ["create"; "bls"; "proof"; "for"]
         @@ Client_keys.Secret_key.source_param @@ stop)
         (fun override_pk sk_uri (cctxt : #Client_context.full) ->
-          let* proof =
-            Client_keys.bls_prove_possession cctxt ?override_pk sk_uri
-          in
-          let*! () = cctxt#message "%a" Signature.Bls.pp proof in
-          return_unit);
+          let* pk_uri = Client_keys.neuterize sk_uri in
+          let* pk = Client_keys.public_key pk_uri in
+          match (pk : Signature.Public_key.t) with
+          | Bls48 _ ->
+              let* () =
+                match override_pk with
+                | None -> return_unit
+                | Some _ ->
+                    failwith
+                      "--override-public-key applies to BLS12-381 (tz4) keys \
+                       only."
+              in
+              let* proof = Client_keys.bls48_prove_possession cctxt sk_uri in
+              let*! () = cctxt#message "%a" Signature.Bls48.pp proof in
+              return_unit
+          | _ ->
+              let* proof =
+                Client_keys.bls_prove_possession cctxt ?override_pk sk_uri
+              in
+              let*! () = cctxt#message "%a" Signature.Bls.pp proof in
+              return_unit);
     ]
 
 let home = try Sys.getenv "HOME" with Not_found -> "/root"
