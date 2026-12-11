@@ -56,6 +56,13 @@ struct
     let algo = `Algo A.algo
   end)
 
+  (* Generate a signature for the [A.algo] signature scheme by signing a dummy
+     message with a random key from the key pool. *)
+  let generator rng_state =
+    Tezos_crypto.Signature.sign
+      (Sampler.sk rng_state)
+      (Bytes.of_string "benchmarked message")
+
   (* encoding benches *)
 
   let public_key_encoding =
@@ -116,7 +123,7 @@ struct
     make_encode_fixed_size
       ~name:("ENCODING_SIGNATURE_" ^ algo_name)
       ~encoding:Tezos_crypto.Signature.encoding
-      ~generator:(fun _rng_state -> Tezos_crypto.Signature.zero)
+      ~generator
       ()
 
   let () = Registration.register_simple_with_num signature_encoding
@@ -125,7 +132,7 @@ struct
     make_encode_fixed_size_to_string
       ~name:("B58CHECK_ENCODING_SIGNATURE_" ^ algo_name)
       ~to_string:Tezos_crypto.Signature.to_b58check
-      ~generator:(fun _rng_state -> Tezos_crypto.Signature.zero)
+      ~generator
       ()
 
   let () = Registration.register_simple_with_num signature_to_b58check
@@ -193,7 +200,7 @@ struct
     make_decode_fixed_size
       ~name:("DECODING_SIGNATURE_" ^ algo_name)
       ~encoding:Tezos_crypto.Signature.encoding
-      ~generator:(fun _rng_state -> Tezos_crypto.Signature.zero)
+      ~generator
       ()
 
   let () = Registration.register_simple_with_num signature_decoding
@@ -203,7 +210,7 @@ struct
       ~name:("B58CHECK_DECODING_SIGNATURE_" ^ algo_name)
       ~to_string:Tezos_crypto.Signature.to_b58check
       ~from_string:Tezos_crypto.Signature.of_b58check_exn
-      ~generator:(fun _rng_state -> Tezos_crypto.Signature.zero)
+      ~generator
       ()
 
   let () = Registration.register_simple_with_num signature_from_b58check
