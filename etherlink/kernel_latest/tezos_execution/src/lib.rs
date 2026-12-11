@@ -2947,15 +2947,15 @@ where
 {
     log!(Debug, "Verifying that the batch is valid");
 
-    // `execute_validation` writes to `rk` only once every check has passed:
-    // an invalid batch leaves `rk` as it was.
+    // `execute_validation` writes to `rk` only once every check has passed,
+    // under a scope of its own: an invalid batch leaves `rk` as it was.
     let validation_info = validate::execute_validation(
-        rk.tez_accounts_mut(),
+        &mut *rk,
+        &mut *journal,
         operation,
         skip_signature_check,
         required_fees,
-    )
-    .map_err(OperationError::Validation)?;
+    )?;
 
     let fee_refund_config =
         fee_refund_config.map(|config| (config, validation_info.total_fees));
@@ -3001,9 +3001,9 @@ where
         },
     )?;
 
-    // `apply_fee_refund` writes through `rk` outside the safe copy of the
-    // application, so a failed operation keeps the refund. A rollback of the
-    // storage under `rk` drops the refund too.
+    // `apply_fee_refund` writes through `rk` outside the scopes of the batch,
+    // so a failed operation keeps the refund. A rollback of the storage under
+    // `rk` drops the refund too.
     if let Some((config, total_fees)) = fee_refund_config {
         let fee_refund = compute_fee_refund(total_fees, &processed_ops, &config);
         // The refund credit is a `BlockAbort` on failure: it runs after
@@ -4627,10 +4627,19 @@ mod tests {
             signature,
         };
 
-        let result = execute_validation(rk.tez_accounts_mut(), operation, false, None);
+        let result = execute_validation(
+            &mut rk,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
+            operation,
+            false,
+            None,
+        );
 
         assert!(
-            matches!(result, Err(ValidityError::KeySpace(_))),
+            matches!(
+                result,
+                Err(OperationError::Validation(ValidityError::KeySpace(_)))
+            ),
             "expected a write error, got {:?}",
             result.err()
         );

@@ -6,21 +6,27 @@ use tezos_crypto_rs::{PublicKeySignatureVerifier, PublicKeyWithHash};
 use tezos_data_encoding::enc::BinWriter;
 use tezos_data_encoding::types::Narith;
 use tezos_evm_logging::{log, Level::*};
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::{PublicKey, PublicKeyHash};
-use tezos_smart_rollup_keyspace::KeySpace;
+use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezos_tezlink::{
     operation::{
         serialize_unsigned_operation, ManagerOperation, ManagerOperationContent,
         ManagerOperationContentConv, ManagerOperationField, OperationContent,
     },
-    operation_result::{Balance, CounterError, UpdateOrigin, ValidityError},
+    operation_result::{
+        Balance, CounterError, OperationError, UpdateOrigin, ValidityError,
+    },
 };
+use tezosx_journal::TezosXJournal;
 
 use crate::{
     account_storage::{Manager, TezosAccount, TezosImplicitAccount},
     context,
     gas::TezlinkOperationGas,
+    scope::{Close, ValidationScope},
     storage_fees::HARD_STORAGE_LIMIT_PER_OPERATION,
     BalanceUpdate,
 };
@@ -400,34 +406,43 @@ fn check_batch(
     ))
 }
 
-/// Checks `operation` against `tez_accounts`, then debits the fees of the batch
-/// from the source and sets the counter of the source to the counter of the
-/// last operation.
+/// Checks `operation` against the accounts of `rk`, then debits the fees of
+/// the batch from the source and sets the counter of the source to the counter
+/// of the last operation.
 ///
 /// Accepts a failed signature check when `skip_signature_check` is set, and
 /// skips the check that the fees of the batch cover `required_fees` when it is
 /// `None`.
 ///
-/// Fails with a [`ValidityError`] when a check fails, when the source cannot
-/// be read, or when the write of the source fails. That write is the only
-/// change to `tez_accounts`, and it comes after every check.
-pub fn execute_validation(
-    tez_accounts: &mut impl KeySpace,
+/// Fails with [`OperationError::Validation`] when a check fails, when the
+/// source cannot be read, or when the write of the source fails. The write
+/// comes after every check, under a scope of its own: a failed write leaves
+/// the accounts as they were. Fails with another [`OperationError`] when that
+/// scope cannot be opened or closed.
+pub fn execute_validation<Host: StorageV1 + KeySpaceLoader>(
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    journal: &mut TezosXJournal,
     operation: tezos_tezlink::operation::Operation,
     skip_signature_check: bool,
     required_fees: Option<Mutez>,
-) -> Result<ValidatedBatch, ValidityError> {
-    let (batch, source_balance, source_counter) =
-        check_batch(tez_accounts, operation, skip_signature_check, required_fees)?;
-    // TODO: https://linear.app/tezos/issue/ENG-20
-    //   Debit the fee through the token module.
-    #[allow(clippy::disallowed_methods)]
-    batch.source_account.set_balance_and_counter(
-        tez_accounts,
-        &source_balance,
-        &source_counter,
-    )?;
-    Ok(batch)
+) -> Result<ValidatedBatch, OperationError> {
+    let (batch, source_balance, source_counter) = check_batch(
+        rk.tez_accounts(),
+        operation,
+        skip_signature_check,
+        required_fees,
+    )
+    .map_err(OperationError::Validation)?;
+    ValidationScope::run(rk, journal, |tez_accounts| {
+        // TODO: https://linear.app/tezos/issue/ENG-20
+        //   Debit the fee through the token module.
+        #[allow(clippy::disallowed_methods)]
+        batch
+            .source_account
+            .set_balance_and_counter(tez_accounts, &source_balance, &source_counter)
+            .map_err(|error| OperationError::Validation(error.into()))?;
+        Ok(Close::Commit(batch))
+    })
 }
 
 #[cfg(test)]

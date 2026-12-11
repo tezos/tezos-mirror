@@ -9,8 +9,9 @@
 //!
 //! [`CracOperationScope`] borrows a keyspace handle through
 //! [`ScopeRuntimeKeyspace`] and opens a savepoint on the snapshots of its
-//! Michelson accounts and big maps, while [`OperationScope`] holds a safe copy
-//! of the handle (see [`RuntimeKeyspaces::start_safe`]).
+//! Michelson accounts and big maps, [`ValidationScope`] opens one on the
+//! accounts of a handle and closes it itself, while [`OperationScope`] holds a
+//! safe copy of the handle (see [`RuntimeKeyspaces::start_safe`]).
 
 use crate::mir_ctx::TcCtx;
 use tezos_evm_runtime::runtime_keyspaces::{
@@ -47,8 +48,7 @@ impl<'h, Host: KeySpaceLoader> ScopeRuntimeKeyspace<'h> for TcCtx<'_, 'h, Host> 
 }
 
 /// How a scope's body asks it to close. Both variants carry the body's
-/// value out to the caller of [`OperationScope::run`] or
-/// [`CracOperationScope::run`].
+/// value out to the caller of the scope's `run`.
 pub enum Close<T> {
     /// Commit the scope. See each scope's `run` for what is kept.
     Commit(T),
@@ -146,6 +146,75 @@ impl<'s, 'h, C: ScopeRuntimeKeyspace<'h>> CracOperationScope<'s, C> {
     ) -> Result<(), SnapshotError> {
         let _scope = Self::open(ctx, journal)?;
         Ok(())
+    }
+}
+
+/// The scope of the writes of the validation of a Michelson batch.
+///
+/// Open checkpoints the Michelson accounts of the keyspace handle through the
+/// journal, opening a savepoint on their snapshot; close releases it, keeping
+/// the writes made under it, or restores the accounts. The validation runs
+/// outside any EVM frame: the scope closes the savepoint itself, on every
+/// path. Only [`Self::run`] opens and closes it, around a body that is lent
+/// the accounts only, the one keyspace the savepoint covers.
+pub struct ValidationScope<'s, 'h, Host: KeySpaceLoader> {
+    rk: &'s mut RuntimeKeyspaces<'h, Host>,
+    journal: &'s mut TezosXJournal,
+    index: usize,
+}
+
+/// The error of a savepoint that cannot be opened or closed.
+fn snapshot_error(err: SnapshotError) -> OperationError {
+    match err {
+        SnapshotError::Loader(err) => OperationError::KeySpace(err),
+        SnapshotError::NoSavepoint
+        | SnapshotError::ReleaseAboveHeight { .. }
+        | SnapshotError::UntrackedSavepoints { .. }
+        | SnapshotError::FrameRevertPointReleased { .. } => {
+            OperationError::BlockAbort(err.to_string())
+        }
+    }
+}
+
+impl<'s, 'h, Host: KeySpaceLoader> ValidationScope<'s, 'h, Host> {
+    /// Open the scope: checkpoint the Michelson accounts.
+    fn open(
+        rk: &'s mut RuntimeKeyspaces<'h, Host>,
+        journal: &'s mut TezosXJournal,
+    ) -> Result<Self, SnapshotError> {
+        let index = journal.michelson.checkpoint(rk)?;
+        Ok(Self { rk, journal, index })
+    }
+
+    /// Close the scope on success: release the savepoint, keeping the writes.
+    fn commit(self) -> Result<(), SnapshotError> {
+        let Self { rk, journal, index } = self;
+        journal.michelson.release_savepoints_from(rk, index)
+    }
+
+    /// Close the scope on failure: restore the accounts as they were at open.
+    fn revert(self) -> Result<(), SnapshotError> {
+        let Self { rk, journal, index } = self;
+        journal.michelson.revert_savepoints_from(rk, index)
+    }
+
+    /// Runs `body` on the Michelson accounts of `rk`, under a savepoint of
+    /// them, then keeps the writes on [`Close::Commit`] or restores the
+    /// accounts on [`Close::Revert`] or a body error.
+    ///
+    /// A close error takes precedence over the body's result.
+    pub fn run<T, E: From<OperationError>>(
+        rk: &'s mut RuntimeKeyspaces<'h, Host>,
+        journal: &'s mut TezosXJournal,
+        body: impl FnOnce(&mut Host::KeySpace) -> Result<Close<T>, E>,
+    ) -> Result<T, E> {
+        let scope = Self::open(rk, journal).map_err(snapshot_error)?;
+        let closed = match body(scope.rk.tez_accounts_mut()) {
+            Ok(Close::Commit(t)) => scope.commit().map(|()| Ok(t)),
+            Ok(Close::Revert(t)) => scope.revert().map(|()| Ok(t)),
+            Err(e) => scope.revert().map(|()| Err(e)),
+        };
+        closed.map_err(|err| E::from(snapshot_error(err)))?
     }
 }
 
@@ -427,6 +496,62 @@ mod tests {
             rk.tez_accounts().get(&PROBE).expect("the probe survives"),
             b"before"
         );
+    }
+
+    /// Runs one validation scope over an account probe holding `before`: the
+    /// body writes `inside` to it, then returns `close`. Returns the scope's
+    /// result, what the probe holds afterwards, and the journal's savepoint
+    /// count.
+    fn run_validation_scope(
+        close: Result<Close<()>, OperationError>,
+    ) -> (Result<(), OperationError>, Option<Vec<u8>>, usize) {
+        use tezos_smart_rollup_keyspace::{Key, KeySpace};
+
+        let key = Key::from_static(b"/probe");
+        let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).expect("the handle is built");
+        let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        rk.tez_accounts_mut()
+            .set(&key, b"before")
+            .expect("the probe is written");
+
+        let result = ValidationScope::run(&mut rk, &mut journal, |tez_accounts| {
+            tez_accounts
+                .set(&key, b"inside")
+                .expect("the write goes through");
+            close
+        });
+
+        (
+            result,
+            rk.tez_accounts().get(&key),
+            journal.michelson.savepoint_count(),
+        )
+    }
+
+    #[test]
+    fn a_committed_validation_scope_keeps_its_writes() {
+        let (result, probe, savepoints) = run_validation_scope(Ok(Close::Commit(())));
+        assert_eq!(result, Ok(()));
+        assert_eq!(probe, Some(b"inside".to_vec()));
+        assert_eq!(savepoints, 0);
+    }
+
+    #[test]
+    fn a_reverted_validation_scope_restores_the_accounts() {
+        let (result, probe, savepoints) = run_validation_scope(Ok(Close::Revert(())));
+        assert_eq!(result, Ok(()));
+        assert_eq!(probe, Some(b"before".to_vec()));
+        assert_eq!(savepoints, 0);
+    }
+
+    #[test]
+    fn a_failed_validation_body_restores_the_accounts() {
+        let error = || OperationError::BlockAbort("the body fails".to_owned());
+        let (result, probe, savepoints) = run_validation_scope(Err(error()));
+        assert_eq!(result, Err(error()));
+        assert_eq!(probe, Some(b"before".to_vec()));
+        assert_eq!(savepoints, 0);
     }
 
     #[test]
