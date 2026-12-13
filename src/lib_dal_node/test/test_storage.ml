@@ -269,3 +269,113 @@ module Helpers = struct
   let gen ?insert_dist ?find_dist ?remove_dist n =
     gen_with_state ?insert_dist ?find_dist ?remove_dist State.zero n
 end
+
+let unwrap action =
+  let* result = action in
+  match result with
+  | Ok value -> Lwt.return value
+  | Error trace -> Test.fail "%a" pp_print_trace trace
+
+let () =
+  Test.register
+    ~__FILE__
+    ~title:"DAL skip-list level writes roll back and can be retried"
+    ~tags:["dal"; "storage"]
+  @@ fun () ->
+  let module Cells = Dal_store_sqlite3.Skip_list_cells in
+  let open Dal_proto_types in
+  Lwt_utils_unix.with_tempdir "skip-list-transaction" @@ fun data_dir ->
+  let* store = unwrap (Cells.init ~data_dir ~perm:Read_write ()) in
+  Lwt.finalize
+    (fun () ->
+      let extract slot =
+        ( Skip_list_hash.of_proto Data_encoding.int31 slot,
+          Skip_list_cell.of_proto Data_encoding.int31 slot,
+          slot,
+          8 )
+      in
+      let write ?conn slots extract =
+        Cells.insert ?conn store ~attested_level:20l slots extract
+      in
+      let read () = unwrap (Cells.find_by_level store ~published_level:12l) in
+      let* failed =
+        write [0; 1] (fun slot ->
+            if slot = 1 then Stdlib.failwith "injected extraction failure"
+            else extract slot)
+      in
+      (match failed with
+      | Ok () -> Test.fail "expected batch failure"
+      | Error _ -> ()) ;
+      let* after_failure = read () in
+      if after_failure <> [] then Test.fail "partial level survived rollback" ;
+      let* () = unwrap (write [0; 1] extract) in
+      let* () =
+        unwrap
+          ( Cells.use store @@ fun conn ->
+            Octez_sqlite.Sqlite.with_transaction conn @@ fun conn ->
+            write ~conn [1; 2] extract )
+      in
+      let* rows = read () in
+      let slots = List.map (fun (_, _, slot, _) -> slot) rows in
+      if slots <> [2; 1; 0] then Test.fail "incorrect slots after retry" ;
+      unit)
+    (fun () -> Cells.close store)
+
+let () =
+  Test.register
+    ~__FILE__
+    ~title:"DAL skip-list pruning rolls back both deletions and can be retried"
+    ~tags:["dal"; "storage"]
+  @@ fun () ->
+  let module Cells = Dal_store_sqlite3.Skip_list_cells in
+  let module Sqlite = Octez_sqlite.Sqlite in
+  Lwt_utils_unix.with_tempdir "skip-list-pruning" @@ fun data_dir ->
+  let* store = unwrap (Cells.init ~data_dir ~perm:Read_write ()) in
+  Lwt.finalize
+    (fun () ->
+      let use_db f =
+        unwrap (Cells.use store (fun conn -> Sqlite.with_connection conn f))
+      in
+      let exec sql =
+        let open Sqlite.Request in
+        let open Caqti_type.Std in
+        use_db (fun db -> Sqlite.Db.exec db ((unit ->. unit) sql) ())
+      in
+      let counts () =
+        let open Sqlite.Request in
+        let open Caqti_type.Std in
+        let query =
+          (unit ->! t2 int int)
+            "SELECT (SELECT COUNT(*) FROM skip_list_cells), (SELECT COUNT(*) \
+             FROM skip_list_slots)"
+        in
+        use_db (fun db -> Sqlite.Db.find db query ())
+      in
+      let open Dal_proto_types in
+      let hash = Skip_list_hash.of_proto Data_encoding.int31 1 in
+      let cell = Skip_list_cell.of_proto Data_encoding.int31 2 in
+      let* () =
+        unwrap
+          (Cells.insert store ~attested_level:20l [(hash, cell, 0, 8)] Fun.id)
+      in
+      let* () =
+        exec
+          {|CREATE TRIGGER fail_slot_delete BEFORE DELETE ON skip_list_slots
+            BEGIN
+              SELECT RAISE(ABORT, 'injected slot deletion failure');
+            END|}
+      in
+      let* failure = Cells.remove store ~published_level:12l in
+      (match failure with
+      | Ok () -> Test.fail "expected slot deletion to fail"
+      | Error _ -> ()) ;
+      let* remaining = counts () in
+      if remaining <> (1, 1) then
+        Test.fail "partial level removal survived rollback" ;
+      let* () = exec "DROP TRIGGER fail_slot_delete" in
+      let* () = unwrap (Cells.remove store ~published_level:12l) in
+      let* remaining = counts () in
+      if remaining <> (0, 0) then
+        Test.fail "retry left rows in the skip-list store" ;
+      unit)
+    (fun () -> Cells.close store)
