@@ -202,7 +202,7 @@ module Skip_list_cells = struct
 
   let insert ?conn store ~attested_level items extract =
     let open Lwt_result_syntax in
-    with_connection store conn @@ fun conn ->
+    with_connection ~transaction_on_acquire:true store conn @@ fun conn ->
     List.iter_es
       (fun item ->
         let cell_hash, cell, slot_index, attestation_lag = extract item in
