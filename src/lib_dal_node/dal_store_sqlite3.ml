@@ -74,11 +74,19 @@ module Types = struct
     from_encoding ~name:"skip_list_cell" Dal_proto_types.Skip_list_cell.encoding
 end
 
-let with_connection store conn =
+(* [transaction_on_acquire] applies when this helper borrows a connection.
+   A supplied connection uses the caller's transaction mode: a snapshot import
+   already runs inside a transaction (the Octez wrapper rejects nested transactions),
+   while a raw connection commits each statement separately. *)
+let with_connection ?(transaction_on_acquire = false) store conn f =
   match conn with
-  | Some conn -> Sqlite.with_connection conn
+  | Some conn -> Sqlite.with_connection conn f
   | None ->
-      fun k -> Sqlite.use store @@ fun conn -> Sqlite.with_connection conn k
+      Sqlite.use store @@ fun conn ->
+      if transaction_on_acquire then
+        Sqlite.with_transaction conn @@ fun conn ->
+        Sqlite.with_connection conn f
+      else Sqlite.with_connection conn f
 
 module Skip_list_cells = struct
   type t = Sqlite.t
