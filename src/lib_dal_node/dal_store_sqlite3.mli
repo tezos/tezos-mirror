@@ -90,8 +90,9 @@ module Skip_list_cells : sig
     unit tzresult Lwt.t
 
   (** [remove ?conn store ~published_level] removes any data related to
-      [published_level] from the [store]. Uses the [conn] if provided
-      (defaults to [None]). *)
+      [published_level] from the [store]. Without [conn], the cells and their
+      slot mappings are deleted in one transaction. With [conn], both deletes
+      use the supplied connection's transaction mode, as for [insert]. *)
   val remove : ?conn:conn -> t -> published_level:int32 -> unit tzresult Lwt.t
 
   (** [schemas t] returns the list of SQL statements

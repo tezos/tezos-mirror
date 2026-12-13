@@ -195,7 +195,7 @@ module Skip_list_cells = struct
 
   let remove ?conn store ~published_level =
     let open Lwt_result_syntax in
-    with_connection store conn @@ fun conn ->
+    with_connection ~transaction_on_acquire:true store conn @@ fun conn ->
     let* () = Sqlite.Db.exec conn Q.delete_skip_list_cell published_level in
     let* () = Sqlite.Db.exec conn Q.delete_skip_list_slot published_level in
     return_unit

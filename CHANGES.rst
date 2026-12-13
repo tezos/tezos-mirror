@@ -152,7 +152,9 @@ DAL node
 
 - The DAL node now commits the skip-list cells for each finalized level in
   one SQLite transaction. This reduces disk synchronization overhead that
-  could cause attesters to fall behind L1 and miss DAL slots.
+  could cause attesters to fall behind L1 and miss DAL slots. During pruning,
+  the node also deletes cells and their slot mappings in one transaction so
+  an interrupted deletion cannot leave mappings pointing to missing cells.
 
 - The RPC server now rejects with HTTP 413 requests whose body exceeds the cap
   set by the new ``--rpc-max-request-body`` option (in bytes, 16 MiB by
