@@ -507,8 +507,11 @@ val patch_config_websockets_if_enabled :
   JSON.t ->
   JSON.t
 
-(** Edit garbage collector parameters in the configuration file. *)
-val patch_config_gc : ?history_mode:history_mode -> JSON.t -> JSON.t
+(** Edit garbage collector parameters in the configuration file.
+    [history_mode] sets [history], [max_levels_per_block] sets
+    [gc.max_levels_per_block]. *)
+val patch_config_gc :
+  ?history_mode:history_mode -> ?max_levels_per_block:int -> JSON.t -> JSON.t
 
 (** [init ?patch_config ~mode ?node_setup ?end_test_on_failure
     ?extra_arguments ()] creates an EVM node server with {!create},

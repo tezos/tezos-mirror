@@ -1435,13 +1435,28 @@ let patch_config_websockets_if_enabled ?max_message_length
          ~default:(`String "disabled")
     |> optional_json_put rate_limit ~name:"rate_limit" Fun.id
 
-let patch_config_gc ?history_mode json =
-  json
-  |> Config_file.optional_json_put ~name:"history" history_mode (function
-       | Archive -> `String "archive"
-       | Rolling retention -> `String (Format.sprintf "rolling:%d" retention)
-       | Full retention -> `String (Format.sprintf "full:%d" retention)
-       | Seed retention -> `String (Format.sprintf "seed:%d" retention))
+let patch_config_gc ?history_mode ?max_levels_per_block json =
+  let json =
+    Config_file.optional_json_put
+      ~name:"history"
+      history_mode
+      (function
+        | Archive -> `String "archive"
+        | Rolling retention -> `String (Format.sprintf "rolling:%d" retention)
+        | Full retention -> `String (Format.sprintf "full:%d" retention)
+        | Seed retention -> `String (Format.sprintf "seed:%d" retention))
+      json
+  in
+  match max_levels_per_block with
+  | None -> json
+  | Some max_levels ->
+      update_or_create_json
+        ~origin:"evm_node.config_patch"
+        "gc"
+        (Config_file.json_put
+           ~name:"max_levels_per_block"
+           (`Float (float_of_int max_levels)))
+        json
 
 let init ?patch_config ?node_setup ~mode ?end_test_on_failure ?extra_arguments
     () =

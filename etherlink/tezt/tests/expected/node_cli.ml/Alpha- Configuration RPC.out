@@ -87,7 +87,11 @@
     "max_lifespan": 4,
     "tx_per_addr_limit": "16"
   },
-  "performance_profile": "default"
+  "performance_profile": "default",
+  "gc": {
+    "max_levels_per_block": 100,
+    "max_transactions_per_block": 1000
+  }
 }
 {
   "data_dir": "hidden",
@@ -183,5 +187,9 @@
     "max_lifespan": 4,
     "tx_per_addr_limit": "16"
   },
-  "performance_profile": "default"
+  "performance_profile": "default",
+  "gc": {
+    "max_levels_per_block": 100,
+    "max_transactions_per_block": 1000
+  }
 }

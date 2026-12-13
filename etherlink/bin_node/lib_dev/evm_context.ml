@@ -442,7 +442,27 @@ module State = struct
     let* () = Evm_store.Context_hashes.store store number checkpoint in
     return context
 
-  let gc ctxt conn gc_level head_level history_mode =
+  (* History pruning.
+
+     The GC only moves the retention bound ({!Evm_store.reset_before}),
+     atomically with the split: removing a whole retention chunk of blocks,
+     transactions and blueprints at once would delay the block until done.
+     Instead, in seed and rolling modes, every block removes a step of what is
+     left below the bound ({!Evm_store.prune_step}) in its transaction,
+     bounded by [gc.max_levels_per_block] and [gc.max_transactions_per_block].
+     With nothing left below the bound, a step is a single indexed query that
+     returns no row.
+
+     No progress is stored: after a restart or a failed block, the next block
+     resumes from what is left below the bound. *)
+  let prune_history ctxt conn ~history_mode =
+    Evm_store.prune_step
+      conn
+      ~history_mode
+      ~max_levels:ctxt.configuration.gc.max_levels_per_block
+      ~max_rows:ctxt.configuration.gc.max_transactions_per_block
+
+  let gc ctxt conn gc_level head_level =
     let open Lwt_result_syntax in
     let*! () = Evm_context_events.gc_started ~gc_level ~head_level in
     let start_timestamp = Time.System.now () in
@@ -458,7 +478,7 @@ module State = struct
           ]
         hash
     in
-    let* () = Evm_store.reset_before conn ~l2_level:gc_level ~history_mode in
+    let* () = Evm_store.reset_before conn ~l2_level:gc_level in
     let*! () = Pvm.Context.gc ctxt.index hash in
     Metrics.start_pruning () ;
     let gc_waiter () =
@@ -499,10 +519,9 @@ module State = struct
             Evm_context_events.gc_waiter_failed exn) ;
         return_unit
 
-  let maybe_split_context ctxt conn timestamp level =
+  let maybe_split_context ctxt conn ~history_mode timestamp level =
     let open Lwt_result_syntax in
-    let* history_mode = Evm_store.Metadata.get_history_mode conn in
-    match history_mode with
+    match (history_mode : Configuration.history_mode) with
     | Archive -> return_none
     | Rolling gc_param | Full gc_param | Seed gc_param ->
         let split =
@@ -512,7 +531,7 @@ module State = struct
               let ts = Time.Protocol.to_seconds timestamp in
               let last_ts = Time.Protocol.to_seconds last_split_timestamp in
               let period = Int64.of_int gc_param.split_frequency_in_seconds in
-              match ctxt.configuration.gc_time_of_day with
+              match ctxt.configuration.gc.time_of_day with
               | None ->
                   (* Default behaviour: the GC drifts relative to the previous
                      split. *)
@@ -539,7 +558,7 @@ module State = struct
           in
           match chunk_needing_gc with
           | Some (gc_level, _gc_timestamp) ->
-              let* () = gc ctxt conn gc_level level history_mode in
+              let* () = gc ctxt conn gc_level level in
               return_some (level, timestamp)
           | None -> return_none)
         else return_none
@@ -553,9 +572,18 @@ module State = struct
         evm_state
         ctxt.session.next_blueprint_number
     in
+    let* history_mode = Evm_store.Metadata.get_history_mode conn in
     let* split_info =
-      maybe_split_context ctxt conn timestamp ctxt.session.next_blueprint_number
+      maybe_split_context
+        ctxt
+        conn
+        ~history_mode
+        timestamp
+        ctxt.session.next_blueprint_number
     in
+    (* After the split, so that the block triggering the GC starts pruning
+       below the new bound. *)
+    let* () = prune_history ctxt conn ~history_mode in
     return (context, split_info)
 
   let replace_current_commit (ctxt : t) conn =
@@ -2813,7 +2841,7 @@ module State = struct
     in
 
     let*! () =
-      match (history_mode, configuration.gc_time_of_day) with
+      match (history_mode, configuration.gc.time_of_day) with
       | (Rolling _ | Full _ | Seed _), Some time_of_day ->
           Evm_context_events.gc_scheduled
             ~time_of_day:(Configuration.string_of_gc_time_of_day time_of_day)

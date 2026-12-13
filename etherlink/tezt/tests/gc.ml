@@ -22,8 +22,8 @@ open Test_helpers
 open Setup
 open Delayed_inbox
 
-let register ?genesis_timestamp ?(history_mode = Evm_node.Rolling 5) ~title
-    ~tags f =
+let register ?genesis_timestamp ?(history_mode = Evm_node.Rolling 5)
+    ?max_levels_per_block ~title ~tags f =
   Test.register
     ~__FILE__
     ~title
@@ -38,7 +38,10 @@ let register ?genesis_timestamp ?(history_mode = Evm_node.Rolling 5) ~title
         Constant.smart_rollup_installer;
       ]
   @@ fun () ->
-  let patch_config = Evm_node.patch_config_with_experimental_feature () in
+  let patch_config json =
+    Evm_node.patch_config_with_experimental_feature () json
+    |> Evm_node.patch_config_gc ?max_levels_per_block
+  in
   let* sequencer =
     init_sequencer_sandbox ?genesis_timestamp ~history_mode ~patch_config ()
   in
@@ -338,6 +341,113 @@ let test_seed_history_mode_gc () =
     ~error_msg:"Block 0 should have been pruned" ;
   unit
 
+let test_progressive_pruning ~history_mode_name ~blueprints_kept history_mode =
+  (* Fewer levels per step than the default, to keep the test short. *)
+  let max_levels_per_step = 20 in
+  register
+    ~genesis_timestamp
+    ~history_mode
+    ~max_levels_per_block:max_levels_per_step
+    ~title:
+      (sf
+         "%s history mode: history is pruned progressively"
+         (String.capitalize_ascii history_mode_name))
+    ~tags:[history_mode_name; "history_mode"; "gc"; "pruning"]
+  @@ fun sequencer ->
+  let timestamp ~day ~second =
+    Ptime.add_span genesis_time (Ptime.Span.of_int_s ((day * 86400) + second))
+    |> Option.get |> Client.Time.to_notation
+  in
+  let produce_block ~day ~second =
+    let*@ _ = Rpc.produce_block ~timestamp:(timestamp ~day ~second) sequencer in
+    unit
+  in
+  (* The earliest level is the retention bound set by the last GC. *)
+  let earliest () =
+    let*@ block = Rpc.get_block_by_number ~block:"earliest" sequencer in
+    return (Int32.to_int block.number)
+  in
+  let check_pruned level =
+    let*@? err =
+      Rpc.get_block_by_number ~block:(string_of_int level) sequencer
+    in
+    Check.(err.message =~ rex (sf "Block %d not found" level))
+      ~error_msg:(sf "Block %d should have been pruned" level) ;
+    unit
+  in
+  let check_present level =
+    let*@ block =
+      Rpc.get_block_by_number ~block:(string_of_int level) sequencer
+    in
+    Check.((block.number = Int32.of_int level) int32)
+      ~error_msg:"Expected block %R, got %L" ;
+    unit
+  in
+  (* A pruned blueprint is answered with an HTTP 404 (not found). Checking the
+     status code, rather than only that curl fails, ensures the request itself
+     is well-formed and reaches the node. *)
+  let check_blueprint_pruned level =
+    let* code =
+      Runnable.run
+      @@ Curl.get_raw
+           ~name:("curl#" ^ Evm_node.name sequencer)
+           ~args:["-o"; "/dev/null"; "-w"; "%{http_code}"]
+           (Evm_node.endpoint sequencer
+           ^ "/evm/v2/blueprint/" ^ string_of_int level)
+    in
+    Check.((String.trim code = "404") string)
+      ~error_msg:
+        (sf "Blueprint %d should have been pruned: got HTTP code %%L" level) ;
+    unit
+  in
+  (* One block per day until the GC runs at each new day. *)
+  let* () = fold 4 () (fun day () -> produce_block ~day:(day + 1) ~second:0) in
+  (* Then a day with more levels than pruned per step. *)
+  let big_day = 5 in
+  let* () =
+    fold (max_levels_per_step + 50) () (fun second () ->
+        produce_block ~day:big_day ~second)
+  in
+  (* One block per day, until the GC moves the retention bound over the big
+     day, which takes at most a retention period (3 days, see the
+     registrations). *)
+  let rec gc_over_big_day day =
+    if day > big_day + 5 then
+      Test.fail "The retention bound never moved over the big day"
+    else
+      let* before = earliest () in
+      let* () = produce_block ~day ~second:0 in
+      let* after = earliest () in
+      if after - before > max_levels_per_step then return (day, before, after)
+      else gc_over_big_day (day + 1)
+  in
+  let* gc_day, before, after = gc_over_big_day (big_day + 1) in
+  (* The block that triggered the GC removed only the first step. *)
+  let* () = check_pruned (before + max_levels_per_step - 1) in
+  let* () = check_present (before + max_levels_per_step) in
+  (* Each next block removes one more step, the same day so that no other GC
+     runs. The last level below the bound is only removed by the last step. *)
+  let steps =
+    (after - before + max_levels_per_step - 1) / max_levels_per_step
+  in
+  let* () =
+    fold (steps - 1) () (fun i () ->
+        let* () = check_present (after - 1) in
+        produce_block ~day:gc_day ~second:(i + 1))
+  in
+  let* () = check_pruned (after - 1) in
+  let* () = check_present after in
+  (* Blueprints are pruned with the blocks in rolling mode, and kept in seed
+     mode. *)
+  let* () =
+    if blueprints_kept then
+      let* _ = get_blueprint sequencer (Int64.of_int (after - 1)) in
+      unit
+    else check_blueprint_pruned (after - 1)
+  in
+  let* _ = get_blueprint sequencer (Int64.of_int after) in
+  unit
+
 let test_switch_to_seed_mode () =
   let retention_period = 2 in
   let blocks_before_switch = 3 in
@@ -518,6 +628,14 @@ let () =
   test_invalid_switch_history_mode () ;
   test_full_history_mode_gc () ;
   test_seed_history_mode_gc () ;
+  test_progressive_pruning
+    ~history_mode_name:"seed"
+    ~blueprints_kept:true
+    (Seed 3) ;
+  test_progressive_pruning
+    ~history_mode_name:"rolling"
+    ~blueprints_kept:false
+    (Rolling 3) ;
   test_switch_to_seed_mode () ;
   test_seed_history_mode_invalid_switch () ;
   test_switch_seed_to_rolling () ;

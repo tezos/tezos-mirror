@@ -248,6 +248,27 @@ type telemetry_config = {
   trace_host_functions : bool;
 }
 
+(** Configuration of the history garbage collection, only relevant for
+    full, rolling and seed history modes. *)
+type gc_config = {
+  time_of_day : int option;
+      (** Time of day, in seconds since UTC midnight (0..86399), at which
+          the daily history garbage collection is performed. When [None],
+          the GC drifts relative to the previous garbage collection. *)
+  max_levels_per_block : int;
+      (** Maximum number of levels below the retention bound removed by each
+          block's step of the progressive pruning of the history (rolling and
+          seed history modes). *)
+  max_transactions_per_block : int;
+      (** Number of transactions after which a pruning step stops: the level
+          holding this transaction is the last one removed, so a step can
+          remove more transactions than this. *)
+}
+
+(** Default GC configuration (no time of day, 100 levels and 1000
+    transactions per block). *)
+val default_gc_config : gc_config
+
 type t = {
   data_dir : string;
   public_rpc : rpc;
@@ -266,10 +287,7 @@ type t = {
   fee_history : fee_history;
   finalized_view : bool;
   history_mode : history_mode option;
-  gc_time_of_day : int option;
-      (** Time of day, in seconds since UTC midnight (0..86399), at which
-          the daily history garbage collection is performed. When [None],
-          the GC drifts relative to the previous garbage collection. *)
+  gc : gc_config;  (** See {!type-gc_config}. *)
   db : db;
   opentelemetry : telemetry_config;
   tx_queue : tx_queue;

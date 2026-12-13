@@ -445,8 +445,24 @@
   "gc_time_of_day"?:
     $unistring
     /* Time of day (HH:MM, or HH:MM:SS, in UTC) at which the daily history garbage collection
-       is performed. Only relevant for full/rolling/seed history modes. When unset, the GC
-       drifts relative to the previous garbage collection. */ }
+       is performed. DEPRECATED: You should use "gc.time_of_day" instead. */,
+  "gc"?:
+    { /* Configuration of the history garbage collection and pruning. Only relevant for
+         full/rolling/seed history modes. */
+      "time_of_day"?:
+        $unistring
+        /* Time of day (HH:MM, or HH:MM:SS, in UTC) at which the daily history garbage
+           collection is performed. Only relevant for full/rolling/seed history modes. When
+           unset, the GC drifts relative to the previous garbage collection. */,
+      "max_levels_per_block"?:
+        integer ∈ [1, 2^30]
+        /* Maximum number of levels below the retention bound removed per block by the
+           progressive pruning of the history. Only relevant for rolling/seed history modes. */,
+      "max_transactions_per_block"?:
+        integer ∈ [1, 2^30]
+        /* Number of transactions after which a block stops pruning the history: the level
+           holding this transaction is the last one the block removes. Only relevant for
+           rolling/seed history modes. */ } }
 $bignum:
   /* Big number
      Decimal representation of a big number */

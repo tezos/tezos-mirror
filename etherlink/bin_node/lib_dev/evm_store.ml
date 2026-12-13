@@ -1089,6 +1089,58 @@ DO UPDATE SET value = excluded.value
       (unit ->! level) ~name:__FUNCTION__ ~table
       @@ {|SELECT COUNT(*) FROM pending_confirmations|}
   end
+
+  (* The query driving {!prune_step}, which clears the levels up to [last]
+     and, in rolling mode, the upgrades and delayed transactions below
+     [earliest]. *)
+  module Pruning = struct
+    (* [prune_bound (max_levels, max_rows)] gives [(last, earliest)]:
+       - [earliest] is the retention bound, the smallest context hash id (as
+         in [Context_hashes.get_earliest]); the levels below it are prunable.
+       - [last] is the highest level to remove in this step: at most the
+         [max_levels] oldest prunable levels, and no further than the level in
+         which the [max_rows]-th transaction is.
+       It gives no row if no level is prunable (or no context hash is
+       stored). It deletes nothing.
+
+       - [retention] computes the bound once.
+       - [prunable_batch] is the [max_levels] oldest levels below the bound.
+         [MATERIALIZED] computes it once, as it is used twice.
+       - The innermost SELECT is the transaction cut-off: starting at the
+         oldest level of the batch, it walks the transactions in block order
+         with [index_transactions_block_number], skips [max_rows - 1] of them
+         and gives the level of the next one, that is the level in which the
+         [max_rows]-th transaction is. It reads at most [max_rows] index
+         entries, and gives NULL if fewer transactions are left.
+       - [last] is the highest level of the batch not above the cut-off. With
+         a NULL cut-off, [COALESCE] compares each level with itself, so it is
+         the last level of the batch. The level of the cut-off is included,
+         so a step always removes at least one level.
+       - With an empty batch, [MAX] gives a single NULL row, which the outer
+         [WHERE] filters out.
+
+       With limits of 100 levels and 1000 transactions: at 2 transactions per
+       level, the 1000th transaction is in the 500th level, above the batch,
+       so [last] is the 100th level; at 300 transactions per level, it is in
+       the 4th level, so the step removes 4 levels (1200 transactions). *)
+    let prune_bound =
+      (t2 int int ->? t2 level level) ~name:__FUNCTION__ ~table:"blocks"
+      @@ {|SELECT level, earliest FROM (
+             WITH retention AS MATERIALIZED (
+               SELECT MIN(id) AS id FROM context_hashes WHERE id >= 0),
+             prunable_batch AS MATERIALIZED (
+               SELECT level FROM blocks
+               WHERE level < (SELECT id FROM retention)
+               ORDER BY level LIMIT ?)
+             SELECT MAX(level) AS level, (SELECT id FROM retention) AS earliest
+             FROM prunable_batch
+             WHERE level <= COALESCE(
+               (SELECT block_number FROM transactions
+                WHERE block_number >= (SELECT MIN(level) FROM prunable_batch)
+                ORDER BY block_number LIMIT 1 OFFSET ? - 1),
+               level))
+           WHERE level IS NOT NULL|}
+  end
 end
 
 (*
@@ -1284,10 +1336,6 @@ module Kernel_upgrades = struct
     let* () = Db.exec conn Q.Kernel_upgrades.clear_after l2_level in
     Db.exec conn Q.Kernel_upgrades.nullify_after l2_level
 
-  let clear_before store l2_level =
-    with_connection store @@ fun conn ->
-    Db.exec conn Q.Kernel_upgrades.clear_before l2_level
-
   let activation_levels store =
     with_connection store @@ fun conn ->
     Db.collect_list conn Q.Kernel_upgrades.activation_levels ()
@@ -1327,10 +1375,6 @@ module Sequencer_upgrades = struct
     let* () = Db.exec conn Q.Sequencer_upgrades.clear_after l2_level in
     Db.exec conn Q.Sequencer_upgrades.nullify_after l2_level
 
-  let clear_before store l2_level =
-    with_connection store @@ fun conn ->
-    Db.exec conn Q.Sequencer_upgrades.clear_before l2_level
-
   let activation_levels store =
     with_connection store @@ fun conn ->
     Db.collect_list conn Q.Sequencer_upgrades.activation_levels ()
@@ -1356,10 +1400,6 @@ module Delayed_transactions = struct
   let clear_after store l2_level =
     with_connection store @@ fun conn ->
     Db.exec conn Q.Delayed_transactions.clear_after l2_level
-
-  let clear_before store l2_level =
-    with_connection store @@ fun conn ->
-    Db.exec conn Q.Delayed_transactions.clear_before l2_level
 end
 
 module Blueprints = struct
@@ -1495,10 +1535,6 @@ module Blueprints = struct
   let clear_after store l2_level =
     with_connection store @@ fun conn ->
     Db.exec conn Q.Blueprints.clear_after l2_level
-
-  let clear_before store l2_level =
-    with_connection store @@ fun conn ->
-    Db.exec conn Q.Blueprints.clear_before l2_level
 end
 
 module L1_l2_levels_relationships = struct
@@ -1894,10 +1930,6 @@ module Transactions = struct
   let clear_after store level =
     with_connection store @@ fun conn ->
     Db.exec conn Q.Transactions.clear_after level
-
-  let clear_before store level =
-    with_connection store @@ fun conn ->
-    Db.exec conn Q.Transactions.clear_before level
 end
 
 module Irmin_chunks = struct
@@ -2068,10 +2100,6 @@ module Blocks = struct
 
   let clear_after store level =
     with_connection store @@ fun conn -> Db.exec conn Q.Blocks.clear_after level
-
-  let clear_before store level =
-    with_connection store @@ fun conn ->
-    Db.exec conn Q.Blocks.clear_before level
 end
 
 module Block_storage_mode = struct
@@ -2134,33 +2162,11 @@ let reset_after store ~l2_level =
   let* () = Irmin_chunks.clear_after store l2_level in
   return_unit
 
-let reset_before store ~l2_level ~history_mode =
+let reset_before store ~l2_level =
   let open Lwt_result_syntax in
   let* () = Context_hashes.clear_before store l2_level in
   let* () = L1_l2_levels_relationships.clear_before store l2_level in
   let* () = L1_l2_finalized_levels.clear_before store l2_level in
-  let* () =
-    match history_mode with
-    | Configuration.Rolling _ ->
-        let* () = Blueprints.clear_before store l2_level in
-        let* () = Blocks.clear_before store l2_level in
-        let* () = Transactions.clear_before store l2_level in
-        let* () = Kernel_upgrades.clear_before store l2_level in
-        let* () = Sequencer_upgrades.clear_before store l2_level in
-        let* () = Delayed_transactions.clear_before store l2_level in
-        return_unit
-    | Configuration.Seed _ ->
-        (* Blueprints are kept forever: they are the only data served to
-           consumers in this mode. Blocks and transactions are pruned.
-           Delayed_transactions, Kernel_upgrades and Sequencer_upgrades are
-           kept because [find_with_events] reads them to reconstruct
-           blueprint events served at the /evm/v2/blueprint endpoint. *)
-        let* () = Blocks.clear_before store l2_level in
-        let* () = Transactions.clear_before store l2_level in
-        return_unit
-    | _ -> return_unit
-  in
-
   (* {!reset_before} is called when garbage collector is trigerred.
      Garbage collector is trigerred when the maximum number of splits is
      reached, [l2_level] was the pointer to the first split to remove.
@@ -2169,6 +2175,52 @@ let reset_before store ~l2_level ~history_mode =
      number of splits plus an additional one. *)
   let* () = Irmin_chunks.clear_before_included store l2_level in
   return_unit
+
+let prune_step store ~history_mode ~max_levels ~max_rows =
+  let open Lwt_result_syntax in
+  let prune ~with_blueprints =
+    with_connection store @@ fun conn ->
+    (* [clear_before] is strict, hence [next]: the blocks, transactions and
+       blueprints are pruned up to [level] included. All requests run on the
+       caller's connection and stop at the first error, so that the caller's
+       transaction rolls back the whole step. *)
+    let* bound =
+      Db.find_opt conn Q.Pruning.prune_bound (max_levels, max_rows)
+    in
+    match bound with
+    | None -> return_unit
+    | Some (Ethereum_types.Qty level, earliest) ->
+        let next = Ethereum_types.Qty (Z.succ level) in
+        let requests =
+          (Q.Blocks.clear_before, next)
+          :: (Q.Transactions.clear_before, next)
+          ::
+          (if with_blueprints then
+             (* The upgrades and delayed transactions are few, so they are
+                cleared below the retention bound in one go rather than
+                [max_levels] at a time. Until the blueprints below the bound
+                are pruned, [Blueprints.find_with_events] cannot rebuild their
+                events. *)
+             [
+               (Q.Blueprints.clear_before, next);
+               (Q.Kernel_upgrades.clear_before, earliest);
+               (Q.Sequencer_upgrades.clear_before, earliest);
+               (Q.Delayed_transactions.clear_before, earliest);
+             ]
+           else [])
+        in
+        List.iter_es
+          (fun (request, level) -> Db.exec conn request level)
+          requests
+  in
+  match (history_mode : Configuration.history_mode) with
+  | Archive | Full _ -> return_unit
+  | Seed _ ->
+      (* Blueprints are kept forever: they are the only data served to
+         consumers in this mode, with the delayed transactions and upgrades
+         their events are rebuilt from. *)
+      prune ~with_blueprints:false
+  | Rolling _ -> prune ~with_blueprints:true
 
 (* {Note cast}
 
