@@ -67,9 +67,7 @@ impl CodeStorage {
         eth_accounts: &mut impl KeySpace,
         number_ref: u64,
     ) -> Result<(), EvmDbError> {
-        // The count is always 8 bytes: the new one covers the old one.
-        Ok(eth_accounts
-            .overwrite(&self.segment_key(&REFERENCE)?, number_ref.to_le_bytes())?)
+        Ok(eth_accounts.write_le(&self.segment_key(&REFERENCE)?, &number_ref)?)
     }
 
     fn increment_code_usage(

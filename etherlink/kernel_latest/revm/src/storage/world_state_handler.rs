@@ -531,7 +531,8 @@ impl StorageAccount {
     /// and can shrink, or a classification can be downgraded, switch
     /// this back to a whole-value write; otherwise a shorter rewrite would
     /// leave trailing bytes from the previous record and corrupt the
-    /// next decode.
+    /// next decode, or drop them, depending on the storage of the key
+    /// space.
     fn write_info_record(
         &self,
         eth_accounts: &mut impl KeySpace,

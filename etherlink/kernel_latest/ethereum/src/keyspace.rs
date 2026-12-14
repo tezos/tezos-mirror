@@ -294,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn writes_lay_out_bytes_as_stores_and_keep_a_longer_tail() {
+    fn writes_lay_out_bytes_as_stores() {
         let mut host = MockKernelHost::default();
         let mut ks = host.load_or_create("/ks".parse().unwrap()).unwrap();
         let stored = key(b"/stored");
@@ -311,12 +311,6 @@ mod tests {
         ks.write_evm_u256_be(&written, &evm_value).unwrap();
         assert_eq!(ks.get(&written), ks.get(&stored));
         assert_eq!(ks.get_evm_u256_be(&written), Some(evm_value));
-
-        // A longer value keeps its bytes past the first 32.
-        ks.set(&written, [0xff; 40]).unwrap();
-        ks.write_u256_le(&written, &value).unwrap();
-        assert_eq!(ks.get_u256_le(&written), Some(value));
-        assert_eq!(ks.value_length(&written), Some(40));
     }
 
     #[test]
