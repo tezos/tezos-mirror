@@ -4427,6 +4427,7 @@ teztale.build-arm64:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - ./scripts/ci/take_ownership.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/version.sh
   - eval $(opam env)
   - make teztale
@@ -4479,6 +4480,7 @@ teztale.build-x86_64:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - ./scripts/ci/take_ownership.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/version.sh
   - eval $(opam env)
   - make teztale
