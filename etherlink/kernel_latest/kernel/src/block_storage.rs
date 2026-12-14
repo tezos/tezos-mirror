@@ -272,8 +272,6 @@ mod live_blocks_tests {
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_smart_rollup::types::Timestamp;
-    use tezos_smart_rollup_host::path::RefPath;
-    use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_tezlink::block::TezBlock;
     use tezos_tezlink::protocol::{INITIAL_PROTOCOL, TARGET_TEZOS_PROTOCOL};
 
@@ -356,28 +354,22 @@ mod live_blocks_tests {
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let hash = store_tez_block(rk.tez_world_state_mut(), 3, true);
 
-        let read = |path: &str| {
-            rk.host()
-                .store_read_all(&RefPath::assert_from(path.as_bytes()))
+        let read = |key: &str| {
+            rk.tez_world_state()
+                .get(&Key::try_from(key.to_string()).unwrap())
                 .unwrap()
         };
         let mut number = [0u8; 32];
         U256::from(3).to_little_endian(&mut number);
-        assert_eq!(read("/tez/world_state/blocks/current/number"), number);
+        assert_eq!(read("/blocks/current/number"), number);
+        assert_eq!(read("/blocks/current/hash"), hash.as_bytes());
         assert_eq!(
-            read("/tez/world_state/blocks/current/hash"),
-            hash.as_bytes()
-        );
-        assert_eq!(
-            Some(read("/tez/world_state/blocks/current/block")),
+            Some(read("/blocks/current/block")),
             read_tez_current_block(rk.tez_world_state())
         );
-        assert_eq!(read("/tez/world_state/blocks/indexes/3"), hash.as_bytes());
+        assert_eq!(read("/blocks/indexes/3"), hash.as_bytes());
         assert_eq!(
-            read(&format!(
-                "/tez/world_state/live_blocks/{}",
-                hex::encode(hash)
-            )),
+            read(&format!("/live_blocks/{}", hex::encode(hash))),
             Vec::<u8>::new()
         );
     }
@@ -394,8 +386,6 @@ mod tests {
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_smart_rollup::types::Timestamp;
-    use tezos_smart_rollup_host::path::RefPath;
-    use tezos_smart_rollup_host::storage::StorageV1;
 
     /// The transaction objects of the current block resolve to
     /// `/evm/world_state/blocks/current/transactions_objects`.
@@ -424,10 +414,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/evm/world_state/blocks/current/transactions_objects"
-                ))
+            rk.evm_world_state()
+                .get(&Key::from_static(b"/blocks/current/transactions_objects"))
                 .unwrap(),
             rlp::encode_list(std::slice::from_ref(&object)).to_vec()
         );
@@ -462,10 +450,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/evm/world_state/blocks/current/transactions_receipts"
-                ))
+            rk.evm_world_state()
+                .get(&Key::from_static(b"/blocks/current/transactions_receipts"))
                 .unwrap(),
             rlp::encode_list(std::slice::from_ref(&receipt)).to_vec()
         );
@@ -494,10 +480,8 @@ mod tests {
         let mut bytes = [0u8; 32];
         number.to_little_endian(&mut bytes);
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/tez/world_state/blocks/current/number"
-                ))
+            rk.tez_world_state()
+                .get(&Key::from_static(b"/blocks/current/number"))
                 .unwrap(),
             bytes
         );
@@ -517,10 +501,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/evm/world_state/blocks/current/hash"
-                ))
+            rk.evm_world_state()
+                .get(&Key::from_static(b"/blocks/current/hash"))
                 .unwrap(),
             hash.as_bytes()
         );
@@ -551,10 +533,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/evm/world_state/blocks/current/block"
-                ))
+            rk.evm_world_state()
+                .get(&Key::from_static(b"/blocks/current/block"))
                 .unwrap(),
             block.to_bytes()
         );
@@ -573,12 +553,8 @@ mod tests {
 
         internal_for_tests::register_live_block(rk.tez_world_state_mut(), &hash).unwrap();
 
-        let path = format!("/tez/world_state/live_blocks/{}", "ab".repeat(32));
-        assert!(rk
-            .host()
-            .store_has(&RefPath::assert_from(path.as_bytes()))
-            .unwrap()
-            .is_some());
+        let key = Key::try_from(format!("/live_blocks/{}", "ab".repeat(32))).unwrap();
+        assert!(rk.tez_world_state().contains(&key));
         assert!(is_recent_block_hash(rk.tez_world_state(), &hash));
     }
 }
