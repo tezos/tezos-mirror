@@ -1245,9 +1245,7 @@ mod test {
     use tezos_data_encoding::enc::BinWriter;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, RuntimeKeyspaces};
-    use tezos_smart_rollup_host::path::RefPath;
-    use tezos_smart_rollup_host::storage::StorageV1;
-    use tezos_smart_rollup_keyspace::KeySpace;
+    use tezos_smart_rollup_keyspace::{Key, KeySpace};
     use tezosx_interfaces::RuntimeId;
     use tezosx_interfaces::{AliasInfo, Registry as RegistryTrait};
     use tezosx_journal::TezosXJournal;
@@ -3179,30 +3177,19 @@ mod test {
 
         // The pending change and the counter are in `/common_world_state` only.
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/common_world_state/sequencer_key_change"
-                ))
+            rk.common_world_state()
+                .get(&Key::from_static(b"/sequencer_key_change"))
                 .unwrap(),
             rlp::encode(&stored_change).to_vec()
         );
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/common_world_state/sequencer_change_counter"
-                ))
+            rk.common_world_state()
+                .get(&Key::from_static(b"/sequencer_change_counter"))
                 .unwrap(),
             U256::ONE.to_le_bytes::<32>()
         );
-        for old in [
-            &b"/evm/world_state/sequencer_key_change"[..],
-            b"/evm/world_state/sequencer_change_counter",
-        ] {
-            assert!(rk
-                .host()
-                .store_has(&RefPath::assert_from(old))
-                .unwrap()
-                .is_none());
+        for old in [&b"/sequencer_key_change"[..], b"/sequencer_change_counter"] {
+            assert!(!rk.evm_world_state().contains(&Key::from_static(old)));
         }
 
         // Replaying the exact same calldata is now rejected: its signature was
@@ -7817,8 +7804,6 @@ mod test {
     fn create_frame_revert_drops_michelson_alias_snapshot() {
         use revm::context_interface::journaled_state::JournalTr;
         use revm::primitives::U256;
-        use tezos_smart_rollup_host::path::OwnedPath;
-        use tezos_smart_rollup_host::storage::StorageV1;
 
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -7827,9 +7812,8 @@ mod test {
 
         // A durable Michelson path standing in for the alias forwarder
         // under /tez/tez_accounts. v0 = pre-forwarder state.
-        let world =
-            OwnedPath::try_from("/tez/tez_accounts/forwarder".to_string()).unwrap();
-        rk.host_mut().store_write_all(&world, b"v0").unwrap();
+        let world = Key::from_static(b"/forwarder");
+        rk.tez_accounts_mut().set(&world, b"v0").unwrap();
 
         let mut tjournal = TezosXJournal::mock(RuntimeId::Ethereum);
         let db = crate::database::EtherlinkVMDB::new(
@@ -7864,8 +7848,8 @@ mod test {
         journal
             .database
             .rk
-            .host_mut()
-            .store_write_all(&world, b"v1")
+            .tez_accounts_mut()
+            .set(&world, b"v1")
             .unwrap();
 
         // 4) The CRAC and the gateway CALL frame commit successfully.
@@ -7884,7 +7868,7 @@ mod test {
 
         // The forwarder write MUST be rolled back with the reverted
         // constructor.
-        let after = journal.database.rk.host().store_read_all(&world).unwrap();
+        let after = journal.database.rk.tez_accounts().get(&world).unwrap();
         assert_eq!(
             after, b"v0",
             "BLOCKER: alias forwarder write survived the enclosing CREATE-frame \

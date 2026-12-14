@@ -69,7 +69,6 @@ mod tests {
 
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-    use tezos_smart_rollup_host::{path::RefPath, storage::StorageV1};
 
     use super::*;
 
@@ -106,8 +105,8 @@ mod tests {
         let mut bytes = [0u8; 32];
         burned.as_u256().to_little_endian(&mut bytes);
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(b"/evm/world_state/fees/burned"))
+            rk.evm_world_state()
+                .get(&Key::from_static(b"/fees/burned"))
                 .unwrap(),
             bytes
         );

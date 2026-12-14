@@ -260,6 +260,7 @@ mod tests {
     use revm::primitives::U256;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, TMP_PATH};
+    use tezos_smart_rollup_host::storage::StorageV1;
     use tezosx_token::{Giver, Receiver, Token};
 
     use super::*;
@@ -661,7 +662,9 @@ mod tests {
         fund_in_block(&mut live, Opening::Start, &alice, Close::Commit).unwrap();
 
         assert_eq!(balance_of(&mut live, &alice), U256::from(100));
-        assert!(live.host().store_has(&TMP_PATH).unwrap().is_none());
+        assert!(matches!(live.resume_safe(), Err(SafeCopyError::NoCopy)));
+        drop(live);
+        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
     }
 
     #[test]
@@ -712,6 +715,8 @@ mod tests {
 
         assert_eq!(result, Err(SafeCopyError::NotACopy));
         assert_eq!(balance_of(&mut live, &alice), U256::ZERO);
-        assert!(live.host().store_has(&TMP_PATH).unwrap().is_none());
+        assert!(matches!(live.resume_safe(), Err(SafeCopyError::NoCopy)));
+        drop(live);
+        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
     }
 }
