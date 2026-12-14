@@ -1213,6 +1213,10 @@ upgrades. The WASM PVM will upgrade itself when it reads the
 | Alpha        | 2.0.0-r7       |
 +--------------+----------------+
 
+Ushuaia2 does not upgrade the rollups originated before its activation: they
+stay on version ``2.0.0-r6`` until Alpha activates. Only the rollups originated
+in Ushuaia2 use version ``2.0.0-r7`` from the start.
+
 The changes in each WASM PVM version can be found by searching for string "PVM" in the corresponding protocol's changelog, section ``Smart Rollups`` (e.g. `this section <../protocols/alpha.html#smart-rollups>`__ for protocol Alpha).
 
 Control Flow
