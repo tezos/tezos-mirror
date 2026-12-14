@@ -178,21 +178,32 @@ pub struct WasmNdsKeySpace<Handle: WasmNds> {
     name: crate::Name,
 }
 
+/// Why [`WasmNdsKeySpace::read_from`] read nothing.
+enum ReadFromError {
+    /// The key does not exist in the keyspace.
+    KeyNotFound,
+    /// The offset is past the end of the value.
+    OffsetTooLarge,
+}
+
 impl<Handle: WasmNds> WasmNdsKeySpace<Handle> {
-    /// Read into buffer, from the given offset of the value mapped to by `key`.
+    /// Reads the value at `key` from `offset` into the start of `buffer`, and returns
+    /// the number of bytes read. These bytes of `buffer` are initialised.
     ///
-    /// Will only read up to [`MAX_FILE_CHUNK_SIZE`] at a time.
-    /// Returns the number of bytes read, which will never be more than `buffer.len()`. It is
-    /// less than the bytes asked for only when the value ends first.
+    /// Reads at most `buffer.len()` bytes, and at most [`MAX_FILE_CHUNK_SIZE`]. Fewer
+    /// bytes mean that the value ends first: the count is 0 when `offset` is the end
+    /// of the value.
     ///
-    /// Returns `None` if the key does not exist in the current keyspace, or if
-    /// `offset > value_length`.
+    /// # Errors
+    ///
+    /// - [`ReadFromError::KeyNotFound`] when `key` is absent.
+    /// - [`ReadFromError::OffsetTooLarge`] when `offset` is past the end of the value.
     fn read_from(
         &self,
         key: &crate::Key,
         offset: usize,
         buffer: &mut [MaybeUninit<u8>],
-    ) -> Option<usize> {
+    ) -> Result<usize, ReadFromError> {
         let num_bytes = buffer.len().min(MAX_FILE_CHUNK_SIZE);
 
         match self.registry.store_read(
@@ -201,8 +212,9 @@ impl<Handle: WasmNds> WasmNdsKeySpace<Handle> {
             offset,
             &mut buffer[..num_bytes],
         ) {
-            Ok(num_read) => Some(num_read),
-            Err(NdsError::KeyNotFound | NdsError::OffsetTooLarge) => None,
+            Ok(num_read) => Ok(num_read.min(num_bytes)),
+            Err(NdsError::KeyNotFound) => Err(ReadFromError::KeyNotFound),
+            Err(NdsError::OffsetTooLarge) => Err(ReadFromError::OffsetTooLarge),
             Err(NdsError::NdsDisabled) => unreachable!("Nds guaranteed to be enabled"),
             Err(NdsError::DatabaseOutOfBounds) => {
                 unreachable!("db_idx guaranteed to be within registry size")
@@ -270,38 +282,46 @@ impl<Handle: WasmNds> KeySpace for WasmNdsKeySpace<Handle> {
     }
 
     fn get(&self, key: &crate::Key) -> Option<Vec<u8>> {
-        // The value is read chunk by chunk, until a chunk comes back short. Asking for the size
-        // of the value first would be one more call to the host on every read.
-        //
-        // The first chunk is read on the stack: a value that fits in a chunk, as most do, is
-        // then allocated at its size.
+        // Most values fit in a chunk: they are read at once, on the stack, without asking for
+        // their size first, which would be one more call to the host.
         let mut first_chunk = [MaybeUninit::<u8>::uninit(); MAX_FILE_CHUNK_SIZE];
-        let mut last_read = self.read_from(key, 0, &mut first_chunk)?;
+        let first_read = match self.read_from(key, 0, &mut first_chunk) {
+            Ok(read) => read,
+            Err(ReadFromError::KeyNotFound) => return None,
+            // Nothing is past the offset 0 but the end of an empty value.
+            Err(ReadFromError::OffsetTooLarge) => 0,
+        };
 
-        // SAFETY: the first `last_read` bytes of the chunk are guaranteed to be initialised.
-        let mut value = unsafe {
-            std::slice::from_raw_parts(first_chunk.as_ptr().cast::<u8>(), last_read)
+        // SAFETY: the first `first_read` bytes of the chunk are guaranteed to be initialised.
+        let first_chunk = unsafe {
+            std::slice::from_raw_parts(first_chunk.as_ptr().cast::<u8>(), first_read)
+        };
+
+        if first_read < MAX_FILE_CHUNK_SIZE {
+            return Some(first_chunk.to_vec());
         }
-        .to_vec();
 
-        while last_read == MAX_FILE_CHUNK_SIZE {
-            let len = value.len();
-            value.reserve(MAX_FILE_CHUNK_SIZE);
+        // The value may hold more than a chunk: it is allocated at its size, and read up to it.
+        let value_size = self.value_length(key)?;
 
-            // The key exists and `len` is at most the length of its value: NDS reads nothing
-            // at the offset of the end of a value, where the loop ends.
-            let Some(read) = self.read_from(key, len, value.spare_capacity_mut()) else {
-                break;
+        let mut value = Vec::with_capacity(value_size.max(first_read));
+        value.extend_from_slice(first_chunk);
+        let mut len = value.len();
+
+        while len < value_size {
+            let read = match self.read_from(key, len, value.spare_capacity_mut()) {
+                Ok(read) if read > 0 => read,
+                Ok(_) | Err(_) => {
+                    unreachable!("value guaranteed to hold value_size bytes")
+                }
             };
 
-            let len = len
+            len = len
                 .checked_add(read)
                 .expect("Values in NDS are capped to a value smaller than usize::MAX");
 
             // on each iteration, an additional `read` bytes are guaranteed to be initialised.
             unsafe { value.set_len(len) }
-
-            last_read = read;
         }
 
         Some(value)
@@ -315,9 +335,11 @@ impl<Handle: WasmNds> KeySpace for WasmNdsKeySpace<Handle> {
         }
 
         // SAFETY: `MaybeUninit` is transparent over its contents, allowing this cast to be safe.
-        let num_read = self.read_from(key, offset, unsafe {
-            std::mem::transmute::<&mut [u8], &mut [MaybeUninit<u8>]>(buffer)
-        })?;
+        let num_read = self
+            .read_from(key, offset, unsafe {
+                std::mem::transmute::<&mut [u8], &mut [MaybeUninit<u8>]>(buffer)
+            })
+            .ok()?;
 
         // At the end of the value, NDS reads no byte where `StorageV1` fails:
         // both give `None`.

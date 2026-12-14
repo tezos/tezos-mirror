@@ -113,6 +113,10 @@ pub trait WasmNds {
 
     /// Read the value at `(db_index, key)` starting from `offset` into `out`,
     /// returning the number of bytes written.
+    ///
+    /// The count is less than `out.len()` only when the value ends first. In
+    /// particular, a read at the offset of the end of the value succeeds and
+    /// writes no byte; only an offset past it is an error.
     fn store_read(
         &self,
         db_index: usize,

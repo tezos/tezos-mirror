@@ -103,8 +103,9 @@
 - `store_get_hash` in the `MockHost` now hashes the stored subtree, so it is
   idempotent and sensitive only to that subtree, and returns `StoreNotANode` for
   an absent path as the PVM does. The values still do not match the PVM's.
-- `get` and `read` on an NDS key space no longer ask the host for the size of
-  the value before they read it, which saves a host call on every read.
+- On an NDS key space, `read`, and `get` of a value that fits in a chunk
+  (`MAX_FILE_CHUNK_SIZE`), no longer ask the host for the size of the value
+  before they read it, which saves a host call.
 
 ### Installer client/kernel
 
