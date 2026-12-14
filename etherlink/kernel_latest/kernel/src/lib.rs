@@ -489,7 +489,7 @@ mod tests {
     use crate::parsing::RollupType;
     use crate::run;
     use crate::storage::tests::store_evm_chain_id;
-    use crate::storage::ENABLE_FA_BRIDGE;
+    use crate::storage::ENABLE_FA_BRIDGE_KEY;
     use alloy_primitives::keccak256;
     use alloy_sol_types::sol;
     use pretty_assertions::assert_eq;
@@ -789,17 +789,17 @@ mod tests {
     fn send_fa_deposit(enable_fa_bridge: bool) -> Option<TransactionStatus> {
         // init host
         let mut host = MockKernelHost::default();
+        // enable FA bridge feature
+        if enable_fa_bridge {
+            crate::load_base(&mut host)
+                .unwrap()
+                .set(&ENABLE_FA_BRIDGE_KEY, [1u8])
+                .unwrap();
+        }
         {
             let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
             store_evm_chain_id(rk.evm_world_state_mut(), &U256::from(EVM_CHAIN_ID))
                 .unwrap();
-
-            // enable FA bridge feature
-            if enable_fa_bridge {
-                rk.host_mut()
-                    .store_write_all(&ENABLE_FA_BRIDGE, &[1u8])
-                    .unwrap();
-            }
 
             // init rollup parameters (legacy optimized forge)
             // type:
@@ -897,17 +897,17 @@ mod tests {
         // init host
         let mut host = MockKernelHost::default();
         let level;
+        // enable FA bridge feature
+        if enable_fa_bridge {
+            crate::load_base(&mut host)
+                .unwrap()
+                .set(&ENABLE_FA_BRIDGE_KEY, [1u8])
+                .unwrap();
+        }
         {
             let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
             store_evm_chain_id(rk.evm_world_state_mut(), &U256::from(EVM_CHAIN_ID))
                 .unwrap();
-
-            // enable FA bridge feature
-            if enable_fa_bridge {
-                rk.host_mut()
-                    .store_write(&ENABLE_FA_BRIDGE, &[1u8], 0)
-                    .unwrap();
-            }
 
             // run level in order to initialize outbox counter (by SOL message)
             level = rk

@@ -699,6 +699,13 @@ mod tests {
         let backup = tezos_smart_rollup_host::path::RefPath::assert_from(
             b"/__savepoint/0/tez/tez_accounts",
         );
-        assert_eq!(rk.host().store_has(&backup).unwrap(), None);
+        assert_eq!(
+            rk.host_mut()
+                .unprefixed_mut()
+                .unwrap()
+                .store_has(&backup)
+                .unwrap(),
+            None
+        );
     }
 }

@@ -24,8 +24,6 @@ use tezos_evm_logging::{log, Level::*};
 use tezos_indexable_storage::KeyspaceIndexableStorage;
 use tezos_smart_rollup_encoding::public_key_hash::PublicKeyHash;
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
-#[cfg(test)]
-use tezos_smart_rollup_host::path::RefPath;
 use tezos_smart_rollup_keyspace::extensions::{
     KeySpaceExtBin, KeySpaceExtNum, KeySpaceExtRlp,
 };
@@ -238,11 +236,8 @@ const DAL_PUBLISHERS_WHITELIST_KEY: Key = Key::from_static(b"/dal_publishers_whi
 // sequencer/node. Resolves to the durable path `/base/trace/input`.
 const TRACER_INPUT_KEY: Key = Key::from_static(b"/trace/input");
 
-#[cfg(test)]
-pub const ENABLE_FA_BRIDGE: RefPath =
-    RefPath::assert_from(b"/base/feature_flags/enable_fa_bridge");
-
-const ENABLE_FA_BRIDGE_KEY: Key = Key::from_static(b"/feature_flags/enable_fa_bridge");
+pub(crate) const ENABLE_FA_BRIDGE_KEY: Key =
+    Key::from_static(b"/feature_flags/enable_fa_bridge");
 
 const MAX_BLUEPRINT_LOOKAHEAD_IN_SECONDS_KEY: Key =
     Key::from_static(b"/max_blueprint_lookahead_in_seconds");

@@ -482,7 +482,6 @@ mod tests {
     use chrono::DateTime;
     use primitive_types::{H160, H256, U256};
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
 
     use crate::transaction::TransactionContent::{
@@ -773,13 +772,11 @@ mod tests {
     // to the default.
     #[test]
     fn max_delayed_inbox_blueprint_length_resolves_to_absolute_path() {
-        use tezos_smart_rollup_host::path::RefPath;
-        use tezos_smart_rollup_host::storage::StorageV1;
         use tezos_smart_rollup_keyspace::extensions::KeySpaceExtNum;
+        use tezos_smart_rollup_keyspace::{Key, KeySpace};
 
         let mut host = MockKernelHost::default();
-        let base = load_base(&mut host).unwrap();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut base = load_base(&mut host).unwrap();
 
         assert_eq!(
             base.get_le_or(
@@ -789,12 +786,11 @@ mod tests {
             super::DEFAULT_MAX_DELAYED_INBOX_BLUEPRINT_LENGTH
         );
 
-        rk.host_mut()
-            .store_write_all(
-                &RefPath::assert_from(b"/base/max_delayed_inbox_blueprint_length"),
-                &42u16.to_le_bytes(),
-            )
-            .unwrap();
+        base.set(
+            &Key::from_static(b"/max_delayed_inbox_blueprint_length"),
+            42u16.to_le_bytes(),
+        )
+        .unwrap();
         assert_eq!(
             base.get_le_or(
                 &super::MAX_DELAYED_INBOX_BLUEPRINT_LENGTH_KEY,

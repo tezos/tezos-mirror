@@ -420,16 +420,9 @@ mod tests {
             U256::ZERO
         );
         assert_eq!(read_sequencer(rk.common_world_state()).unwrap(), None);
-        for pool_path in [
-            &b"/common_world_state/sequencer_pool_address"[..],
-            b"/evm/world_state/sequencer_pool_address",
-        ] {
-            assert!(rk
-                .host()
-                .store_has(&RefPath::assert_from(pool_path))
-                .unwrap()
-                .is_none());
-        }
+        let pool_key = Key::from_static(b"/sequencer_pool_address");
+        assert!(!rk.common_world_state().contains(&pool_key));
+        assert!(!rk.evm_world_state().contains(&pool_key));
 
         // At/after activation the upgrade applies exactly once: counter is +1.
         storage::store_last_info_per_level_timestamp(&mut base, Timestamp::from(100i64))
@@ -446,37 +439,30 @@ mod tests {
 
         // The applied upgrade is in `/common_world_state`.
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(b"/common_world_state/sequencer"))
+            rk.common_world_state()
+                .get(&Key::from_static(b"/sequencer"))
                 .unwrap(),
             test_public_key().to_b58check().as_bytes()
         );
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/common_world_state/sequencer_change_counter"
-                ))
+            rk.common_world_state()
+                .get(&Key::from_static(b"/sequencer_change_counter"))
                 .unwrap(),
             u256_to_le_bytes(PrimitiveU256::one())
         );
+        for deleted in [&b"/sequencer_upgrade"[..], b"/sequencer_key_change"] {
+            assert!(!rk.common_world_state().contains(&Key::from_static(deleted)));
+        }
         for deleted in [
-            &b"/common_world_state/sequencer_upgrade"[..],
-            b"/common_world_state/sequencer_key_change",
-            b"/evm/world_state/sequencer",
-            b"/evm/world_state/sequencer_change_counter",
-            b"/evm/world_state/sequencer_pool_address",
+            &b"/sequencer"[..],
+            b"/sequencer_change_counter",
+            b"/sequencer_pool_address",
         ] {
-            assert!(rk
-                .host()
-                .store_has(&RefPath::assert_from(deleted))
-                .unwrap()
-                .is_none());
+            assert!(!rk.evm_world_state().contains(&Key::from_static(deleted)));
         }
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/common_world_state/sequencer_pool_address"
-                ))
+            rk.common_world_state()
+                .get(&Key::from_static(b"/sequencer_pool_address"))
                 .unwrap(),
             pool_address.as_bytes()
         );

@@ -242,12 +242,14 @@ pub(crate) mod tests {
 
         assert_eq!(queue_outbox_message(&mut rk, message(vec![7])).unwrap(), 1);
 
+        let key =
+            |suffix: &str| Key::try_from(format!("/__outbox_queue/{suffix}")).unwrap();
         assert_eq!(
-            rk.host().store_read_all(&durable_path("00000000")).unwrap(),
+            rk.common_world_state().get(&key("00000000")).unwrap(),
             output(7)
         );
         assert_eq!(
-            rk.host().store_read_all(&durable_path("meta")).unwrap(),
+            rk.common_world_state().get(&key("meta")).unwrap(),
             [0, 0, 0, 0, 1, 0, 0, 0]
         );
     }
@@ -472,7 +474,7 @@ pub(crate) mod tests {
                 }
                 prop_assert_eq!(
                     durable_queue(&sdk_host, &indices),
-                    durable_queue(rk.host(), &indices)
+                    durable_queue(rk.host_mut().unprefixed_mut().unwrap(), &indices)
                 );
             }
         }
