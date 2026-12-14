@@ -11,9 +11,13 @@
 
 use std::fmt::Display;
 
+use tezos_smart_rollup_core::PREIMAGE_HASH_SIZE;
 use tezos_smart_rollup_host::{
+    dal_parameters::RollupDalParameters,
     input::Message,
+    metadata::RollupMetadata,
     path::{concat, OwnedPath, Path},
+    reveal::HostReveal,
     runtime::{RuntimeError, ValueType},
     storage::StorageV1,
     wasm::WasmHost,
@@ -220,6 +224,39 @@ impl<Host: WasmHost> WasmHost for RawHost<&mut Host> {
 
     fn runtime_version(&self) -> Result<String, RuntimeError> {
         self.host.runtime_version()
+    }
+}
+
+/// Forwards to the wrapped host: a reveal does not access durable storage.
+///
+/// Needed by the kernel upgrade, which reveals the new kernel through the
+/// live [`RuntimeKeyspaces::host_mut`](crate::runtime_keyspaces::RuntimeKeyspaces::host_mut).
+impl<Host: HostReveal> HostReveal for RawHost<&mut Host> {
+    fn reveal_metadata(&self) -> RollupMetadata {
+        self.host.reveal_metadata()
+    }
+
+    fn reveal_preimage(
+        &self,
+        hash: &[u8; PREIMAGE_HASH_SIZE],
+        destination: &mut [u8],
+    ) -> Result<usize, RuntimeError> {
+        self.host.reveal_preimage(hash, destination)
+    }
+
+    fn reveal_dal_parameters(&self) -> RollupDalParameters {
+        self.host.reveal_dal_parameters()
+    }
+
+    fn reveal_dal_page(
+        &self,
+        published_level: i32,
+        slot_index: u8,
+        page_index: i16,
+        destination: &mut [u8],
+    ) -> Result<usize, RuntimeError> {
+        self.host
+            .reveal_dal_page(published_level, slot_index, page_index, destination)
     }
 }
 

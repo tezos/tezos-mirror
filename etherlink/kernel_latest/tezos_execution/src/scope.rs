@@ -170,9 +170,11 @@ fn safe_copy_error(err: SafeCopyError) -> OperationError {
         SafeCopyError::Loader(err) | SafeCopyError::BigMap(BigMapError::Loader(err)) => {
             OperationError::KeySpace(err)
         }
-        SafeCopyError::Storage(err) => OperationError::RuntimeError(err),
+        #[cfg(feature = "irmin-compat")]
+        SafeCopyError::Storage(_) => OperationError::BlockAbort(err.to_string()),
         SafeCopyError::BigMap(BigMapError::UnsupportedInSafeCopy)
         | SafeCopyError::Path(_)
+        | SafeCopyError::KeySpace(_)
         | SafeCopyError::SavepointsOpen(_)
         | SafeCopyError::ResumedUnderSavepoints(_)
         | SafeCopyError::NotACopy
@@ -689,8 +691,8 @@ mod tests {
         assert_eq!(count, 1);
     }
 
-    /// A nested copy that the body drops without closing it leaves nothing
-    /// behind: the scope keeps only its own copy's writes.
+    /// A nested copy that the body drops without closing it does not reach
+    /// the handle: the scope keeps only its own copy's writes.
     #[test]
     fn a_nested_copy_dropped_by_the_body_is_discarded() {
         let nested = RefPath::assert_from(b"/tez/tez_accounts/nested");
@@ -727,7 +729,6 @@ mod tests {
             b"outer"
         );
         assert_eq!(rk.host().store_has(&nested).expect("readable"), None);
-        assert_eq!(rk.host().store_has(&TMP_PATH).expect("readable"), None);
     }
 
     /// A savepoint opened in the copy behind the journal's back fails the

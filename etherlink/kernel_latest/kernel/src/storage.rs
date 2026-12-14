@@ -21,9 +21,6 @@ use tezos_crypto_rs::hash::ContractKt1Hash;
 use tezos_data_encoding::nom::NomReader;
 use tezos_ethereum::keyspace::KeySpaceExtU256;
 use tezos_evm_logging::{log, Level::*};
-use tezos_evm_runtime::runtime_keyspaces::{
-    load_in_safe_copy, COMMON_WORLD_STATE_KEYSPACE_NAME,
-};
 use tezos_indexable_storage::KeyspaceIndexableStorage;
 use tezos_smart_rollup_encoding::public_key_hash::PublicKeyHash;
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
@@ -32,9 +29,7 @@ use tezos_smart_rollup_host::path::RefPath;
 use tezos_smart_rollup_keyspace::extensions::{
     KeySpaceExtBin, KeySpaceExtNum, KeySpaceExtRlp,
 };
-use tezos_smart_rollup_keyspace::{
-    Key, KeyError, KeySpace, KeySpaceError, KeySpaceLoader, ReadKind,
-};
+use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceError, ReadKind};
 use tezos_storage::keyspace::KeySpaceExtB58;
 use tezosx_types::StorageReadErrorKind;
 
@@ -115,7 +110,7 @@ const MAXIMUM_GAS_PER_TRANSACTION_KEY: Key =
     Key::from_static(b"/maximum_gas_per_transaction");
 
 // Key of the block in progress in the `/common_world_state` keyspace.
-const BLOCK_IN_PROGRESS_KEY: Key = Key::from_static(b"/block_in_progress");
+pub(crate) const BLOCK_IN_PROGRESS_KEY: Key = Key::from_static(b"/block_in_progress");
 
 /// Relative key of the rollup events index inside the `/base` keyspace. It
 /// resolves to the absolute durable path `/base/rollup_events`, where the
@@ -896,15 +891,6 @@ pub fn read_block_in_progress(
                 err.into(),
             )
         })
-}
-
-/// Reads the block in progress that a safe copy of the runtime keyspaces of
-/// `host` holds, e.g. the copy a previous run left open.
-pub fn read_block_in_progress_in_safe_copy(
-    host: &mut impl KeySpaceLoader,
-) -> anyhow::Result<Option<BlockInProgress>> {
-    let common_world_state = load_in_safe_copy(host, COMMON_WORLD_STATE_KEYSPACE_NAME)?;
-    Ok(read_block_in_progress(&common_world_state)?)
 }
 
 pub fn delete_block_in_progress(common_world_state: &mut impl KeySpace) {

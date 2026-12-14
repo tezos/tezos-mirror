@@ -231,36 +231,50 @@ fn delete_sequencer_upgrade(common_world_state: &mut impl KeySpace) {
 }
 
 fn sequencer_upgrade(
-    bk: &mut BlueprintKeyspaces<impl KeySpace>,
+    common_world_state: &mut impl KeySpace,
     pool_address: H160,
     sequencer: &PublicKey,
 ) -> Result<(), KeySpaceError> {
     log!(Info, "sequencer upgrade initialisation.");
 
-    store_sequencer(bk.common_world_state_mut(), sequencer)?;
+    store_sequencer(common_world_state, sequencer)?;
     // Governance changes bump the counter at apply-time. Unlike the precompile
     // path -- whose signed calldata could otherwise be replayed and so must be
     // invalidated as soon as a change is *stored* -- a governance upgrade carries
     // no replayable signature, and the pending upgrade can be re-scheduled from
     // L1 before activation. Bumping here (rather than at store-time) thus keeps
     // the counter at exactly +1 per applied governance change.
-    increment_sequencer_change_counter(bk.common_world_state_mut())?;
-    store_sequencer_pool_address(bk.common_world_state_mut(), pool_address)?;
-    delete_sequencer_upgrade(bk.common_world_state_mut());
-    remove_sequencer_key_change(bk.common_world_state_mut());
+    increment_sequencer_change_counter(common_world_state)?;
+    store_sequencer_pool_address(common_world_state, pool_address)?;
+    delete_sequencer_upgrade(common_world_state);
+    remove_sequencer_key_change(common_world_state);
     log!(Info, "Sequencer has been updated.");
     Ok(())
 }
 
+/// Applies the pending sequencer upgrade once the timestamp of the last info
+/// per level reaches its activation timestamp.
+///
+/// Does nothing when no upgrade is pending or when it is not active yet. The
+/// pending upgrade is read from and deleted in `common_world_state`, the new
+/// sequencer and pool address are written there, and the blueprints of `base`
+/// are cleared. Errors when the pending upgrade does not decode, when the
+/// timestamp of the last info per level is missing or does not decode, or
+/// when a write fails.
 pub fn possible_sequencer_upgrade(
-    bk: &mut BlueprintKeyspaces<impl KeySpace>,
-) -> anyhow::Result<()> {
-    let upgrade = read_sequencer_upgrade(bk.common_world_state())?;
+    common_world_state: &mut impl KeySpace,
+    base: &mut impl KeySpace,
+) -> Result<(), Error> {
+    let upgrade = read_sequencer_upgrade(common_world_state)?;
     if let Some(upgrade) = upgrade {
-        let ipl_timestamp = storage::read_last_info_per_level_timestamp(bk.base())?;
+        let ipl_timestamp = storage::read_last_info_per_level_timestamp(base)?;
         if ipl_timestamp >= upgrade.activation_timestamp {
-            sequencer_upgrade(bk, upgrade.pool_address, &upgrade.sequencer)?;
-            blueprint_storage::clear_all_blueprints(bk.base_mut())?;
+            sequencer_upgrade(
+                common_world_state,
+                upgrade.pool_address,
+                &upgrade.sequencer,
+            )?;
+            blueprint_storage::clear_all_blueprints(base)?;
         }
     }
     Ok(())
@@ -335,7 +349,9 @@ mod tests {
     use revm_etherlink::storage::sequencer_key_change::store_sequencer_key_change;
     use revm_etherlink::storage::world_state_handler::read_sequencer;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_evm_runtime::runtime_keyspaces::COMMON_WORLD_STATE_KEYSPACE_NAME;
+    use tezos_evm_runtime::runtime_keyspaces::{
+        RuntimeKeyspaces, COMMON_WORLD_STATE_KEYSPACE_NAME,
+    };
     use tezos_smart_rollup_encoding::dac::pages::{RevealLoopError, SlicePageError};
     use tezos_smart_rollup_encoding::dac::prepare_preimages;
     use tezos_smart_rollup_host::{path::RefPath, storage::StorageV1};
@@ -390,55 +406,57 @@ mod tests {
             U256::ZERO
         );
 
+        // The upgrade applies on the live keyspaces, as in `produce`.
+        drop(bk);
+        let mut base = load_base(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+
         // Before activation nothing applies, so the counter stays put.
-        storage::store_last_info_per_level_timestamp(
-            bk.base_mut(),
-            Timestamp::from(50i64),
-        )
-        .unwrap();
-        possible_sequencer_upgrade(&mut bk).unwrap();
+        storage::store_last_info_per_level_timestamp(&mut base, Timestamp::from(50i64))
+            .unwrap();
+        possible_sequencer_upgrade(rk.common_world_state_mut(), &mut base).unwrap();
         assert_eq!(
-            read_sequencer_change_counter(bk.common_world_state()),
+            read_sequencer_change_counter(rk.common_world_state()),
             U256::ZERO
         );
-        assert_eq!(read_sequencer(bk.common_world_state()).unwrap(), None);
+        assert_eq!(read_sequencer(rk.common_world_state()).unwrap(), None);
         for pool_path in [
             &b"/common_world_state/sequencer_pool_address"[..],
             b"/evm/world_state/sequencer_pool_address",
         ] {
-            assert!(host
+            assert!(rk
+                .host()
                 .store_has(&RefPath::assert_from(pool_path))
                 .unwrap()
                 .is_none());
         }
 
         // At/after activation the upgrade applies exactly once: counter is +1.
-        storage::store_last_info_per_level_timestamp(
-            bk.base_mut(),
-            Timestamp::from(100i64),
-        )
-        .unwrap();
-        possible_sequencer_upgrade(&mut bk).unwrap();
+        storage::store_last_info_per_level_timestamp(&mut base, Timestamp::from(100i64))
+            .unwrap();
+        possible_sequencer_upgrade(rk.common_world_state_mut(), &mut base).unwrap();
         assert_eq!(
-            read_sequencer_change_counter(bk.common_world_state()),
+            read_sequencer_change_counter(rk.common_world_state()),
             U256::ONE
         );
         assert_eq!(
-            read_sequencer(bk.common_world_state()).unwrap(),
+            read_sequencer(rk.common_world_state()).unwrap(),
             Some(test_public_key())
         );
 
         // The applied upgrade is in `/common_world_state`.
         assert_eq!(
-            host.store_read_all(&RefPath::assert_from(b"/common_world_state/sequencer"))
+            rk.host()
+                .store_read_all(&RefPath::assert_from(b"/common_world_state/sequencer"))
                 .unwrap(),
             test_public_key().to_b58check().as_bytes()
         );
         assert_eq!(
-            host.store_read_all(&RefPath::assert_from(
-                b"/common_world_state/sequencer_change_counter"
-            ))
-            .unwrap(),
+            rk.host()
+                .store_read_all(&RefPath::assert_from(
+                    b"/common_world_state/sequencer_change_counter"
+                ))
+                .unwrap(),
             u256_to_le_bytes(PrimitiveU256::one())
         );
         for deleted in [
@@ -448,26 +466,28 @@ mod tests {
             b"/evm/world_state/sequencer_change_counter",
             b"/evm/world_state/sequencer_pool_address",
         ] {
-            assert!(host
+            assert!(rk
+                .host()
                 .store_has(&RefPath::assert_from(deleted))
                 .unwrap()
                 .is_none());
         }
         assert_eq!(
-            host.store_read_all(&RefPath::assert_from(
-                b"/common_world_state/sequencer_pool_address"
-            ))
-            .unwrap(),
+            rk.host()
+                .store_read_all(&RefPath::assert_from(
+                    b"/common_world_state/sequencer_pool_address"
+                ))
+                .unwrap(),
             pool_address.as_bytes()
         );
 
         // The applied upgrade is deleted, so a later call applies nothing.
-        assert!(read_sequencer_upgrade(bk.common_world_state())
+        assert!(read_sequencer_upgrade(rk.common_world_state())
             .unwrap()
             .is_none());
-        possible_sequencer_upgrade(&mut bk).unwrap();
+        possible_sequencer_upgrade(rk.common_world_state_mut(), &mut base).unwrap();
         assert_eq!(
-            read_sequencer_change_counter(bk.common_world_state()),
+            read_sequencer_change_counter(rk.common_world_state()),
             U256::ONE
         );
     }
