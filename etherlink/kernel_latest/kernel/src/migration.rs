@@ -17,7 +17,11 @@ use tezos_evm_runtime::runtime_keyspaces::BlueprintKeyspaces;
 use tezos_smart_rollup::storage::path::RefPath;
 use tezos_smart_rollup_host::runtime::RuntimeError;
 use tezos_smart_rollup_host::storage::StorageV1;
-use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError, ReadKind};
+use tezos_smart_rollup_keyspace::{
+    Key, KeySpace, KeySpaceError, KeySpaceLoader, ReadKind,
+};
+#[cfg(not(feature = "irmin-compat"))]
+use tezos_smart_rollup_keyspace::{KeySpaceLoaderError, Name};
 use tezosx_types::StorageReadErrorKind;
 
 #[derive(Eq, PartialEq)]
@@ -54,6 +58,15 @@ mod legacy {
 
     // Every kernel so far keeps the copy of its block under this path.
     pub const SAFE_COPY_PATH: RefPath = RefPath::assert_from(b"/tmp");
+
+    // Every kernel so far that marks its safe copy as open writes this key in
+    // this keyspace of the copy.
+    #[cfg(not(feature = "irmin-compat"))]
+    pub const SAFE_COPY_COMMON_WORLD_STATE: Name =
+        Name::from_static("/tmp/common_world_state");
+
+    #[cfg(not(feature = "irmin-compat"))]
+    pub const SAFE_COPY_MARK_KEY: Key = Key::from_static(b"/__safe_copy");
 
     pub const BACKLOG_KEY: Key = Key::from_static(b"/fees/backlog");
 
@@ -205,6 +218,18 @@ where
     }
 }
 
+/// Closes the safe copy left open under `/tmp`: drops the mark of an open
+/// copy from the `/common_world_state` of the copy, which it loads from
+/// `host`. Without `irmin-compat`, deleting `/tmp` does not reach this mark.
+///
+/// Errors with the loader's error.
+#[cfg(not(feature = "irmin-compat"))]
+fn unmark_left_copy(host: &mut impl KeySpaceLoader) -> Result<(), KeySpaceLoaderError> {
+    host.load_or_create(legacy::SAFE_COPY_COMMON_WORLD_STATE)?
+        .delete(&legacy::SAFE_COPY_MARK_KEY);
+    Ok(())
+}
+
 // The workflow for migration is the following:
 //
 // - add a new variant to `storage::StorageVersion`, update `STORAGE_VERSION`
@@ -231,7 +256,7 @@ fn migration<Host>(
     bk: &mut BlueprintKeyspaces<impl KeySpace>,
 ) -> anyhow::Result<MigrationStatus>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
     let base = bk.base();
     let storage_version = read_storage_version(base)?.ok_or_else(|| {
@@ -245,6 +270,8 @@ where
         Some(next_version) => {
             // No safe copy of the previous kernel outlives a storage version step.
             allow_path_not_found(host.store_delete(&legacy::SAFE_COPY_PATH))?;
+            #[cfg(not(feature = "irmin-compat"))]
+            unmark_left_copy(host)?;
             let status = migrate_to(host, bk, next_version)?;
 
             // Record the migration was applied. Even if the migration for `next_version` returns
@@ -267,7 +294,7 @@ pub fn storage_migration<Host>(
     bk: &mut BlueprintKeyspaces<impl KeySpace>,
 ) -> Result<MigrationStatus, Error>
 where
-    Host: StorageV1,
+    Host: StorageV1 + KeySpaceLoader,
 {
     let migration_result = migration(host, bk);
     migration_result.map_err(Error::MigrationFailed)
@@ -624,6 +651,23 @@ mod tests {
         for path in &in_copy {
             assert_eq!(host.store_read_all(path).unwrap(), b"copy");
         }
+    }
+
+    /// `unmark_left_copy` closes the safe copy that a dropped handle left
+    /// open, marked as the runtime marks it.
+    #[cfg(not(feature = "irmin-compat"))]
+    #[test]
+    fn unmark_left_copy_closes_the_copy_left_open() {
+        use tezos_evm_runtime::runtime_keyspaces::SafeCopyError;
+
+        let mut host = MockKernelHost::default();
+        MockRuntimeKeyspaces::init(&mut host)
+            .unwrap()
+            .start_safe()
+            .unwrap();
+        unmark_left_copy(&mut host).unwrap();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(rk.resume_safe().err(), Some(SafeCopyError::NoCopy));
     }
 
     const DELAYED_INBOX_META: RefPath = RefPath::assert_from(b"/base/delayed-inbox/meta");

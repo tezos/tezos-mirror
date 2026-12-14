@@ -157,7 +157,7 @@ pub fn stage_zero<Host>(
     bk: &mut BlueprintKeyspaces<impl KeySpace>,
 ) -> Result<MigrationStatus, Error>
 where
-    Host: StorageV1 + WasmHost,
+    Host: StorageV1 + WasmHost + KeySpaceLoader,
 {
     log!(Debug, "Entering stage zero.");
     init_storage_versioning(bk.base_mut())?;
