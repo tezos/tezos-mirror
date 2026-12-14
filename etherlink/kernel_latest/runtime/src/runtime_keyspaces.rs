@@ -1311,10 +1311,10 @@ mod tests {
         assert_eq!(rk.michelson_savepoints(), 0);
         // Releasing every savepoint dropped the backup still held.
         let backup = RefPath::assert_from(b"/__savepoint/0/tez/tez_accounts/probe");
-        assert!(rk.host().store_has(&backup).unwrap().is_none());
+        assert!(rk.host().host.store_has(&backup).unwrap().is_none());
         // And the stack starts again at index 0.
         rk.michelson_savepoint().unwrap();
-        assert_eq!(rk.host().store_read_all(&backup).unwrap(), b"v4");
+        assert_eq!(rk.host().host.store_read_all(&backup).unwrap(), b"v4");
     }
 
     // The safe-copy tests read keyspaces only through keyspace handles: under
@@ -1576,7 +1576,7 @@ mod tests {
         let keyspaces = copy.into_keyspaces().unwrap();
         rk.promote_from(keyspaces).unwrap();
         assert_eq!(get_probes(&rk), all(b"after"));
-        assert_eq!(rk.host().store_has(&TMP_PATH).unwrap(), None);
+        assert_eq!(rk.host().host.store_has(&TMP_PATH).unwrap(), None);
     }
 
     #[test]
@@ -1676,7 +1676,7 @@ mod tests {
                 rk.start_safe().err(),
                 Some(SafeCopyError::Loader(KeySpaceLoaderError::AlreadyLoaded))
             );
-            assert_eq!(rk.host().store_read_all(&leftover).unwrap(), b"left");
+            assert_eq!(rk.host().host.store_read_all(&leftover).unwrap(), b"left");
         }
         assert_eq!(held.get(&PROBE), None);
         drop(held);
@@ -1769,7 +1769,7 @@ mod tests {
         copy.michelson_release_to(0).unwrap();
         let keyspaces = copy.into_keyspaces().unwrap();
         rk.promote_from(keyspaces).unwrap();
-        assert_eq!(rk.host().store_has(&backup).unwrap(), None);
+        assert_eq!(rk.host().host.store_has(&backup).unwrap(), None);
         assert_eq!(
             rk.tez_accounts().get(&PROBE).as_deref(),
             Some(&b"after"[..])
@@ -2539,12 +2539,12 @@ mod tests {
         rk.michelson_savepoint().unwrap();
         // Read only: no copy.
         assert_eq!(map_probe(&mut rk, 0), Some(b"before".to_vec()));
-        assert_eq!(rk.host().store_has(&backup_0).unwrap(), None);
+        assert_eq!(rk.host().host.store_has(&backup_0).unwrap(), None);
         // Written twice: one copy, for the top savepoint.
         set_map_probe(&mut rk, 0, b"two");
         set_map_probe(&mut rk, 0, b"again");
-        assert_eq!(rk.host().store_read_all(&backup_0).unwrap(), b"before");
-        assert_eq!(rk.host().store_has(&backup_1).unwrap(), None);
+        assert_eq!(rk.host().host.store_read_all(&backup_0).unwrap(), b"before");
+        assert_eq!(rk.host().host.store_has(&backup_1).unwrap(), None);
         // Each savepoint restores what the map held when it opened.
         rk.michelson_rollback().unwrap();
         assert_eq!(map_probe(&mut rk, 0), Some(b"before".to_vec()));
@@ -2590,14 +2590,14 @@ mod tests {
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         rk.michelson_savepoint().unwrap();
         set_map_probe(&mut rk, 0, b"after");
-        assert_eq!(rk.host().store_read_all(&backup).unwrap(), b"before");
+        assert_eq!(rk.host().host.store_read_all(&backup).unwrap(), b"before");
         rk.michelson_release_all();
-        assert_eq!(rk.host().store_has(&backup).unwrap(), None);
+        assert_eq!(rk.host().host.store_has(&backup).unwrap(), None);
         assert_eq!(map_probe(&mut rk, 0), Some(b"after".to_vec()));
         // The stacks start again at index 0.
         rk.michelson_savepoint().unwrap();
         set_map_probe(&mut rk, 0, b"again");
-        assert_eq!(rk.host().store_read_all(&backup).unwrap(), b"after");
+        assert_eq!(rk.host().host.store_read_all(&backup).unwrap(), b"after");
     }
 
     #[cfg(feature = "irmin-compat")]
@@ -2656,7 +2656,7 @@ mod tests {
         }
         drop(held);
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        assert_eq!(rk.host().store_has(&map_backup).unwrap(), None);
+        assert_eq!(rk.host().host.store_has(&map_backup).unwrap(), None);
         rk.michelson_savepoint().unwrap();
         set_map_probe(&mut rk, 0, b"after");
         rk.michelson_rollback().unwrap();
@@ -2748,7 +2748,7 @@ mod tests {
         assert_eq!(map_probe(&mut copy, 0), Some(b"zero".to_vec()));
     }
 
-    /// The hash of `/tez/big_maps` through `host`, if it exists.
+    /// The hash of `/tez/big_maps` in `host`, with no prefix, if it exists.
     #[cfg(feature = "irmin-compat")]
     fn big_maps_hash(host: &impl StorageV1) -> Option<[u8; STORE_HASH_SIZE]> {
         host.store_has(&BIG_MAPS_ROOT_PATH)
@@ -2771,7 +2771,7 @@ mod tests {
             let mut copy = rk.start_safe().unwrap();
             // Before any write, the copy hashes as `self`.
             assert_eq!(
-                big_maps_hash(copy.host()),
+                copy.big_maps_hash().unwrap(),
                 big_maps_hash(&*copy.host().host)
             );
             copy.big_map_mut(&map(0))
@@ -2783,9 +2783,8 @@ mod tests {
                 .unwrap()
                 .set(&PROBE, b"two")
                 .unwrap();
-            let in_copy = big_maps_hash(copy.host());
+            let in_copy = copy.big_maps_hash().unwrap();
             assert_ne!(in_copy, big_maps_hash(&*copy.host().host));
-            assert_eq!(copy.big_maps_hash().unwrap(), in_copy);
             let keyspaces = copy.into_keyspaces().unwrap();
             rk.promote_from(keyspaces).unwrap();
             in_copy
@@ -2806,12 +2805,12 @@ mod tests {
             let in_inner = {
                 let mut inner = outer.start_safe().unwrap();
                 set_map_probe(&mut inner, 2, b"inner");
-                let in_inner = big_maps_hash(inner.host());
+                let in_inner = inner.big_maps_hash().unwrap();
                 let keyspaces = inner.into_keyspaces().unwrap();
                 outer.promote_from(keyspaces).unwrap();
                 in_inner
             };
-            assert_eq!(in_inner, big_maps_hash(outer.host()));
+            assert_eq!(in_inner, outer.big_maps_hash().unwrap());
             let keyspaces = outer.into_keyspaces().unwrap();
             rk.promote_from(keyspaces).unwrap();
             in_inner
@@ -2826,9 +2825,10 @@ mod tests {
         let mut host = seeded_host();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut copy = rk.start_safe().unwrap();
-        assert_eq!(big_maps_hash(copy.host()), None);
+        let no_tree = Some(BigMaps::<MockKernelHost>::NO_HASH);
+        assert_eq!(copy.big_maps_hash().unwrap(), no_tree);
         // A map loaded empty creates nothing.
         copy.big_map(&map(0)).unwrap();
-        assert_eq!(big_maps_hash(copy.host()), None);
+        assert_eq!(copy.big_maps_hash().unwrap(), no_tree);
     }
 }
