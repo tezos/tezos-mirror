@@ -48,6 +48,8 @@ pub enum Sink {
     /// The value of an L1 deposit whose bridge call fails: it leaves the
     /// two-ledger system, the deposited tez staying locked on L1.
     FailedDeposit,
+    /// The fee paid for the storage that a Michelson operation allocates.
+    StorageFees,
 }
 
 /// The `from` of a move: a holder that is debited, or a source that

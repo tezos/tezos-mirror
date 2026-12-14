@@ -323,12 +323,12 @@ fn finalize_statuses<M: OperationKind>(
 ///
 /// The internals are all charged before any of their receipts is
 /// written, so a per-entry burn failure returns the pre-burn
-/// internals: no stray balance_updates survive. Host-side debits
-/// applied by `burn_tez` are rolled back out-of-band by the
-/// revert of the caller's safe copy.
-fn burn_pass<M, A>(
+/// internals: no stray balance_updates survive. The debits of the
+/// burns are rolled back out-of-band by the revert of the caller's
+/// safe copy.
+fn burn_pass<M>(
     tez_accounts: &mut impl KeySpace,
-    payer: &A,
+    payer: &Contract,
     storage_budget: &mut storage_fees::StorageBudget,
     content: &mut ContentResult<M>,
     top_level_share: Mutez,
@@ -336,7 +336,6 @@ fn burn_pass<M, A>(
 ) -> (Vec<InternalOperationSum>, Result<(), ApplyOperationError>)
 where
     M: storage_fees::OperationStorageFees,
-    A: TezosAccount,
 {
     let parent_outcome = storage_fees::burn_content_storage_fees::<_, M>(
         tez_accounts,
@@ -385,9 +384,9 @@ where
 /// internal) to `BackTracked`, with the burn errors attached to
 /// the parent.
 #[allow(clippy::too_many_arguments)]
-fn finalize_and_burn<M, A>(
+fn finalize_and_burn<M>(
     tez_accounts: &mut impl KeySpace,
-    payer: &A,
+    payer: &Contract,
     storage_limit: &Narith,
     balance_updates: Vec<BalanceUpdate>,
     top_level_delegated_delta: Mutez,
@@ -397,7 +396,6 @@ fn finalize_and_burn<M, A>(
 ) -> OperationResult<M>
 where
     M: storage_fees::OperationStorageFees,
-    A: TezosAccount,
 {
     let mut content =
         finalize_statuses::<M>(result, &mut internal_operation_results, internals);
@@ -573,14 +571,14 @@ fn transfer_error(error: TokenError<Mutez, AccountsLedgerError>) -> TransferErro
 
 fn transfer_tez(
     tez_accounts: &mut impl KeySpace,
-    giver_account: &impl TezosAccount,
+    giver: Contract,
     amount: Mutez,
-    receiver_account: &impl TezosAccount,
+    receiver: Contract,
 ) -> Result<TransferSuccess, TransferError> {
     let updates = Token::transfer_mutez(
         &mut AccountsLedger::new(tez_accounts),
-        Giver::Holder(TezosHolder::Account(giver_account.contract())),
-        Receiver::Holder(TezosHolder::Account(receiver_account.contract())),
+        Giver::Holder(TezosHolder::Account(giver)),
+        Receiver::Holder(TezosHolder::Account(receiver)),
         amount,
     )
     .map_err(transfer_error)?;
@@ -655,26 +653,6 @@ fn credit_destination_without_debiting_sender(
         allocated_destination_contract: false,
         address_registry_diff: vec![],
     })
-}
-
-fn burn_tez(
-    tez_accounts: &mut impl KeySpace,
-    account: &impl TezosAccount,
-    amount: Mutez,
-) -> Result<Mutez, TransferError> {
-    let balance = account.balance(tez_accounts)?;
-    let new_balance = balance.checked_sub(amount).map_err(|_| {
-        TransferError::BalanceTooLow(BalanceTooLow {
-            contract: account.contract(),
-            balance,
-            amount,
-        })
-    })?;
-    // TODO: https://linear.app/tezos/issue/ENG-18
-    //   Burn the storage fee through the token module.
-    #[allow(clippy::disallowed_methods)]
-    account.set_balance(tez_accounts, &new_balance)?;
-    Ok(new_balance)
 }
 
 /// How a queued internal operation should be turned into a receipt.
@@ -1572,9 +1550,9 @@ where
             } else {
                 transfer_tez(
                     tc_ctx.rk.tez_accounts_mut(),
-                    sender_account,
+                    sender_account.contract(),
                     amount,
-                    &dest_account,
+                    dest_account.contract(),
                 )?
             };
             Ok(TransferStep {
@@ -1611,9 +1589,9 @@ where
             } else {
                 transfer_tez(
                     tc_ctx.rk.tez_accounts_mut(),
-                    sender_account,
+                    sender_account.contract(),
                     amount,
-                    &dest_account,
+                    dest_account.contract(),
                 )?
             };
             // Read both blobs through their gas charge: charging afterwards
@@ -3187,13 +3165,14 @@ where
         .max(journal.michelson.internal_operation_counter());
     let storage_limit = &validated_operation.content.storage_limit;
     let balance_updates = validated_operation.balance_updates;
+    let payer = source_account.contract();
     let receipt = match &validated_operation.content.operation {
         OperationContent::Reveal(RevealContent { pk, .. }) => {
             let reveal_result = reveal(&mut tc_ctx, source_account, pk);
             log_on_operation_failure("Reveal", &reveal_result);
-            OperationResultSum::Reveal(finalize_and_burn::<RevealContent, _>(
+            OperationResultSum::Reveal(finalize_and_burn::<RevealContent>(
                 tc_ctx.rk.tez_accounts_mut(),
-                source_account,
+                &payer,
                 storage_limit,
                 balance_updates,
                 Mutez::ZERO,
@@ -3261,9 +3240,9 @@ where
                     Err(e)
                 }
             };
-            OperationResultSum::Transfer(finalize_and_burn::<TransferContent, _>(
+            OperationResultSum::Transfer(finalize_and_burn::<TransferContent>(
                 tc_ctx.rk.tez_accounts_mut(),
-                source_account,
+                &payer,
                 storage_limit,
                 balance_updates,
                 top_level_delegated_delta,
@@ -3301,9 +3280,9 @@ where
                 Err(err) => Err(err),
             };
             log_on_operation_failure("Origination", &origination_result);
-            OperationResultSum::Origination(finalize_and_burn::<OriginationContent, _>(
+            OperationResultSum::Origination(finalize_and_burn::<OriginationContent>(
                 tc_ctx.rk.tez_accounts_mut(),
-                source_account,
+                &payer,
                 storage_limit,
                 balance_updates,
                 Mutez::ZERO,
@@ -16091,9 +16070,9 @@ mod tests {
                 ..Default::default()
             }));
         let mut storage_budget = StorageBudget::new(num_bigint::BigUint::from(8_u64));
-        let (internals, outcome) = burn_pass::<TransferContent, _>(
+        let (internals, outcome) = burn_pass::<TransferContent>(
             rk.tez_accounts_mut(),
-            &payer,
+            &payer.contract(),
             &mut storage_budget,
             &mut content,
             Mutez::ZERO,
@@ -16154,9 +16133,9 @@ mod tests {
         // and internal 1 needs 257.
         let mut storage_budget =
             StorageBudget::new(num_bigint::BigUint::from(2 * ORIGINATION_SIZE - 1));
-        let (internals, outcome) = burn_pass::<TransferContent, _>(
+        let (internals, outcome) = burn_pass::<TransferContent>(
             rk.tez_accounts_mut(),
-            &payer,
+            &payer.contract(),
             &mut storage_budget,
             &mut content,
             Mutez::ZERO,
@@ -16237,9 +16216,9 @@ mod tests {
         // the Own internal alone. A buggy burn that also charged the
         // Crac internal (7 bytes) would overshoot and return an error.
         let mut storage_budget = StorageBudget::new(num_bigint::BigUint::from(4_u64));
-        let (internals, outcome) = burn_pass::<TransferContent, _>(
+        let (internals, outcome) = burn_pass::<TransferContent>(
             rk.tez_accounts_mut(),
-            &payer,
+            &payer.contract(),
             &mut storage_budget,
             &mut content,
             Mutez::ZERO,
@@ -16349,9 +16328,9 @@ mod tests {
             ContentResult::Applied(transfer_target(10, vec![]));
         let mut storage_budget = StorageBudget::new(num_bigint::BigUint::from(100_u64));
 
-        let (internals, outcome) = burn_pass::<TransferContent, _>(
+        let (internals, outcome) = burn_pass::<TransferContent>(
             rk.tez_accounts_mut(),
-            &payer,
+            &payer.contract(),
             &mut storage_budget,
             &mut content,
             Mutez::ZERO,
@@ -16407,9 +16386,9 @@ mod tests {
             ContentResult::Applied(transfer_target(4, vec![]));
         let mut storage_budget = StorageBudget::new(num_bigint::BigUint::from(8_u64));
 
-        let (internals, outcome) = burn_pass::<TransferContent, _>(
+        let (internals, outcome) = burn_pass::<TransferContent>(
             rk.tez_accounts_mut(),
-            &payer,
+            &payer.contract(),
             &mut storage_budget,
             &mut content,
             Mutez::ZERO,
@@ -16487,9 +16466,9 @@ mod tests {
         let mut storage_budget =
             StorageBudget::new(num_bigint::BigUint::from(4 + 3 / COST_PER_BYTES));
 
-        let (internals, outcome) = burn_pass::<TransferContent, _>(
+        let (internals, outcome) = burn_pass::<TransferContent>(
             rk.tez_accounts_mut(),
-            &payer,
+            &payer.contract(),
             &mut storage_budget,
             &mut content,
             Mutez::ZERO,
@@ -16547,9 +16526,9 @@ mod tests {
                 )
             })
             .collect();
-        let receipt = crate::finalize_and_burn::<TransferContent, _>(
+        let receipt = crate::finalize_and_burn::<TransferContent>(
             rk.tez_accounts_mut(),
-            &payer,
+            &payer.contract(),
             &Narith::from(1_000_u64),
             vec![],
             Mutez::try_from(top_level_share).unwrap(),
