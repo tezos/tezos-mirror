@@ -160,6 +160,11 @@ let expect_empty_implicit_delegated_contract ~loc ~contract errs =
         Implicit_account_repr.equal c (Account.pkh_of_contract_exn contract)
     | _ -> false)
 
+let expect_empty_implicit_contract ~loc errs =
+  Assert.expect_error ~loc errs (function
+    | [Contract_storage.Empty_implicit_contract _] -> true
+    | _ -> false)
+
 let expect_incorrect_bls_proof ~loc ~kind_pk ~pk errs =
   Assert.expect_error ~loc errs (function
     | [Incorrect_bls_proof {kind = err_kind; public_key = err_pk; proof = _}] ->
@@ -301,6 +306,16 @@ let expect_clst_contract_is_not_delegate ~loc errs =
        always part of the interpreter error trace. *)
     | Script_interpreter_errors.Runtime_contract_error _
       :: Script_native.CLST_contract.Contract_is_not_delegate _ :: _ ->
+        true
+    | _ -> false)
+
+let expect_clst_invalid_delegates_parameters ~loc errs =
+  Assert.expect_error ~loc errs (function
+    (* CLST is interacted with as a Michelson contract, as such the trace is
+       always part of the interpreter error trace. *)
+    | Script_interpreter_errors.Runtime_contract_error _
+      :: Clst_delegates_parameters_repr.Invalid_clst_delegates_parameters :: _
+      ->
         true
     | _ -> false)
 

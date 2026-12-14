@@ -161,7 +161,11 @@ val stop_of_pvm_step :
 
       - The level at which DAL is activated (None if the DAL is not enabled).
     It also returns the optional input executed during the proof and the
-    input_request for the state at the beginning of the proof. *)
+    input_request for the state at the beginning of the proof.
+
+    Replaying a malformed proof can raise rather than return an error. This
+    function does not let such an exception escape: it reports it as a
+    [Sc_rollup_proof_check] error, like any other invalid proof. *)
 val valid :
   pvm:('state, 'proof, 'output) Sc_rollups.PVM.implementation ->
   metadata:Sc_rollup_metadata_repr.t ->

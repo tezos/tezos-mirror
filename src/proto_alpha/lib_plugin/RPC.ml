@@ -1849,10 +1849,13 @@ module Scripts = struct
             ~now_opt
             ~level_opt
         in
+        (* Cap the gas at the per-operation hard limit, as in
+           [run_script_view] below. *)
+        let hard_gas_limit = Constants.hard_gas_limit_per_operation ctxt in
         let gas =
-          Option.value
-            ~default:(Constants.hard_gas_limit_per_operation ctxt)
-            gas
+          match gas with
+          | Some gas -> Gas.Arith.min gas hard_gas_limit
+          | None -> hard_gas_limit
         in
         let ctxt = Gas.set_limit ctxt gas in
         let parameter =
@@ -1953,21 +1956,22 @@ module Scripts = struct
             ~now_opt
             ~level_opt
         in
-        (* Using [Gas.set_unlimited] won't work, since the interpreter doesn't
-           use this mode (see !4034#note_774734253) and still consumes gas.
-           Our best shot to emulate this is to use the maximum amount of
-           milligas possible which is represented by [2^62 - 1] according to
-           [Saturation_repr.saturated], which is [max_int]. *)
-        let max_gas = Gas.fp_of_milligas_int max_int in
+        (* Cap the gas of the view simulation at the per-operation hard gas
+           limit, also when [unlimited_gas] is set or when the request gives a
+           larger [gas]. [run_code] has the same cap (see
+           [configure_gas_and_step_constants]).
+
+           The [unlimited_gas] field stays in the input encoding for backward
+           compatibility. It now selects [hard_gas_limit_per_operation]. *)
+        let hard_gas_limit = Constants.hard_gas_limit_per_operation ctxt in
         let gas =
-          Option.value
-            ~default:(Constants.hard_gas_limit_per_operation ctxt)
-            gas
+          if unlimited_gas then hard_gas_limit
+          else
+            match gas with
+            | Some gas -> Gas.Arith.min gas hard_gas_limit
+            | None -> hard_gas_limit
         in
-        let ctxt =
-          if unlimited_gas then Gas.set_limit ctxt max_gas
-          else Gas.set_limit ctxt gas
-        in
+        let ctxt = Gas.set_limit ctxt gas in
         let viewer_script =
           View_helpers.make_michelson_viewer_script
             contract

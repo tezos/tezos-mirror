@@ -460,8 +460,7 @@ let test_first_move_with_invalid_ancestor () =
    [Alpha_context.Sc_rollup.Proof] and [Sc_rollup_proof_repr] are the same module
    underneath (see [alpha_context.ml]); only the .mli seals the types apart.
    Carry the value across that seal through the byte-identical wire encoding so
-   it can feed the repr-level [G.Proof] consumed by [R.game_move] and by the
-   block-validation plugin. *)
+   it can feed the repr-level [G.Proof] consumed by [R.game_move]. *)
 let build_repr_proof input_proof =
   let open Lwt_result_wrap_syntax in
   let pvm_ctxt = Arith_pvm.make_empty_context () in
@@ -488,9 +487,8 @@ let build_repr_proof input_proof =
 
 (* Build a [Proof] step whose PVM part is genuine (so the proof verifier does
    not raise — that would be a separate failure mode) while the inbox proof is
-   intentionally bogus. The block-validation plugin's multi-tick check never
-   inspects the proof's contents — only the chosen section's tick distance — so
-   any well-typed proof value works here. Shared by the plugin tests. *)
+   intentionally bogus. Used by the tests that reject the move before its
+   contents are ever examined, so any well-typed proof value works there. *)
 let build_adversarial_proof () =
   let inbox_proof =
     Alpha_context.Sc_rollup.Inbox.Internal_for_tests.serialized_proof_of_string
@@ -509,9 +507,9 @@ let build_adversarial_proof () =
 (* Build a [Proof] step with no defect of its own: the PVM step is genuine and
    [input_proof = None] matches the [No_input_required] request of its start
    state, so [Sc_rollup_proof_repr.valid] returns [Ok]. Unlike
-   [build_adversarial_proof], it lets
-   [test_proof_on_missing_start_state_forces_indefensible_final_move] exercise a
-   single defect: the [None] agreed start state of the section played on.
+   [build_adversarial_proof], it lets the tests using it attribute the
+   rejection of their move to the shape of the section it is played on, and to
+   nothing else.
 
    Reaching [No_input_required]: [initial_state] is [Halted], the first [eval]
    boots the PVM into [Waiting_for_input_message], [set_input] hands it a
@@ -560,105 +558,33 @@ let build_well_formed_proof () =
          Alpha_context.Sc_rollup.Proof.encoding
          alpha_proof)
 
-(* Reconstruct the [Sc_rollup_refute] operation carrying [repr_refutation]
-   (given at the [Sc_rollup_game_repr] level). *)
-let mk_refute_op ~source ~opponent ~rollup ~repr_refutation :
-    Alpha_context.packed_operation =
-  let contents =
-    Alpha_context.Manager_operation
-      {
-        source;
-        fee = Alpha_context.Tez.zero;
-        counter = Alpha_context.Manager_counter.Internal_for_tests.of_int 0;
-        operation =
-          Alpha_context.Sc_rollup_refute
-            {
-              rollup;
-              opponent;
-              refutation =
-                (* Carry the refutation across the .mli seal between
-                   [Sc_rollup_game_repr] and [Alpha_context.Sc_rollup.Game]
-                   through the byte-identical wire encoding (same trick used
-                   for the proof). *)
-                Data_encoding.Binary.of_bytes_exn
-                  Alpha_context.Sc_rollup.Game.refutation_encoding
-                @@ Data_encoding.Binary.to_bytes_exn
-                     Sc_rollup_game_repr.refutation_encoding
-                     repr_refutation;
-            };
-        gas_limit = Alpha_context.Gas.Arith.zero;
-        storage_limit = Z.zero;
-      }
-  in
-  let shell = Tezos_base.Operation.{branch = Block_hash.zero} in
-  let protocol_data =
-    Alpha_context.Operation_data {contents = Single contents; signature = None}
-  in
-  {shell; protocol_data}
+(* Read the game stored in [ctxt] and fail unless it is [Dissecting].
 
-(* Run the block-validation plugin against [ctxt_before] — the start-of-block
-   context a validator sees — threading the plugin state through [ops] as if
-   they were included in the same block. Returns the plugin's verdict on the
-   first rejected operation, [Ok _] if all pass. *)
-let run_block_validation_plugin_ops ~ctxt_before ops =
+   This pins the SETUP of the two tests below, not their outcome: a rejected
+   [R.game_move] returns no context, so [ctxt] is still the one the move was
+   given, and the [Final_move] the move must not create would not be visible
+   here anyway. What rules it out is the rejection itself — had the move been
+   accepted, [R.game_move] would have returned [Ok] and the test would already
+   have failed. The end-to-end counterparts in [tezt/tests/sc_rollup.ml] read
+   the game back from the chain after the block, where the post-condition is
+   observable. *)
+let assert_game_is_dissecting ~__LOC__:loc ctxt rollup index =
   let open Lwt_result_wrap_syntax in
-  let chain_id = Chain_id.zero in
-  (* The repr-level game functions thread a [Raw_context.t]; the plugin and
-     [Validate] take [Alpha_context.t]. The .mli seals these apart on purpose
-     ([raw_context.mli]: "Alpha_context.t is actually implemented as
-     Raw_context.t [...] not exposed"). The legitimate bridge is to recover the
-     underlying disk [Context.t] (which carries the persisted game storage) and
-     re-prepare an [Alpha_context.t] from it. *)
-  let disk_ctxt = Raw_context.recover ctxt_before in
-  let level =
-    Raw_level_repr.to_int32 (Raw_context.current_level ctxt_before).level
-  in
-  let predecessor_timestamp = Raw_context.predecessor_timestamp ctxt_before in
-  let timestamp = Raw_context.current_timestamp ctxt_before in
-  let*@ alpha_ctxt, _, _ =
-    Alpha_context.prepare disk_ctxt ~level ~predecessor_timestamp ~timestamp
-  in
-  let level = Alpha_context.Level.current alpha_ctxt in
-  let validation_state =
-    Validate.begin_partial_construction
-      alpha_ctxt
-      chain_id
-      ~predecessor_level:level
-      ~predecessor_round:Alpha_context.Round.zero
-  in
-  let plugin_state =
-    Block_validation.init_block_validation_state validation_state
-  in
-  List.fold_left_es Block_validation.check_block_operation plugin_state ops
+  let*@ _ctxt, game_opt = R.find_game ctxt rollup index in
+  match game_opt with
+  | Some {game_state = G.Dissecting _; _} -> return_unit
+  | Some {game_state = G.Final_move _; _} ->
+      Test.fail "%s: the game is in a Final_move, expected Dissecting" loc
+  | None -> Test.fail "%s: no game found between the two stakers" loc
 
-(* Single-operation wrapper: run the plugin on one [Move {choice; Proof}]. *)
-let run_block_validation_plugin ~ctxt_before ~source ~opponent ~rollup ~choice
-    ~proof =
-  let repr_refutation =
-    Sc_rollup_game_repr.Move {choice; step = G.Proof proof}
-  in
-  run_block_validation_plugin_ops
-    ~ctxt_before
-    [mk_refute_op ~source ~opponent ~rollup ~repr_refutation]
+(* A [Proof] move played while the game is still [Dissecting], on a section
+   spanning more than one tick, must be rejected.
 
-(* E2E protocol-unit reproduction.
-
-   A [Proof] move submitted while the game is still [Dissecting] over a chosen
-   section whose tick distance is > 1 must be REJECTED ([Proof_unexpected_section_size]).
-   The current protocol instead collapses that error to [false] and stores a
-   [Final_move], which is indefensible for the honest opponent: a [Final_move]
-   timeout resolves to [Draw], and [Draw] removes BOTH stakes — slashing the
-   honest defender.
-
-   This test drives the full chain on the real on-chain entry points
-   ([R.start_game], [R.game_move], [R.timeout], [R.apply_game_result]):
-     1. start a game whose initial dissection is the wide section [0; 10000];
-     2. the refuter plays [Proof] with choice=0 (section [0;10000]);
-     3. assert the move is ACCEPTED and the stored state becomes [Final_move]
-        (the bug), instead of failing with [Proof_unexpected_section_size];
-     4. let the [Final_move] time out -> [Draw];
-     5. apply the [Draw] -> assert the honest defender is slashed. *)
-let test_multitick_proof_forces_indefensible_final_move () =
+   The protocol used to collapse the distance failure into [player_result =
+   false] and store a [Final_move] over the multi-tick section. Neither player
+   can prove a single PVM step across it, so that game could only time out to
+   [Draw], which removes both stakers — slashing the honest defender. *)
+let test_multitick_proof_rejected_by_protocol () =
   let open Lwt_result_wrap_syntax in
   let* ( ctxt,
          rollup,
@@ -669,13 +595,8 @@ let test_multitick_proof_forces_indefensible_final_move () =
          defender_commitment_hash ) =
     two_stakers_in_conflict ()
   in
-  (* The honest defender is staked before the game ends. *)
-  let*@ ctxt, defender_staked_before =
-    Sc_rollup_staker_index_storage.is_staker ctxt rollup defender
-  in
-  let* () = Assert.equal_bool ~loc:__LOC__ defender_staked_before true in
   (* Open the game. Its initial dissection is the single wide first section
-     [parent@0; child@10000; None@10001]: choice=0 selects [0; 10000]. *)
+     [parent@0; child@10000; None@10001], so [choice = 0] selects [0; 10000]. *)
   let*@ ctxt =
     R.start_game
       ctxt
@@ -683,77 +604,28 @@ let test_multitick_proof_forces_indefensible_final_move () =
       ~player:(refuter, refuter_commitment_hash)
       ~opponent:(defender, defender_commitment_hash)
   in
-  let* proof = build_adversarial_proof () in
-  let choice = Sc_rollup_tick_repr.initial in
-  let step = G.Proof proof in
-  (* Capture the context BEFORE the move is applied — at this point the
-     game is still in [Dissecting], which is exactly the state a baker sees at
-     the start of the block that would include this operation. This is the
-     context the block validation plugin runs against. *)
-  let ctxt_before_move = ctxt in
-  let*@ game_result, ctxt =
-    R.game_move ctxt rollup ~player:refuter ~opponent:defender ~choice ~step
-  in
-  (* BUG #1: the out-of-phase multi-tick proof is ACCEPTED — the move does not
-     fail with [Proof_unexpected_section_size]; the game merely advances. *)
-  let* () = Assert.is_none ~loc:__LOC__ ~pp:G.pp_game_result game_result in
-  (* BUG #2: the stored game state is now [Final_move] over the wide section. *)
-  let index = G.Index.make refuter defender in
-  let*@ ctxt, game_opt = R.find_game ctxt rollup index in
-  let* () =
-    match game_opt with
-    | Some {game_state = G.Final_move _; _} -> return_unit
-    | Some {game_state = G.Dissecting _; _} ->
-        Stdlib.failwith
-          "bug not reproduced: state is still Dissecting (move rejected?)"
-    | None -> Stdlib.failwith "game disappeared after the move"
-  in
-  (* PLUGIN CHECK: the block validation plugin must reject this
-     operation, run against the start-of-block context [ctxt_before_move]. *)
-  let*! plugin_res =
-    run_block_validation_plugin
-      ~ctxt_before:ctxt_before_move
-      ~source:refuter
+  let* proof = build_well_formed_proof () in
+  let*!@ res =
+    R.game_move
+      ctxt
+      rollup
+      ~player:refuter
       ~opponent:defender
-      ~rollup
-      ~choice
-      ~proof
+      ~choice:Sc_rollup_tick_repr.initial
+      ~step:(G.Proof proof)
   in
-  (match plugin_res with
-  | Ok _ ->
-      Stdlib.failwith "plugin FAILED: the move was NOT rejected by the plugin"
-  | Error _ -> ()) ;
-  (* IMPACT: nobody can defend a [Final_move] over a multi-tick section. Let it
-     time out and confirm the protocol returns [Draw]. *)
-  let timeout_period =
-    Constants_storage.sc_rollup_timeout_period_in_blocks ctxt
-  in
-  let ctxt =
-    Raw_context.Internal_for_tests.add_level ctxt (timeout_period + 1)
-  in
-  let*@ game_result, ctxt = R.timeout ctxt rollup index in
   let* () =
-    match game_result with
-    | G.Draw -> return_unit
-    | G.Loser _ -> Stdlib.failwith "expected Draw, got Loser"
+    assert_fails_with_f ~__LOC__ (Lwt.return res) (function
+      | G.Proof_unexpected_section_size dist -> Z.equal dist (Z.of_int 10_000)
+      | _ -> false)
   in
-  (* [Draw] removes both stakers — the honest defender is slashed. *)
-  let*@ _status, ctxt, _balance_updates =
-    R.apply_game_result ctxt rollup index game_result
-  in
-  let*@ ctxt, defender_staked_after =
-    Sc_rollup_staker_index_storage.is_staker ctxt rollup defender
-  in
-  ignore ctxt ;
-  Assert.equal_bool ~loc:__LOC__ defender_staked_after false
+  assert_game_is_dissecting ~__LOC__ ctxt rollup (G.Index.make refuter defender)
 
 (* Companion test: a [Proof] move whose [choice] is the very LAST tick of
    the dissection names no section — the final tick is the closing boundary, so
-   [find_choice] has no [next] chunk after it. Unlike the multi-tick case
-   (where [find_choice] succeeds and the missing distance-one check lets the bad
-   proof through), the protocol rejects this move outright with
-   [Dissection_choice_not_found]. This drives the real on-chain entry point
-   [R.game_move] rather than the shell plugin. *)
+   [find_choice] has no [next] chunk after it. Unlike the multi-tick case,
+   which [find_choice] accepts and the distance-one check then rejects,
+   [find_choice] itself rejects this move with [Dissection_choice_not_found]. *)
 let test_proof_choice_on_last_tick_rejected_by_protocol () =
   let open Lwt_result_wrap_syntax in
   let* ( ctxt,
@@ -806,119 +678,19 @@ let test_proof_choice_on_last_tick_rejected_by_protocol () =
         Sc_rollup_tick_repr.(tick = last_tick)
     | _ -> false)
 
-(* The block-validation plugin checks refutation moves against the context at
-   the START of the block, which is not updated as operations are applied. A
-   dissection move followed, in the same block, by a Proof move on the same
-   game would therefore be checked against a stale dissection and slip through
-   (its choice does not appear in the start-of-block dissection). The plugin
-   closes this hole by allowing at most one operation per refutation game per
-   block. This test checks:
-   1. a lone Proof whose choice is not in the start-of-block dissection passes
-      the plugin (the protocol itself rejects it at application);
-   2. the same Proof is REJECTED when preceded, in the same block, by another
-      refutation operation on the same game;
-   3. operations on distinct games in the same block are not affected. *)
-let test_at_most_one_operation_per_game_per_block () =
-  let open Lwt_result_wrap_syntax in
-  let* ( ctxt,
-         rollup,
-         refuter,
-         defender,
-         staker3,
-         refuter_commitment_hash,
-         defender_commitment_hash ) =
-    two_stakers_in_conflict ()
-  in
-  let*@ ctxt =
-    R.start_game
-      ctxt
-      rollup
-      ~player:(refuter, refuter_commitment_hash)
-      ~opponent:(defender, defender_commitment_hash)
-  in
-  (* Start-of-block context: the game is [Dissecting] over the wide section
-     [parent@0; child@10000; None@10001]. *)
-  let ctxt_before = ctxt in
-  (* First operation: the refuter plays a dissection move. Its contents are
-     irrelevant to the plugin — only the fact that it targets the game. *)
-  let op_dissection =
-    mk_refute_op
-      ~source:refuter
-      ~opponent:defender
-      ~rollup
-      ~repr_refutation:
-        (G.Move
-           {
-             choice = Sc_rollup_tick_repr.initial;
-             step = G.Dissection (init_dissection ~size:4 (hash_string "foo"));
-           })
-  in
-  (* Second operation: the defender answers with a Proof whose choice (5000)
-     only exists in the refreshed dissection — it is not a chunk tick of the
-     start-of-block one, so the stale-context proof check cannot see it. *)
-  let* proof = build_adversarial_proof () in
-  let op_proof =
-    mk_refute_op
-      ~source:defender
-      ~opponent:refuter
-      ~rollup
-      ~repr_refutation:
-        (G.Move {choice = tick_of_int_exn 5000; step = G.Proof proof})
-  in
-  (* 1. Alone, the Proof passes the plugin: with no earlier operation on the
-     game in the block, the start-of-block state is up to date and the
-     protocol itself rejects the unknown choice at application. *)
-  let*! res = run_block_validation_plugin_ops ~ctxt_before [op_proof] in
-  let* () =
-    match res with
-    | Ok _ -> return_unit
-    | Error _ ->
-        Stdlib.failwith
-          "one-op-per-game: a lone Proof should pass the plugin (the protocol \
-           rejects it at application)"
-  in
-  (* 2. Preceded by another operation on the same game, it must be rejected. *)
-  let*! res =
-    run_block_validation_plugin_ops ~ctxt_before [op_dissection; op_proof]
-  in
-  let* () =
-    match res with
-    | Ok _ ->
-        Stdlib.failwith
-          "one-op-per-game: second operation on the same game in the same \
-           block was NOT rejected by the plugin"
-    | Error _ -> return_unit
-  in
-  (* 3. An operation on a DIFFERENT game in the same block is unaffected. *)
-  let op_other_game =
-    mk_refute_op
-      ~source:refuter
-      ~opponent:staker3
-      ~rollup
-      ~repr_refutation:
-        (G.Move {choice = tick_of_int_exn 5000; step = G.Proof proof})
-  in
-  let*! res =
-    run_block_validation_plugin_ops ~ctxt_before [op_dissection; op_other_game]
-  in
-  match res with
-  | Ok _ -> return_unit
-  | Error _ ->
-      Stdlib.failwith
-        "one-op-per-game: operation on a distinct game was wrongly rejected"
+(* End-to-end check of the inbox level-confusion fix: an attacker who wraps a
+   real message from one inbox level in a proof claiming another no longer wins
+   the refutation game.
 
-(* End-to-end reproduction of the inbox level-confusion soundness bug showing
-   that an attacker genuinely WINS a refutation game (not merely that the move
-   is accepted).
-
-   [Sc_rollup_inbox_repr.verify_proof] (hence [Sc_rollup_proof_repr.valid])
-   never binds the level actually PROVEN by an inbox inclusion proof to the
-   [level] CLAIMED in the [Inbox_proof]. An attacker can therefore submit a
+   [Sc_rollup_inbox_repr.verify_proof] (hence [Sc_rollup_proof_repr.valid]) now
+   binds the level actually PROVEN by an inbox inclusion proof to the [level]
+   CLAIMED in the [Inbox_proof]. Before the fix, an attacker could submit a
    genuine, unmodified inclusion proof for a real message at [attacker_level]
-   while CLAIMING [victim_level] — the reconstructed input keeps the claimed
-   level but carries the attacker level's payload. Fed to a single disputed
-   PVM tick, this produces a stop state that differs from the honest defender's
-   commitment, so the refutation succeeds and the honest defender loses.
+   while CLAIMING [victim_level] — the reconstructed input kept the claimed
+   level but carried the attacker level's payload — producing, on a single
+   disputed PVM tick, a stop state differing from the honest defender's
+   commitment and winning the refutation. With the binding in place the proof
+   is invalid, so the attacker can no longer win.
 
    Construction (no dissection-narrowing loop needed: the disputed commitment
    covers exactly ONE PVM tick, so the opening dissection's first section
@@ -934,13 +706,10 @@ let test_at_most_one_operation_per_game_per_block () =
      4. open the game and build that [Proof] — a genuine inclusion proof of
         the ATTACKER level's message [(attacker_level, 3)] wrapped in an
         [Inbox_proof] CLAIMING [victim_level];
-     5. assert the protocol consensus is STILL unsound: fed this proof
-        directly, [R.game_move] accepts it and declares the honest defender
-        [Loser] — the expected, unfixed protocol behaviour;
-     6. assert the block-validation plugin REJECTS the same operation with
-        [Sc_rollup_inbox_proof_claimed_level_mismatch] carrying
-        [claimed_level = victim_level] and [proven_level = attacker_level],
-        showing the filter blocks the attack consensus alone lets win. *)
+     5. assert the protocol consensus REJECTS the attack: fed this proof
+        directly, [R.game_move] returns [None] — the invalid proof merely
+        advances the game to its final stage instead of making the honest
+        defender lose. *)
 let test_inbox_proof_level_confusion () =
   let open Lwt_result_wrap_syntax in
   let open Alpha_context in
@@ -1170,11 +939,10 @@ let test_inbox_proof_level_confusion () =
     Data_encoding.Binary.of_bytes_exn Sc_rollup_proof_repr.encoding
     @@ Data_encoding.Binary.to_bytes_exn Sc_rollup.Proof.encoding alpha_proof
   in
-  (* Consensus is still unsound: fed this proof directly, [R.game_move]
-     accepts it and the honest defender LOSES the game. This is the expected
-     (unfixed) protocol behaviour the plugin filter below shields against. We
-     run it on [ctxt] and discard the resulting context so the plugin check
-     replays the same pre-move state. *)
+  (* Consensus now binds the claimed level to the proven level, so the attack
+     no longer wins: fed this proof directly, [R.game_move] returns [None] --
+     the invalid proof merely advances the game to its final stage instead of
+     making the honest defender lose. *)
   let*@ game_result, _ctxt =
     R.game_move
       ctxt
@@ -1186,75 +954,28 @@ let test_inbox_proof_level_confusion () =
   in
   let* () =
     match game_result with
-    | Some (G.Loser {loser; _}) ->
-        Assert.equal_bool
-          ~loc:__LOC__
-          (Sc_rollup_repr.Staker.equal loser defender)
-          true
+    | None -> return_unit
+    | Some (G.Loser _) ->
+        Test.fail
+          "level-confusion: the wrong-level proof still won the game; \
+           consensus did not reject it"
     | Some G.Draw ->
-        Test.fail
-          "level-confusion: the attack resolved to a Draw instead of a win"
-    | None ->
-        Test.fail
-          "level-confusion: the wrong-level proof did not win the game \
-           (game_move returned None instead of Loser defender)"
+        Test.fail "level-confusion: the attack unexpectedly resolved to a Draw"
   in
-  (* The plugin must reject the operation: the proof proves level 3
-     but claims level 2. *)
-  let*! plugin_res =
-    run_block_validation_plugin
-      ~ctxt_before:ctxt
-      ~source:refuter
-      ~opponent:defender
-      ~rollup
-      ~choice:Sc_rollup_tick_repr.initial
-      ~proof
-  in
-  match plugin_res with
-  | Ok _ ->
-      Test.fail
-        "level-confusion: the plugin accepted an inbox proof whose proven \
-         level (3) does not match the claimed level (2)"
-  | Error trace ->
-      if
-        List.exists
-          (function
-            | Environment.Ecoproto_error
-                (Block_validation.Sc_rollup_inbox_proof_claimed_level_mismatch
-                   {claimed_level; proven_level}) ->
-                Raw_level.equal claimed_level victim_level
-                && Raw_level.equal proven_level attacker_level
-            | _ -> false)
-          trace
-      then return_unit
-      else
-        Test.fail
-          "level-confusion: the plugin rejected the operation but not with \
-           Sc_rollup_inbox_proof_claimed_level_mismatch {claimed = 2; proven = \
-           3}"
+  return_unit
 
-(* Companion to [test_multitick_proof_forces_indefensible_final_move] for the
-   OTHER indefensible-[Final_move] shape: a [Proof] played on a distance-one
-   section whose agreed START state is absent ([None]).
+(* Companion to [test_multitick_proof_rejected_by_protocol] for the other
+   indefensible-[Final_move] shape: a [Proof] played on a distance-one section
+   whose agreed START state is absent ([None]).
 
    [Sc_rollup_dissection_chunk_repr.default_check] only forbids a [None] chunk
-   followed by a [Some] one, so a dishonest player may publish a dissection with
-   two consecutive [None] chunks one tick apart: the section between them passes
-   the multi-tick check, yet no PVM proof can start from [None]. Both players
-   fail [validity_first_final_move], the protocol anchors a [Final_move] on the
-   [None] chunk, and the game can only resolve as a [Draw] — burning the honest
-   player's bond.
-
-   Through the real on-chain entry points:
-     1. start a game (opening dissection [foo@0; child@10000; None@10001]);
-     2. the refuter dissects [0; 10000] validly, with ticks 0, 1, 2 and [None]
-        states from tick 1 on, making [1; 2] a distance-one section with a
-        [None] start state;
-     3. assert the protocol ACCEPTS the defender's [Proof] there and traps the
-        game in a [Final_move] on the [None] chunk;
-     4. assert the block-validation plugin REJECTS the same operation with
-        [Sc_rollup_proof_on_missing_start_state_during_dissecting 1]. *)
-let test_proof_on_missing_start_state_forces_indefensible_final_move () =
+   followed by a [Some] one, so a dissection may end with a run of [None]
+   chunks and two of them be a single tick apart. The section between them
+   passes the distance-one check, yet no PVM proof can start from [None]: the
+   protocol used to anchor a [Final_move] on that chunk, where the answering
+   player fails the very same check, so the game could only resolve as a
+   [Draw]. *)
+let test_proof_on_missing_start_state_rejected_by_protocol () =
   let open Lwt_result_wrap_syntax in
   let* ( ctxt,
          rollup,
@@ -1272,11 +993,11 @@ let test_proof_on_missing_start_state_forces_indefensible_final_move () =
       ~player:(refuter, refuter_commitment_hash)
       ~opponent:(defender, defender_commitment_hash)
   in
-  (* The refuter's dissection of the opening section [0; 10000]: its head carries
-     the agreed start state ([hash_string "foo"]), every other chunk is [None] (a
-     valid trailing run, its last element differing from the disputed stop
-     state). Ticks 0, 1, 2 then an even spread, so no section exceeds the maximum
-     size ([distance / 2]). *)
+  (* The refuter's dissection of the opening section [0; 10000]: its head
+     carries the agreed start state ([hash_string "foo"]), every other chunk is
+     [None] (a valid trailing run, its last element differing from the disputed
+     stop state). Ticks 0, 1, 2 then an even spread, so no section exceeds the
+     maximum size ([distance / 2]). *)
   let size =
     Constants_storage.sc_rollup_number_of_sections_in_dissection ctxt
   in
@@ -1300,19 +1021,15 @@ let test_proof_on_missing_start_state_forces_indefensible_final_move () =
       ~choice:Sc_rollup_tick_repr.initial
       ~step:(G.Dissection dissection)
   in
-  (* [None] means the move was applied and the game CONTINUES. *)
+  (* [None] means the dissection was applied and the game CONTINUES: the
+     section this test plays on is reachable through honest game rules. *)
   let* () = Assert.is_none ~loc:__LOC__ ~pp:G.pp_game_result game_result in
-  (* The honest defender must now answer on the distance-one section [1; 2],
-     where the game rules demand a [Proof]. *)
+  (* The defender now answers on the distance-one section [1; 2], where the
+     game rules demand a [Proof] — and where the agreed start state is
+     [None]. *)
   let* proof = build_well_formed_proof () in
   let choice = tick_of_int_exn 1 in
-  (* What a baker sees before including the [Proof]: the game still
-     [Dissecting]. *)
-  let ctxt_before_move = ctxt in
-  (* PROTOCOL STEP: consensus ACCEPTS the move — nothing in the protocol forbids
-     a [Proof] on a section whose agreed start state is [None], so only the
-     plugin keeps it out of blocks. *)
-  let*@ game_result, ctxt =
+  let*!@ res =
     R.game_move
       ctxt
       rollup
@@ -1322,72 +1039,14 @@ let test_proof_on_missing_start_state_forces_indefensible_final_move () =
       ~step:(G.Proof proof)
   in
   let* () =
-    (* Accepted, yet it resolves NOTHING: the proof cannot even be checked (no
-       PVM proof starts from [None]), so instead of losing, the defender is
-       trapped in a game that can only end in a [Draw]. *)
-    Assert.is_none ~loc:__LOC__ ~pp:G.pp_game_result game_result
+    assert_fails_with_f ~__LOC__ (Lwt.return res) (function
+      (* The tick tells the players WHICH chunk is at fault; the chosen section
+         is [1; 2], so it must be 1 — not, say, the stop chunk at tick 2. *)
+      | G.Proof_on_missing_start_state tick ->
+          Sc_rollup_tick_repr.(tick = choice)
+      | _ -> false)
   in
-  let index = G.Index.make refuter defender in
-  let*@ _ctxt, game_opt = R.find_game ctxt rollup index in
-  let* () =
-    match game_opt with
-    | Some {game_state = G.Final_move {agreed_start_chunk; _}; _} ->
-        (* The BUGGY behaviour this test documents: the [Final_move] is anchored
-           on the [None] chunk, so the refuter's answer fails the same
-           start-state check. Neither player can prove anything, the game can
-           only end in a [Draw], and both bonds are slashed — the honest
-           defender is punished for the refuter's dissection. *)
-        Assert.equal_bool
-          ~loc:__LOC__
-          (Option.is_none agreed_start_chunk.D.state_hash)
-          true
-    | Some {game_state = G.Dissecting _; _} ->
-        (* The behaviour consensus SHOULD have: refuse the move (as it already
-           does for a [Proof] whose [choice] names no section) instead of
-           storing a [Final_move] nobody can answer. Reaching this branch means
-           the protocol was fixed — a WELCOME failure: update the test, not the
-           protocol. *)
-        Test.fail
-          "missing-start-state: the accepted Proof no longer moves the game to \
-           Final_move (still Dissecting): consensus behaviour changed for the \
-           better, so this test's premise is stale and needs revisiting"
-    | None -> Test.fail "missing-start-state: game disappeared after the move"
-  in
-  (* PLUGIN CHECK: the same operation, against the start-of-block context, must
-     be rejected with the tick of the [None] start chunk. *)
-  let*! plugin_res =
-    run_block_validation_plugin
-      ~ctxt_before:ctxt_before_move
-      ~source:defender
-      ~opponent:refuter
-      ~rollup
-      ~choice
-      ~proof
-  in
-  match plugin_res with
-  | Ok _ ->
-      Test.fail
-        "missing-start-state: the plugin accepted a Proof on a distance-one \
-         section whose start state is None"
-  | Error trace ->
-      if
-        List.exists
-          (function
-            | Environment.Ecoproto_error
-                (Block_validation
-                 .Sc_rollup_proof_on_missing_start_state_during_dissecting
-                   tick) ->
-                (* The tick tells the baker WHICH chunk is at fault; here the
-                   chosen section is [1; 2], so it must be 1 — not, say, the
-                   stop chunk at tick 2. *)
-                Z.equal tick Z.one
-            | _ -> false)
-          trace
-      then return_unit
-      else
-        Test.fail
-          "missing-start-state: the plugin rejected the operation but not with \
-           Sc_rollup_proof_on_missing_start_state_during_dissecting 1"
+  assert_game_is_dissecting ~__LOC__ ctxt rollup (G.Index.make refuter defender)
 
 let tests =
   [
@@ -1420,29 +1079,24 @@ let tests =
       `Quick
       test_first_move_with_invalid_ancestor;
     Tztest.tztest
-      "multi-tick Proof in Dissecting forces an indefensible Final_move (Draw \
-       slashes the honest player)."
+      "A Proof played during Dissecting on a multi-tick section is rejected."
       `Quick
-      test_multitick_proof_forces_indefensible_final_move;
+      test_multitick_proof_rejected_by_protocol;
     Tztest.tztest
       "A Proof whose choice is the last (boundary) tick is rejected by the \
        protocol (Dissection_choice_not_found)."
       `Quick
       test_proof_choice_on_last_tick_rejected_by_protocol;
     Tztest.tztest
-      "The plugin allows at most one operation per refutation game per block."
-      `Quick
-      test_at_most_one_operation_per_game_per_block;
-    Tztest.tztest
-      "An inbox proof whose proven level does not match the claimed level lets \
-       the attacker win the refutation game (level-confusion soundness bug)."
+      "An inbox proof whose proven level does not match the claimed level is \
+       rejected by consensus (level-confusion soundness fix)."
       `Quick
       test_inbox_proof_level_confusion;
     Tztest.tztest
-      "A Proof on a distance-one section whose agreed start state is absent \
-       forces an indefensible Final_move."
+      "A Proof played on a distance-one section whose agreed start state is \
+       absent is rejected."
       `Quick
-      test_proof_on_missing_start_state_forces_indefensible_final_move;
+      test_proof_on_missing_start_state_rejected_by_protocol;
   ]
 
 let () =

@@ -8199,10 +8199,7 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
                "test_preattestation_quorum_amplification";
              ]
            else [])
-        @
-        if Name.name_underscore name = "026_PtUSHuai" then
-          ["test_late_attestation_lock"]
-        else [])
+        @ if N.(number >= 026) then ["test_late_attestation_lock"] else [])
         ~path:(path // "lib_delegate/test")
         ~with_macos_security_framework:true
         ~opam:(sf "octez-protocol-%s-libs" name_dash)

@@ -686,6 +686,79 @@ let test_cycle_bounds () =
     ~error_info_field:`Message
     (expected_error_message `Future cycle)
 
+(** Compressed form with [a = 0] and [t = 1]. The VDF library divides by [a]
+    while decoding it, so the protocol environment's [Vdf.verify] rejects it
+    before calling the library.
+
+    The protocol's discriminant always has 1024 bits, so the layout is:
+    - byte 0      : flags (identity / generator and both signs clear) = 0
+    - byte 1      : g_size = 0
+    - bytes 2..65 : a field (64 bytes), all zero       -> a = 0
+    - bytes 66..97: t field (32 bytes), 1 then zeros   -> t = 1
+    - byte 98     : g field (1 byte) = 0
+    - byte 99     : b0 field (1 byte) = 0 *)
+let zero_a_form =
+  let buf = Bytes.make Environment.Vdf.form_size_bytes '\000' in
+  Bytes.set buf 66 '\001' ;
+  buf
+
+(** Compressed identity form: the identity flag (bit 2 of byte 0) is set, so
+    the library decodes it without a division. *)
+let identity_form =
+  let buf = Bytes.make Environment.Vdf.form_size_bytes '\000' in
+  Bytes.set buf 0 '\004' ;
+  buf
+
+(** Check that a VDF revelation whose result and proof are [result_bytes] and
+    [proof_bytes] is rejected with [Unverified_vdf]. *)
+let test_vdf_revelation_rejected ~result_bytes ~proof_bytes () =
+  let open Lwt_result_syntax in
+  let* b, _ = Context.init3 ~consensus_threshold_size:0 () in
+  let* b = Block.bake b in
+  let* constants = Context.get_constants (B b) in
+  let* b =
+    Block.bake_n
+      (Int32.to_int constants.parametric.nonce_revelation_threshold)
+      b
+  in
+  let* status = Context.get_seed_computation (B b) in
+  match status with
+  | Alpha_context.Seed.Nonce_revelation_stage
+  | Alpha_context.Seed.Computation_finished ->
+      failwith "%s: expected the VDF revelation stage" __LOC__
+  | Alpha_context.Seed.Vdf_revelation_stage _ ->
+      let* result, proof =
+        match
+          ( Environment.Vdf.result_of_bytes_opt result_bytes,
+            Environment.Vdf.proof_of_bytes_opt proof_bytes )
+        with
+        | Some result, Some proof -> return (result, proof)
+        | _ -> failwith "%s: a form has the wrong size" __LOC__
+      in
+      let operation = Op.vdf_revelation (B b) (result, proof) in
+      let*! e = Block.bake ~operation b in
+      Assert.proto_error ~loc:__LOC__ e (function
+        | Seed_storage.Unverified_vdf -> true
+        | _ -> false)
+
+(** Both the result and the proof are zero-a forms. *)
+let test_vdf_revelation_zero_a_form =
+  test_vdf_revelation_rejected
+    ~result_bytes:zero_a_form
+    ~proof_bytes:zero_a_form
+
+(** Only the result is a zero-a form; the proof is the identity form. *)
+let test_vdf_revelation_zero_a_result =
+  test_vdf_revelation_rejected
+    ~result_bytes:zero_a_form
+    ~proof_bytes:identity_form
+
+(** Only the proof is a zero-a form; the result is the identity form. *)
+let test_vdf_revelation_zero_a_proof =
+  test_vdf_revelation_rejected
+    ~result_bytes:identity_form
+    ~proof_bytes:zero_a_form
+
 let tests =
   [
     Tztest.tztest
@@ -707,6 +780,18 @@ let tests =
       `Quick
       test_early_incorrect_unverified_correct_already_vdf;
     Tztest.tztest "VDF status" `Quick test_vdf_status;
+    Tztest.tztest
+      "VDF revelation with a zero-a form is rejected"
+      `Quick
+      test_vdf_revelation_zero_a_form;
+    Tztest.tztest
+      "VDF revelation with a zero-a result is rejected"
+      `Quick
+      test_vdf_revelation_zero_a_result;
+    Tztest.tztest
+      "VDF revelation with a zero-a proof is rejected"
+      `Quick
+      test_vdf_revelation_zero_a_proof;
     Tztest.tztest "for_cycle cycle bounds" `Quick test_cycle_bounds;
   ]
 

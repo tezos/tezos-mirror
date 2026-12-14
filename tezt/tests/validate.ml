@@ -412,9 +412,10 @@ let propagate_validateable_bad_block_payload =
    The fix rejects evidence whose two headers share the same unsigned
    content. In U025 it is in the block validation plugin
    ([check_double_baking_evidence]), at mempool pre-filter time and in
-   [check_block_operation]. In U026 it is in the protocol validation.
-   This test drives the full attack path through the normal injection RPC
-   and asserts the forged evidence is REFUSED and never applies a slash. *)
+   [check_block_operation]. In U026 and Alpha it is in the protocol
+   validation. This test drives the full attack path through the normal
+   injection RPC and asserts the forged evidence is REFUSED and never
+   applies a slash. *)
 
 let hex_to_bytes hex = Hex.to_bytes (`Hex hex)
 
@@ -682,5 +683,4 @@ let register ~protocols =
   validate_block protocols ;
   propagate_validateable_bad_block protocols ;
   propagate_validateable_bad_block_payload protocols ;
-  double_baking_evidence_p256_signature_malleability
-    (List.filter (fun protocol -> Protocol.number protocol <= 026) protocols)
+  double_baking_evidence_p256_signature_malleability protocols

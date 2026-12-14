@@ -33,6 +33,9 @@ type error +=
       Dissection_choice_not_found of
       Sc_rollup_tick_repr.t
   | (* `Permanent *) Proof_unexpected_section_size of Z.t
+  | (* `Permanent *)
+      Proof_on_missing_start_state of
+      Sc_rollup_tick_repr.t
   | (* `Temporary *)
       Proof_start_state_hash_mismatch of {
       start_state_hash : Sc_rollup_repr.State_hash.t option;
@@ -85,6 +88,21 @@ let () =
     Data_encoding.(obj1 (req "n" n))
     (function Proof_unexpected_section_size n -> Some n | _ -> None)
     (fun n -> Proof_unexpected_section_size n) ;
+  let description = "The agreed start state of the refuted section is absent" in
+  register_error_kind
+    `Permanent
+    ~id:"smart_rollup_proof_on_missing_start_state"
+    ~title:description
+    ~description
+    ~pp:(fun ppf tick ->
+      Format.fprintf
+        ppf
+        "No proof can start from tick %a, whose agreed state is absent"
+        Sc_rollup_tick_repr.pp
+        tick)
+    Data_encoding.(obj1 (req "tick" Sc_rollup_tick_repr.encoding))
+    (function Proof_on_missing_start_state tick -> Some tick | _ -> None)
+    (fun tick -> Proof_on_missing_start_state tick) ;
   let description = "The start state hash of the proof is invalid" in
   register_error_kind
     `Temporary
@@ -745,7 +763,9 @@ let check_proof_validate_stop_state ~stop_state input input_request proof =
 let check_proof_refute_stop_state ~stop_state input input_request proof =
   check_proof_stop_state ~stop_state input input_request proof false
 
-(** Returns the validity of the first final move on top of a dissection. *)
+(** Returns the validity of a final move -- the first or the second one,
+    according to [first_move]; see [validity_first_final_move] and
+    [validity_second_final_move] for the conditions each one checks. *)
 let validity_final_move ~pvm ~dal_activation_level ~find_dal_parameters
     ~first_move ~metadata ~proof ~game ~start_chunk ~stop_chunk
     ~is_reveal_enabled ~dal_attested_slots_validity_lag =
@@ -767,13 +787,6 @@ let validity_final_move ~pvm ~dal_activation_level ~find_dal_parameters
         ~is_reveal_enabled
         ~dal_attested_slots_validity_lag
         proof
-    in
-    let*? () =
-      if first_move then
-        check_proof_distance_is_one
-          ~start_tick:start_chunk.tick
-          ~stop_tick:stop_chunk.tick
-      else Result_syntax.return_unit
     in
     let*? () =
       check_proof_start_state
@@ -807,10 +820,13 @@ let validity_final_move ~pvm ~dal_activation_level ~find_dal_parameters
 (** Returns the validity of the first final move on top of a dissection.
 
     It is valid if and only:
-    - The distance of the refuted dissection is [1].
     - The proof start on the agreed start state.
     - The proof stop on the state different than the refuted one.
     - The proof is correctly verified.
+
+    The refuted section being a single tick is not checked here: since every
+    failure below is collapsed into [false], it is a precondition [play]
+    enforces before calling this function.
 *)
 let validity_first_final_move ~pvm ~find_dal_parameters ~dal_activation_level
     ~metadata ~proof ~game ~start_chunk ~stop_chunk =
@@ -929,6 +945,30 @@ let play kind ~config ~dal_activation_level ~find_dal_parameters ~stakers
   | Dissection _, Final_move _ -> tzfail Dissecting_during_final_move
   | Proof proof, Dissecting {dissection; default_number_of_sections = _} ->
       let*? start_chunk, stop_chunk = find_choice dissection choice in
+      (* A [Proof] move is only legal on a single-tick section. Rejecting it
+         here, rather than letting [validity_first_final_move] collapse the
+         failure into [false], keeps the game out of a [Final_move] anchored on
+         a multi-tick section: no player can prove a single PVM step across it,
+         so such a game could only end in a [Draw], which burns the honest
+         player's bond too. *)
+      let*? () =
+        check_proof_distance_is_one
+          ~start_tick:start_chunk.tick
+          ~stop_tick:stop_chunk.tick
+      in
+      (* Likewise for a section whose agreed start state is absent ([None]):
+         [check_proof_start_state] can never hold against [None], so both
+         players fail their final move and the game resolves as a [Draw].
+         [Sc_rollup_dissection_chunk_repr.default_check] lets a dissection end
+         with a run of [None] chunks, so two of them can be a single tick
+         apart even in an honest dissection. Only the [None] case is rejected
+         here: a [Some] mismatch is a legitimate way to lose the first final
+         move, and the opponent can still answer it. *)
+      let*? () =
+        error_when
+          (Option.is_none start_chunk.state_hash)
+          (Proof_on_missing_start_state start_chunk.tick)
+      in
       let*? pvm_step =
         Sc_rollup_proof_repr.unserialize_pvm_step ~pvm proof.pvm_step
       in

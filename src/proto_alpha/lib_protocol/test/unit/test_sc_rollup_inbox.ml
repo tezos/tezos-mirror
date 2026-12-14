@@ -779,10 +779,26 @@ let test_invalid_inbox_proof_fails
          proto_inbox_snapshot
          invalid_proof
   in
+  (* Claiming [level'] while the inclusion proof proves [level] is caught by the
+     level binding, which runs before the payloads proof is looked at. *)
+  let assert_level_mismatch ~__LOC__ (claimed, message_counter) =
+    let open Result_wrap_syntax in
+    let@ result =
+      Inbox.verify_proof
+        (claimed, message_counter)
+        proto_inbox_snapshot
+        invalid_proof
+    in
+    Assert.error ~loc:__LOC__ result (function
+      | Environment.Ecoproto_error
+          (Sc_rollup_inbox_repr.Inbox_proof_level_mismatch _) ->
+          true
+      | _ -> false)
+  in
   let* () = assert_fails ~__LOC__ (level, message_counter) in
-  let* () = assert_fails ~__LOC__ (level', message_counter) in
+  let* () = assert_level_mismatch ~__LOC__ (level', message_counter) in
   let* () = assert_fails ~__LOC__ (level, message_counter') in
-  let* () = assert_fails ~__LOC__ (level', message_counter') in
+  let* () = assert_level_mismatch ~__LOC__ (level', message_counter') in
   return_unit
 
 (** Verify that the inbox history is correctly filled by calling

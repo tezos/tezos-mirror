@@ -2757,7 +2757,7 @@ let attestation_backed_by_prequorum_at_its_round ~prequorum_at_reproposal =
     ~__FILE__
     ~title
     ~tags:[team; "baker"; "attestation"; "prequorum"; "lock"; "reproposal"]
-    ~supports:(Protocol.Between_protocols (026, 026))
+    ~supports:(Protocol.From_protocol 026)
     ~uses:(fun _protocol ->
       [Constant.octez_agnostic_baker; Constant.octez_signer])
   @@ fun protocol ->

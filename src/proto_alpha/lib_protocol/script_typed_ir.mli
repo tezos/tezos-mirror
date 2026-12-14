@@ -171,6 +171,14 @@ module Script_timelock : sig
 
   val chest_key_encoding : chest_key Data_encoding.t
 
+  (** Number of bits that the nonce of a valid [chest_key] may use. *)
+  val chest_key_nonce_size_limit_in_bits : int
+
+  (** [check_chest_key_nonce_bound chest_key] checks that [chest_key] has a
+      nonce of at most {!chest_key_nonce_size_limit_in_bits} bits. On failure,
+      returns the [expected_form] of [Invalid_syntactic_constant]. *)
+  val check_chest_key_nonce_bound : chest_key -> (unit, string) result
+
   (** [chest] is made algebraic in order to distinguish it from the other type
       parameters of [Script_typed_ir.ty]. *)
   type chest = Chest_tag of Timelock.chest [@@ocaml.unboxed]
