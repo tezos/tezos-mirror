@@ -304,6 +304,32 @@ pub trait KeySpace {
         data: impl AsRef<[u8]>,
     ) -> Result<usize, KeySpaceError>;
 
+    /// Replaces the whole value at `key` with `value`, creating the key if
+    /// absent, when the value it replaces is no longer than `value`.
+    ///
+    /// It is for the values that never shrink, the fixed-size ones first:
+    /// the key space replaces them the cheapest way it has. By default, it is
+    /// a [`Self::write`] at `offset` 0, which saves the delete a
+    /// [`Self::set`] costs in the Irmin durable storage. An NDS key space
+    /// sets the value instead: a write there merges `value` into the stored
+    /// value, which costs more than replacing it.
+    ///
+    /// When the value at `key` is longer than `value`, the key space either
+    /// keeps or drops its bytes past `value`. Use [`Self::set`] to drop
+    /// them, and [`Self::write`] to keep them.
+    ///
+    /// # Errors
+    ///
+    /// - [`WriteKind::ValueSizeExceeded`] when `value` exceeds the largest
+    ///   value the key space accepts.
+    fn overwrite(
+        &mut self,
+        key: &Key,
+        value: impl AsRef<[u8]>,
+    ) -> Result<(), KeySpaceError> {
+        self.write(key, 0, value).map(|_| ())
+    }
+
     /// Retrieve the length of the value associated with the key.
     /// Returns `None` if the key does not exist.
     fn value_length(&self, key: &Key) -> Option<usize>;
@@ -383,6 +409,14 @@ impl<KS: KeySpace> KeySpace for &mut KS {
         data: impl AsRef<[u8]>,
     ) -> Result<usize, KeySpaceError> {
         (**self).write(key, offset, data)
+    }
+
+    fn overwrite(
+        &mut self,
+        key: &Key,
+        value: impl AsRef<[u8]>,
+    ) -> Result<(), KeySpaceError> {
+        (**self).overwrite(key, value)
     }
 
     fn value_length(&self, key: &Key) -> Option<usize> {
@@ -570,6 +604,30 @@ mod tests {
         assert_eq!(dst.get(&key(b"/new")), Some(b"src".to_vec()));
         assert!(!dst.contains(&key(b"/old")));
         assert!(!src.contains(&key(b"/new")));
+    }
+
+    fn lent_overwrite<KS: KeySpace>(mut base: KS, key: &Key, value: &[u8]) {
+        base.overwrite(key, value).unwrap()
+    }
+
+    #[test]
+    fn overwrite_replaces_a_value_no_longer_than_the_new_one() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut ks = load(&mut registry, &mut host, "/values");
+        let k = key(b"/value");
+
+        // An absent key is created.
+        ks.overwrite(&k, b"abc").unwrap();
+        assert_eq!(ks.get(&k), Some(b"abc".to_vec()));
+
+        // A value as long as the new one is replaced.
+        ks.overwrite(&k, b"xyz").unwrap();
+        assert_eq!(ks.get(&k), Some(b"xyz".to_vec()));
+
+        // So is a shorter one, through a borrow of the key space too.
+        lent_overwrite(&mut ks, &k, b"vwxyz");
+        assert_eq!(ks.get(&k), Some(b"vwxyz".to_vec()));
     }
 
     #[test]

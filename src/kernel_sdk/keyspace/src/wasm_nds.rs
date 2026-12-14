@@ -391,6 +391,16 @@ impl<Handle: WasmNds> KeySpace for WasmNdsKeySpace<Handle> {
             .map_err(|kind| KeySpaceError::write(self.name(), key, kind))
     }
 
+    fn overwrite(
+        &mut self,
+        key: &crate::Key,
+        value: impl AsRef<[u8]>,
+    ) -> Result<(), KeySpaceError> {
+        // NDS merges the bytes of a write into the value it stores, which costs more than
+        // setting the value.
+        self.set(key, value)
+    }
+
     fn value_length(&self, key: &crate::Key) -> Option<usize> {
         match self
             .registry

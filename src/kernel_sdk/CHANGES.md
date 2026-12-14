@@ -106,6 +106,9 @@
 - On an NDS key space, `read`, and `get` of a value that fits in a chunk
   (`MAX_FILE_CHUNK_SIZE`), no longer ask the host for the size of the value
   before they read it, which saves a host call.
+- Add `overwrite` to `KeySpace`. It replaces a value that is no longer than
+  the new one, the cheapest way the key space has: a write at offset 0 by
+  default, a set on an NDS key space.
 
 ### Installer client/kernel
 
