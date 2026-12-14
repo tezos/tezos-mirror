@@ -41,7 +41,6 @@ use tezos_evm_logging::{log, Level::*};
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 
 use evm_inspectors::TracerInput;
-use tezos_smart_rollup::host::StorageV1;
 use tezos_smart_rollup::types::Timestamp;
 use tezos_smart_rollup_host::wasm::WasmHost;
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
@@ -398,7 +397,7 @@ impl Evaluation {
         Error,
     >
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         let evm_chain_id = read_evm_chain_id(rk.evm_world_state())?;
         let minimum_base_fee_per_gas =
@@ -733,7 +732,7 @@ pub fn start_simulation_mode<Host>(
     spec_id: &SpecId,
 ) -> Result<(), anyhow::Error>
 where
-    Host: StorageV1 + KeySpaceLoader + WasmHost,
+    Host: KeySpaceLoader + WasmHost,
 {
     log!(Debug, "Starting simulation mode ");
     let simulation = parse_inbox(rk.host_mut())?;
@@ -769,6 +768,7 @@ mod tests {
     use crate::retrieve_block_fees;
 
     use super::*;
+    use tezos_smart_rollup::host::StorageV1;
 
     fn address_of_str(s: &str) -> Option<H160> {
         let data = &hex::decode(s).unwrap();
@@ -844,7 +844,7 @@ mod tests {
         base: &mut Host::KeySpace,
     ) -> H160
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         create_contract_from(rk, base, STORAGE_CONTRACT_INITIALIZATION)
     }
@@ -855,7 +855,7 @@ mod tests {
         initialization: &str,
     ) -> H160
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         let timestamp =
             read_last_info_per_level_timestamp(base).unwrap_or(Timestamp::from(0));

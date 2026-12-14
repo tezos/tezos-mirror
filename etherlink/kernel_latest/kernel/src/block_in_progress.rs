@@ -401,7 +401,7 @@ impl BlockInProgress {
         michelson_to_evm_gas_multiplier: u64,
     ) -> Result<(), anyhow::Error>
     where
-        Host: WithGas + StorageV1 + KeySpaceLoader,
+        Host: WithGas + KeySpaceLoader,
     {
         match execution_info {
             RuntimeExecutionInfo::Ethereum(EthereumExecutionInfo {

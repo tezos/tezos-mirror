@@ -122,7 +122,7 @@ pub fn stage_one<Host>(
     configuration: &mut Configuration,
 ) -> Result<StageOneStatus, anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost,
+    Host: HostReveal + WasmHost,
 {
     log!(Debug, "Entering stage one.");
     log!(Debug, "Chain Configuration: {chain_config:?}");
@@ -246,7 +246,7 @@ fn retrieve_block_fees<Host>(
     rk: &mut RuntimeKeyspaces<'_, Host>,
 ) -> Result<tezos_ethereum::block::BlockFees, Error>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     let minimum_base_fee_per_gas =
         retrieve_minimum_base_fee_per_gas(rk.evm_world_state_mut());

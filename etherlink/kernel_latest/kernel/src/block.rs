@@ -715,7 +715,7 @@ fn close_block<Host>(
     block_in_progress_provenance: &BlockInProgressProvenance,
 ) -> anyhow::Result<Close<ClosedBlock>>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     match computation_result {
         Ok(BlockComputationResult::Finished {
@@ -5100,7 +5100,7 @@ mod tests {
         base: &Host::KeySpace,
     ) -> TezosXBlockConstants
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         let timestamp =
             read_last_info_per_level_timestamp(base).unwrap_or(Timestamp::from(0));

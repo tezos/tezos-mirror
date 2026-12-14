@@ -85,7 +85,7 @@ pub extern "C" fn populate_delayed_inbox() {
 #[allow(dead_code)]
 pub fn populate_delayed_inbox_with_durable_storage<Host>(host: &mut Host)
 where
-    Host: StorageV1 + CoreStorage,
+    Host: CoreStorage,
 {
     let mut kernel_host: KernelHost<Host, &mut Host> = KernelHost::init(host);
     let Some(mut bk) = load_keyspaces_or_log(&mut kernel_host) else {
@@ -114,7 +114,7 @@ pub extern "C" fn drop_delayed_transaction() {
 #[allow(dead_code)]
 pub fn drop_delayed_transaction_with_durable_storage<Host>(host: &mut Host)
 where
-    Host: StorageV1 + CoreStorage,
+    Host: CoreStorage,
 {
     let mut kernel_host: KernelHost<Host, &mut Host> = KernelHost::init(host);
     let Some(mut base) = load_base_or_log(&mut kernel_host) else {
@@ -573,7 +573,7 @@ pub extern "C" fn tezosx_michelson_entrypoints() {
 #[allow(dead_code)]
 pub fn tezosx_michelson_entrypoints_entry<Host>(host: &mut Host)
 where
-    Host: StorageV1 + CoreStorage,
+    Host: CoreStorage,
 {
     let mut kernel_host: KernelHost<Host, &mut Host> = KernelHost::init(host);
     let Some(mut base) = load_base_or_log(&mut kernel_host) else {
@@ -698,7 +698,7 @@ impl From<Result<RunCodeOutput, RunCodeError>> for RunCodeResult {
 #[allow(dead_code)]
 pub fn tezosx_run_code_fn<Host>(host: &mut Host)
 where
-    Host: StorageV1 + CoreStorage,
+    Host: CoreStorage,
 {
     let mut kernel_host: KernelHost<Host, &mut Host> = KernelHost::init(host);
     let Some(mut bk) = load_keyspaces_or_log(&mut kernel_host) else {
@@ -807,7 +807,7 @@ fn run_code_from_input<Host>(
     input: RunCodeInput,
 ) -> Result<RunCodeOutput, RunCodeError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     let mut rk = RuntimeKeyspaces::init(host).map_err(|err| {
         RunCodeError::Host(format!("cannot load the runtime keyspaces: {err:?}"))
@@ -1075,7 +1075,7 @@ enum ComputeAliasResult {
 #[allow(dead_code)]
 pub fn tezosx_compute_alias_fn<Host>(host: &mut Host)
 where
-    Host: StorageV1 + CoreStorage,
+    Host: CoreStorage,
 {
     let mut kernel_host: KernelHost<Host, &mut Host> = KernelHost::init(host);
     let Some(mut bk) = load_keyspaces_or_log(&mut kernel_host) else {

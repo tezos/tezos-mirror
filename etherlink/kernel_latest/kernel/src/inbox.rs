@@ -43,7 +43,6 @@ use tezos_evm_logging::{log, Level::*};
 use tezos_evm_runtime::runtime_keyspaces::BlueprintKeyspaces;
 
 use tezos_smart_rollup_host::reveal::HostReveal;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
 use tezos_smart_rollup_keyspace::KeySpace;
 
@@ -432,7 +431,7 @@ fn import_dal_attested_slots<Host>(
     slot_indices: &[u8],
 ) -> anyhow::Result<()>
 where
-    Host: StorageV1 + HostReveal,
+    Host: HostReveal,
 {
     // Skip if there are no attested slots
     if slot_indices.is_empty() {
@@ -499,7 +498,7 @@ pub fn handle_input<Host, Mode>(
     common: &CommonConfig,
 ) -> anyhow::Result<()>
 where
-    Host: StorageV1 + HostReveal,
+    Host: HostReveal,
     Mode: Parsable + InputHandler,
 {
     let base = bk.base_mut();
@@ -566,7 +565,7 @@ fn read_and_dispatch_input<Host, Mode>(
     res: &mut Mode::Inbox,
 ) -> anyhow::Result<ReadStatus>
 where
-    Host: StorageV1 + HostReveal + WasmHost,
+    Host: HostReveal + WasmHost,
     Mode: Parsable + InputHandler,
 {
     let input: InputResult<Mode> = read_input(
@@ -608,7 +607,7 @@ pub fn read_proxy_inbox<Host>(
     common: &CommonConfig,
 ) -> Result<Option<ProxyInboxContent>, anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost,
+    Host: HostReveal + WasmHost,
 {
     let mut res = ProxyInboxContent {
         transactions: vec![],
@@ -682,7 +681,7 @@ pub fn read_sequencer_inbox<Host>(
     config_sequencer: &mut SequencerConfig,
 ) -> Result<StageOneStatus, anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost,
+    Host: HostReveal + WasmHost,
 {
     // The mutable variable is used to retrieve the information of whether the
     // inbox was empty or not. As we consume all the inbox in one go, if the

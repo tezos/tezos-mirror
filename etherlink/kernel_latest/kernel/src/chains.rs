@@ -666,7 +666,7 @@ impl TezosXChainConfig {
         registry: &impl Registry<Journal = tezosx_journal::TezosXJournal>,
     ) -> anyhow::Result<()>
     where
-        Host: StorageV1 + KeySpaceLoader + WasmHost,
+        Host: KeySpaceLoader + WasmHost,
     {
         start_simulation_mode(rk, base, registry, &self.spec_id)
     }
