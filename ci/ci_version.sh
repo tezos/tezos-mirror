@@ -18,5 +18,5 @@
 
 ## Version tag shared by all base images (built together by the
 ## [base_images.daily] pipeline). Current version created by
-## https://gitlab.com/tezos/tezos/-/pipelines/3108743088 (commit 31bfd6e2).
-export base_images_tag=master-31bfd6e2
+## https://gitlab.com/tezos/tezos/-/pipelines/3195225277 (commit 1bf53cf1).
+export base_images_tag=master-1bf53cf1
