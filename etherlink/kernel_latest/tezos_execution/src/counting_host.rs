@@ -183,6 +183,13 @@ impl KeySpace for CountingKeySpace {
     ) -> Result<usize, KeySpaceError> {
         self.inner.write(key, offset, data)
     }
+    fn overwrite(
+        &mut self,
+        key: &Key,
+        value: impl AsRef<[u8]>,
+    ) -> Result<(), KeySpaceError> {
+        self.inner.overwrite(key, value)
+    }
     fn value_length(&self, key: &Key) -> Option<usize> {
         self.inner.value_length(key)
     }

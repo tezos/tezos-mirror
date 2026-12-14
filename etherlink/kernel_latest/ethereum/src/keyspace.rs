@@ -92,16 +92,14 @@ pub trait KeySpaceExtU256: KeySpace {
         store_be_array(self, key, value.as_limbs())
     }
 
-    /// Writes `value` least significant first over the first 32 bytes at
-    /// `key`, creating the key if absent.
+    /// Writes `value` least significant first as the 32 bytes at `key`,
+    /// creating the key if absent.
     ///
     /// Unlike [`Self::store_u256_le`], it does not delete the old value
     /// first, so it replaces that value only when the old one holds at most
-    /// 32 bytes. A longer one keeps its bytes past the first 32: see
-    /// [`KeySpace::write`].
+    /// 32 bytes: see [`KeySpace::overwrite`].
     fn write_u256_le(&mut self, key: &Key, value: &U256) -> Result<(), KeySpaceError> {
-        self.write(key, 0, le_chunks(&value.0).as_flattened())
-            .map(|_| ())
+        self.overwrite(key, le_chunks(&value.0).as_flattened())
     }
 
     /// [`Self::write_u256_le`] for the EVM's own integer, most significant
@@ -111,8 +109,7 @@ pub trait KeySpaceExtU256: KeySpace {
         key: &Key,
         value: &EvmU256,
     ) -> Result<(), KeySpaceError> {
-        self.write(key, 0, be_chunks(value.as_limbs()).as_flattened())
-            .map(|_| ())
+        self.overwrite(key, be_chunks(value.as_limbs()).as_flattened())
     }
 }
 
