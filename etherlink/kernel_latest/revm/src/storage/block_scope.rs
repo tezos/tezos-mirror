@@ -5,8 +5,9 @@
 //! The EVM ledger as the kernel sees it outside a transaction.
 
 use tezos_ethereum::keyspace::KeySpaceExtU256;
-use tezos_evm_runtime::runtime_keyspaces::{RuntimeKeyspaces, SafeCopyError};
-use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_evm_runtime::runtime_keyspaces::{
+    BigMapsTreeHost, RuntimeKeyspaces, SafeCopyError,
+};
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError, KeySpaceLoader};
 use tezosx_token::{AccountRef, EvmHolder, EvmLedger, Sink, Source, TokenError};
 use tezosx_types::Wei;
@@ -52,7 +53,7 @@ pub enum Close<T> {
 
 impl<Host> BlockScope<'_, '_, Host>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: BigMapsTreeHost,
 {
     /// Runs `body` in a safe copy of `live`, opened as `opening` says. Then
     /// promotes the copy into `live` on [`Close::Commit`], leaves it open on

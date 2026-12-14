@@ -57,6 +57,7 @@ use std::fmt;
 
 use tezos_smart_rollup_host::path::{concat, OwnedPath, PathError, RefPath};
 use tezos_smart_rollup_host::runtime::RuntimeError;
+#[cfg(feature = "irmin-compat")]
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{
     Key, KeySpace, KeySpaceError, KeySpaceLoader, KeySpaceLoaderError, Name,
@@ -845,7 +846,31 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
     }
 }
 
-impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
+/// The host of a [`RuntimeKeyspaces`] that reaches the tree of its big maps,
+/// `/tez/big_maps`, in the durable storage, with the `irmin-compat` feature.
+///
+/// With the feature, a safe copy copies this tree when it starts, moves it
+/// back when it is promoted and deletes it when it is reverted, and
+/// [`RuntimeKeyspaces::big_maps_hash`] reads its hash: the host is a
+/// [`KeySpaceLoader`] and a [`StorageV1`]. Without the feature, no durable
+/// tree holds the big maps: the host is any [`KeySpaceLoader`].
+#[cfg(feature = "irmin-compat")]
+pub trait BigMapsTreeHost: KeySpaceLoader + StorageV1 {}
+
+#[cfg(feature = "irmin-compat")]
+impl<Host: KeySpaceLoader + StorageV1> BigMapsTreeHost for Host {}
+
+/// The host of a [`RuntimeKeyspaces`] that reaches the tree of its big maps,
+/// `/tez/big_maps`, in the durable storage, with the `irmin-compat` feature.
+/// Without the feature, no durable tree holds the big maps: the host is any
+/// [`KeySpaceLoader`].
+#[cfg(not(feature = "irmin-compat"))]
+pub trait BigMapsTreeHost: KeySpaceLoader {}
+
+#[cfg(not(feature = "irmin-compat"))]
+impl<Host: KeySpaceLoader> BigMapsTreeHost for Host {}
+
+impl<Host: BigMapsTreeHost> RuntimeKeyspaces<'_, Host> {
     /// A safe copy of `self`, with no side effect on what it holds: loads the
     /// keyspaces under `/tmp` and `self`'s prefix, copies `self`'s big maps
     /// and keyspaces into them over what an earlier copy left there, then
@@ -1204,6 +1229,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "irmin-compat")]
     use tezos_smart_rollup_core::STORE_HASH_SIZE;
+    use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_smart_rollup_keyspace::Key;
 
     const PROBE: Key = Key::from_static(b"/probe");
@@ -2030,7 +2056,7 @@ mod tests {
     /// Writes `value` at the probe of map 0 in a safe copy of `handle`, and
     /// promotes the copy into `handle`.
     #[cfg(feature = "irmin-compat")]
-    fn write_map_and_promote<Host: KeySpaceLoader + StorageV1>(
+    fn write_map_and_promote<Host: BigMapsTreeHost>(
         handle: &mut RuntimeKeyspaces<'_, Host>,
         value: &[u8],
     ) {

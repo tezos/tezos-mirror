@@ -1382,11 +1382,10 @@ pub(crate) mod tests {
     };
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::{
-        MockRuntimeKeyspaces, RuntimeKeyspaces, SafeCopyError,
+        BigMapsTreeHost, MockRuntimeKeyspaces, RuntimeKeyspaces, SafeCopyError,
     };
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
-    use tezos_smart_rollup_host::storage::StorageV1;
-    use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
+    use tezos_smart_rollup_keyspace::KeySpace;
     use tezosx_journal::TezosXHashes;
     use tezosx_types::{Wei, ONE_MUTEZ_WEI};
 
@@ -1399,7 +1398,7 @@ pub(crate) mod tests {
         body: impl FnOnce(&mut BlockScope<'_, '_, Host>) -> T,
     ) -> T
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: BigMapsTreeHost,
     {
         BlockScope::run(rk, Opening::Start, |scope| {
             Ok::<_, SafeCopyError>(Close::Commit(body(scope)))

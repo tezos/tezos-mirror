@@ -41,11 +41,10 @@ use tezos_crypto_rs::{
 };
 use tezos_data_encoding::types::Narith;
 use tezos_evm_logging::{log, Level::*};
-use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+use tezos_evm_runtime::runtime_keyspaces::{BigMapsTreeHost, RuntimeKeyspaces};
 use tezos_evm_runtime::snapshot::SnapshotError;
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::PublicKey;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError, KeySpaceLoader};
 use tezos_tezlink::lazy_storage_diff::LazyStorageDiffList;
 use tezos_tezlink::operation::{
@@ -2913,7 +2912,7 @@ pub fn validate_and_apply_operation<Host>(
     fee_refund_config: Option<FeeRefundConfig>,
 ) -> Result<Vec<ProcessedOperation>, OperationError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: BigMapsTreeHost,
 {
     log!(Debug, "Verifying that the batch is valid");
 
@@ -3352,7 +3351,9 @@ mod tests {
     };
     use tezos_data_encoding::enc::BinWriter;
     use tezos_data_encoding::types::{Narith, Zarith};
-    use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, RuntimeKeyspaces};
+    use tezos_evm_runtime::runtime_keyspaces::{
+        BigMapsTreeHost, MockRuntimeKeyspaces, RuntimeKeyspaces,
+    };
     use tezos_protocol::contract::Contract;
     use tezos_smart_rollup::types::{PublicKey, PublicKeyHash};
     use tezos_smart_rollup_host::storage::StorageV1;
@@ -10976,7 +10977,7 @@ mod tests {
         init_receiver: &str,
     ) -> BigMapTransfer
     where
-        Host: KeySpaceLoader + StorageV1,
+        Host: BigMapsTreeHost,
     {
         let sender_addr = ContractKt1Hash::from_base58_check(CONTRACT_1)
             .expect("ContractKt1Hash b58 conversion should have succeeded");

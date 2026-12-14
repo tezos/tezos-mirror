@@ -41,13 +41,15 @@ use tezos_evm_logging::{log, Level::*};
 use tezos_tezlink::operation::ManagerOperationField;
 use tezosx_types::{michelson_gas_to_mutez, Mutez, Wei};
 
-use tezos_evm_runtime::{extensions::WithGas, runtime_keyspaces::RuntimeKeyspaces};
+use tezos_evm_runtime::{
+    extensions::WithGas,
+    runtime_keyspaces::{BigMapsTreeHost, RuntimeKeyspaces},
+};
 use tezos_execution::{
     depositor, get_required_da_fees, mir_ctx::BlockCtx, DaFeesError, FeeRefundConfig,
     ProcessedOperation,
 };
 use tezos_smart_rollup::types::Timestamp;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError, KeySpaceLoader};
 use tezos_tezlink::{
@@ -573,7 +575,7 @@ impl TezosXChainConfig {
         http_trace_enabled: bool,
     ) -> Result<crate::apply::ExecutionResult<RuntimeExecutionInfo>, anyhow::Error>
     where
-        Host: StorageV1 + KeySpaceLoader + WithGas,
+        Host: BigMapsTreeHost + WithGas,
     {
         match transaction {
             TezosXTransaction::Ethereum(transaction) => {
@@ -649,7 +651,7 @@ impl TezosXChainConfig {
         _chain_header: EVMBlockHeader,
     ) -> anyhow::Result<L2Block>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: BigMapsTreeHost,
     {
         let current_level = block_in_progress.number;
         block_in_progress.finalize_and_store(
@@ -690,7 +692,7 @@ impl TezosXChainConfig {
         http_trace_enabled: bool,
     ) -> Result<crate::apply::ExecutionResult<RuntimeExecutionInfo>, anyhow::Error>
     where
-        Host: StorageV1 + KeySpaceLoader + WithGas,
+        Host: BigMapsTreeHost + WithGas,
     {
         let tx_hash = operation.tx_hash;
         let crac_id = tezosx_journal::CracId::new(0, block_in_progress.michelson_index);
@@ -1038,7 +1040,7 @@ pub fn apply_tezos_operation<Host>(
     enable_da_fees: bool,
 ) -> Result<crate::apply::ExecutionResult<TezosExecutionInfo>, anyhow::Error>
 where
-    Host: StorageV1 + KeySpaceLoader + WithGas,
+    Host: BigMapsTreeHost + WithGas,
 {
     let level = block_constants.level;
     let now = block_in_progress.timestamp;

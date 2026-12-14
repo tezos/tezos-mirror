@@ -39,11 +39,11 @@ use tezos_evm_logging::{log, Level::*};
 use tezos_evm_runtime::extensions::WithGas;
 use tezos_evm_runtime::runtime::KernelHost;
 use tezos_evm_runtime::runtime_keyspaces::{
-    RuntimeKeyspaces, SafeCopyError, TEZ_ACCOUNTS_KEYSPACE_NAME,
+    BigMapsTreeHost, RuntimeKeyspaces, SafeCopyError, TEZ_ACCOUNTS_KEYSPACE_NAME,
 };
 use tezos_execution::{RunCodeError, RunCodeOutput, RunCodeParams};
 use tezos_protocol::contract::Contract;
-use tezos_smart_rollup_host::storage::{CoreStorage, StorageV1};
+use tezos_smart_rollup_host::storage::CoreStorage;
 use tezos_smart_rollup_host::wasm::WasmHost;
 use tezos_smart_rollup_keyspace::extensions::{KeySpaceExtBin, KeySpaceExtRlp};
 use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceLoader};
@@ -136,7 +136,7 @@ pub extern "C" fn single_tx_execution() {
 #[allow(dead_code)]
 pub fn single_tx_execution_fn<Host>(host: &mut Host)
 where
-    Host: StorageV1 + KeySpaceLoader + CoreStorage + WithGas,
+    Host: BigMapsTreeHost + CoreStorage + WithGas,
 {
     let Some(mut bk) = load_keyspaces_or_log(host) else {
         return;
@@ -183,7 +183,7 @@ pub extern "C" fn assemble_block() {
 #[allow(dead_code)]
 pub fn assemble_block_fn<Host>(host: &mut Host)
 where
-    Host: StorageV1 + CoreStorage + WasmHost + KeySpaceLoader,
+    Host: CoreStorage + WasmHost + BigMapsTreeHost,
 {
     let Some(mut bk) = load_keyspaces_or_log(host) else {
         return;
@@ -242,7 +242,8 @@ pub extern "C" fn tezosx_simulate() {
 #[allow(dead_code)]
 pub fn tezosx_simulate_fn<Host>(host: &mut Host)
 where
-    Host: StorageV1 + CoreStorage,
+    Host: CoreStorage,
+    for<'a> KernelHost<Host, &'a mut Host>: BigMapsTreeHost,
 {
     let mut kernel_host: KernelHost<Host, &mut Host> = KernelHost::init(host);
     let Some(mut bk) = load_keyspaces_or_log(&mut kernel_host) else {

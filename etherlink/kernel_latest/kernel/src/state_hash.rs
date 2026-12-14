@@ -53,11 +53,10 @@
 
 use sha3::{Digest, Keccak256};
 use tezos_ethereum::transaction::TransactionHash;
-use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+use tezos_evm_runtime::runtime_keyspaces::{BigMapsTreeHost, RuntimeKeyspaces};
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
 use tezos_smart_rollup_host::runtime::RuntimeError;
-use tezos_smart_rollup_host::storage::StorageV1;
-use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
+use tezos_smart_rollup_keyspace::KeySpace;
 use tezos_tezlink::block::AppliedOperation;
 
 /// Keccak256 over Michelson op hashes in execution order.
@@ -121,7 +120,7 @@ pub fn evm_state_hash(
 /// Errors if the host cannot hash `/tez/big_maps`.
 ///
 /// [`TezBlock::state_root`]: tezos_tezlink::block::TezBlock::state_root
-pub fn tez_accounts_state_hash<Host: KeySpaceLoader + StorageV1>(
+pub fn tez_accounts_state_hash<Host: BigMapsTreeHost>(
     rk: &RuntimeKeyspaces<'_, Host>,
     blueprint_hash: &[u8; 32],
 ) -> Result<Vec<u8>, RuntimeError> {

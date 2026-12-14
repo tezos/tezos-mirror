@@ -14,10 +14,9 @@
 
 use crate::mir_ctx::TcCtx;
 use tezos_evm_runtime::runtime_keyspaces::{
-    BigMapError, RuntimeKeyspaces, SafeCopyError,
+    BigMapError, BigMapsTreeHost, RuntimeKeyspaces, SafeCopyError,
 };
 use tezos_evm_runtime::snapshot::SnapshotError;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezos_tezlink::operation_result::OperationError;
 use tezosx_journal::TezosXJournal;
@@ -194,7 +193,7 @@ fn reset_journal(journal: &mut TezosXJournal, origination_index: u32) {
         .restore_origination_index(origination_index);
 }
 
-impl<Host: StorageV1 + KeySpaceLoader> OperationScope<'_, '_, Host> {
+impl<Host: BigMapsTreeHost> OperationScope<'_, '_, Host> {
     /// Runs `body` in a safe copy of the handle under `ctx`. On every path,
     /// releases the savepoints left open in the copy through the journal,
     /// which brings its count back to the enclosing snapshots'. Then promotes

@@ -44,7 +44,7 @@ use tezos_evm_runtime::runtime_keyspaces::close_left_copy;
 #[cfg(feature = "irmin-compat")]
 use tezos_evm_runtime::runtime_keyspaces::TMP_PATH;
 use tezos_evm_runtime::runtime_keyspaces::{
-    BlueprintKeyspaces, RuntimeKeyspaces, SafeCopyError,
+    BigMapsTreeHost, BlueprintKeyspaces, RuntimeKeyspaces, SafeCopyError,
 };
 use tezos_smart_rollup_host::reveal::HostReveal;
 use tezos_smart_rollup_host::storage::StorageV1;
@@ -127,7 +127,7 @@ pub fn compute<Host>(
     http_trace_enabled: bool,
 ) -> Result<BlockInProgressComputationResult, anyhow::Error>
 where
-    Host: StorageV1 + WithGas + KeySpaceLoader,
+    Host: WithGas + BigMapsTreeHost,
 {
     log!(Debug, "Queue length {}.", block_in_progress.queue_length());
     // iteration over all remaining transaction in the block
@@ -297,7 +297,7 @@ pub fn compute_bip<Host>(
     http_trace_enabled: bool,
 ) -> anyhow::Result<BlockComputationResult>
 where
-    Host: StorageV1 + WithGas + KeySpaceLoader,
+    Host: WithGas + BigMapsTreeHost,
 {
     let constants = chain_config.constants(
         scope.rk_mut().evm_world_state_mut(),
@@ -549,7 +549,7 @@ pub fn produce<Host>(
     tracer_input: Option<TracerInput>,
 ) -> Result<ComputationResult, anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost + WithGas + KeySpaceLoader,
+    Host: HostReveal + WasmHost + WithGas + BigMapsTreeHost,
 {
     let da_fee_per_byte = crate::read_or_init_da_fee(bk.evm_world_state_mut())?;
 
@@ -2624,7 +2624,7 @@ mod tests {
         host: &mut Host,
         mut bk: BlueprintKeyspaces<impl KeySpace>,
     ) where
-        Host: StorageV1 + HostReveal + WasmHost + WithGas + KeySpaceLoader,
+        Host: HostReveal + WasmHost + WithGas + BigMapsTreeHost,
     {
         let tx_hash_0 = [0; TRANSACTION_HASH_SIZE];
         let tx_hash_1 = [1; TRANSACTION_HASH_SIZE];
