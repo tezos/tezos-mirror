@@ -225,6 +225,9 @@ let job_build_static_linux_released_binaries =
     ~script:
       [
         "./scripts/ci/take_ownership.sh";
+        (* These binaries are published: build them with the dependencies of
+           the lock file of the commit, not with the ones of the image. *)
+        "./scripts/ci/update_opam_switch.sh";
         "eval $(opam env)";
         "./scripts/ci/build_static_binaries.sh";
       ]
