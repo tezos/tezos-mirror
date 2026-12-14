@@ -38,9 +38,6 @@ let job_build =
     ~script:
       [
         "./scripts/ci/take_ownership.sh";
-        (* These binaries are published: build them with the dependencies of
-           the lock file of the commit, not with the ones of the image. *)
-        "./scripts/ci/update_opam_switch.sh";
         ". ./scripts/version.sh";
         "eval $(opam env)";
         "make teztale";
