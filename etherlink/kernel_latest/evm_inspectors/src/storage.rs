@@ -104,9 +104,8 @@ mod tests {
     use tezos_evm_runtime::{
         runtime::MockKernelHost, runtime_keyspaces::RuntimeKeyspaces,
     };
-    use tezos_smart_rollup_host::{path::RefPath, storage::StorageV1};
 
-    /// The trace output resolves to `/common_world_state/trace[/<hash>]/...`,
+    /// The trace output resolves to `/trace[/<hash>]/...` of `/common_world_state`,
     /// where the node reads it.
     #[test]
     fn trace_keys_keep_their_durable_paths() {
@@ -130,12 +129,12 @@ mod tests {
         flush_call_traces(rk.common_world_state_mut(), &[b"root".to_vec()], &None)
             .unwrap();
 
-        let read = |path: &str| {
-            rk.host()
-                .store_read_all(&RefPath::assert_from(path.as_bytes()))
+        let read = |key: &str| {
+            rk.common_world_state()
+                .get(&Key::try_from(key.to_string()).unwrap())
                 .unwrap()
         };
-        let prefix = format!("/common_world_state/trace/{}", "ab".repeat(32));
+        let prefix = format!("/trace/{}", "ab".repeat(32));
         assert_eq!(
             read(&format!("{prefix}/call_trace/length")),
             1u64.to_le_bytes()
@@ -155,12 +154,9 @@ mod tests {
             read(&format!("{prefix}/struct_logs/0")),
             rlp::encode(&struct_log).to_vec()
         );
+        assert_eq!(read("/trace/call_trace/length"), 1u64.to_le_bytes());
         assert_eq!(
-            read("/common_world_state/trace/call_trace/length"),
-            1u64.to_le_bytes()
-        );
-        assert_eq!(
-            read("/common_world_state/trace/call_trace/0"),
+            read("/trace/call_trace/0"),
             rlp::encode(&b"root".to_vec()).to_vec()
         );
     }
