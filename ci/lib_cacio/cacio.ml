@@ -1333,7 +1333,8 @@ module Make (Component : COMPONENT) : COMPONENT_API = struct
         Gitlab_ci.Util.cache
           ~policy:Gitlab_ci.Types.Pull_push
           ~key:
-            ("dune_cache-" ^ Gitlab_ci.Predefined_vars.(show ci_job_name_slug))
+            ("dune_cache-3.24-"
+            ^ Gitlab_ci.Predefined_vars.(show ci_job_name_slug))
           [dune_cache_path]
         :: cache
       else cache

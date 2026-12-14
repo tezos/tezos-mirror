@@ -135,7 +135,7 @@ etherlink.build_tezt:
     - $CI_PROJECT_DIR/.cargo/registry/index
     - $CI_PROJECT_DIR/.cargo/registry/src
     policy: pull-push
-  - key: dune_cache-$CI_JOB_NAME_SLUG
+  - key: dune_cache-3.24-$CI_JOB_NAME_SLUG
     paths:
     - $CI_PROJECT_DIR/_dune_cache
     policy: pull-push
@@ -688,7 +688,7 @@ etherlink.unit_tests:
     - $CI_PROJECT_DIR/.cargo/registry/index
     - $CI_PROJECT_DIR/.cargo/registry/src
     policy: pull-push
-  - key: dune_cache-$CI_JOB_NAME_SLUG
+  - key: dune_cache-3.24-$CI_JOB_NAME_SLUG
     paths:
     - $CI_PROJECT_DIR/_dune_cache
     policy: pull-push
@@ -799,7 +799,7 @@ oc.build_x86_64-exp:
     - $CI_PROJECT_DIR/.cargo/registry/index
     - $CI_PROJECT_DIR/.cargo/registry/src
     policy: pull-push
-  - key: dune_cache-$CI_JOB_NAME_SLUG
+  - key: dune_cache-3.24-$CI_JOB_NAME_SLUG
     paths:
     - $CI_PROJECT_DIR/_dune_cache
     policy: pull-push
