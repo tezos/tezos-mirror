@@ -105,6 +105,8 @@ module Tezos_block = struct
     let to_bytes (protocol : t) : bytes =
       let protocol = match protocol with T024 -> 24 | U025 -> 25 in
       Rlp.encode_int protocol
+
+    let to_string = function T024 -> "T024" | U025 -> "U025"
   end
 
   let decode_block_hash = Ethereum_types.decode_block_hash

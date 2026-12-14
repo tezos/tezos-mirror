@@ -97,6 +97,9 @@ end
 module Tezos_block : sig
   module Protocol : sig
     type t = T024 | U025
+
+    (** [to_string protocol] is the short name of [protocol], e.g. ["T024"]. *)
+    val to_string : t -> string
   end
 
   type t = {

@@ -255,7 +255,7 @@ Run commands:
       [--dont-track-rollup-node] [--no-sync]
       [--init-from-snapshot [snapshot url or file path]]
       [--history <archive|full:N|rolling:N|seed:N>] [--gc-time <HH:MM>] [--network <network>]
-      [--sandbox] [--shadow-kernel <evm_kernel.wasm>]
+      [--sandbox] [--shadow-kernel <evm_kernel.wasm>] [--shadow-compare-state-root]
     Start the EVM node in observer mode.
     --data-dir <data-dir>: The path to the EVM node data directory. Default is
       $HOME/.octez-evm-node.
@@ -345,6 +345,9 @@ Run commands:
       on the same pre-state, and discard the result. When its block differs from the one of
       the node, the divergence is reported in the metrics. It never makes the node fail. It
       cannot be used with the preconfirmation stream.
+    --shadow-compare-state-root: Also compare the `stateRoot` of the blocks when running with
+      `--shadow-kernel`. It is ignored by default, as its formula depends on the kernel
+      version.
   
   experimental run rpc [--data-dir <data-dir>] [--config-file <path>] [--rpc-addr <ADDR>]
       [--rpc-port <PORT>] [--rpc-batch-limit <unlimited|N>] [--rpc-max-request-body <BYTES>]

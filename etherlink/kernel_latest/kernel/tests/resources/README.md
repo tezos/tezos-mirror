@@ -139,13 +139,25 @@ cp evm_kernel.wasm etherlink/kernel_latest/kernel/tests/resources/sink_kernel.wa
 
 This kernel produces valid blocks that differ from those of the latest
 kernel: it is the latest kernel with an extra data field in each EVM block,
-so every block hash differs. The shadow kernel tests use it to check that an
-observer reports the blocks on which its shadow kernel diverges.
+and a state root with its bits flipped, so every block hash differs. The
+shadow kernel tests use it to check that an observer reports the blocks on
+which its shadow kernel diverges, and that the state roots are compared only
+on demand.
+
+A kernel fails on a storage version newer than its own. So, like
+`failed_migration.wasm`, this kernel must be built again each time the
+storage version is bumped.
 
 The patch to apply is the following.
 
 ```patch
 diff --git a/etherlink/kernel_latest/ethereum/src/block.rs b/etherlink/kernel_latest/ethereum/src/block.rs
+@@ impl EthBlock {
+         base_fee_per_gas: U256,
+     ) -> Self {
++        let state_root: OwnedHash = state_root.iter().map(|b| !b).collect();
+         let hash = Self::hash(
+             parent_hash,
 @@ impl EthBlock {
              gas_used,
              timestamp,

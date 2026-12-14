@@ -159,12 +159,9 @@ let test_tez_block_roundtrip (type block)
 let protocol_typ =
   Check.equalable
     (fun fmt protocol ->
-      let string_protocol =
-        match protocol with
-        | L2_types.Tezos_block.Protocol.T024 -> "T024"
-        | L2_types.Tezos_block.Protocol.U025 -> "U025"
-      in
-      Format.pp_print_string fmt string_protocol)
+      Format.pp_print_string
+        fmt
+        (L2_types.Tezos_block.Protocol.to_string protocol))
     ( = )
 
 module Tezos_block_latest_tool = struct

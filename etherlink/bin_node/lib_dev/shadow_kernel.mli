@@ -17,11 +17,14 @@
 
 type t
 
-(** [create ~kernel_path ~data_dir ~chain_family ~config] loads the shadow
-    kernel and launches the worker applying the blueprints with it, with the
-    same [data_dir], [chain_family] and PVM [config] as the node. *)
+(** [create ~kernel_path ~compare_state_root ~data_dir ~chain_family ~config]
+    loads the shadow kernel and launches the worker applying the blueprints with
+    it, with the same [data_dir], [chain_family] and PVM [config] as the node.
+    The state roots of the blocks are compared only if [compare_state_root] is
+    [true]: see {!Block_diff.compare_blocks}. *)
 val create :
   kernel_path:Pvm_types.kernel ->
+  compare_state_root:bool ->
   data_dir:string ->
   chain_family:_ L2_types.chain_family ->
   config:Pvm_types.config ->

@@ -60,17 +60,20 @@ let produce_blocks {sandbox; observer} ~nb_blocks =
   in
   wait_for_shadow_comparison observer ~level:nb_blocks
 
-let shadow_arguments ~shadow_kernel () =
+let shadow_arguments ?(compare_state_root = false) ~shadow_kernel () =
   ["--shadow-kernel"; Uses.path shadow_kernel]
+  @ if compare_state_root then ["--shadow-compare-state-root"] else []
 
-let register_shadow_test ~title ~tags ~sequencer_kernel ~shadow_kernel body =
+let register_shadow_test ~title ~tags ?compare_state_root ~sequencer_kernel
+    ~shadow_kernel body =
   register_sandbox_with_observer
     ~__FILE__
     ~kernel:sequencer_kernel
     ~title
     ~tags:("shadow" :: "observer" :: tags)
     ~extra_uses:[shadow_kernel]
-    ~observer_extra_arguments:(shadow_arguments ~shadow_kernel)
+    ~observer_extra_arguments:
+      (shadow_arguments ?compare_state_root ~shadow_kernel)
     body
 
 (* The genesis block, applied when the observer starts, is compared as the
@@ -87,6 +90,18 @@ let check_diverged_blocks observer ~expected =
       float
       ~error_msg:"Expected %R diverged blocks in the metrics, got %L") ;
   unit
+
+(* Number of differences reported for each level on which the shadow kernel
+   diverged, as logged by [observer]. *)
+let record_divergences observer =
+  let divergences = ref [] in
+  Evm_node.on_event observer (fun {name; value; _} ->
+      if name = "shadow_kernel_diverged.v0" then
+        divergences :=
+          ( int_of_string JSON.(value |-> "level" |> as_string),
+            JSON.(value |-> "rows" |> as_int) )
+          :: !divergences) ;
+  fun ~level -> List.assoc_opt level !divergences
 
 let nb_blocks = 3
 
@@ -113,17 +128,31 @@ let test_shadow_kernel_without_block () =
   let* () = produce_blocks setup ~nb_blocks in
   check_diverged_blocks setup.observer ~expected:(compared_blocks ~nb_blocks)
 
-(* The diverging kernel is the latest one with an extra data field in each EVM
-   block: executing the same blueprints, it produces valid blocks whose hashes
-   differ, hence diverges on every block. *)
-let test_different_kernels_diverge () =
+(* The diverging kernel is the latest one with two changes in each EVM block:
+   an extra data field, and a state root with its bits flipped. Executing the
+   same blueprints, it produces valid blocks that differ on every level: by
+   their extra data, and by their state roots when they are compared. *)
+let test_different_kernels_diverge ~compare_state_root =
   register_shadow_test
-    ~title:"Shadow kernel: different kernel versions are reported"
-    ~tags:["different_kernels"]
+    ~title:
+      (sf
+         "Shadow kernel: different kernel versions are reported (state root %s)"
+         (if compare_state_root then "compared" else "ignored"))
+    ~tags:
+      [
+        "different_kernels";
+        (if compare_state_root then "state_root" else "no_state_root");
+      ]
+    ~compare_state_root
     ~sequencer_kernel:Kernel.Latest
     ~shadow_kernel:Constant.WASM.diverging
   @@ fun setup ->
+  let divergence = record_divergences setup.observer in
   let* () = produce_blocks setup ~nb_blocks in
+  Check.(
+    (divergence ~level:nb_blocks = Some (if compare_state_root then 2 else 1))
+      (option int)
+      ~error_msg:"Expected %R differences on the last level, got %L") ;
   check_diverged_blocks setup.observer ~expected:(compared_blocks ~nb_blocks)
 
 (* With the preconfirmation stream, the observer assembles its blocks from the
@@ -154,5 +183,6 @@ let test_shadow_kernel_refused_with_preconfirmations () =
 let () =
   test_same_kernel_does_not_diverge () ;
   test_shadow_kernel_without_block () ;
-  test_different_kernels_diverge () ;
+  test_different_kernels_diverge ~compare_state_root:false ;
+  test_different_kernels_diverge ~compare_state_root:true ;
   test_shadow_kernel_refused_with_preconfirmations ()
