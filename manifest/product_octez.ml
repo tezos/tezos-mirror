@@ -1008,6 +1008,7 @@ let octez_crypto =
         zarith;
         bls12_381;
         octez_bls12_381_signature;
+        octez_bls48_581_signature;
         octez_event_logging;
       ]
 

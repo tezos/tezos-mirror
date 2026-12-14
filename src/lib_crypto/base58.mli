@@ -127,6 +127,18 @@ module Prefix : sig
 
   val mldsa44_signature : string
 
+  (* BLS48-581 *)
+
+  val bls48_581_public_key_hash : string
+
+  val bls48_581_public_key : string
+
+  val bls48_581_secret_key : string
+
+  val bls48_581_encrypted_secret_key : string
+
+  val bls48_581_signature : string
+
   val slot_header : string
 end
 
