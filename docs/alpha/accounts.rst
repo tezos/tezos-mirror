@@ -111,6 +111,23 @@ is disabled by default on the mainnet. On testing networks where this feature
 flag is enabled, ``tz5`` accounts cannot be registered as delegates, and ``tz5``
 keys cannot be used as consensus keys.
 
+.. _tz7_accounts_alpha:
+
+``tz7``: BLS48-581
+''''''''''''''''''
+
+Addresses that start with the ``tz7`` prefix are hashes of BLS48-581 public keys
+and signatures must be produced by using the BLS signature scheme over the
+BLS48-581 curve, with public keys in its first group (73 bytes) and signatures
+in its second group (584 bytes). The curve offers a larger security margin
+than BLS12-381 against classical attacks, and its signatures can be
+aggregated in the same way. ``tz7`` keys are under two feature flags, both
+disabled by default: ``tz7_account_enable`` for ``tz7`` implicit accounts and
+BLS48-581 keys and signatures in Michelson, and ``tz7_consensus_key_enable``
+for consensus and companion keys. At the moment, ``tz7`` accounts cannot be
+registered as delegates and ``tz7`` keys cannot be used as consensus or
+companion keys, whatever these flags.
+
 
 Smart contracts
 ~~~~~~~~~~~~~~~
