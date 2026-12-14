@@ -1,7 +1,8 @@
 #!/bin/sh
 
 # Install the Octez Tzinit packages (see docs/introduction/tzinit-packages.rst)
-# from https://apt.tzinit.org, and check that the installed node runs.
+# from https://apt.tzinit.org, and check that the installed node, baker and DAL
+# node run.
 #
 # Usage: install-bin-tzinit-deb.sh
 #
@@ -43,5 +44,9 @@ ubuntu)
 esac
 
 apt-get update
-apt-get install -y octez-baker
+# Install the tested packages explicitly rather than through the
+# recommendations of octez-baker.
+apt-get install -y --no-install-recommends octez-baker octez-dal-node
 octez-node --version
+octez-baker --version
+octez-dal-node --version
