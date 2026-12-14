@@ -802,7 +802,7 @@ mod tests {
     use tezos_smart_rollup_encoding::public_key_hash::PublicKeyHash;
     use tezos_smart_rollup_encoding::smart_rollup::SmartRollupAddress;
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
-    use tezos_smart_rollup_host::path::RefPath;
+    use tezos_smart_rollup_keyspace::Key;
     use tezos_smart_rollup_mock::{MockHost, TransferMetadata};
 
     const SMART_ROLLUP_ADDRESS: [u8; 20] = [
@@ -1664,9 +1664,10 @@ mod tests {
             pool_address: H160::from_low_u64_be(42),
             activation_timestamp: Timestamp::from(100i64),
         };
-        let upgrade_path = RefPath::assert_from(b"/common_world_state/sequencer_upgrade");
-        let sequencer_path = RefPath::assert_from(b"/common_world_state/sequencer");
-        host.store_write_all(&sequencer_path, b"a sequencer key")
+        let upgrade_key = Key::from_static(b"/sequencer_upgrade");
+        let sequencer_key = Key::from_static(b"/sequencer");
+        bk.common_world_state_mut()
+            .set(&sequencer_key, b"a sequencer key")
             .unwrap();
 
         handle_input::<_, ProxyInput>(
@@ -1678,7 +1679,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            host.store_read_all(&upgrade_path).unwrap(),
+            bk.common_world_state().get(&upgrade_key).unwrap(),
             upgrade.rlp_bytes().to_vec()
         );
 
@@ -1690,15 +1691,9 @@ mod tests {
             &common,
         )
         .unwrap();
-        assert!(host.store_has(&sequencer_path).unwrap().is_none());
-        for old in [
-            &b"/evm/world_state/sequencer_upgrade"[..],
-            b"/evm/world_state/sequencer",
-        ] {
-            assert!(host
-                .store_has(&RefPath::assert_from(old))
-                .unwrap()
-                .is_none());
+        assert!(!bk.common_world_state().contains(&sequencer_key));
+        for old in [&upgrade_key, &sequencer_key] {
+            assert!(!bk.evm_world_state().contains(old));
         }
     }
 }
