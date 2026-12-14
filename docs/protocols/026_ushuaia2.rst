@@ -151,6 +151,12 @@ Operations
   ``int64`` are rejected, with the same error message. *Previously mitigated
   by the Ushuaia plugin.*
 
+- ``Increase_paid_storage`` operations with a null or negative amount are
+  refused at validation, with the new temporary error
+  ``validate.operation.negative_storage_input`` instead of
+  ``contract.negative_storage_input``. Previously, they were included in blocks
+  as failed operations and paid their fees.
+
 - Added the permanent error ``unreachable_error``. Some code paths that the
   protocol considers unreachable, and that raised an exception, now fail with
   this error instead.
