@@ -53,11 +53,10 @@
 
 use sha3::{Digest, Keccak256};
 use tezos_ethereum::transaction::TransactionHash;
-use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+use tezos_evm_runtime::runtime_keyspaces::{BigMapsTreeHost, RuntimeKeyspaces};
 use tezos_smart_rollup_encoding::timestamp::Timestamp;
 use tezos_smart_rollup_host::runtime::RuntimeError;
-use tezos_smart_rollup_host::storage::StorageV1;
-use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
+use tezos_smart_rollup_keyspace::KeySpace;
 use tezos_tezlink::block::AppliedOperation;
 
 /// Keccak256 over Michelson op hashes in execution order.
@@ -121,7 +120,7 @@ pub fn evm_state_hash(
 /// Errors if the host cannot hash `/tez/big_maps`.
 ///
 /// [`TezBlock::state_root`]: tezos_tezlink::block::TezBlock::state_root
-pub fn tez_accounts_state_hash<Host: KeySpaceLoader + StorageV1>(
+pub fn tez_accounts_state_hash<Host: BigMapsTreeHost>(
     rk: &RuntimeKeyspaces<'_, Host>,
     blueprint_hash: &[u8; 32],
 ) -> Result<Vec<u8>, RuntimeError> {
@@ -154,6 +153,8 @@ mod tests {
     /// Durable root of the big-map keyspaces, spelled out for the same reason
     /// as [`EVM_ACCOUNTS_PATH`].
     const BIG_MAPS_PATH: RefPath = RefPath::assert_from(b"/tez/big_maps");
+    /// A key that gives a keyspace a value, and so a hash of its own.
+    const PROBE: Key = Key::from_static(b"/probe");
 
     fn fixture_inputs() -> (
         [TransactionHash; 2],
@@ -217,12 +218,8 @@ mod tests {
         let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
 
         // Two empty roots hash the same, so each root gets its own value.
-        rk.host_mut()
-            .store_write_all(&EVM_ACCOUNTS_PATH, b"evm")
-            .unwrap();
-        rk.host_mut()
-            .store_write_all(&TEZ_ACCOUNTS_PATH, b"tez")
-            .unwrap();
+        rk.eth_accounts_mut().set(&PROBE, b"evm").unwrap();
+        rk.tez_accounts_mut().set(&PROBE, b"tez").unwrap();
 
         let bh = blueprint_hash(&valid, &delayed, &michelson, ts);
         let evm = evm_state_hash(rk.eth_accounts(), &bh);
@@ -239,13 +236,16 @@ mod tests {
         let (valid, delayed, michelson, ts) = fixture_inputs();
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
-        rk.host_mut()
-            .store_write_all(&EVM_ACCOUNTS_PATH, b"evm")
-            .unwrap();
+        rk.eth_accounts_mut().set(&PROBE, b"evm").unwrap();
 
         let bh = blueprint_hash(&valid, &delayed, &michelson, ts);
         let through_keyspace = evm_state_hash(rk.eth_accounts(), &bh);
-        let raw = rk.host_mut().store_get_hash(&EVM_ACCOUNTS_PATH).unwrap();
+        let raw = rk
+            .host_mut()
+            .unprefixed_mut()
+            .unwrap()
+            .store_get_hash(&EVM_ACCOUNTS_PATH)
+            .unwrap();
         let through_host = runtime_state_hash(&raw, &bh);
 
         assert_eq!(through_keyspace, through_host);

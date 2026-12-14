@@ -44,7 +44,7 @@ use tezos_evm_runtime::runtime_keyspaces::close_left_copy;
 #[cfg(feature = "irmin-compat")]
 use tezos_evm_runtime::runtime_keyspaces::TMP_PATH;
 use tezos_evm_runtime::runtime_keyspaces::{
-    BlueprintKeyspaces, RuntimeKeyspaces, SafeCopyError,
+    BigMapsTreeHost, BlueprintKeyspaces, RuntimeKeyspaces, SafeCopyError,
 };
 use tezos_smart_rollup_host::reveal::HostReveal;
 use tezos_smart_rollup_host::storage::StorageV1;
@@ -127,7 +127,7 @@ pub fn compute<Host>(
     http_trace_enabled: bool,
 ) -> Result<BlockInProgressComputationResult, anyhow::Error>
 where
-    Host: StorageV1 + WithGas + KeySpaceLoader,
+    Host: WithGas + BigMapsTreeHost,
 {
     log!(Debug, "Queue length {}.", block_in_progress.queue_length());
     // iteration over all remaining transaction in the block
@@ -297,7 +297,7 @@ pub fn compute_bip<Host>(
     http_trace_enabled: bool,
 ) -> anyhow::Result<BlockComputationResult>
 where
-    Host: StorageV1 + WithGas + KeySpaceLoader,
+    Host: WithGas + BigMapsTreeHost,
 {
     let constants = chain_config.constants(
         scope.rk_mut().evm_world_state_mut(),
@@ -549,7 +549,7 @@ pub fn produce<Host>(
     tracer_input: Option<TracerInput>,
 ) -> Result<ComputationResult, anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost + WithGas + KeySpaceLoader,
+    Host: HostReveal + WasmHost + WithGas + BigMapsTreeHost,
 {
     let da_fee_per_byte = crate::read_or_init_da_fee(bk.evm_world_state_mut())?;
 
@@ -715,7 +715,7 @@ fn close_block<Host>(
     block_in_progress_provenance: &BlockInProgressProvenance,
 ) -> anyhow::Result<Close<ClosedBlock>>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     match computation_result {
         Ok(BlockComputationResult::Finished {
@@ -1132,9 +1132,9 @@ mod tests {
         host
     }
 
-    /// Live path of the block in progress, which no promoted block leaves behind.
-    const PROMOTED_BLOCK_IN_PROGRESS: RefPath =
-        RefPath::assert_from(b"/common_world_state/block_in_progress");
+    /// Key of the block in progress in the live `/common_world_state`, which
+    /// no promoted block leaves behind.
+    const PROMOTED_BLOCK_IN_PROGRESS: Key = Key::from_static(b"/block_in_progress");
 
     /// Returns whether a run left its safe copy open. A run leaves it open only
     /// after it stores its block in progress there.
@@ -1396,7 +1396,9 @@ mod tests {
         .expect("the blueprint is dropped");
 
         assert!(live.tez_accounts().get(&probe).is_none());
-        assert!(live.host().store_has(&TMP_PATH).unwrap().is_none());
+        assert!(!safe_copy_is_open(&mut live));
+        drop(live);
+        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
         assert!(!blueprint_exists(&base, U256::zero()).unwrap());
     }
 
@@ -1481,15 +1483,13 @@ mod tests {
             read_current_number(rk.common_world_state()).unwrap(),
             U256::one()
         );
-        assert!(rk
-            .host()
-            .store_has(&BASE_CURRENT_BLOCK_HEADER_PATH)
-            .unwrap()
-            .is_none());
         assert!(!safe_copy_is_open(&mut rk));
-        assert!(rk
-            .host()
-            .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
+        assert!(!rk
+            .common_world_state()
+            .contains(&PROMOTED_BLOCK_IN_PROGRESS));
+        drop(rk);
+        assert!(host
+            .store_has(&BASE_CURRENT_BLOCK_HEADER_PATH)
             .unwrap()
             .is_none());
     }
@@ -2118,23 +2118,22 @@ mod tests {
         assert_eq!(block.number, U256::one());
         assert_eq!(block.transactions.len(), 3);
         assert!(!safe_copy_is_open(&mut rk));
-        assert!(rk
-            .host()
-            .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
-            .unwrap()
-            .is_none());
-        for old in [
-            &BASE_CURRENT_BLOCK_HEADER_PATH,
-            &EVM_BACKLOG_PATH,
-            &EVM_BACKLOG_TIMESTAMP_PATH,
-        ] {
-            assert!(rk.host().store_has(old).unwrap().is_none());
-        }
+        assert!(!rk
+            .common_world_state()
+            .contains(&PROMOTED_BLOCK_IN_PROGRESS));
         let header = read_current_block_header::<EVMBlockHeader>(rk.common_world_state())
             .unwrap()
             .unwrap();
         assert_eq!(header.blueprint_header.number, U256::one());
         assert_eq!(header.chain_header.hash, block.hash);
+        drop(rk);
+        for old in [
+            &BASE_CURRENT_BLOCK_HEADER_PATH,
+            &EVM_BACKLOG_PATH,
+            &EVM_BACKLOG_TIMESTAMP_PATH,
+        ] {
+            assert!(host.store_has(old).unwrap().is_none());
+        }
     }
 
     /// A migration that applies no step keeps the pending block, which then resumes.
@@ -2162,13 +2161,11 @@ mod tests {
         assert_eq!(block.number, U256::one());
         assert_eq!(block.transactions.len(), 3);
         assert!(!safe_copy_is_open(&mut rk));
-        assert!(rk
-            .host()
-            .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
-            .unwrap()
-            .is_none());
-        let promoted_probe = RefPath::assert_from(b"/evm/world_state/probe");
-        assert_eq!(rk.host().store_read_all(&promoted_probe).unwrap(), b"probe");
+        assert!(!rk
+            .common_world_state()
+            .contains(&PROMOTED_BLOCK_IN_PROGRESS));
+        let promoted_probe = Key::from_static(b"/probe");
+        assert_eq!(rk.evm_world_state().get(&promoted_probe).unwrap(), b"probe");
     }
 
     /// The five keys of the sequencer state, with the bytes a V74 kernel keeps.
@@ -2627,7 +2624,7 @@ mod tests {
         host: &mut Host,
         mut bk: BlueprintKeyspaces<impl KeySpace>,
     ) where
-        Host: StorageV1 + HostReveal + WasmHost + WithGas + KeySpaceLoader,
+        Host: HostReveal + WasmHost + WithGas + BigMapsTreeHost,
     {
         let tx_hash_0 = [0; TRANSACTION_HASH_SIZE];
         let tx_hash_1 = [1; TRANSACTION_HASH_SIZE];
@@ -2681,10 +2678,9 @@ mod tests {
     }
 
     fn dummy_tezosx_config_with_tezos_runtime(
-        host: &mut impl StorageV1,
         base: &mut impl KeySpace,
     ) -> TezosXChainConfig {
-        host.store_write(&crate::storage::ENABLE_TEZOS_RUNTIME, &[], 0)
+        base.set(&crate::storage::ENABLE_TEZOS_RUNTIME_KEY, [])
             .expect("Should have written feature flag");
         let experimental_features = ExperimentalFeatures::read_from_storage(base);
         let debug_features = DebugFeatures::read_from_storage(base);
@@ -2730,8 +2726,7 @@ mod tests {
         }
 
         let mut bk = load_keyspaces(&mut host).unwrap();
-        let chain_config =
-            dummy_tezosx_config_with_tezos_runtime(&mut host, bk.base_mut());
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(bk.base_mut());
         let mut config = dummy_configuration();
 
         // Create a Tezos reveal operation wrapped as TezosDelayed for EVM chain
@@ -2795,7 +2790,7 @@ mod tests {
         }
 
         let mut base = load_base(&mut host).unwrap();
-        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut host, &mut base);
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut base);
         let mut config = dummy_configuration();
 
         // Block 0: reveal operation
@@ -2900,8 +2895,7 @@ mod tests {
             RefPath::assert_from(b"/tez/tez_accounts/address_registry/counter");
         host.store_write_all(&registry_counter, &[1]).unwrap();
         let mut bk = load_keyspaces(&mut host).unwrap();
-        let chain_config =
-            dummy_tezosx_config_with_tezos_runtime(&mut host, bk.base_mut());
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(bk.base_mut());
         let mut config = dummy_configuration();
         store_blueprints(bk.base_mut(), vec![blueprint(vec![])]);
         store_block_fees(bk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
@@ -2992,8 +2986,7 @@ mod tests {
         let mut bk = load_keyspaces(&mut host).unwrap();
         // Disable DA fees so the low-fee reveal operation is not rejected.
         storage::store_da_fee(bk.evm_world_state_mut(), &U256::zero()).unwrap();
-        let chain_config =
-            { dummy_tezosx_config_with_tezos_runtime(&mut host, bk.base_mut()) };
+        let chain_config = { dummy_tezosx_config_with_tezos_runtime(bk.base_mut()) };
         let mut config = dummy_configuration();
 
         let reveal = make_reveal_operation(1000, 1, 500, 0, bootstrap);
@@ -3084,8 +3077,7 @@ mod tests {
         let mut bk = load_keyspaces(&mut host).unwrap();
         // Disable DA fees so the low-fee operations are not rejected.
         storage::store_da_fee(bk.evm_world_state_mut(), &U256::zero()).unwrap();
-        let chain_config =
-            dummy_tezosx_config_with_tezos_runtime(&mut host, bk.base_mut());
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(bk.base_mut());
         let mut config = dummy_configuration();
 
         let reveal_fee = 1000_u64;
@@ -3198,8 +3190,7 @@ mod tests {
 
         let mut bk = load_keyspaces(&mut host).unwrap();
         storage::store_da_fee(bk.evm_world_state_mut(), &U256::zero()).unwrap();
-        let chain_config =
-            dummy_tezosx_config_with_tezos_runtime(&mut host, bk.base_mut());
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(bk.base_mut());
         let mut config = dummy_configuration();
 
         let transfer = |amount: u64| {
@@ -3309,8 +3300,7 @@ mod tests {
 
         let mut bk = load_keyspaces(&mut host).unwrap();
         storage::store_da_fee(bk.evm_world_state_mut(), &U256::zero()).unwrap();
-        let chain_config =
-            dummy_tezosx_config_with_tezos_runtime(&mut host, bk.base_mut());
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(bk.base_mut());
         let mut config = dummy_configuration();
 
         let transfer_amount = 35_u64;
@@ -3399,8 +3389,7 @@ mod tests {
         let mut bk = load_keyspaces(&mut host).unwrap();
         // Disable DA fees so the test operations are not rejected.
         storage::store_da_fee(bk.evm_world_state_mut(), &U256::zero()).unwrap();
-        let chain_config =
-            dummy_tezosx_config_with_tezos_runtime(&mut host, bk.base_mut());
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(bk.base_mut());
         let mut config = dummy_configuration();
 
         // A contract storing the chain id, the level and the timestamp of the
@@ -3536,8 +3525,7 @@ mod tests {
         let mut bk = load_keyspaces(&mut host).unwrap();
         storage::store_da_fee(bk.evm_world_state_mut(), &U256::zero()).unwrap();
         store_block_fees(bk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
-        let chain_config =
-            dummy_tezosx_config_with_tezos_runtime(&mut host, bk.base_mut());
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(bk.base_mut());
         let base_ks = bk.into_base();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         context::implicit_from_public_key_hash(&bootstrap2().pkh)
@@ -3717,9 +3705,10 @@ mod tests {
 
         // No backup of the accounts is left behind, in the safe copy or once
         // promoted.
+        drop(rk);
         for backups in [&b"/tmp/__savepoint"[..], &b"/__savepoint"[..]] {
             let backups = tezos_smart_rollup_host::path::RefPath::assert_from(backups);
-            assert_eq!(rk.host().store_has(&backups).unwrap(), None);
+            assert_eq!(host.store_has(&backups).unwrap(), None);
         }
     }
 
@@ -3770,8 +3759,7 @@ mod tests {
             let mut bk = load_keyspaces(&mut host).unwrap();
             storage::store_da_fee(bk.evm_world_state_mut(), &U256::zero()).unwrap();
             store_block_fees(bk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
-            let chain_config =
-                dummy_tezosx_config_with_tezos_runtime(&mut host, bk.base_mut());
+            let chain_config = dummy_tezosx_config_with_tezos_runtime(bk.base_mut());
             let mut config = dummy_configuration();
 
             // A contract that emits exactly one internal Event operation.
@@ -3928,8 +3916,7 @@ mod tests {
         store_block_fees(bk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
         storage::tests::store_evm_chain_id(bk.evm_world_state_mut(), &DUMMY_CHAIN_ID)
             .unwrap();
-        let chain_config =
-            dummy_tezosx_config_with_tezos_runtime(&mut host, bk.base_mut());
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(bk.base_mut());
         let base_ks = bk.into_base();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         tezosx_tezos_runtime::alias_forwarder::init_alias_implementation(
@@ -4022,8 +4009,7 @@ mod tests {
         store_block_fees(bk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
         storage::tests::store_evm_chain_id(bk.evm_world_state_mut(), &DUMMY_CHAIN_ID)
             .unwrap();
-        let chain_config =
-            dummy_tezosx_config_with_tezos_runtime(&mut host, bk.base_mut());
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(bk.base_mut());
         let base_ks = bk.into_base();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         set_balance(
@@ -4106,8 +4092,7 @@ mod tests {
         let mut bk = load_keyspaces(&mut host).unwrap();
         storage::store_da_fee(bk.evm_world_state_mut(), &U256::zero()).unwrap();
         store_block_fees(bk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
-        let chain_config =
-            dummy_tezosx_config_with_tezos_runtime(&mut host, bk.base_mut());
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(bk.base_mut());
         let base_ks = bk.into_base();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let bootstrap = bootstrap1();
@@ -4210,7 +4195,8 @@ mod tests {
         let mut bk = load_keyspaces(&mut host).unwrap();
         storage::store_da_fee(bk.evm_world_state_mut(), &U256::zero()).unwrap();
         store_block_fees(bk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
-        host.store_write(&crate::storage::ENABLE_TEZOS_RUNTIME, &[], 0)
+        bk.base_mut()
+            .set(&crate::storage::ENABLE_TEZOS_RUNTIME_KEY, [])
             .unwrap();
         let chain_config = TezosXChainConfig::create_config(
             DUMMY_CHAIN_ID,
@@ -5114,7 +5100,7 @@ mod tests {
         base: &Host::KeySpace,
     ) -> TezosXBlockConstants
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         let timestamp =
             read_last_info_per_level_timestamp(base).unwrap_or(Timestamp::from(0));
@@ -5312,7 +5298,7 @@ mod tests {
 
         let mut host = MockKernelHost::default();
         let mut base = load_base(&mut host).unwrap();
-        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut host, &mut base);
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut base);
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let registry = RegistryImpl::default();
@@ -5879,11 +5865,9 @@ mod tests {
             .expect("a current block");
         assert_eq!(block.transactions.len(), 2);
         assert!(!safe_copy_is_open(&mut rk));
-        assert!(rk
-            .host()
-            .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
-            .unwrap()
-            .is_none());
+        assert!(!rk
+            .common_world_state()
+            .contains(&PROMOTED_BLOCK_IN_PROGRESS));
     }
 
     /// A migration drops the safe copy of a V70 kernel, then the block is rebuilt.
@@ -5953,17 +5937,15 @@ mod tests {
             U256::zero()
         );
         assert!(!safe_copy_is_open(&mut rk));
-        assert!(rk
-            .host()
-            .store_has(&PROMOTED_BLOCK_IN_PROGRESS)
-            .unwrap()
-            .is_none());
+        assert!(!rk
+            .common_world_state()
+            .contains(&PROMOTED_BLOCK_IN_PROGRESS));
         let block = block_storage::read_current_etherlink_block(rk.evm_world_state())
             .unwrap()
             .expect("a current block");
         assert_eq!(block.transactions.len(), 3);
-        let promoted_probe = RefPath::assert_from(b"/evm/world_state/probe");
-        assert!(rk.host().store_has(&promoted_probe).unwrap().is_none());
+        let promoted_probe = Key::from_static(b"/probe");
+        assert!(!rk.evm_world_state().contains(&promoted_probe));
     }
 
     /// Runs `produce` until the block in progress finishes, a few reboots at
@@ -6348,10 +6330,7 @@ mod tests {
         let mut base = load_base(&mut host).unwrap();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
-        let chain_config = {
-            let (host, base) = (rk.host_mut(), &mut base);
-            dummy_tezosx_config_with_tezos_runtime(host, base)
-        };
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut base);
         let mut config = dummy_configuration();
 
         // The oldest still-supported protocol upgrading to the target one.
@@ -6456,10 +6435,7 @@ mod tests {
         let cumulative_gas_in_run = max_gas_per_reboot(&limits) - 1;
         rk.host_mut().add_execution_gas(cumulative_gas_in_run);
 
-        let chain_config = {
-            let (host, base) = (rk.host_mut(), &mut base);
-            dummy_tezosx_config_with_tezos_runtime(host, base)
-        };
+        let chain_config = dummy_tezosx_config_with_tezos_runtime(&mut base);
 
         let result = in_block(&mut rk, |scope| {
             compute(

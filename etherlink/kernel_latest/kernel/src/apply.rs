@@ -37,7 +37,6 @@ use tezos_ethereum::tx_common::{
 use tezos_evm_logging::{log, tracing::instrument, Level::*};
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_smart_rollup::outbox::OutboxMessage;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezos_tezlink::block::AppliedOperation;
 use tezos_tezlink::operation_result::{
@@ -627,7 +626,7 @@ pub fn revm_run_transaction<Host>(
     origin: revm_etherlink::TransactionOrigin,
 ) -> Result<ExecutionOutcome, Error>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     // Disclaimer:
     // The following code is over-complicated because we maintain
@@ -685,7 +684,7 @@ fn apply_ethereum_transaction_common<Host>(
     debug_features: &DebugFeatures,
 ) -> Result<ExecutionResult<RuntimeTransactionResult>, anyhow::Error>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     let effective_gas_price = block_constants.base_fee_per_gas();
     let (caller, gas_limit) = match is_valid_ethereum_transaction_common(
@@ -834,7 +833,7 @@ pub fn pure_xtz_deposit<Host>(
     tracer_input: Option<TracerInput>,
 ) -> Result<ExecutionOutcome, Error>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     // Fees are set to zero, this is an internal call to the XTZ bridge
     // solidity contract.
@@ -953,7 +952,7 @@ pub fn pure_fa_deposit<Host>(
     tracer_input: Option<TracerInput>,
 ) -> Result<ExecutionOutcome, Error>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     // Fees are set to zero, this is an internal call from the system address to the FA bridge solidity contract.
     // We do not require the system address to pay for the execution cost.
@@ -1027,7 +1026,7 @@ fn apply_fa_deposit<Host>(
     limits: &EvmLimits,
 ) -> Result<ExecutionResult<RuntimeTransactionResult>, Error>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     let execution_outcome = pure_fa_deposit(
         rk,
@@ -1188,7 +1187,7 @@ pub fn handle_transaction_result<Host>(
     sequencer_pool_address: Option<H160>,
 ) -> Result<RuntimeExecutionInfo, anyhow::Error>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     match transaction_result {
         RuntimeTransactionResult::Ethereum(EthereumTransactionResult {
@@ -1281,7 +1280,7 @@ pub fn apply_transaction<Host>(
     debug_features: &DebugFeatures,
 ) -> Result<ExecutionResult<RuntimeExecutionInfo>, anyhow::Error>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     let da_fee = transaction.content.da_fee(&block_constants.block_fees);
     let apply_result = match &transaction.content {
@@ -1383,11 +1382,10 @@ pub(crate) mod tests {
     };
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::{
-        MockRuntimeKeyspaces, RuntimeKeyspaces, SafeCopyError,
+        BigMapsTreeHost, MockRuntimeKeyspaces, RuntimeKeyspaces, SafeCopyError,
     };
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
-    use tezos_smart_rollup_host::storage::StorageV1;
-    use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
+    use tezos_smart_rollup_keyspace::KeySpace;
     use tezosx_journal::TezosXHashes;
     use tezosx_types::{Wei, ONE_MUTEZ_WEI};
 
@@ -1400,7 +1398,7 @@ pub(crate) mod tests {
         body: impl FnOnce(&mut BlockScope<'_, '_, Host>) -> T,
     ) -> T
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: BigMapsTreeHost,
     {
         BlockScope::run(rk, Opening::Start, |scope| {
             Ok::<_, SafeCopyError>(Close::Commit(body(scope)))

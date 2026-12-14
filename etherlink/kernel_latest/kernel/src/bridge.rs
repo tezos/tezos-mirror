@@ -31,7 +31,6 @@ use tezos_execution::depositor;
 use tezos_execution::ledger::{tezos_receipt, AccountsLedger, AccountsLedgerError};
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::michelson::{ticket::FA2_1Ticket, MichelsonBytes};
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezos_tezlink::block::AppliedOperation;
 use tezos_tezlink::operation::{
@@ -516,7 +515,7 @@ pub fn apply_tezosx_xtz_deposit<Host>(
     limits: &EvmLimits,
 ) -> Result<ExecutionResult<RuntimeTransactionResult>, crate::Error>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     match &deposit.receiver {
         DepositReceiver::Ethereum(_) => {

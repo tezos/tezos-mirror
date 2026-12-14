@@ -11,7 +11,6 @@ use revm_etherlink::{EvmKernelError, EvmRunError, ExecutionOutcome, JournalClose
 use tezos_ethereum::block::BlockConstants;
 use tezos_evm_logging::{log, Level::Debug};
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-use tezos_smart_rollup::host::StorageV1;
 use tezos_smart_rollup_keyspace::{KeyError, KeySpaceLoader};
 use tezos_tezlink::operation::ManagerOperationField;
 use tezosx_interfaces::{canonicalize_native_address, AliasInfo, Registry, RuntimeId};
@@ -77,7 +76,7 @@ fn close_tezosx_journal<Host>(
     result: Option<&ExecutionResult>,
 ) -> Result<(), JournalCloseError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     // Drop all backup of tez_accounts and bring the journal's
     // savepoint count back to zero.
@@ -169,7 +168,7 @@ impl<T: HasExecutionResult, U> HasExecutionResult for (T, U) {
 /// maximum key size.
 /// Panics do not run the close step.
 #[allow(clippy::too_many_arguments)]
-pub fn with_tezosx_journal<'host, Host: StorageV1 + KeySpaceLoader, T, E>(
+pub fn with_tezosx_journal<'host, Host: KeySpaceLoader, T, E>(
     rk: &mut RuntimeKeyspaces<'host, Host>,
     crac_id: CracId,
     operation_hashes: &TezosXHashes,

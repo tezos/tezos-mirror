@@ -166,8 +166,6 @@ mod tests {
     use tezos_data_encoding::enc::BinWriter;
     use tezos_data_encoding::types::Narith;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_smart_rollup_host::path::RefPath;
-    use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_smart_rollup_keyspace::extensions::KeySpaceExtBin;
     use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
@@ -285,19 +283,13 @@ mod tests {
         let mut host = MockKernelHost::default();
         let public_key_b58 = "edpkv4NmL2YPe8eiVGXUDXmPQybD725ofKirTzGRxs1X9UmaG3voKw";
         let public_key = PublicKey::from_b58check(public_key_b58).unwrap();
-        {
-            let mut ks = host.load_or_create("/some".parse().unwrap()).unwrap();
-            let key = key(b"/public_key");
-            ks.set(&key, [0xff; 64]).unwrap();
+        let mut ks = host.load_or_create("/some".parse().unwrap()).unwrap();
+        let key = key(b"/public_key");
+        ks.set(&key, [0xff; 64]).unwrap();
 
-            ks.store_b58_public_key(&key, &public_key).unwrap();
+        ks.store_b58_public_key(&key, &public_key).unwrap();
 
-            assert_eq!(ks.get_b58_public_key(&key).unwrap(), Some(public_key));
-        }
-        assert_eq!(
-            host.store_read_all(&RefPath::assert_from(b"/some/public_key"))
-                .unwrap(),
-            public_key_b58.as_bytes()
-        );
+        assert_eq!(ks.get_b58_public_key(&key).unwrap(), Some(public_key));
+        assert_eq!(ks.get(&key).unwrap(), public_key_b58.as_bytes());
     }
 }

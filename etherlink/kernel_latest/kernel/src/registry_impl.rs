@@ -21,7 +21,6 @@ impl RegistryImpl {
 use primitive_types::U256;
 use tezos_crypto_rs::hash::ChainId;
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezosx_ethereum_runtime::EthereumRuntime;
 use tezosx_interfaces::{AliasResolution, Registry, RuntimeInterface};
@@ -45,7 +44,7 @@ impl Registry for RegistryImpl {
         tezosx_interfaces::TezosXRuntimeError,
     >
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         // The alias lives in `target_runtime`, so it is that runtime's
         // derivation that names it. `alias_info.runtime` is the *source*
@@ -92,7 +91,7 @@ impl Registry for RegistryImpl {
         alias: &str,
     ) -> Result<bool, tezosx_interfaces::TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         match target_runtime {
             tezosx_interfaces::RuntimeId::Tezos => {
@@ -159,7 +158,7 @@ impl Registry for RegistryImpl {
         tezosx_interfaces::TezosXRuntimeError,
     >
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         match addr_runtime {
             tezosx_interfaces::RuntimeId::Tezos => {
@@ -180,7 +179,7 @@ impl Registry for RegistryImpl {
         budget: &mut tezosx_interfaces::Gas,
     ) -> Result<(), tezosx_interfaces::TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         match addr_runtime {
             tezosx_interfaces::RuntimeId::Tezos => self
@@ -199,7 +198,7 @@ impl Registry for RegistryImpl {
         request: http::Request<Vec<u8>>,
     ) -> http::Response<Vec<u8>>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         journal.record_request(&request);
         let response = match request.uri().host() {
@@ -237,6 +236,7 @@ mod tests {
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_execution::{account_storage, context, NULL_PKH};
     use tezos_smart_rollup::types::PublicKeyHash;
+    use tezos_smart_rollup_host::storage::StorageV1;
     use tezosx_interfaces::{Classification, Gas, Origin, RuntimeId, ALIAS_LOOKUP_COST};
     use tezosx_journal::TezosXJournal;
 
@@ -699,6 +699,13 @@ mod tests {
         let backup = tezos_smart_rollup_host::path::RefPath::assert_from(
             b"/__savepoint/0/tez/tez_accounts",
         );
-        assert_eq!(rk.host().store_has(&backup).unwrap(), None);
+        assert_eq!(
+            rk.host_mut()
+                .unprefixed_mut()
+                .unwrap()
+                .store_has(&backup)
+                .unwrap(),
+            None
+        );
     }
 }

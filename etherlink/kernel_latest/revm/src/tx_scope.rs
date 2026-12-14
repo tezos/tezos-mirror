@@ -7,7 +7,6 @@
 use revm::context_interface::journaled_state::account::JournaledAccountTr;
 use revm::context_interface::journaled_state::JournalTr;
 use revm::primitives::U256;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezosx_interfaces::Registry;
 use tezosx_token::{AccountRef, EvmHolder, EvmLedger, Sink, Source, TokenError};
@@ -20,12 +19,12 @@ use crate::journal::Journal;
 /// entry at the journal's current depth. It holds accounts only.
 pub struct TxScope<'j, 'a, 'host, Host, R>(&'j mut Journal<'a, 'host, Host, R>)
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>;
 
 impl<'j, 'a, 'host, Host, R> TxScope<'j, 'a, 'host, Host, R>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     pub fn new(journal: &'j mut Journal<'a, 'host, Host, R>) -> Self {
@@ -47,7 +46,7 @@ fn out_of_scope(holder: &EvmHolder) -> TokenError<Wei> {
 
 impl<Host, R> EvmLedger for TxScope<'_, '_, '_, Host, R>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     fn credit(&mut self, holder: &EvmHolder, amount: Wei) -> Result<(), TokenError<Wei>> {

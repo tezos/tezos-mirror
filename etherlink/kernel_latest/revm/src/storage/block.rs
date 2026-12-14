@@ -30,8 +30,7 @@ mod test {
     use revm::primitives::B256;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-    use tezos_smart_rollup_host::{path::RefPath, storage::StorageV1};
-    use tezos_smart_rollup_keyspace::KeySpace;
+    use tezos_smart_rollup_keyspace::{Key, KeySpace};
 
     #[test]
     fn test_short_hash() {
@@ -83,10 +82,8 @@ mod test {
             .unwrap();
 
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/evm/world_state/blocks/indexes/1"
-                ))
+            rk.evm_world_state()
+                .get(&Key::from_static(b"/blocks/indexes/1"))
                 .unwrap(),
             block_hash
         );

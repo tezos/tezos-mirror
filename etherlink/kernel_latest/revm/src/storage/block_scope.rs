@@ -5,8 +5,9 @@
 //! The EVM ledger as the kernel sees it outside a transaction.
 
 use tezos_ethereum::keyspace::KeySpaceExtU256;
-use tezos_evm_runtime::runtime_keyspaces::{RuntimeKeyspaces, SafeCopyError};
-use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_evm_runtime::runtime_keyspaces::{
+    BigMapsTreeHost, RuntimeKeyspaces, SafeCopyError,
+};
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError, KeySpaceLoader};
 use tezosx_token::{AccountRef, EvmHolder, EvmLedger, Sink, Source, TokenError};
 use tezosx_types::Wei;
@@ -52,7 +53,7 @@ pub enum Close<T> {
 
 impl<Host> BlockScope<'_, '_, Host>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: BigMapsTreeHost,
 {
     /// Runs `body` in a safe copy of `live`, opened as `opening` says. Then
     /// promotes the copy into `live` on [`Close::Commit`], leaves it open on
@@ -189,7 +190,7 @@ fn as_token_error(holder: &EvmHolder, err: EvmDbError) -> TokenError<Wei> {
 
 impl<Host> EvmLedger for BlockScope<'_, '_, Host>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     fn credit(&mut self, holder: &EvmHolder, amount: Wei) -> Result<(), TokenError<Wei>> {
         match holder {
@@ -260,6 +261,7 @@ mod tests {
     use revm::primitives::U256;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, TMP_PATH};
+    use tezos_smart_rollup_host::storage::StorageV1;
     use tezosx_token::{Giver, Receiver, Token};
 
     use super::*;
@@ -661,7 +663,9 @@ mod tests {
         fund_in_block(&mut live, Opening::Start, &alice, Close::Commit).unwrap();
 
         assert_eq!(balance_of(&mut live, &alice), U256::from(100));
-        assert!(live.host().store_has(&TMP_PATH).unwrap().is_none());
+        assert!(matches!(live.resume_safe(), Err(SafeCopyError::NoCopy)));
+        drop(live);
+        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
     }
 
     #[test]
@@ -712,6 +716,8 @@ mod tests {
 
         assert_eq!(result, Err(SafeCopyError::NotACopy));
         assert_eq!(balance_of(&mut live, &alice), U256::ZERO);
-        assert!(live.host().store_has(&TMP_PATH).unwrap().is_none());
+        assert!(matches!(live.resume_safe(), Err(SafeCopyError::NoCopy)));
+        drop(live);
+        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
     }
 }

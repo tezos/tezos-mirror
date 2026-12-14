@@ -25,7 +25,6 @@ use crate::{
     },
 };
 use evm_types::{CustomPrecompileError, FaDepositWithProxy, IntoWithRemainder};
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
 sol! {
@@ -69,7 +68,7 @@ pub(crate) fn table_precompile<'j, 'host, CTX, Host, R>(
 ) -> Result<InterpreterResult, CustomPrecompileError>
 where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,

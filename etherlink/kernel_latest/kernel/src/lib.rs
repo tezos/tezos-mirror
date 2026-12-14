@@ -29,7 +29,7 @@ use tezos_evm_logging::{log, set_global_verbosity, Level::*};
 use tezos_evm_runtime::extensions::WithGas;
 use tezos_evm_runtime::runtime::{read_logs_verbosity, KernelHost};
 use tezos_evm_runtime::runtime_keyspaces::{
-    BlueprintKeyspaces, RuntimeKeyspaces, BASE_KEYSPACE_NAME,
+    BigMapsTreeHost, BlueprintKeyspaces, RuntimeKeyspaces, BASE_KEYSPACE_NAME,
 };
 use tezos_smart_rollup::entrypoint;
 use tezos_smart_rollup_host::reveal::HostReveal;
@@ -122,7 +122,7 @@ pub fn stage_one<Host>(
     configuration: &mut Configuration,
 ) -> Result<StageOneStatus, anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost,
+    Host: HostReveal + WasmHost,
 {
     log!(Debug, "Entering stage one.");
     log!(Debug, "Chain Configuration: {chain_config:?}");
@@ -246,7 +246,7 @@ fn retrieve_block_fees<Host>(
     rk: &mut RuntimeKeyspaces<'_, Host>,
 ) -> Result<tezos_ethereum::block::BlockFees, Error>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     let minimum_base_fee_per_gas =
         retrieve_minimum_base_fee_per_gas(rk.evm_world_state_mut());
@@ -267,7 +267,7 @@ pub fn run<Host>(
     bk: BlueprintKeyspaces<impl KeySpace>,
 ) -> Result<(), anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost + WithGas + KeySpaceLoader,
+    Host: StorageV1 + HostReveal + WasmHost + WithGas + BigMapsTreeHost,
 {
     // Reboot by default, to ensure the health check implemented before the stage 2 is executed in
     // the same L1 level
@@ -298,7 +298,7 @@ pub fn single_run<Host>(
     mut bk: BlueprintKeyspaces<impl KeySpace>,
 ) -> Result<SingleRunStatus, anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost + WithGas + KeySpaceLoader,
+    Host: StorageV1 + HostReveal + WasmHost + WithGas + BigMapsTreeHost,
 {
     // We always start by doing the migration if needed.
     match stage_zero(host, &mut bk) {
@@ -489,7 +489,7 @@ mod tests {
     use crate::parsing::RollupType;
     use crate::run;
     use crate::storage::tests::store_evm_chain_id;
-    use crate::storage::ENABLE_FA_BRIDGE;
+    use crate::storage::ENABLE_FA_BRIDGE_KEY;
     use alloy_primitives::keccak256;
     use alloy_sol_types::sol;
     use pretty_assertions::assert_eq;
@@ -789,17 +789,17 @@ mod tests {
     fn send_fa_deposit(enable_fa_bridge: bool) -> Option<TransactionStatus> {
         // init host
         let mut host = MockKernelHost::default();
+        // enable FA bridge feature
+        if enable_fa_bridge {
+            crate::load_base(&mut host)
+                .unwrap()
+                .set(&ENABLE_FA_BRIDGE_KEY, [1u8])
+                .unwrap();
+        }
         {
             let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
             store_evm_chain_id(rk.evm_world_state_mut(), &U256::from(EVM_CHAIN_ID))
                 .unwrap();
-
-            // enable FA bridge feature
-            if enable_fa_bridge {
-                rk.host_mut()
-                    .store_write_all(&ENABLE_FA_BRIDGE, &[1u8])
-                    .unwrap();
-            }
 
             // init rollup parameters (legacy optimized forge)
             // type:
@@ -897,17 +897,17 @@ mod tests {
         // init host
         let mut host = MockKernelHost::default();
         let level;
+        // enable FA bridge feature
+        if enable_fa_bridge {
+            crate::load_base(&mut host)
+                .unwrap()
+                .set(&ENABLE_FA_BRIDGE_KEY, [1u8])
+                .unwrap();
+        }
         {
             let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
             store_evm_chain_id(rk.evm_world_state_mut(), &U256::from(EVM_CHAIN_ID))
                 .unwrap();
-
-            // enable FA bridge feature
-            if enable_fa_bridge {
-                rk.host_mut()
-                    .store_write(&ENABLE_FA_BRIDGE, &[1u8], 0)
-                    .unwrap();
-            }
 
             // run level in order to initialize outbox counter (by SOL message)
             level = rk

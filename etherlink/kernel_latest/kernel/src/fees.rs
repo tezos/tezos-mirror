@@ -28,7 +28,6 @@ use revm_etherlink::{
 use tezos_ethereum::access_list::AccessListItem;
 use tezos_ethereum::block::BlockFees;
 use tezos_ethereum::tx_common::EthereumTransactionCommon;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezosx_token::{EvmHolder, Giver, Receiver, Sink, Token};
 use tezosx_types::{wei_to_evm_gas, Wei, ONE_MUTEZ_WEI};
@@ -191,7 +190,7 @@ impl FeeUpdates {
         sequencer_pool_address: Option<H160>,
     ) -> Result<(), anyhow::Error>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         tezos_evm_logging::log!(tezos_evm_logging::Level::Debug, "Applying {self:?}");
 

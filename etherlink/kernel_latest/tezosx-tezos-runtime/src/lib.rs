@@ -30,7 +30,6 @@ use tezos_execution::{
 };
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::PublicKeyHash;
-use tezos_smart_rollup_host::storage::StorageV1;
 #[cfg(feature = "testing")]
 use tezos_smart_rollup_keyspace::KeySpace;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
@@ -652,7 +651,7 @@ fn execute_request<Host>(
     request: http::Request<Vec<u8>>,
 ) -> Result<ExecuteRequestOutcome, RequestFailure>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     match *request.method() {
         http::Method::POST => {
@@ -689,7 +688,7 @@ fn execute_entrypoint_call<Host>(
     request: http::Request<Vec<u8>>,
 ) -> Result<ExecuteRequestOutcome, RequestFailure>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     // Drain on entry, NOT on exit: pending alias-origination
     // internal ops in the journal at this point can only belong
@@ -1143,7 +1142,7 @@ impl RuntimeInterface for TezosRuntime {
         gas_remaining: TezosXGas,
     ) -> Result<AliasResolution, TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         // Gas costs in milligas, charged incrementally so we fail early.
         // The closure pattern would persist a borrow on `remaining`; a
@@ -1337,7 +1336,7 @@ impl RuntimeInterface for TezosRuntime {
         alias: &str,
     ) -> Result<bool, TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         let kt1 = ContractKt1Hash::from_base58_check(alias).map_err(|err| {
             TezosXRuntimeError::ConversionError(format!(
@@ -1372,7 +1371,7 @@ impl RuntimeInterface for TezosRuntime {
         request: http::Request<Vec<u8>>,
     ) -> http::Response<Vec<u8>>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         // Open a dispatch slot for this CRAC entry so that any inner
         // %collect_result deposits land here. The slot is owned by
@@ -1433,7 +1432,7 @@ impl RuntimeInterface for TezosRuntime {
         budget: TezosXGas,
     ) -> Result<(Classification, TezosXGas), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         // Malformed → Unknown, no charge.
         let contract = match Contract::from_b58check(addr) {
@@ -1461,7 +1460,7 @@ impl RuntimeInterface for TezosRuntime {
         budget: &mut TezosXGas,
     ) -> Result<(), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         let contract = Contract::from_b58check(address)
             .map_err(|_| CheckNativeAddressError::MalformedAddress)?;

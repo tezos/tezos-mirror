@@ -41,11 +41,10 @@ use tezos_crypto_rs::{
 };
 use tezos_data_encoding::types::Narith;
 use tezos_evm_logging::{log, Level::*};
-use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+use tezos_evm_runtime::runtime_keyspaces::{BigMapsTreeHost, RuntimeKeyspaces};
 use tezos_evm_runtime::snapshot::SnapshotError;
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::PublicKey;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError, KeySpaceLoader};
 use tezos_tezlink::lazy_storage_diff::LazyStorageDiffList;
 use tezos_tezlink::operation::{
@@ -476,7 +475,7 @@ fn reveal<Host>(
     public_key: &PublicKey,
 ) -> Result<RevealSuccess, RevealError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     log!(Debug, "Applying a reveal operation");
     let manager = source_account.manager(tc_ctx.rk.tez_accounts())?;
@@ -903,7 +902,7 @@ fn execute_internal_operations<'a, Host>(
     nonce_counter: &mut u16,
 ) -> Result<SubtreeStatus, ApplyOperationError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     let mut root = InternalOpFrame {
         pending: internal_operations.into_iter(),
@@ -984,7 +983,7 @@ fn execute_pending_operations<'a, Host>(
     nonce_counter: &mut u16,
 ) -> Result<Option<(PendingParent, InternalOpFrame<'a>)>, ApplyOperationError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     for OperationInfo { operation, counter } in frame.pending.by_ref() {
         // Where this operation's own receipt, appended below, lands.
@@ -1403,7 +1402,7 @@ fn transfer<'a, Host>(
     nonce_counter: &mut u16,
 ) -> Result<TransferOutcome, CracError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     let pending_crac_receipts_before = journal.michelson.pending_crac_receipts.len();
     let failed_crac_receipts_before = journal.michelson.failed_crac_receipts.len();
@@ -1511,7 +1510,7 @@ fn transfer_step<'a, Host>(
     allow_forged_lazy_storage_id: AllowForgedLazyStorageId,
 ) -> Result<TransferStep<'a>, CracError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     match dest_contract {
         Contract::Implicit(pkh) => {
@@ -2137,7 +2136,7 @@ pub fn run_code<Host, R>(
     params: &RunCodeParams,
 ) -> Result<RunCodeOutput, RunCodeError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     // Declared first so it outlives every `Micheline` borrowed from its
@@ -2279,7 +2278,7 @@ fn transfer_external<'a, Host>(
     nonce_counter: &mut u16,
 ) -> Result<(TransferTarget, Mutez, SubtreeStatus), CracError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     log!(Debug,
         "Applying an external transfer operation from {} to {dest:?} of {amount} mutez with parameters {parameters:?}",
@@ -2407,7 +2406,7 @@ pub fn cross_runtime_transfer<'a, Host>(
     nonce_counter: &mut u16,
 ) -> Result<CrossRuntimeTransferResult, CracTransferError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     let entrypoint = &parameters.entrypoint;
     let value = Micheline::decode_raw(&parser.arena, &parameters.value, tc_ctx.gas())
@@ -2562,7 +2561,7 @@ fn origination_tc_error(
 
 /// This function typechecks both fields of a &Script: the code and the storage.
 /// It returns the typechecked storage.
-pub fn typecheck_code_and_storage<'a, Host: KeySpaceLoader + StorageV1>(
+pub fn typecheck_code_and_storage<'a, Host: KeySpaceLoader>(
     ctx: &mut TcCtx<'a, '_, Host>,
     parser: &'a Parser<'a>,
     script: &Script,
@@ -2612,7 +2611,7 @@ pub fn typecheck_code_and_storage<'a, Host: KeySpaceLoader + StorageV1>(
 /// storage with the other occurrences, so taking it by value would deep-copy
 /// it — unmetered, and before either the walk or the unparser charges
 /// anything (L2-1836).
-fn handle_storage_with_big_maps<'a, Host: KeySpaceLoader + StorageV1>(
+fn handle_storage_with_big_maps<'a, Host: KeySpaceLoader>(
     ctx: &mut TcCtx<'a, '_, Host>,
     storage: RcTypedValue<'a>,
 ) -> Result<(Vec<u8>, Option<LazyStorageDiffList>), OriginationError> {
@@ -2662,7 +2661,7 @@ pub fn originate_contract<'a, Host>(
     origin: &Origin,
 ) -> Result<OriginationSuccess, OriginationError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     // If the origination is internal the big map are handled by the first transfer
     // The big_maps vector will be filled only if the origination is "external"
@@ -2913,7 +2912,7 @@ pub fn validate_and_apply_operation<Host>(
     fee_refund_config: Option<FeeRefundConfig>,
 ) -> Result<Vec<ProcessedOperation>, OperationError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: BigMapsTreeHost,
 {
     log!(Debug, "Verifying that the batch is valid");
 
@@ -3051,7 +3050,7 @@ fn apply_batch<Host>(
     nonce_counter: &mut u16,
 ) -> Result<(Vec<ProcessedOperation>, bool), String>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     let validate::ValidatedBatch {
         source_account,
@@ -3139,7 +3138,7 @@ fn apply_operation<Host>(
     nonce_counter: &mut u16,
 ) -> Result<ProcessedOperation, String>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     let mut internal_operations_receipts: Vec<TaggedInternalOp> = Vec::new();
     let mut gas = validated_operation.gas;
@@ -3352,7 +3351,9 @@ mod tests {
     };
     use tezos_data_encoding::enc::BinWriter;
     use tezos_data_encoding::types::{Narith, Zarith};
-    use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, RuntimeKeyspaces};
+    use tezos_evm_runtime::runtime_keyspaces::{
+        BigMapsTreeHost, MockRuntimeKeyspaces, RuntimeKeyspaces,
+    };
     use tezos_protocol::contract::Contract;
     use tezos_smart_rollup::types::{PublicKey, PublicKeyHash};
     use tezos_smart_rollup_host::storage::StorageV1;
@@ -4290,7 +4291,7 @@ mod tests {
     }
 
     // This function sets up an account that will pass the validity checks
-    fn init_contract<Host: StorageV1 + KeySpaceLoader>(
+    fn init_contract<Host: KeySpaceLoader>(
         rk: &mut RuntimeKeyspaces<Host>,
         src: &ContractKt1Hash,
         script: &str,
@@ -5014,7 +5015,7 @@ mod tests {
     // outlives, whether the batch is applied, backtracked or invalid.
     #[test]
     fn operations_leave_no_safe_copy() {
-        use tezos_evm_runtime::runtime_keyspaces::TMP_PATH;
+        use tezos_evm_runtime::runtime_keyspaces::{SafeCopyError, TMP_PATH};
 
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -5044,7 +5045,15 @@ mod tests {
                 None,
                 None,
             );
-            assert_eq!(rk.host().store_has(&TMP_PATH).unwrap(), None);
+            assert!(matches!(rk.resume_safe(), Err(SafeCopyError::NoCopy)));
+            assert_eq!(
+                rk.host_mut()
+                    .unprefixed_mut()
+                    .unwrap()
+                    .store_has(&TMP_PATH)
+                    .unwrap(),
+                None
+            );
             result
         };
 
@@ -10943,7 +10952,7 @@ mod tests {
             .unwrap_or_else(|_| panic!("Contract source code not found for {file}"))
     }
 
-    fn big_map_was_removed<Host: KeySpaceLoader + StorageV1>(
+    fn big_map_was_removed<Host: KeySpaceLoader>(
         ctx: &mut TcCtx<'_, '_, Host>,
         id: BigMapId,
     ) {
@@ -10968,7 +10977,7 @@ mod tests {
         init_receiver: &str,
     ) -> BigMapTransfer
     where
-        Host: KeySpaceLoader + StorageV1,
+        Host: BigMapsTreeHost,
     {
         let sender_addr = ContractKt1Hash::from_base58_check(CONTRACT_1)
             .expect("ContractKt1Hash b58 conversion should have succeeded");
@@ -12547,7 +12556,7 @@ mod tests {
     /// what the caller writes next lands in the keyspaces it lent before.
     #[test]
     fn block_abort_leaves_no_safe_copy() {
-        use tezos_evm_runtime::runtime_keyspaces::TMP_PATH;
+        use tezos_evm_runtime::runtime_keyspaces::{SafeCopyError, TMP_PATH};
 
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -12599,7 +12608,15 @@ mod tests {
         );
         assert_eq!(rk.tez_accounts().name().to_string(), "/tez/tez_accounts");
         assert_eq!(rk.michelson_savepoints(), 0);
-        assert_eq!(rk.host().store_has(&TMP_PATH).unwrap(), None);
+        assert!(matches!(rk.resume_safe(), Err(SafeCopyError::NoCopy)));
+        assert_eq!(
+            rk.host_mut()
+                .unprefixed_mut()
+                .unwrap()
+                .store_has(&TMP_PATH)
+                .unwrap(),
+            None
+        );
         // The validation writes stay: the fee is paid, the amount is not.
         assert_eq!(
             source_account
@@ -12989,7 +13006,7 @@ mod tests {
             tezosx_interfaces::TezosXRuntimeError,
         >
         where
-            Host: StorageV1 + KeySpaceLoader,
+            Host: KeySpaceLoader,
         {
             journal.michelson.checkpoint(rk).unwrap();
             journal
@@ -13014,7 +13031,7 @@ mod tests {
             alias: &str,
         ) -> Result<bool, tezosx_interfaces::TezosXRuntimeError>
         where
-            Host: StorageV1 + KeySpaceLoader,
+            Host: KeySpaceLoader,
         {
             self.0.alias_exists(rk, journal, target_runtime, alias)
         }
@@ -13053,7 +13070,7 @@ mod tests {
             tezosx_interfaces::TezosXRuntimeError,
         >
         where
-            Host: StorageV1 + KeySpaceLoader,
+            Host: KeySpaceLoader,
         {
             self.0.read_origin(rk, addr_runtime, addr, budget)
         }
@@ -13067,7 +13084,7 @@ mod tests {
             budget: &mut tezosx_interfaces::Gas,
         ) -> Result<(), tezosx_interfaces::TezosXRuntimeError>
         where
-            Host: StorageV1 + KeySpaceLoader,
+            Host: KeySpaceLoader,
         {
             self.0
                 .check_is_native_address(rk, addr_runtime, address, public_key, budget)
@@ -13080,7 +13097,7 @@ mod tests {
             request: http::Request<Vec<u8>>,
         ) -> http::Response<Vec<u8>>
         where
-            Host: StorageV1 + KeySpaceLoader,
+            Host: KeySpaceLoader,
         {
             self.0.serve(rk, journal, request)
         }
@@ -13183,7 +13200,14 @@ mod tests {
         // those of its safe copies.
         for backups in [&b"/__savepoint"[..], &b"/tmp/__savepoint"[..]] {
             let backups = tezos_smart_rollup_host::path::RefPath::assert_from(backups);
-            assert_eq!(rk.host().store_has(&backups).unwrap(), None);
+            assert_eq!(
+                rk.host_mut()
+                    .unprefixed_mut()
+                    .unwrap()
+                    .store_has(&backups)
+                    .unwrap(),
+                None
+            );
         }
     }
 

@@ -47,7 +47,6 @@ use michelson_types::Withdrawal;
 use tezos_ethereum::block::BlockConstants;
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_evm_runtime::snapshot::SnapshotError;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezosx_interfaces::{
     canonicalize_native_address, resolve_routing, AliasInfo, AliasResolution,
@@ -64,7 +63,7 @@ use tezosx_types::Mutez;
 pub struct Journal<
     'a,
     'host,
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 > {
     /// Database
@@ -82,7 +81,7 @@ pub struct Journal<
 impl<
         'a,
         'host,
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
         R: Registry<Journal = tezosx_journal::TezosXJournal>,
     > Journal<'a, 'host, Host, R>
 {
@@ -198,7 +197,7 @@ pub struct CheckpointMark {
 impl<
         'a,
         'host,
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
         R: Registry<Journal = tezosx_journal::TezosXJournal>,
     > Journal<'a, 'host, Host, R>
 {
@@ -240,7 +239,7 @@ impl<
 impl<
         'a,
         'host,
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
         R: Registry<Journal = tezosx_journal::TezosXJournal>,
     > TracerContainer for Journal<'a, 'host, Host, R>
 {
@@ -258,7 +257,7 @@ impl<
 impl<
         'a,
         'host,
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
         R: Registry<Journal = tezosx_journal::TezosXJournal>,
     > JournalTr for Journal<'a, 'host, Host, R>
 {
@@ -688,10 +687,8 @@ impl<
     }
 }
 
-impl<
-        Host: StorageV1 + KeySpaceLoader,
-        R: Registry<Journal = tezosx_journal::TezosXJournal>,
-    > JournalExt for Journal<'_, '_, Host, R>
+impl<Host: KeySpaceLoader, R: Registry<Journal = tezosx_journal::TezosXJournal>>
+    JournalExt for Journal<'_, '_, Host, R>
 {
     #[inline]
     fn journal(&self) -> &[JournalEntry] {
@@ -699,10 +696,8 @@ impl<
     }
 }
 
-impl<
-        Host: StorageV1 + KeySpaceLoader,
-        R: Registry<Journal = tezosx_journal::TezosXJournal>,
-    > Journal<'_, '_, Host, R>
+impl<Host: KeySpaceLoader, R: Registry<Journal = tezosx_journal::TezosXJournal>>
+    Journal<'_, '_, Host, R>
 {
     pub fn get_and_increment_global_counter(
         &mut self,
@@ -947,12 +942,8 @@ pub trait CrossRuntimeCall {
     fn cross_runtime_originator(&self) -> Option<Address>;
 }
 
-impl<
-        'a,
-        'host,
-        Host: StorageV1 + KeySpaceLoader,
-        R: Registry<Journal = TezosXJournal>,
-    > CrossRuntimeCall for Journal<'a, 'host, Host, R>
+impl<'a, 'host, Host: KeySpaceLoader, R: Registry<Journal = TezosXJournal>>
+    CrossRuntimeCall for Journal<'a, 'host, Host, R>
 {
     fn tezosx_resolve_source_alias(
         &mut self,
@@ -1213,7 +1204,7 @@ pub fn commit_evm_journal_from_external<Host>(
     sequencer_credit: Option<(Address, Wei)>,
 ) -> Result<Vec<Withdrawal>, EvmRunError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     // Cross-runtime callers are classified through their staged alias,
     // never as Native: no caller to classify here.

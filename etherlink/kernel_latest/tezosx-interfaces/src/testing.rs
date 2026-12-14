@@ -11,7 +11,6 @@
 
 use std::cell::{Cell, RefCell};
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezosx_journal::TezosXJournal;
 use tezosx_types::Mutez;
@@ -39,7 +38,7 @@ impl Registry for UnimplementedRegistry {
         _gas_remaining: Gas,
     ) -> Result<(String, crate::AliasResolution), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         unimplemented!("UnimplementedRegistry::ensure_alias")
     }
@@ -52,7 +51,7 @@ impl Registry for UnimplementedRegistry {
         _alias: &str,
     ) -> Result<bool, TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         unimplemented!("UnimplementedRegistry::alias_exists")
     }
@@ -88,7 +87,7 @@ impl Registry for UnimplementedRegistry {
         _gas: Gas,
     ) -> Result<(crate::Classification, Gas), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         unimplemented!("UnimplementedRegistry::read_origin")
     }
@@ -102,7 +101,7 @@ impl Registry for UnimplementedRegistry {
         _budget: &mut Gas,
     ) -> Result<(), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         unimplemented!("UnimplementedRegistry::check_is_native_address")
     }
@@ -114,7 +113,7 @@ impl Registry for UnimplementedRegistry {
         _request: http::Request<Vec<u8>>,
     ) -> http::Response<Vec<u8>>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         unimplemented!("UnimplementedRegistry::serve")
     }
@@ -140,7 +139,7 @@ impl Registry for NotWiredRegistry {
         _gas_remaining: Gas,
     ) -> Result<(String, crate::AliasResolution), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         Err(TezosXRuntimeError::RuntimeNotFound(target_runtime))
     }
@@ -153,7 +152,7 @@ impl Registry for NotWiredRegistry {
         _alias: &str,
     ) -> Result<bool, TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         Err(TezosXRuntimeError::RuntimeNotFound(target_runtime))
     }
@@ -189,7 +188,7 @@ impl Registry for NotWiredRegistry {
         _gas: Gas,
     ) -> Result<(crate::Classification, Gas), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         Err(TezosXRuntimeError::RuntimeNotFound(addr_runtime))
     }
@@ -203,7 +202,7 @@ impl Registry for NotWiredRegistry {
         _budget: &mut Gas,
     ) -> Result<(), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         Err(TezosXRuntimeError::RuntimeNotFound(addr_runtime))
     }
@@ -215,7 +214,7 @@ impl Registry for NotWiredRegistry {
         _request: http::Request<Vec<u8>>,
     ) -> http::Response<Vec<u8>>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         http::Response::builder()
             .status(http::StatusCode::INTERNAL_SERVER_ERROR)
@@ -357,7 +356,7 @@ impl Registry for MockRegistry {
         gas_remaining: Gas,
     ) -> Result<(String, crate::AliasResolution), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         if self
             .alias_creation_out_of_gas_after
@@ -386,7 +385,7 @@ impl Registry for MockRegistry {
         alias: &str,
     ) -> Result<bool, TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         Ok(self.ensure_alias_calls.borrow().iter().any(|(info, rt)| {
             let stored_alias = self.compute_alias(info).unwrap_or_default();
@@ -429,7 +428,7 @@ impl Registry for MockRegistry {
         _budget: Gas,
     ) -> Result<(crate::Classification, Gas), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         Ok((crate::Classification::Unknown, Gas::ZERO))
     }
@@ -443,7 +442,7 @@ impl Registry for MockRegistry {
         budget: &mut Gas,
     ) -> Result<(), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         match self.native_address_rejection_cost {
             Some(cost) => {
@@ -463,7 +462,7 @@ impl Registry for MockRegistry {
         request: http::Request<Vec<u8>>,
     ) -> http::Response<Vec<u8>>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         self.serve_calls.borrow_mut().push(request);
         let counter = journal.michelson.internal_operation_counter();
@@ -561,7 +560,7 @@ impl Registry for StubRegistry {
         gas_remaining: Gas,
     ) -> Result<(String, crate::AliasResolution), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         self.inner.ensure_alias(
             rk,
@@ -582,7 +581,7 @@ impl Registry for StubRegistry {
         alias: &str,
     ) -> Result<bool, TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         self.inner.alias_exists(rk, journal, target_runtime, alias)
     }
@@ -640,7 +639,7 @@ impl Registry for StubRegistry {
         _budget: Gas,
     ) -> Result<(Classification, Gas), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         let count = self.read_count.get();
         self.read_count.set(count + 1);
@@ -663,7 +662,7 @@ impl Registry for StubRegistry {
         _budget: &mut Gas,
     ) -> Result<(), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         Ok(())
     }
@@ -675,7 +674,7 @@ impl Registry for StubRegistry {
         request: http::Request<Vec<u8>>,
     ) -> http::Response<Vec<u8>>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         self.inner.serve(rk, journal, request)
     }

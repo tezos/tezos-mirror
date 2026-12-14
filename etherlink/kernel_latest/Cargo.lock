@@ -3581,7 +3581,6 @@ name = "tezos-storage-latest"
 version = "0.1.0"
 dependencies = [
  "tezos-evm-runtime-latest",
- "tezos-smart-rollup-host",
  "tezos-smart-rollup-keyspace",
  "tezos_crypto_rs",
  "tezos_data_encoding",

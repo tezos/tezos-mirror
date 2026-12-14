@@ -170,7 +170,6 @@ mod test {
     use tezos_ethereum::block::BlockConstants;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-    use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
     proptest! {
@@ -288,7 +287,7 @@ mod test {
 
     fn load_gas_price<Host>(rk: &mut RuntimeKeyspaces<'_, Host>) -> (U256, U256)
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         let bf = crate::retrieve_block_fees(rk).unwrap();
 

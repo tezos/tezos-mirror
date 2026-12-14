@@ -85,10 +85,9 @@ mod tests {
     use super::*;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-    use tezos_smart_rollup_host::{path::RefPath, storage::StorageV1};
 
-    const LEGACY_EVM_VERSION: RefPath =
-        RefPath::assert_from(b"/evm/world_state/evm_version");
+    /// The key of the EVM version in `/evm/world_state`, spelled out.
+    const LEGACY_EVM_VERSION: Key = Key::from_static(b"/evm_version");
 
     const ALL_VERSIONS: [EVMVersion; 5] = [
         EVMVersion::Shanghai,
@@ -145,8 +144,8 @@ mod tests {
 
         assert_eq!(
             keyspaces
-                .host()
-                .store_read_all(&LEGACY_EVM_VERSION)
+                .evm_world_state()
+                .get(&LEGACY_EVM_VERSION)
                 .unwrap(),
             version.to_le_bytes()
         );
@@ -168,8 +167,8 @@ mod tests {
         );
         assert_eq!(
             keyspaces
-                .host()
-                .store_read_all(&LEGACY_EVM_VERSION)
+                .evm_world_state()
+                .get(&LEGACY_EVM_VERSION)
                 .unwrap(),
             default.to_le_bytes()
         );
@@ -180,8 +179,8 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut keyspaces = RuntimeKeyspaces::init(&mut host).unwrap();
         keyspaces
-            .host_mut()
-            .store_write_all(&LEGACY_EVM_VERSION, &[1, 2, 3])
+            .evm_world_state_mut()
+            .set(&LEGACY_EVM_VERSION, [1, 2, 3])
             .unwrap();
 
         assert_eq!(
@@ -190,8 +189,8 @@ mod tests {
         );
         assert_eq!(
             keyspaces
-                .host()
-                .store_read_all(&LEGACY_EVM_VERSION)
+                .evm_world_state()
+                .get(&LEGACY_EVM_VERSION)
                 .unwrap(),
             [1, 2, 3]
         );

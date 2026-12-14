@@ -39,7 +39,6 @@ use crate::{
         runtime_gateway::RuntimeGateway::RuntimeGatewayCalls,
     },
 };
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezosx_journal::OriginalSource;
 
@@ -382,7 +381,7 @@ fn charge_delegated_storage_cost(
 /// DELEGATECALL/CALLCODE guard, or the initial `ORIGIN_OF_BASE_COST`
 /// charge — those stay in the outer dispatch arm.
 fn dispatch_origin_of<
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 >(
     rk: &RuntimeKeyspaces<'_, Host>,
@@ -452,7 +451,7 @@ fn reject_same_runtime_target(
 /// ABI-encoding.  Does **not** handle the non-payable check, DELEGATECALL/CALLCODE
 /// guard, or the initial `RESOLVE_ADDRESS_BASE_COST` charge.
 fn dispatch_resolve_address<
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 >(
     rk: &RuntimeKeyspaces<'_, Host>,
@@ -569,7 +568,7 @@ fn burn_gateway_residual<'j, 'host, CTX, Host, R>(
 ) -> Result<(), CustomPrecompileError>
 where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,
@@ -631,7 +630,7 @@ fn emit_crac_sent<'j, 'host, CTX, Host, R>(
     amount: Wei,
 ) where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,
@@ -673,7 +672,7 @@ fn build_original_source<'j, 'host, CTX, Host, R>(
 ) -> Result<OriginalSource, CustomPrecompileError>
 where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,
@@ -740,7 +739,7 @@ fn capture_original_source<'j, 'host, CTX, Host, R>(
 ) -> Result<OriginalSource, CustomPrecompileError>
 where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,
@@ -767,7 +766,7 @@ fn resolve_original_source<'j, 'host, CTX, Host, R>(
 ) -> Result<OriginalSource, CustomPrecompileError>
 where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,
@@ -789,7 +788,7 @@ fn emit_alias_materialized<'j, 'host, CTX, Host, R>(
     alias_address: Address,
 ) where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,
@@ -825,7 +824,7 @@ fn resolve_aliases<'j, 'host, CTX, Host, R>(
 ) -> Result<(String, String), CustomPrecompileError>
 where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,
@@ -937,7 +936,7 @@ fn inject_tezos_headers_from_context<'j, 'host, CTX, Host, R>(
 ) -> Result<(), CustomPrecompileError>
 where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,
@@ -1010,7 +1009,7 @@ pub(crate) fn runtime_gateway_precompile<'j, 'host, CTX, Host, R>(
 ) -> Result<InterpreterResult, CustomPrecompileError>
 where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,

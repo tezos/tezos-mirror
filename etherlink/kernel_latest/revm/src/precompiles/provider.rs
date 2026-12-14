@@ -35,7 +35,6 @@ use crate::{
 };
 
 use super::constants::DEBUGS;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
 #[derive(Debug, Clone)]
@@ -103,7 +102,7 @@ impl EtherlinkPrecompiles {
     ) -> Result<Option<InterpreterResult>, CustomPrecompileAbort>
     where
         'host: 'j,
-        Host: StorageV1 + KeySpaceLoader + 'host,
+        Host: KeySpaceLoader + 'host,
         R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
         CTX: ContextTr<
             Db = EtherlinkVMDB<'j, 'host, Host, R>,
@@ -175,7 +174,7 @@ impl EtherlinkPrecompiles {
 impl<'j, 'host, CTX, Host, R> PrecompileProvider<CTX> for EtherlinkPrecompiles
 where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,

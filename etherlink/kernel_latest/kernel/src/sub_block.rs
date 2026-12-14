@@ -38,15 +38,12 @@ use tezos_ethereum::{
 use tezos_evm_logging::__trace_kernel_add_attrs;
 use tezos_evm_runtime::extensions::WithGas;
 use tezos_evm_runtime::runtime_keyspaces::{
-    BlueprintKeyspaces, RuntimeKeyspaces, SafeCopyError,
+    BigMapsTreeHost, BlueprintKeyspaces, RuntimeKeyspaces, SafeCopyError,
 };
 use tezos_smart_rollup::types::Timestamp;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
 use tezos_smart_rollup_keyspace::extensions::KeySpaceExtRlp;
-use tezos_smart_rollup_keyspace::{
-    Key, KeySpace, KeySpaceError, KeySpaceLoader, ReadKind,
-};
+use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError, ReadKind};
 use tezos_tezlink::block::OperationsWithReceipts;
 use tezos_tracing::trace_kernel;
 use tezosx_types::{StorageReadErrorKind, Wei};
@@ -206,7 +203,7 @@ pub fn handle_run_transaction<Host>(
     input_data: SingleTxExecutionInput,
 ) -> Result<(), anyhow::Error>
 where
-    Host: StorageV1 + WithGas + KeySpaceLoader,
+    Host: WithGas + BigMapsTreeHost,
 {
     let __attrs = [
         (
@@ -347,7 +344,7 @@ fn revert_failed_block<Host>(
     err: anyhow::Error,
 ) -> anyhow::Error
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: BigMapsTreeHost,
 {
     match safe_rk.revert_safe() {
         Ok(()) => err,
@@ -362,7 +359,7 @@ pub fn assemble_block<Host>(
     input_data: AssembleBlockInput,
 ) -> Result<(), anyhow::Error>
 where
-    Host: StorageV1 + KeySpaceLoader + WasmHost,
+    Host: BigMapsTreeHost + WasmHost,
 {
     let __attrs = [
         (

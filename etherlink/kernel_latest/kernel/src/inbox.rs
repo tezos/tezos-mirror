@@ -43,7 +43,6 @@ use tezos_evm_logging::{log, Level::*};
 use tezos_evm_runtime::runtime_keyspaces::BlueprintKeyspaces;
 
 use tezos_smart_rollup_host::reveal::HostReveal;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
 use tezos_smart_rollup_keyspace::KeySpace;
 
@@ -432,7 +431,7 @@ fn import_dal_attested_slots<Host>(
     slot_indices: &[u8],
 ) -> anyhow::Result<()>
 where
-    Host: StorageV1 + HostReveal,
+    Host: HostReveal,
 {
     // Skip if there are no attested slots
     if slot_indices.is_empty() {
@@ -499,7 +498,7 @@ pub fn handle_input<Host, Mode>(
     common: &CommonConfig,
 ) -> anyhow::Result<()>
 where
-    Host: StorageV1 + HostReveal,
+    Host: HostReveal,
     Mode: Parsable + InputHandler,
 {
     let base = bk.base_mut();
@@ -566,7 +565,7 @@ fn read_and_dispatch_input<Host, Mode>(
     res: &mut Mode::Inbox,
 ) -> anyhow::Result<ReadStatus>
 where
-    Host: StorageV1 + HostReveal + WasmHost,
+    Host: HostReveal + WasmHost,
     Mode: Parsable + InputHandler,
 {
     let input: InputResult<Mode> = read_input(
@@ -608,7 +607,7 @@ pub fn read_proxy_inbox<Host>(
     common: &CommonConfig,
 ) -> Result<Option<ProxyInboxContent>, anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost,
+    Host: HostReveal + WasmHost,
 {
     let mut res = ProxyInboxContent {
         transactions: vec![],
@@ -682,7 +681,7 @@ pub fn read_sequencer_inbox<Host>(
     config_sequencer: &mut SequencerConfig,
 ) -> Result<StageOneStatus, anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost,
+    Host: HostReveal + WasmHost,
 {
     // The mutable variable is used to retrieve the information of whether the
     // inbox was empty or not. As we consume all the inbox in one go, if the
@@ -802,7 +801,7 @@ mod tests {
     use tezos_smart_rollup_encoding::public_key_hash::PublicKeyHash;
     use tezos_smart_rollup_encoding::smart_rollup::SmartRollupAddress;
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
-    use tezos_smart_rollup_host::path::RefPath;
+    use tezos_smart_rollup_keyspace::Key;
     use tezos_smart_rollup_mock::{MockHost, TransferMetadata};
 
     const SMART_ROLLUP_ADDRESS: [u8; 20] = [
@@ -1664,9 +1663,10 @@ mod tests {
             pool_address: H160::from_low_u64_be(42),
             activation_timestamp: Timestamp::from(100i64),
         };
-        let upgrade_path = RefPath::assert_from(b"/common_world_state/sequencer_upgrade");
-        let sequencer_path = RefPath::assert_from(b"/common_world_state/sequencer");
-        host.store_write_all(&sequencer_path, b"a sequencer key")
+        let upgrade_key = Key::from_static(b"/sequencer_upgrade");
+        let sequencer_key = Key::from_static(b"/sequencer");
+        bk.common_world_state_mut()
+            .set(&sequencer_key, b"a sequencer key")
             .unwrap();
 
         handle_input::<_, ProxyInput>(
@@ -1678,7 +1678,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            host.store_read_all(&upgrade_path).unwrap(),
+            bk.common_world_state().get(&upgrade_key).unwrap(),
             upgrade.rlp_bytes().to_vec()
         );
 
@@ -1690,15 +1690,9 @@ mod tests {
             &common,
         )
         .unwrap();
-        assert!(host.store_has(&sequencer_path).unwrap().is_none());
-        for old in [
-            &b"/evm/world_state/sequencer_upgrade"[..],
-            b"/evm/world_state/sequencer",
-        ] {
-            assert!(host
-                .store_has(&RefPath::assert_from(old))
-                .unwrap()
-                .is_none());
+        assert!(!bk.common_world_state().contains(&sequencer_key));
+        for old in [&upgrade_key, &sequencer_key] {
+            assert!(!bk.evm_world_state().contains(old));
         }
     }
 }

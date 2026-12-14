@@ -742,48 +742,37 @@ mod tests {
         assert!(!ks.contains(&META));
     }
 
-    /// The keyspace-backed list must lay its entries out at exactly the
-    /// durable paths the previous `StorageV1`-based list used, so an
-    /// existing on-chain delayed inbox keeps being read after the upgrade.
-    /// Here a keyspace named `/base` with prefix `/delayed-inbox` must land
-    /// data, pointer and metadata under `/base/delayed-inbox/...`.
+    /// The keyspace-backed list must lay its entries out at exactly the keys
+    /// the previous list used, so an existing on-chain delayed inbox keeps
+    /// being read after the upgrade. Here a list with prefix
+    /// `/delayed-inbox` must land data, pointer and metadata under
+    /// `/delayed-inbox/...` of its keyspace.
     #[test]
     fn keyspace_list_lands_at_historical_absolute_paths() {
-        use tezos_smart_rollup_host::path::RefPath;
-        use tezos_smart_rollup_host::storage::StorageV1;
-
         let mut host = MockKernelHost::default();
         let id = Hash([0xab; 8]);
         let elt = 0x42_u8;
-        {
-            let mut ks = host.load_or_create("/base".parse().unwrap()).unwrap();
-            let mut list = LinkedList::new(
-                Key::from_static(b"/delayed-inbox"),
-                Key::from_static(b"/delayed-inbox/meta"),
-                &ks,
-            )
-            .expect("list should be created");
-            list.push(&mut ks, &id, &elt).expect("push should work");
-        }
+        let mut ks = host.load_or_create("/base".parse().unwrap()).unwrap();
+        let mut list = LinkedList::new(
+            Key::from_static(b"/delayed-inbox"),
+            Key::from_static(b"/delayed-inbox/meta"),
+            &ks,
+        )
+        .expect("list should be created");
+        list.push(&mut ks, &id, &elt).expect("push should work");
 
-        // The element data is readable, as raw rlp, at the historical path.
-        let data_path =
-            RefPath::assert_from(b"/base/delayed-inbox/abababababababab/data");
-        let bytes = host
-            .store_read_all(&data_path)
-            .expect("data should be readable at the historical path");
+        // The element data is readable, as raw rlp, at the historical key.
+        let bytes = ks
+            .get(&Key::from_static(b"/delayed-inbox/abababababababab/data"))
+            .expect("data should be readable at the historical key");
         let raw: u8 = rlp::decode(&bytes).expect("data should be valid rlp");
         assert_eq!(raw, elt);
 
-        // The pointer and metadata nodes exist at their historical paths.
-        assert!(host
-            .store_read_all(&RefPath::assert_from(
-                b"/base/delayed-inbox/abababababababab/pointer"
-            ))
-            .is_ok());
-        assert!(host
-            .store_read_all(&RefPath::assert_from(b"/base/delayed-inbox/meta"))
-            .is_ok());
+        // The pointer and metadata nodes exist at their historical keys.
+        assert!(ks.contains(&Key::from_static(
+            b"/delayed-inbox/abababababababab/pointer"
+        )));
+        assert!(ks.contains(&Key::from_static(b"/delayed-inbox/meta")));
     }
 
     fn fill_list(
