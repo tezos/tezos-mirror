@@ -118,11 +118,6 @@ const BIG_MAPS_ROOT: &str = "/tez/big_maps";
 /// The durable path of `/tez/big_maps`, under which each big map has its keyspace.
 pub const BIG_MAPS_ROOT_PATH: RefPath = RefPath::assert_from(BIG_MAPS_ROOT.as_bytes());
 
-/// Whether the big maps are stored in the durable tree under
-/// [`BIG_MAPS_ROOT_PATH`], so that its durable hash covers them: only with the
-/// `irmin-compat` feature.
-pub const BIG_MAPS_IN_DURABLE_TREE: bool = cfg!(feature = "irmin-compat");
-
 /// The id of a big map, which names its keyspace `/tez/big_maps/{id}`, in
 /// decimal: negative for a temporary map.
 ///
@@ -235,15 +230,13 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     /// Errors with [`BigMapError::Loader`], or with
     /// [`BigMapError::UnsupportedInSafeCopy`] if `host` has a prefix without
     /// the `irmin-compat` feature: a safe copy then holds no big map, see
-    /// [`Self::copy_to`]. Nothing is loaded then.
+    /// [`Self::check_host`]. Nothing is loaded then.
     fn get_or_load(
         &mut self,
         host: &mut RawHost<&mut Host>,
         id: &BigMapKeyspaceId,
     ) -> Result<&mut BigMap<Host::KeySpace>, BigMapError> {
-        if !BIG_MAPS_IN_DURABLE_TREE && host.prefix.is_some() {
-            return Err(BigMapError::UnsupportedInSafeCopy);
-        }
+        Self::check_host(host)?;
         match self.loaded.entry(*id) {
             Entry::Occupied(entry) => Ok(entry.into_mut()),
             Entry::Vacant(entry) => Ok(entry.insert(load_big_map(host, id)?)),
@@ -341,18 +334,44 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     }
 }
 
-impl<Host: KeySpaceLoader + StorageV1> BigMaps<Host> {
+/// The big maps of a handle as one durable tree, `/tez/big_maps` under its
+/// prefix, which a safe copy copies and promotes whole. Compiled only with
+/// the `irmin-compat` feature.
+///
+/// The durable storage is then Irmin's, where a keyspace is stored at the
+/// durable path of its name. No other code of the big maps reaches the
+/// durable storage: without the feature, the `impl` below stands for this
+/// one, reaches none, and refuses the big maps of a safe copy.
+#[cfg(feature = "irmin-compat")]
+impl<Host: KeySpaceLoader> BigMaps<Host> {
+    /// The hash of `/tez/big_maps` while it does not exist.
+    const NO_HASH: [u8; 32] = [0; 32];
+
+    /// The durable path of the big maps under `prefix`, if any: the tree
+    /// `/tez/big_maps` of the handle with that prefix, in which each map has
+    /// its keyspace.
+    ///
+    /// Errors with the [`PathError`] of the concatenation if it exceeds the
+    /// path size limit.
+    fn root(prefix: Option<&OwnedPath>) -> Result<OwnedPath, PathError> {
+        match prefix {
+            None => Ok(OwnedPath::from(BIG_MAPS_ROOT_PATH)),
+            Some(prefix) => concat(prefix, &BIG_MAPS_ROOT_PATH),
+        }
+    }
+
+    /// Accepts `host`, the host of a handle, with or without a prefix: a safe
+    /// copy holds every big map of the handle it copies, see
+    /// [`Self::copy_to`].
+    fn check_host(_host: &RawHost<&mut Host>) -> Result<(), BigMapError> {
+        Ok(())
+    }
+
     /// Copies the big maps of the handle under `to`, the prefix of a safe
     /// copy of it: the whole tree `/tez/big_maps` under the prefix of
     /// `host`, the host of the handle, in one durable copy, whatever maps
     /// the handle loaded. Copies nothing if the handle stores no map: the
     /// caller has deleted what was under `to`.
-    ///
-    /// Copies no big map without the `irmin-compat` feature: the durable
-    /// storage is then NDS, where a keyspace is not stored at the durable
-    /// path of its name, and a durable copy carries no map. The safe copy
-    /// holds no big map, and refuses every access to one, see
-    /// [`Self::get_or_load`].
     ///
     /// Errors with [`SafeCopyError::Path`] if a big maps root exceeds the
     /// path size limit, or with [`SafeCopyError::Storage`] with the error of
@@ -361,40 +380,15 @@ impl<Host: KeySpaceLoader + StorageV1> BigMaps<Host> {
         &self,
         host: &mut RawHost<&mut Host>,
         to: &OwnedPath,
-    ) -> Result<(), SafeCopyError> {
-        if !BIG_MAPS_IN_DURABLE_TREE {
-            return Ok(());
-        }
-        let from = big_maps_root(host.prefix.as_ref())?;
+    ) -> Result<(), SafeCopyError>
+    where
+        Host: StorageV1,
+    {
+        let from = Self::root(host.prefix.as_ref())?;
         if host.host.store_has(&from)?.is_none() {
             return Ok(());
         }
-        host.host.store_copy(&from, &big_maps_root(Some(to))?)?;
-        Ok(())
-    }
-
-    /// Promotes the big maps of a safe copy of the handle, stored under
-    /// `from`, the prefix of the copy: loads through `host`, the host of the
-    /// handle, the maps in `copy`, those the copy loaded, that the handle
-    /// does not hold yet, backs up each map in `copy` for the top of the
-    /// `height` savepoints open on the handle, see [`Self::load_missing`],
-    /// drops `copy`, then moves the big maps of the copy over the handle's,
-    /// see [`Self::move_from`].
-    ///
-    /// Errors with [`SafeCopyError::BigMap`] if a map cannot be loaded or
-    /// backed up, see [`Self::load_missing`]. Errors with
-    /// [`SafeCopyError::Path`] or [`SafeCopyError::Storage`] if the move
-    /// fails, see [`Self::move_from`]. Nothing is moved then.
-    fn promote(
-        &mut self,
-        copy: LoadedMaps<Host::KeySpace>,
-        host: &mut RawHost<&mut Host>,
-        from: &OwnedPath,
-        height: usize,
-    ) -> Result<(), SafeCopyError> {
-        self.load_missing(&copy, host, height)?;
-        drop(copy);
-        self.move_from(host, from)?;
+        host.host.store_copy(&from, &Self::root(Some(to))?)?;
         Ok(())
     }
 
@@ -407,27 +401,87 @@ impl<Host: KeySpaceLoader + StorageV1> BigMaps<Host> {
     /// [`RuntimeKeyspaces::resume_safe`] wrote before and has not loaded
     /// since. If no map is stored under `from`, none is left to the handle.
     ///
-    /// Moves no big map without the `irmin-compat` feature: a safe copy
-    /// holds none, see [`Self::copy_to`].
-    ///
     /// Errors with [`SafeCopyError::Path`] if a big maps root exceeds the
     /// path size limit, or with [`SafeCopyError::Storage`] with the error of
-    /// the durable storage.
+    /// the durable storage: nothing is moved.
     fn move_from(
         &self,
         host: &mut RawHost<&mut Host>,
         from: &OwnedPath,
-    ) -> Result<(), SafeCopyError> {
-        if !BIG_MAPS_IN_DURABLE_TREE {
-            return Ok(());
-        }
-        let from = big_maps_root(Some(from))?;
-        let to = big_maps_root(host.prefix.as_ref())?;
+    ) -> Result<(), SafeCopyError>
+    where
+        Host: StorageV1,
+    {
+        let from = Self::root(Some(from))?;
+        let to = Self::root(host.prefix.as_ref())?;
         if host.host.store_has(&from)?.is_none() {
             return Ok(delete_if_present(host.host, &to)?);
         }
         host.host.store_move(&from, &to)?;
         Ok(())
+    }
+
+    /// The durable hash of the big maps stored under the prefix of `host`,
+    /// the host of a handle: the hash of the whole tree `/tez/big_maps`, or
+    /// [`Self::NO_HASH`] while it does not exist.
+    ///
+    /// Errors with [`RuntimeError::PathNotFound`] if the root exceeds the
+    /// path size limit, or with the error of the durable storage.
+    fn hash(host: &RawHost<&mut Host>) -> Result<Option<[u8; 32]>, RuntimeError>
+    where
+        Host: StorageV1,
+    {
+        let root =
+            Self::root(host.prefix.as_ref()).map_err(|_| RuntimeError::PathNotFound)?;
+        let hash = match host.host.store_has(&root)? {
+            None => Self::NO_HASH,
+            Some(_) => host.host.store_get_hash(&root)?,
+        };
+        Ok(Some(hash))
+    }
+}
+
+/// The big maps of a handle without the `irmin-compat` feature, in place of
+/// the `impl` above.
+///
+/// The durable storage is then NDS, where a keyspace is not stored at the
+/// durable path of its name: no durable tree holds the big maps, so a safe
+/// copy holds none, and refuses every access to one, see
+/// [`Self::check_host`]. Nothing here reaches the durable storage.
+#[cfg(not(feature = "irmin-compat"))]
+impl<Host: KeySpaceLoader> BigMaps<Host> {
+    /// Refuses `host` if it is the host of a safe copy, the one with a
+    /// prefix: a safe copy holds no big map.
+    ///
+    /// Errors with [`BigMapError::UnsupportedInSafeCopy`] then.
+    fn check_host(host: &RawHost<&mut Host>) -> Result<(), BigMapError> {
+        if host.prefix.is_some() {
+            return Err(BigMapError::UnsupportedInSafeCopy);
+        }
+        Ok(())
+    }
+
+    /// Copies nothing: a safe copy holds no big map.
+    fn copy_to(
+        &self,
+        _host: &mut RawHost<&mut Host>,
+        _to: &OwnedPath,
+    ) -> Result<(), SafeCopyError> {
+        Ok(())
+    }
+
+    /// Moves nothing: a safe copy holds no big map.
+    fn move_from(
+        &self,
+        _host: &mut RawHost<&mut Host>,
+        _from: &OwnedPath,
+    ) -> Result<(), SafeCopyError> {
+        Ok(())
+    }
+
+    /// No hash: no durable tree holds the big maps.
+    fn hash(_host: &RawHost<&mut Host>) -> Result<Option<[u8; 32]>, RuntimeError> {
+        Ok(None)
     }
 }
 
@@ -793,10 +847,11 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
     /// maps included.
     ///
     /// The big maps are moved all at once, loaded or not, see
-    /// [`BigMaps::promote`]: `self` then holds the big maps as the copy left
-    /// them, loads the maps the copy loaded, backs each up for its top
-    /// savepoint before the move, and keeps them. Without the `irmin-compat`
-    /// feature, the copy holds no big map and none is moved.
+    /// [`BigMaps::move_from`]: `self` then holds the big maps as the copy left
+    /// them. It first loads the maps the copy loaded, backs each up for its
+    /// top savepoint, see [`BigMaps::load_missing`], and keeps them. Without
+    /// the `irmin-compat` feature, the copy holds no big map and none is
+    /// moved.
     ///
     /// Errors with [`SafeCopyError::Path`] if the copy prefix or a big maps
     /// root exceeds the path size limit. Nothing is moved in that case.
@@ -817,7 +872,9 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
         } = keyspaces;
         let height = self.michelson_savepoints();
         self.big_maps
-            .promote(big_maps, &mut self.host, &prefix, height)?;
+            .load_missing(&big_maps, &mut self.host, height)?;
+        drop(big_maps);
+        self.big_maps.move_from(&mut self.host, &prefix)?;
         self.keyspaces
             .zip_mut(&mut keyspaces, |keyspace, copy| keyspace.move_from(copy));
         drop(keyspaces);
@@ -845,6 +902,18 @@ impl<Host: KeySpaceLoader + StorageV1> RuntimeKeyspaces<'_, Host> {
         drop(self.keyspaces);
         delete_if_present(self.host.host, &prefix)?;
         Ok(())
+    }
+
+    /// The durable hash of the `/tez/big_maps` of `self`, the tree under its
+    /// prefix in which each of its big maps has its keyspace, or 32 zero
+    /// bytes while it does not exist, see [`BigMaps::hash`].
+    ///
+    /// `None` without the `irmin-compat` feature: no durable tree holds the
+    /// big maps then, and the durable storage is not read.
+    ///
+    /// Errors with the error of the durable storage.
+    pub fn big_maps_hash(&self) -> Result<Option<[u8; 32]>, RuntimeError> {
+        BigMaps::hash(&self.host)
     }
 }
 
@@ -889,23 +958,6 @@ fn delete_if_present(
         return Ok(());
     }
     host.store_delete(path)
-}
-
-/// The durable path of the big maps under `prefix`, if any: the tree
-/// `/tez/big_maps` of the handle with that prefix, in which each map has its
-/// keyspace.
-///
-/// It holds the big maps only with the `irmin-compat` feature: the durable
-/// storage is then Irmin's, where a keyspace is stored at the durable path of
-/// its name. Under NDS it is not, and no durable path holds the big maps.
-///
-/// Errors with the [`PathError`] of the concatenation if it exceeds the path
-/// size limit.
-fn big_maps_root(prefix: Option<&OwnedPath>) -> Result<OwnedPath, PathError> {
-    match prefix {
-        None => Ok(OwnedPath::from(BIG_MAPS_ROOT_PATH)),
-        Some(prefix) => concat(prefix, &BIG_MAPS_ROOT_PATH),
-    }
 }
 
 /// The prefix of a safe copy of a handle with `prefix`: `/tmp` and `prefix`.
@@ -2003,12 +2055,14 @@ mod tests {
     }
 
     /// Without `irmin-compat`, a safe copy holds no big map: an access fails
-    /// rather than read an empty map, or write what no promote keeps.
+    /// rather than read an empty map, or write what no promote keeps. No
+    /// durable tree holds the big maps, so they have no durable hash.
     #[cfg(not(feature = "irmin-compat"))]
     #[test]
     fn a_safe_copy_refuses_the_big_maps_without_irmin_compat() {
         let mut host = host_with_map();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(rk.big_maps_hash(), Ok(None));
         {
             let mut copy = rk.start_safe().unwrap();
             assert_eq!(
@@ -2020,6 +2074,7 @@ mod tests {
                 Some(BigMapError::UnsupportedInSafeCopy)
             );
             assert!(copy.big_maps.loaded.is_empty());
+            assert_eq!(copy.big_maps_hash(), Ok(None));
             let keyspaces = copy.into_keyspaces().unwrap();
             rk.promote_from(keyspaces).unwrap();
         }
@@ -2648,6 +2703,7 @@ mod tests {
                 .unwrap();
             let in_copy = big_maps_hash(copy.host());
             assert_ne!(in_copy, big_maps_hash(&*copy.host().host));
+            assert_eq!(copy.big_maps_hash().unwrap(), in_copy);
             let keyspaces = copy.into_keyspaces().unwrap();
             rk.promote_from(keyspaces).unwrap();
             in_copy
