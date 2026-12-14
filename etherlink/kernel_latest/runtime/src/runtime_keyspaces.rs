@@ -1238,6 +1238,12 @@ mod tests {
                 .unwrap(),
             b"live"
         );
+        bk.base_mut().set(&PROBE, b"live").unwrap();
+        assert_eq!(
+            host.store_read_all(&RefPath::assert_from(b"/base/probe"))
+                .unwrap(),
+            b"live"
+        );
         // The world states and `/kernel` are still held: they cannot be
         // loaded again.
         for name in [
