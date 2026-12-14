@@ -37,7 +37,6 @@ use tezos_evm_runtime::runtime_keyspaces::{
 };
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::Timestamp;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WASM_CHUNK_SIZE;
 use tezos_smart_rollup_keyspace::extensions::KeySpaceExtBin;
 use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError, KeySpaceLoader};
@@ -109,7 +108,7 @@ impl Default for InterpretContext {
     }
 }
 
-pub struct TcCtx<'operation, 'host, Host: KeySpaceLoader + StorageV1> {
+pub struct TcCtx<'operation, 'host, Host: KeySpaceLoader> {
     pub rk: &'operation mut RuntimeKeyspaces<'host, Host>,
     pub operation_gas: &'operation mut crate::gas::TezlinkOperationGas,
     pub big_map_diff: BTreeMap<Zarith, StorageDiff>,
@@ -179,7 +178,7 @@ pub struct ExecCtx {
     pub contract_account: TezosOriginatedAccount,
 }
 
-pub struct Ctx<'a, 'operation, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry> {
+pub struct Ctx<'a, 'operation, 'host, Host: KeySpaceLoader, R: Registry> {
     pub tc_ctx: &'a mut TcCtx<'operation, 'host, Host>,
     pub exec_ctx: ExecCtx,
     pub operation_ctx: &'a mut OperationCtx<'operation>,
@@ -231,9 +230,7 @@ impl ExecCtx {
     }
 }
 
-impl<'a, 'host, Host: KeySpaceLoader + StorageV1> TypecheckingCtx<'a>
-    for TcCtx<'a, 'host, Host>
-{
+impl<'a, 'host, Host: KeySpaceLoader> TypecheckingCtx<'a> for TcCtx<'a, 'host, Host> {
     fn gas(&mut self) -> &mut mir::gas::Gas {
         &mut self.operation_gas.remaining
     }
@@ -298,7 +295,7 @@ impl<'a, 'host, Host: KeySpaceLoader + StorageV1> TypecheckingCtx<'a>
     }
 }
 
-impl<'a, Host: KeySpaceLoader + StorageV1, R: Registry> TypecheckingCtx<'a>
+impl<'a, Host: KeySpaceLoader, R: Registry> TypecheckingCtx<'a>
     for Ctx<'_, '_, '_, Host, R>
 {
     fn gas(&mut self) -> &mut mir::gas::Gas {
@@ -364,9 +361,7 @@ pub fn read_address_counter(
         .0)
 }
 
-impl<'a, Host: KeySpaceLoader + StorageV1, R: Registry> CtxTrait<'a>
-    for Ctx<'_, 'a, '_, Host, R>
-{
+impl<'a, Host: KeySpaceLoader, R: Registry> CtxTrait<'a> for Ctx<'_, 'a, '_, Host, R> {
     fn sender(&self) -> AddressHash {
         self.exec_ctx.sender.clone()
     }
@@ -704,7 +699,7 @@ pub fn enshrined_synthetic_views(
     }
 }
 
-impl<'a, Host: KeySpaceLoader + StorageV1, R: Registry> Ctx<'_, 'a, '_, Host, R> {
+impl<'a, Host: KeySpaceLoader, R: Registry> Ctx<'_, 'a, '_, Host, R> {
     /// Body of the `originOf` arm of
     /// [`try_dispatch_enshrined_view`](CtxTrait::try_dispatch_enshrined_view).
     ///
@@ -951,9 +946,7 @@ pub trait HasRegistry {
 /// `&mut self` exclusively and conflict. Implementers construct the
 /// tuple via direct field access so the borrow checker accepts the
 /// distinct-field split.
-pub trait HasCrossRuntime<'host, Host: StorageV1 + KeySpaceLoader>:
-    HasJournal + HasRegistry
-{
+pub trait HasCrossRuntime<'host, Host: KeySpaceLoader>: HasJournal + HasRegistry {
     fn cross_runtime_split(
         &mut self,
     ) -> (
@@ -968,15 +961,15 @@ pub trait HasCrossRuntime<'host, Host: StorageV1 + KeySpaceLoader>:
     fn internal_operation_counter_mut(&mut self) -> &mut u128;
 }
 
-impl<'a, 'operation, 'host, Host: KeySpaceLoader + StorageV1, R: Registry>
-    HasContractAccount for Ctx<'a, 'operation, 'host, Host, R>
+impl<'a, 'operation, 'host, Host: KeySpaceLoader, R: Registry> HasContractAccount
+    for Ctx<'a, 'operation, 'host, Host, R>
 {
     fn contract_account(&self) -> &TezosOriginatedAccount {
         &self.exec_ctx.contract_account
     }
 }
 
-impl<'a, 'operation, 'host, Host: KeySpaceLoader + StorageV1, R: Registry> HasOriginLookup
+impl<'a, 'operation, 'host, Host: KeySpaceLoader, R: Registry> HasOriginLookup
     for Ctx<'a, 'operation, 'host, Host, R>
 {
     fn read_origin_for_address(
@@ -987,7 +980,7 @@ impl<'a, 'operation, 'host, Host: KeySpaceLoader + StorageV1, R: Registry> HasOr
     }
 }
 
-impl<'a, 'operation, 'host, Host: KeySpaceLoader + StorageV1, R: Registry> HasJournal
+impl<'a, 'operation, 'host, Host: KeySpaceLoader, R: Registry> HasJournal
     for Ctx<'a, 'operation, 'host, Host, R>
 {
     fn journal(&mut self) -> &mut tezosx_journal::TezosXJournal {
@@ -995,7 +988,7 @@ impl<'a, 'operation, 'host, Host: KeySpaceLoader + StorageV1, R: Registry> HasJo
     }
 }
 
-impl<'a, 'operation, 'host, Host: KeySpaceLoader + StorageV1, R: Registry> HasRegistry
+impl<'a, 'operation, 'host, Host: KeySpaceLoader, R: Registry> HasRegistry
     for Ctx<'a, 'operation, 'host, Host, R>
 {
     type R = R;
@@ -1004,7 +997,7 @@ impl<'a, 'operation, 'host, Host: KeySpaceLoader + StorageV1, R: Registry> HasRe
     }
 }
 
-impl<'a, 'operation, 'host, Host: KeySpaceLoader + StorageV1, R: Registry>
+impl<'a, 'operation, 'host, Host: KeySpaceLoader, R: Registry>
     HasCrossRuntime<'host, Host> for Ctx<'a, 'operation, 'host, Host, R>
 {
     fn cross_runtime_split(
@@ -1022,7 +1015,7 @@ impl<'a, 'operation, 'host, Host: KeySpaceLoader + StorageV1, R: Registry>
     }
 }
 
-impl<'operation, 'host, Host: KeySpaceLoader + StorageV1> HasOriginLookup
+impl<'operation, 'host, Host: KeySpaceLoader> HasOriginLookup
     for TcCtx<'operation, 'host, Host>
 {
     fn read_origin_for_address(
@@ -1033,25 +1026,19 @@ impl<'operation, 'host, Host: KeySpaceLoader + StorageV1> HasOriginLookup
     }
 }
 
-impl<Host: KeySpaceLoader + StorageV1, R: Registry> HasOperationGas
-    for Ctx<'_, '_, '_, Host, R>
-{
+impl<Host: KeySpaceLoader, R: Registry> HasOperationGas for Ctx<'_, '_, '_, Host, R> {
     fn operation_gas(&mut self) -> &mut crate::gas::TezlinkOperationGas {
         self.tc_ctx.operation_gas
     }
 }
 
-impl<Host: KeySpaceLoader + StorageV1, R: Registry> HasSourcePublicKey
-    for Ctx<'_, '_, '_, Host, R>
-{
+impl<Host: KeySpaceLoader, R: Registry> HasSourcePublicKey for Ctx<'_, '_, '_, Host, R> {
     fn source_public_key(&self) -> &[u8] {
         self.operation_ctx.source_public_key
     }
 }
 
-impl<Host: KeySpaceLoader + StorageV1, R: Registry> HasCracChainDepth
-    for Ctx<'_, '_, '_, Host, R>
-{
+impl<Host: KeySpaceLoader, R: Registry> HasCracChainDepth for Ctx<'_, '_, '_, Host, R> {
     fn crac_chain_depth(&self) -> u32 {
         self.operation_ctx.crac_chain_depth
     }
@@ -1061,7 +1048,7 @@ impl<Host: KeySpaceLoader + StorageV1, R: Registry> HasCracChainDepth
     }
 }
 
-impl<Host: KeySpaceLoader + StorageV1, R: Registry> HasDelegatedStorageCost
+impl<Host: KeySpaceLoader, R: Registry> HasDelegatedStorageCost
     for Ctx<'_, '_, '_, Host, R>
 {
     fn delegated_storage_cost(&self) -> Mutez {
@@ -1078,7 +1065,7 @@ impl<Host: KeySpaceLoader + StorageV1, R: Registry> HasDelegatedStorageCost
     }
 }
 
-impl<Host: KeySpaceLoader + StorageV1> TcCtx<'_, '_, Host> {
+impl<Host: KeySpaceLoader> TcCtx<'_, '_, Host> {
     /// Insert in the context a big_map diff that represents an allocation
     fn big_map_diff_alloc(&mut self, id: Zarith, key_type: Vec<u8>, value_type: Vec<u8>) {
         let allocation = StorageDiff::Alloc(Alloc {
@@ -1299,9 +1286,7 @@ fn set_total_bytes(
     Ok(())
 }
 
-impl<'a, 'host, Host: KeySpaceLoader + StorageV1> LazyStorage<'a>
-    for TcCtx<'a, 'host, Host>
-{
+impl<'a, 'host, Host: KeySpaceLoader> LazyStorage<'a> for TcCtx<'a, 'host, Host> {
     /// The kernel's metered implementation: this is the one that has to bite,
     /// since the end-of-execution walk runs here over an attacker-shaped value
     /// inside a 4 GiB heap and against the PVM's tick ceiling.
@@ -1609,7 +1594,7 @@ pub mod tests {
 
     /// Dump a single standalone big map through [dump_big_map_updates] by
     /// wrapping it in a value, then unwrap the mutated map back out.
-    fn dump_one<'a, Host: KeySpaceLoader + StorageV1>(
+    fn dump_one<'a, Host: KeySpaceLoader>(
         ctx: &mut TcCtx<'a, '_, Host>,
         started: &[BigMapId],
         map: BigMap<'a>,
@@ -1651,7 +1636,7 @@ pub mod tests {
         };
     }
 
-    pub fn assert_big_map_eq<'a, Host: KeySpaceLoader + StorageV1>(
+    pub fn assert_big_map_eq<'a, Host: KeySpaceLoader>(
         ctx: &mut TcCtx<'a, '_, Host>,
         arena: &'a Arena<Micheline<'a>>,
         id: &BigMapId,
@@ -1697,7 +1682,7 @@ pub mod tests {
             .is_some()
     }
 
-    fn assert_big_map_removed<'a, Host: KeySpaceLoader + StorageV1>(
+    fn assert_big_map_removed<'a, Host: KeySpaceLoader>(
         ctx: &mut TcCtx<'a, '_, Host>,
         id: &BigMapId,
     ) {
@@ -3453,7 +3438,7 @@ pub(crate) mod mock {
     /// independently) so tests can construct `MockCtx` from a long-lived
     /// host and shorter-lived journal/registry locals without forcing the
     /// borrow checker to unify them under a single `'a`.
-    pub struct MockCtx<'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry> {
+    pub struct MockCtx<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> {
         pub rk: &'rk mut RuntimeKeyspaces<'host, Host>,
         pub journal: &'j mut tezosx_journal::TezosXJournal,
         pub registry: &'r R,
@@ -3472,7 +3457,7 @@ pub(crate) mod mock {
         pub address_registry: HashMap<AddressHash, BigUint>,
     }
 
-    impl<'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry>
+    impl<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry>
         MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
         pub fn new(
@@ -3509,8 +3494,8 @@ pub(crate) mod mock {
         }
     }
 
-    impl<'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry>
-        HasCracChainDepth for MockCtx<'rk, 'j, 'r, 'host, Host, R>
+    impl<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> HasCracChainDepth
+        for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
         fn crac_chain_depth(&self) -> u32 {
             self.crac_chain_depth
@@ -3521,8 +3506,8 @@ pub(crate) mod mock {
         }
     }
 
-    impl<'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry>
-        HasDelegatedStorageCost for MockCtx<'rk, 'j, 'r, 'host, Host, R>
+    impl<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> HasDelegatedStorageCost
+        for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
         fn delegated_storage_cost(&self) -> Mutez {
             self.delegated_storage_cost
@@ -3537,7 +3522,7 @@ pub(crate) mod mock {
         }
     }
 
-    impl<'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry> HasJournal
+    impl<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> HasJournal
         for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
         fn journal(&mut self) -> &mut tezosx_journal::TezosXJournal {
@@ -3545,7 +3530,7 @@ pub(crate) mod mock {
         }
     }
 
-    impl<'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry> HasRegistry
+    impl<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> HasRegistry
         for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
         type R = R;
@@ -3554,7 +3539,7 @@ pub(crate) mod mock {
         }
     }
 
-    impl<'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry>
+    impl<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry>
         HasCrossRuntime<'host, Host> for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
         fn cross_runtime_split(
@@ -3572,8 +3557,8 @@ pub(crate) mod mock {
         }
     }
 
-    impl<'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry>
-        HasOriginLookup for MockCtx<'rk, 'j, 'r, 'host, Host, R>
+    impl<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> HasOriginLookup
+        for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
         fn read_origin_for_address(
             &self,
@@ -3583,32 +3568,32 @@ pub(crate) mod mock {
         }
     }
 
-    impl<'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry>
-        HasContractAccount for MockCtx<'rk, 'j, 'r, 'host, Host, R>
+    impl<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> HasContractAccount
+        for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
         fn contract_account(&self) -> &TezosOriginatedAccount {
             &self.contract_account
         }
     }
 
-    impl<'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry>
-        HasOperationGas for MockCtx<'rk, 'j, 'r, 'host, Host, R>
+    impl<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> HasOperationGas
+        for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
         fn operation_gas(&mut self) -> &mut crate::gas::TezlinkOperationGas {
             &mut self.operation_gas
         }
     }
 
-    impl<'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry>
-        HasSourcePublicKey for MockCtx<'rk, 'j, 'r, 'host, Host, R>
+    impl<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> HasSourcePublicKey
+        for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
         fn source_public_key(&self) -> &[u8] {
             &[]
         }
     }
 
-    impl<'a, 'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry>
-        TypecheckingCtx<'a> for MockCtx<'rk, 'j, 'r, 'host, Host, R>
+    impl<'a, 'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> TypecheckingCtx<'a>
+        for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
         fn gas(&mut self) -> &mut mir::gas::Gas {
             &mut self.operation_gas.remaining
@@ -3629,8 +3614,8 @@ pub(crate) mod mock {
         }
     }
 
-    impl<'a, 'rk, 'j, 'r, 'host, Host: StorageV1 + KeySpaceLoader, R: Registry>
-        CtxTrait<'a> for MockCtx<'rk, 'j, 'r, 'host, Host, R>
+    impl<'a, 'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> CtxTrait<'a>
+        for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
         fn sender(&self) -> AddressHash {
             self.sender.clone()

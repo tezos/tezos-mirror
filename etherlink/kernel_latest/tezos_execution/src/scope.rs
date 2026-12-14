@@ -25,15 +25,13 @@ use tezosx_journal::TezosXJournal;
 /// Reaches the keyspace handle under one of the kernel's context values.
 pub trait ScopeRuntimeKeyspace<'h> {
     /// The durable host under the handle.
-    type Host: StorageV1 + KeySpaceLoader + 'h;
+    type Host: KeySpaceLoader + 'h;
 
     /// Returns the keyspace handle.
     fn rk_mut(&mut self) -> &mut RuntimeKeyspaces<'h, Self::Host>;
 }
 
-impl<'h, Host: StorageV1 + KeySpaceLoader> ScopeRuntimeKeyspace<'h>
-    for RuntimeKeyspaces<'h, Host>
-{
+impl<'h, Host: KeySpaceLoader> ScopeRuntimeKeyspace<'h> for RuntimeKeyspaces<'h, Host> {
     type Host = Host;
 
     fn rk_mut(&mut self) -> &mut RuntimeKeyspaces<'h, Host> {
@@ -41,9 +39,7 @@ impl<'h, Host: StorageV1 + KeySpaceLoader> ScopeRuntimeKeyspace<'h>
     }
 }
 
-impl<'h, Host: KeySpaceLoader + StorageV1> ScopeRuntimeKeyspace<'h>
-    for TcCtx<'_, 'h, Host>
-{
+impl<'h, Host: KeySpaceLoader> ScopeRuntimeKeyspace<'h> for TcCtx<'_, 'h, Host> {
     type Host = Host;
 
     fn rk_mut(&mut self) -> &mut RuntimeKeyspaces<'h, Host> {

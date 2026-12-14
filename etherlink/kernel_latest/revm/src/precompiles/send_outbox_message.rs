@@ -46,7 +46,6 @@ use evm_types::{
     CustomPrecompileAbort, CustomPrecompileError, DatabasePrecompileStateChanges,
     IntoWithRemainder,
 };
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeySpaceError, KeySpaceLoader};
 use tezosx_types::StorageReadErrorKind;
 
@@ -285,7 +284,7 @@ fn send_outbox_methods<'j, 'host, CTX, Host, R>(
 ) -> Result<Bytes, SendOutboxRevertReason>
 where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,
@@ -477,7 +476,7 @@ pub(crate) fn send_outbox_message_precompile<'j, 'host, CTX, Host, R>(
 ) -> Result<InterpreterResult, CustomPrecompileError>
 where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,

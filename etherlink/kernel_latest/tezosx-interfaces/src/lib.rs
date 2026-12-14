@@ -21,7 +21,6 @@ pub use tezosx_types::{
 #[cfg(feature = "testing")]
 use primitive_types::U256;
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-use tezos_smart_rollup_host::storage::StorageV1;
 #[cfg(feature = "testing")]
 use tezos_smart_rollup_keyspace::KeySpace;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
@@ -96,7 +95,7 @@ pub trait Registry {
         gas_remaining: Gas,
     ) -> Result<(String, AliasResolution), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader;
+        Host: KeySpaceLoader;
 
     fn alias_exists<Host>(
         &self,
@@ -106,7 +105,7 @@ pub trait Registry {
         alias: &str,
     ) -> Result<bool, TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader;
+        Host: KeySpaceLoader;
 
     /// Derive the alias naming `alias_info.native_address` inside
     /// `alias_info.runtime`.
@@ -151,7 +150,7 @@ pub trait Registry {
         budget: Gas,
     ) -> Result<(Classification, Gas /* consumed */), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader;
+        Host: KeySpaceLoader;
 
     /// Check that `address` is provably native to `addr_runtime`, i.e. that
     /// it is not an alias, by dispatching to that runtime's
@@ -173,7 +172,7 @@ pub trait Registry {
         budget: &mut Gas,
     ) -> Result<(), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader;
+        Host: KeySpaceLoader;
 
     /// Route an HTTP request to the appropriate runtime based on the URL host.
     fn serve<Host>(
@@ -183,7 +182,7 @@ pub trait Registry {
         request: http::Request<Vec<u8>>,
     ) -> http::Response<Vec<u8>>
     where
-        Host: StorageV1 + KeySpaceLoader;
+        Host: KeySpaceLoader;
 }
 
 pub trait RuntimeInterface {
@@ -204,7 +203,7 @@ pub trait RuntimeInterface {
         gas_remaining: Gas,
     ) -> Result<AliasResolution, TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader;
+        Host: KeySpaceLoader;
 
     fn alias_exists<Host>(
         &self,
@@ -213,7 +212,7 @@ pub trait RuntimeInterface {
         alias: &str,
     ) -> Result<bool, TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader;
+        Host: KeySpaceLoader;
 
     fn compute_alias(&self, native_address: &[u8]) -> Result<String, TezosXRuntimeError>;
 
@@ -235,7 +234,7 @@ pub trait RuntimeInterface {
         request: http::Request<Vec<u8>>,
     ) -> http::Response<Vec<u8>>
     where
-        Host: StorageV1 + KeySpaceLoader;
+        Host: KeySpaceLoader;
 
     /// The URL host that identifies this runtime in HTTP requests routed
     /// by the registry (e.g. `"tezos"`, `"ethereum"`).
@@ -275,7 +274,7 @@ pub trait RuntimeInterface {
         budget: Gas,
     ) -> Result<(Classification, Gas /* consumed */), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader;
+        Host: KeySpaceLoader;
 
     /// Check that `address` is provably native to this runtime, i.e. that it
     /// is not an alias, consuming the cost of the check from `budget`, even
@@ -296,7 +295,7 @@ pub trait RuntimeInterface {
         budget: &mut Gas,
     ) -> Result<(), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader;
+        Host: KeySpaceLoader;
 
     #[cfg(feature = "testing")]
     fn string_from_address(&self, address: &[u8]) -> Result<String, TezosXRuntimeError>;

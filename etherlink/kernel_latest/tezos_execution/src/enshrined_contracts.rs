@@ -23,7 +23,6 @@ use std::collections::HashMap;
 use tezos_crypto_rs::hash::ContractKt1Hash;
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_protocol::contract::Contract;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeyError, KeySpace, KeySpaceError, KeySpaceLoader};
 use tezos_tezlink::block::AppliedOperation;
 use tezos_tezlink::operation_result::{
@@ -232,7 +231,7 @@ pub(crate) fn execute_enshrined_contract<'a, 'host, Host>(
               + HasDelegatedStorageCost),
 ) -> Result<Vec<OperationInfo<'a>>, CracError>
 where
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
 {
     let typed = typecheck_entrypoint_value(contract, entrypoint, &value, ctx)?;
     match contract {
@@ -801,7 +800,7 @@ fn materialize_alias<'a, 'host, Host>(
     typed: TypedValue<'a>,
 ) -> Result<Vec<OperationInfo<'a>>, TransferError>
 where
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
 {
     let to_transfer_error = |e: TezosXRuntimeError| match e {
         TezosXRuntimeError::OutOfGas => TransferError::OutOfGas(OutOfGas),
@@ -1281,7 +1280,7 @@ fn inject_context_headers<'a, 'host, Host>(
               + HasDelegatedStorageCost),
 ) -> Result<http::Request<Vec<u8>>, TransferError>
 where
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
 {
     let target_host = request.uri().host().map(str::to_string);
     let target_runtime = target_host
@@ -1605,7 +1604,7 @@ fn dispatch_crac_call<'a, 'host, Host>(
     request: http::Request<Vec<u8>>,
 ) -> Result<Vec<u8>, CracError>
 where
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
 {
     if ctx.amount() < 0 {
         return Err(TransferError::GatewayError("Negative amount".into()).into());
@@ -1715,7 +1714,7 @@ fn classify_origin_for_view<Host, R>(
     addr_str: &str,
 ) -> Result<Classification, mir::interpreter::InterpretError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: tezosx_interfaces::Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     // The remaining milligas is the budget; `Gas` carries the unit across
@@ -1775,7 +1774,7 @@ fn derive_alias_for_view<'a, Host, R>(
     basis: String,
 ) -> Result<TypedValue<'a>, mir::interpreter::InterpretError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: tezosx_interfaces::Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     operation_gas
@@ -1830,7 +1829,7 @@ pub fn dispatch_origin_of_get<'a, Host, R>(
     source_runtime_nat: &num_bigint::BigUint,
 ) -> Result<TypedValue<'a>, mir::interpreter::InterpretError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: tezosx_interfaces::Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     // ── Runtime ID validation ────────────────────────────────────────────
@@ -1862,7 +1861,7 @@ pub fn dispatch_resolve_address_get<'a, Host, R>(
     target_runtime_nat: &num_bigint::BigUint,
 ) -> Result<TypedValue<'a>, mir::interpreter::InterpretError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: tezosx_interfaces::Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     // Reusing `EnshrinedViewDispatchError::AliasResolution` for all three
@@ -2118,7 +2117,7 @@ pub fn dispatch_staticcall_evm_get<Host, R>(
     calldata: &[u8],
 ) -> Result<Option<Vec<u8>>, mir::interpreter::InterpretError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     // Minimal `HasOriginLookup` adapter for the read-only alias

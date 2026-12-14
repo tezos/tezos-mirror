@@ -53,7 +53,6 @@ use tezos_evm_logging::{
     OTelAttrValue,
 };
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezosx_interfaces::Registry;
 use tezosx_journal::TezosXJournal;
@@ -445,7 +444,7 @@ fn install_osaka_instruction_set<'a, 'host, Host, R, INSP>(
     evm: &mut EvmInspection<'a, 'host, Host, INSP, R>,
     spec_id: SpecId,
 ) where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     if spec_id != SpecId::AMSTERDAM {
@@ -487,7 +486,7 @@ fn etherlink_origin<'a, 'host, Host, R>(
     >,
 ) -> InstructionExecResult
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     use crate::journal::CrossRuntimeCall;
@@ -512,7 +511,7 @@ where
 fn install_etherlink_origin<'a, 'host, Host, R, INSP>(
     evm: &mut EvmInspection<'a, 'host, Host, INSP, R>,
 ) where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     evm.instruction.insert_instruction(
@@ -551,7 +550,7 @@ fn etherlink_gasprice<'a, 'host, Host, R>(
     >,
 ) -> InstructionExecResult
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     use revm::interpreter::Host as InterpHost;
@@ -569,7 +568,7 @@ where
 fn install_etherlink_gasprice<'a, 'host, Host, R, INSP>(
     evm: &mut EvmInspection<'a, 'host, Host, INSP, R>,
 ) where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     evm.instruction.insert_instruction(
@@ -595,7 +594,7 @@ fn build_evm_inspector_context<'a, 'host, Host, R>(
     alias_delegation: Option<Address>,
 ) -> Result<EvmInspection<'a, 'host, Host, TracerInspector, R>, EvmRunError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     let cfg = cfg_env(
@@ -659,7 +658,7 @@ fn build_evm_context<
     alias_delegation: Option<Address>,
 ) -> Result<EvmContext<'a, 'host, Host, R>, EvmRunError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     let cfg = cfg_env(
         chain_id,
@@ -717,7 +716,7 @@ fn execute_transaction<
     call_depth: usize,
 ) -> Result<ExecutionResult, EVMError<EvmDbError>>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     let opt_attrs_fun: Box<dyn FnOnce()> = match transaction_hash {
         Some(hash) if cfg!(feature = "tracing") => {
@@ -751,7 +750,7 @@ where
 /// alias-init sub-call resolves it. The write commits with the
 /// transaction and reverts with the frame.
 fn install_alias_delegation<
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 >(
     journaled_state: &mut Journal<'_, '_, Host, R>,
@@ -782,7 +781,7 @@ fn open_credit_checkpoint<Host, R>(
     credit: Option<(Address, Wei)>,
 ) -> Result<Option<JournalCheckpoint>, EvmRunError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     let Some((address, amount)) = credit.filter(|(_, amount)| *amount > Wei::ZERO) else {
@@ -817,7 +816,7 @@ fn close_credit_checkpoint<Host, R>(
     success: bool,
 ) -> Result<(), EvmRunError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     let Some(checkpoint) = checkpoint else {
@@ -841,7 +840,7 @@ fn abandon_credit_checkpoint<Host, R>(
     journaled_state: &mut Journal<'_, '_, Host, R>,
     checkpoint: Option<JournalCheckpoint>,
 ) where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     if let Err(err) = close_credit_checkpoint(journaled_state, checkpoint, false) {
@@ -865,7 +864,7 @@ fn open_deposit<Host, R>(
     value: U256,
 ) -> Result<Option<OpenDeposit>, EvmRunError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     if !matches!(origin, TransactionOrigin::L1Deposit) {
@@ -898,7 +897,7 @@ fn close_deposit<Host, R>(
     success: bool,
 ) -> Result<(), EvmRunError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     let Some(deposit) = deposit else {
@@ -927,7 +926,7 @@ fn abandon_deposit<Host, R>(
     journaled_state: &mut Journal<'_, '_, Host, R>,
     deposit: Option<OpenDeposit>,
 ) where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     let Some(deposit) = deposit else {
@@ -974,7 +973,7 @@ impl TxCheckpoints {
         value: U256,
     ) -> Result<Self, EvmRunError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
         R: Registry<Journal = tezosx_journal::TezosXJournal>,
     {
         let credit = open_credit_checkpoint(journaled_state, credit)?;
@@ -1001,7 +1000,7 @@ impl TxCheckpoints {
         result: &mut ExecutionResult,
     ) -> Result<(), EvmRunError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
         R: Registry<Journal = tezosx_journal::TezosXJournal>,
     {
         let Self { credit, deposit } = self;
@@ -1039,7 +1038,7 @@ pub fn run_transaction<
     mut origin: TransactionOrigin,
 ) -> Result<ExecutionOutcome, EvmRunError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     // Consume the pending alias delegation before any fallible step
     // so an early return cannot leave it dangling for the next
@@ -1306,7 +1305,6 @@ mod test {
         use revm::primitives::{hardfork::SpecId, Address, U256};
         use tezos_ethereum::keyspace::KeySpaceExtU256;
         use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-        use tezos_smart_rollup_host::storage::StorageV1;
         use tezos_smart_rollup_keyspace::{Key, KeyError, KeySpace, KeySpaceLoader};
         use tezosx_ethereum_runtime::EthereumRuntime;
         use tezosx_interfaces::{
@@ -1417,7 +1415,7 @@ mod test {
                 gas_remaining: tezosx_interfaces::Gas,
             ) -> Result<(String, tezosx_interfaces::AliasResolution), TezosXRuntimeError>
             where
-                Host: StorageV1 + KeySpaceLoader,
+                Host: KeySpaceLoader,
             {
                 // The alias lives in `target_runtime`, so it is that
                 // runtime's derivation that names it. `alias_info.runtime`
@@ -1472,7 +1470,7 @@ mod test {
                 alias: &str,
             ) -> Result<bool, TezosXRuntimeError>
             where
-                Host: StorageV1 + KeySpaceLoader,
+                Host: KeySpaceLoader,
             {
                 match target_runtime {
                     RuntimeId::Tezos => self.mock_tezos.alias_exists(rk, journal, alias),
@@ -1533,7 +1531,7 @@ mod test {
                 TezosXRuntimeError,
             >
             where
-                Host: StorageV1 + KeySpaceLoader,
+                Host: KeySpaceLoader,
             {
                 match addr_runtime {
                     RuntimeId::Tezos => self.mock_tezos.read_origin(rk, addr, budget),
@@ -1550,7 +1548,7 @@ mod test {
                 budget: &mut tezosx_interfaces::Gas,
             ) -> Result<(), TezosXRuntimeError>
             where
-                Host: StorageV1 + KeySpaceLoader,
+                Host: KeySpaceLoader,
             {
                 match addr_runtime {
                     RuntimeId::Tezos => self
@@ -1569,7 +1567,7 @@ mod test {
                 request: http::Request<Vec<u8>>,
             ) -> http::Response<Vec<u8>>
             where
-                Host: StorageV1 + KeySpaceLoader,
+                Host: KeySpaceLoader,
             {
                 if self.serve_error {
                     return http::Response::builder()
@@ -1708,7 +1706,7 @@ mod test {
                 request: http::Request<Vec<u8>>,
             ) -> http::Response<Vec<u8>>
             where
-                Host: StorageV1 + KeySpaceLoader,
+                Host: KeySpaceLoader,
             {
                 let target = Address::from_slice(request.body());
                 let mut reentry = http::Request::builder()
@@ -1748,7 +1746,7 @@ mod test {
                 gas_remaining: tezosx_interfaces::Gas,
             ) -> Result<tezosx_interfaces::AliasResolution, TezosXRuntimeError>
             where
-                Host: StorageV1 + KeySpaceLoader,
+                Host: KeySpaceLoader,
             {
                 Ok(tezosx_interfaces::AliasResolution::build(gas_remaining))
             }
@@ -1760,7 +1758,7 @@ mod test {
                 _alias: &str,
             ) -> Result<bool, TezosXRuntimeError>
             where
-                Host: StorageV1 + KeySpaceLoader,
+                Host: KeySpaceLoader,
             {
                 Ok(false)
             }
@@ -1783,7 +1781,7 @@ mod test {
                 request: http::Request<Vec<u8>>,
             ) -> http::Response<Vec<u8>>
             where
-                Host: StorageV1 + KeySpaceLoader,
+                Host: KeySpaceLoader,
             {
                 // Read-only GET requests (Michelson view / EVM
                 // STATICCALL shape) echo their request body back as the
@@ -1902,7 +1900,7 @@ mod test {
                 TezosXRuntimeError,
             >
             where
-                Host: StorageV1 + KeySpaceLoader,
+                Host: KeySpaceLoader,
             {
                 // Mock: always return Unknown with no consumption.
                 Ok((
@@ -1940,7 +1938,7 @@ mod test {
                 _budget: &mut tezosx_types::Gas,
             ) -> Result<(), tezosx_types::TezosXRuntimeError>
             where
-                Host: StorageV1 + KeySpaceLoader,
+                Host: KeySpaceLoader,
             {
                 // Every address but `MOCK_NOT_NATIVE` is native, for free.
                 if address == MOCK_NOT_NATIVE {

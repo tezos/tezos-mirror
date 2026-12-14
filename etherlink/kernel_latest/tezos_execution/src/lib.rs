@@ -476,7 +476,7 @@ fn reveal<Host>(
     public_key: &PublicKey,
 ) -> Result<RevealSuccess, RevealError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     log!(Debug, "Applying a reveal operation");
     let manager = source_account.manager(tc_ctx.rk.tez_accounts())?;
@@ -903,7 +903,7 @@ fn execute_internal_operations<'a, Host>(
     nonce_counter: &mut u16,
 ) -> Result<SubtreeStatus, ApplyOperationError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     let mut root = InternalOpFrame {
         pending: internal_operations.into_iter(),
@@ -984,7 +984,7 @@ fn execute_pending_operations<'a, Host>(
     nonce_counter: &mut u16,
 ) -> Result<Option<(PendingParent, InternalOpFrame<'a>)>, ApplyOperationError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     for OperationInfo { operation, counter } in frame.pending.by_ref() {
         // Where this operation's own receipt, appended below, lands.
@@ -1403,7 +1403,7 @@ fn transfer<'a, Host>(
     nonce_counter: &mut u16,
 ) -> Result<TransferOutcome, CracError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     let pending_crac_receipts_before = journal.michelson.pending_crac_receipts.len();
     let failed_crac_receipts_before = journal.michelson.failed_crac_receipts.len();
@@ -1511,7 +1511,7 @@ fn transfer_step<'a, Host>(
     allow_forged_lazy_storage_id: AllowForgedLazyStorageId,
 ) -> Result<TransferStep<'a>, CracError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     match dest_contract {
         Contract::Implicit(pkh) => {
@@ -2137,7 +2137,7 @@ pub fn run_code<Host, R>(
     params: &RunCodeParams,
 ) -> Result<RunCodeOutput, RunCodeError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
     R: Registry<Journal = tezosx_journal::TezosXJournal>,
 {
     // Declared first so it outlives every `Micheline` borrowed from its
@@ -2279,7 +2279,7 @@ fn transfer_external<'a, Host>(
     nonce_counter: &mut u16,
 ) -> Result<(TransferTarget, Mutez, SubtreeStatus), CracError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     log!(Debug,
         "Applying an external transfer operation from {} to {dest:?} of {amount} mutez with parameters {parameters:?}",
@@ -2407,7 +2407,7 @@ pub fn cross_runtime_transfer<'a, Host>(
     nonce_counter: &mut u16,
 ) -> Result<CrossRuntimeTransferResult, CracTransferError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     let entrypoint = &parameters.entrypoint;
     let value = Micheline::decode_raw(&parser.arena, &parameters.value, tc_ctx.gas())
@@ -2562,7 +2562,7 @@ fn origination_tc_error(
 
 /// This function typechecks both fields of a &Script: the code and the storage.
 /// It returns the typechecked storage.
-pub fn typecheck_code_and_storage<'a, Host: KeySpaceLoader + StorageV1>(
+pub fn typecheck_code_and_storage<'a, Host: KeySpaceLoader>(
     ctx: &mut TcCtx<'a, '_, Host>,
     parser: &'a Parser<'a>,
     script: &Script,
@@ -2612,7 +2612,7 @@ pub fn typecheck_code_and_storage<'a, Host: KeySpaceLoader + StorageV1>(
 /// storage with the other occurrences, so taking it by value would deep-copy
 /// it — unmetered, and before either the walk or the unparser charges
 /// anything (L2-1836).
-fn handle_storage_with_big_maps<'a, Host: KeySpaceLoader + StorageV1>(
+fn handle_storage_with_big_maps<'a, Host: KeySpaceLoader>(
     ctx: &mut TcCtx<'a, '_, Host>,
     storage: RcTypedValue<'a>,
 ) -> Result<(Vec<u8>, Option<LazyStorageDiffList>), OriginationError> {
@@ -2662,7 +2662,7 @@ pub fn originate_contract<'a, Host>(
     origin: &Origin,
 ) -> Result<OriginationSuccess, OriginationError>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     // If the origination is internal the big map are handled by the first transfer
     // The big_maps vector will be filled only if the origination is "external"
@@ -3051,7 +3051,7 @@ fn apply_batch<Host>(
     nonce_counter: &mut u16,
 ) -> Result<(Vec<ProcessedOperation>, bool), String>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     let validate::ValidatedBatch {
         source_account,
@@ -3139,7 +3139,7 @@ fn apply_operation<Host>(
     nonce_counter: &mut u16,
 ) -> Result<ProcessedOperation, String>
 where
-    Host: KeySpaceLoader + StorageV1,
+    Host: KeySpaceLoader,
 {
     let mut internal_operations_receipts: Vec<TaggedInternalOp> = Vec::new();
     let mut gas = validated_operation.gas;
@@ -4290,7 +4290,7 @@ mod tests {
     }
 
     // This function sets up an account that will pass the validity checks
-    fn init_contract<Host: StorageV1 + KeySpaceLoader>(
+    fn init_contract<Host: KeySpaceLoader>(
         rk: &mut RuntimeKeyspaces<Host>,
         src: &ContractKt1Hash,
         script: &str,
@@ -10951,7 +10951,7 @@ mod tests {
             .unwrap_or_else(|_| panic!("Contract source code not found for {file}"))
     }
 
-    fn big_map_was_removed<Host: KeySpaceLoader + StorageV1>(
+    fn big_map_was_removed<Host: KeySpaceLoader>(
         ctx: &mut TcCtx<'_, '_, Host>,
         id: BigMapId,
     ) {
@@ -13005,7 +13005,7 @@ mod tests {
             tezosx_interfaces::TezosXRuntimeError,
         >
         where
-            Host: StorageV1 + KeySpaceLoader,
+            Host: KeySpaceLoader,
         {
             journal.michelson.checkpoint(rk).unwrap();
             journal
@@ -13030,7 +13030,7 @@ mod tests {
             alias: &str,
         ) -> Result<bool, tezosx_interfaces::TezosXRuntimeError>
         where
-            Host: StorageV1 + KeySpaceLoader,
+            Host: KeySpaceLoader,
         {
             self.0.alias_exists(rk, journal, target_runtime, alias)
         }
@@ -13069,7 +13069,7 @@ mod tests {
             tezosx_interfaces::TezosXRuntimeError,
         >
         where
-            Host: StorageV1 + KeySpaceLoader,
+            Host: KeySpaceLoader,
         {
             self.0.read_origin(rk, addr_runtime, addr, budget)
         }
@@ -13083,7 +13083,7 @@ mod tests {
             budget: &mut tezosx_interfaces::Gas,
         ) -> Result<(), tezosx_interfaces::TezosXRuntimeError>
         where
-            Host: StorageV1 + KeySpaceLoader,
+            Host: KeySpaceLoader,
         {
             self.0
                 .check_is_native_address(rk, addr_runtime, address, public_key, budget)
@@ -13096,7 +13096,7 @@ mod tests {
             request: http::Request<Vec<u8>>,
         ) -> http::Response<Vec<u8>>
         where
-            Host: StorageV1 + KeySpaceLoader,
+            Host: KeySpaceLoader,
         {
             self.0.serve(rk, journal, request)
         }

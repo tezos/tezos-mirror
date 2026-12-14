@@ -189,7 +189,7 @@ fn as_token_error(holder: &EvmHolder, err: EvmDbError) -> TokenError<Wei> {
 
 impl<Host> EvmLedger for BlockScope<'_, '_, Host>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     fn credit(&mut self, holder: &EvmHolder, amount: Wei) -> Result<(), TokenError<Wei>> {
         match holder {

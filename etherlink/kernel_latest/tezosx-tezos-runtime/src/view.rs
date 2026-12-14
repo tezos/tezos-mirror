@@ -34,7 +34,6 @@ use tezos_execution::mir_ctx::{Ctx, ExecCtx, InterpretContext, OperationCtx, TcC
 use tezos_execution::TezlinkOperationGas;
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::PublicKeyHash;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezosx_interfaces::{Milligas, TezosXRuntimeError};
 use tezosx_journal::TezosXJournal;
@@ -134,7 +133,7 @@ pub(crate) fn execute_view_call<Host>(
     request: http::Request<Vec<u8>>,
 ) -> Result<ExecuteRequestOutcome, RequestFailure>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     let parsed = url::parse_tezos_view_url(request.uri())?;
     let hdrs = headers::parse_request_headers(request.headers())?;

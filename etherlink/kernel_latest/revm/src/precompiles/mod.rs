@@ -7,13 +7,12 @@ use revm::{context::ContextTr, primitives::Log};
 use tezosx_interfaces::Registry;
 
 use crate::{database::EtherlinkVMDB, journal::Journal};
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
 pub fn log<'j, 'host, Host, R, CTX>(context: &mut CTX, log: Log)
 where
     'host: 'j,
-    Host: StorageV1 + KeySpaceLoader + 'host,
+    Host: KeySpaceLoader + 'host,
     R: Registry<Journal = tezosx_journal::TezosXJournal> + 'j,
     CTX: ContextTr<
         Db = EtherlinkVMDB<'j, 'host, Host, R>,

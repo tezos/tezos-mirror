@@ -34,7 +34,6 @@ use revm_etherlink::{
 };
 use tezos_ethereum::block::BlockConstants;
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-use tezos_smart_rollup_host::storage::StorageV1;
 #[cfg(feature = "testing")]
 use tezos_smart_rollup_keyspace::KeySpace;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
@@ -100,7 +99,7 @@ impl EthereumRuntime {
         gas_remaining: u64,
     ) -> Result<u64, TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         // Ensure the AliasForwarder precompile code is available
         // (it should be initialized at kernel startup, but verify it exists)
@@ -328,7 +327,7 @@ fn execute_request<Host>(
     request: http::Request<Vec<u8>>,
 ) -> Result<ExecutionOutcome, TezosXRuntimeError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     match *request.method() {
         http::Method::POST => execute_call(runtime, registry, rk, journal, request),
@@ -405,7 +404,7 @@ fn execute_call<Host>(
     request: http::Request<Vec<u8>>,
 ) -> Result<ExecutionOutcome, TezosXRuntimeError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     let parsed = url::parse_ethereum_url(request.uri())?;
     let hdrs = headers::parse_request_headers(request.headers())?;
@@ -582,7 +581,7 @@ fn execute_static_call<Host>(
     request: http::Request<Vec<u8>>,
 ) -> Result<ExecutionOutcome, TezosXRuntimeError>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     let parsed = url::parse_ethereum_url(request.uri())?;
     let hdrs = headers::parse_request_headers(request.headers())?;
@@ -679,7 +678,7 @@ impl RuntimeInterface for EthereumRuntime {
         gas_remaining: Gas,
     ) -> Result<AliasResolution, TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         let alias = Address::from_hex(alias).map_err(|e| {
             TezosXRuntimeError::Custom(format!("Invalid alias address string: {e}"))
@@ -718,7 +717,7 @@ impl RuntimeInterface for EthereumRuntime {
         alias: &str,
     ) -> Result<bool, TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         let alias = Address::from_hex(alias).map_err(|e| {
             TezosXRuntimeError::Custom(format!("Invalid alias address string: {e}"))
@@ -760,7 +759,7 @@ impl RuntimeInterface for EthereumRuntime {
         request: http::Request<Vec<u8>>,
     ) -> http::Response<Vec<u8>>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         build_response(execute_request(self, registry, rk, journal, request))
     }
@@ -794,7 +793,7 @@ impl RuntimeInterface for EthereumRuntime {
         budget: Gas,
     ) -> Result<(Classification, Gas), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         // Malformed → Unknown, no charge.
         let address = match Address::from_hex(addr) {
@@ -850,7 +849,7 @@ impl RuntimeInterface for EthereumRuntime {
         budget: &mut Gas,
     ) -> Result<(), TezosXRuntimeError>
     where
-        Host: StorageV1 + KeySpaceLoader,
+        Host: KeySpaceLoader,
     {
         let addr = Address::from_hex(address)
             .map_err(|_| CheckNativeAddressError::MalformedAddress)?;

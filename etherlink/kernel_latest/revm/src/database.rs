@@ -35,7 +35,6 @@ use tezos_crypto_rs::{hash::ContractKt1Hash, public_key::PublicKey};
 use tezos_ethereum::block::BlockConstants;
 use tezos_evm_logging::{log, tracing::instrument, Level};
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError, KeySpaceLoader, ReadKind};
 use tezosx_interfaces::{AliasInfo, Origin, Registry};
 use tezosx_types::StorageReadErrorKind;
@@ -92,7 +91,7 @@ enum AccountState {
 
 impl<'a, 'host, Host, R> EtherlinkVMDB<'a, 'host, Host, R>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     #[instrument(skip_all)]
     pub fn new(
@@ -129,7 +128,7 @@ macro_rules! abort_on_error {
 impl<Host, R: Registry<Journal = tezosx_journal::TezosXJournal>>
     EtherlinkVMDB<'_, '_, Host, R>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     #[instrument(skip_all)]
     pub fn commit_status(&self) -> bool {
@@ -330,7 +329,7 @@ where
 impl<Host, R: Registry<Journal = tezosx_journal::TezosXJournal>>
     DatabasePrecompileStateChanges for EtherlinkVMDB<'_, '_, Host, R>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     fn log_node_message(&mut self, level: Level, message: &str) {
         log!(level, "{message:?}");
@@ -392,7 +391,7 @@ where
 
 impl<Host, R> RevmDatabase for EtherlinkVMDB<'_, '_, Host, R>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     type Error = EvmDbError;
 
@@ -449,7 +448,7 @@ where
 impl<Host, R: Registry<Journal = tezosx_journal::TezosXJournal>>
     DatabaseCommitPrecompileStateChanges for EtherlinkVMDB<'_, '_, Host, R>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     fn commit(&mut self, etherlink_data: PrecompileStateChanges) {
         self.withdrawals = etherlink_data.withdrawals;
@@ -556,7 +555,7 @@ where
 impl<Host, R: Registry<Journal = tezosx_journal::TezosXJournal>> DatabaseCommit
     for EtherlinkVMDB<'_, '_, Host, R>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: KeySpaceLoader,
 {
     fn commit(&mut self, changes: AddressMap<Account>) {
         for (address, account) in changes {
