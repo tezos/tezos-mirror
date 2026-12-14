@@ -278,9 +278,19 @@ mod tests {
     use tezos_smart_rollup_keyspace::{Key, KeySpace};
     use tezosx_interfaces::RuntimeId;
 
-    /// A key under the snapshotted subtree.
-    fn probe() -> RefPath<'static> {
-        RefPath::assert_from(b"/tez/tez_accounts/probe")
+    /// A key of `/tez/tez_accounts`, the keyspace that the Michelson
+    /// savepoints back up.
+    const PROBE: Key = Key::from_static(b"/probe");
+
+    /// Whether the durable storage holds anything at `path`, read through
+    /// `rk`, a handle with no prefix.
+    fn is_stored(rk: &mut MockRuntimeKeyspaces<'_>, path: &RefPath) -> bool {
+        rk.host_mut()
+            .unprefixed_mut()
+            .expect("the handle has no prefix")
+            .store_has(path)
+            .expect("the durable storage is readable")
+            .is_some()
     }
 
     #[test]
@@ -288,8 +298,8 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).expect("the handle is built");
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        rk.host_mut()
-            .store_write_all(&probe(), b"before")
+        rk.tez_accounts_mut()
+            .set(&PROBE, b"before")
             .expect("the probe is written");
 
         CracOperationScope::run(
@@ -297,8 +307,8 @@ mod tests {
             &mut journal,
             |scope| -> Result<Close<()>, SnapshotError> {
                 let (ctx, _journal) = scope.parts_mut();
-                ctx.host_mut()
-                    .store_write_all(&probe(), b"inside")
+                ctx.tez_accounts_mut()
+                    .set(&PROBE, b"inside")
                     .expect("the write goes through");
                 Ok(Close::Commit(()))
             },
@@ -306,8 +316,8 @@ mod tests {
         .expect("the scope is committed");
 
         assert_eq!(
-            rk.host_mut()
-                .store_read_all(&probe())
+            rk.tez_accounts()
+                .get(&PROBE)
                 .expect("the probe is readable"),
             b"inside"
         );
@@ -318,8 +328,8 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).expect("the handle is built");
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        rk.host_mut()
-            .store_write_all(&probe(), b"before")
+        rk.tez_accounts_mut()
+            .set(&PROBE, b"before")
             .expect("the probe is written");
 
         CracOperationScope::run(
@@ -327,8 +337,8 @@ mod tests {
             &mut journal,
             |scope| -> Result<Close<()>, SnapshotError> {
                 let (ctx, _journal) = scope.parts_mut();
-                ctx.host_mut()
-                    .store_write_all(&probe(), b"inside")
+                ctx.tez_accounts_mut()
+                    .set(&PROBE, b"inside")
                     .expect("the write goes through");
                 Ok(Close::Revert(()))
             },
@@ -336,9 +346,7 @@ mod tests {
         .expect("the scope is reverted");
 
         assert_eq!(
-            rk.host_mut()
-                .store_read_all(&probe())
-                .expect("the probe survives"),
+            rk.tez_accounts().get(&PROBE).expect("the probe survives"),
             b"before"
         );
     }
@@ -348,8 +356,8 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).expect("the handle is built");
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        rk.host_mut()
-            .store_write_all(&probe(), b"before")
+        rk.tez_accounts_mut()
+            .set(&PROBE, b"before")
             .expect("the probe is written");
 
         let result = CracOperationScope::run(
@@ -357,8 +365,8 @@ mod tests {
             &mut journal,
             |scope| -> Result<Close<()>, SnapshotError> {
                 let (ctx, _journal) = scope.parts_mut();
-                ctx.host_mut()
-                    .store_write_all(&probe(), b"inside")
+                ctx.tez_accounts_mut()
+                    .set(&PROBE, b"inside")
                     .expect("the write goes through");
                 Err(SnapshotError::NoSavepoint)
             },
@@ -366,9 +374,7 @@ mod tests {
 
         assert_eq!(result, Err(SnapshotError::NoSavepoint));
         assert_eq!(
-            rk.host_mut()
-                .store_read_all(&probe())
-                .expect("the probe survives"),
+            rk.tez_accounts().get(&PROBE).expect("the probe survives"),
             b"before"
         );
     }
@@ -378,8 +384,8 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).expect("the handle is built");
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        rk.host_mut()
-            .store_write_all(&probe(), b"before")
+        rk.tez_accounts_mut()
+            .set(&PROBE, b"before")
             .expect("the probe is written");
 
         let value = CracOperationScope::run(
@@ -387,8 +393,8 @@ mod tests {
             &mut journal,
             |scope| -> Result<Close<u8>, SnapshotError> {
                 let (ctx, _journal) = scope.parts_mut();
-                ctx.host_mut()
-                    .store_write_all(&probe(), b"inside")
+                ctx.tez_accounts_mut()
+                    .set(&PROBE, b"inside")
                     .expect("the write goes through");
                 Ok(Close::Revert(42))
             },
@@ -397,9 +403,7 @@ mod tests {
 
         assert_eq!(value, 42);
         assert_eq!(
-            rk.host_mut()
-                .store_read_all(&probe())
-                .expect("the probe survives"),
+            rk.tez_accounts().get(&PROBE).expect("the probe survives"),
             b"before"
         );
     }
@@ -409,15 +413,15 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).expect("the handle is built");
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        rk.host_mut()
-            .store_write_all(&probe(), b"before")
+        rk.tez_accounts_mut()
+            .set(&PROBE, b"before")
             .expect("the probe is written");
 
         journal.michelson.push_external_checkpoint();
         CracOperationScope::checkpoint_for_parent(&mut rk, &mut journal)
             .expect("the checkpoint is taken");
-        rk.host_mut()
-            .store_write_all(&probe(), b"inside")
+        rk.tez_accounts_mut()
+            .set(&PROBE, b"inside")
             .expect("the write goes through");
         journal
             .michelson
@@ -425,9 +429,7 @@ mod tests {
             .expect("the frame is reverted");
 
         assert_eq!(
-            rk.host_mut()
-                .store_read_all(&probe())
-                .expect("the probe survives"),
+            rk.tez_accounts().get(&PROBE).expect("the probe survives"),
             b"before"
         );
     }
@@ -437,8 +439,8 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).expect("the handle is built");
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        rk.host_mut()
-            .store_write_all(&probe(), b"before")
+        rk.tez_accounts_mut()
+            .set(&PROBE, b"before")
             .expect("the probe is written");
 
         OperationScope::run(
@@ -447,8 +449,8 @@ mod tests {
             |scope| -> Result<Close<()>, OperationError> {
                 let (scoped_rk, _) = scope.parts_mut();
                 scoped_rk
-                    .host_mut()
-                    .store_write_all(&probe(), b"inside")
+                    .tez_accounts_mut()
+                    .set(&PROBE, b"inside")
                     .expect("the write goes through");
                 Ok(Close::Commit(()))
             },
@@ -456,16 +458,13 @@ mod tests {
         .expect("the scope is committed");
 
         assert_eq!(
-            rk.host_mut()
-                .store_read_all(&probe())
+            rk.tez_accounts()
+                .get(&PROBE)
                 .expect("the probe is readable"),
             b"inside"
         );
         assert!(
-            rk.host_mut()
-                .store_has(&TMP_PATH)
-                .expect("/tmp is readable")
-                .is_none(),
+            !is_stored(&mut rk, &TMP_PATH),
             "a committed scope leaves no `/tmp` behind"
         );
     }
@@ -475,8 +474,8 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).expect("the handle is built");
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        rk.host_mut()
-            .store_write_all(&probe(), b"before")
+        rk.tez_accounts_mut()
+            .set(&PROBE, b"before")
             .expect("the probe is written");
         let index_before = journal.michelson.origination_index();
 
@@ -486,8 +485,8 @@ mod tests {
             |scope| -> Result<Close<()>, OperationError> {
                 let (scoped_rk, scoped_journal) = scope.parts_mut();
                 scoped_rk
-                    .host_mut()
-                    .store_write_all(&probe(), b"inside")
+                    .tez_accounts_mut()
+                    .set(&PROBE, b"inside")
                     .expect("the write goes through");
                 scoped_journal.michelson.next_origination_index();
                 Ok(Close::Revert(()))
@@ -496,9 +495,7 @@ mod tests {
         .expect("the scope is reverted");
 
         assert_eq!(
-            rk.host_mut()
-                .store_read_all(&probe())
-                .expect("the probe survives"),
+            rk.tez_accounts().get(&PROBE).expect("the probe survives"),
             b"before"
         );
         assert_eq!(journal.michelson.origination_index(), index_before);
@@ -511,8 +508,8 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).expect("the handle is built");
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        rk.host_mut()
-            .store_write_all(&probe(), b"before")
+        rk.tez_accounts_mut()
+            .set(&PROBE, b"before")
             .expect("the probe is written");
 
         OperationScope::run(
@@ -581,8 +578,8 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).expect("the handle is built");
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        rk.host_mut()
-            .store_write_all(&probe(), b"before")
+        rk.tez_accounts_mut()
+            .set(&PROBE, b"before")
             .expect("the probe is written");
         let index_before = journal.michelson.origination_index();
 
@@ -592,8 +589,8 @@ mod tests {
             |scope| -> Result<Close<()>, OperationError> {
                 let (scoped_rk, scoped_journal) = scope.parts_mut();
                 scoped_rk
-                    .host_mut()
-                    .store_write_all(&probe(), b"inside")
+                    .tez_accounts_mut()
+                    .set(&PROBE, b"inside")
                     .expect("the write goes through");
                 scoped_journal.michelson.next_origination_index();
                 Err(OperationError::BlockAbort("the body fails".into()))
@@ -602,17 +599,12 @@ mod tests {
 
         assert!(matches!(result, Err(OperationError::BlockAbort(_))));
         assert_eq!(
-            rk.host_mut()
-                .store_read_all(&probe())
-                .expect("the probe survives"),
+            rk.tez_accounts().get(&PROBE).expect("the probe survives"),
             b"before"
         );
         assert_eq!(journal.michelson.origination_index(), index_before);
         assert!(
-            rk.host_mut()
-                .store_has(&TMP_PATH)
-                .expect("/tmp is readable")
-                .is_none(),
+            !is_stored(&mut rk, &TMP_PATH),
             "a reverted scope leaves no `/tmp` behind"
         );
     }
@@ -659,12 +651,11 @@ mod tests {
         );
 
         assert_eq!(rk.michelson_savepoints(), 1);
-        assert_eq!(
-            rk.host().store_has(&COPY_BACKUP).expect("readable"),
-            None,
+        assert!(
+            !is_stored(&mut rk, &COPY_BACKUP),
             "no backup of the copy is left"
         );
-        assert_eq!(rk.host().store_has(&TMP_PATH).expect("readable"), None);
+        assert!(!is_stored(&mut rk, &TMP_PATH));
         let value = rk.tez_accounts().get(&key).map(|v| v.to_vec());
         (result, value, journal.michelson.savepoint_count())
     }
@@ -695,12 +686,12 @@ mod tests {
     /// the handle: the scope keeps only its own copy's writes.
     #[test]
     fn a_nested_copy_dropped_by_the_body_is_discarded() {
-        let nested = RefPath::assert_from(b"/tez/tez_accounts/nested");
+        let nested = Key::from_static(b"/nested");
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).expect("the handle is built");
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        rk.host_mut()
-            .store_write_all(&probe(), b"before")
+        rk.tez_accounts_mut()
+            .set(&PROBE, b"before")
             .expect("the probe is written");
 
         OperationScope::run(
@@ -709,26 +700,23 @@ mod tests {
             |scope| -> Result<Close<()>, OperationError> {
                 let (scoped_rk, _) = scope.parts_mut();
                 scoped_rk
-                    .host_mut()
-                    .store_write_all(&probe(), b"outer")
+                    .tez_accounts_mut()
+                    .set(&PROBE, b"outer")
                     .expect("the write goes through");
                 let mut copy = scoped_rk.start_safe().expect("the nested copy starts");
-                copy.host_mut()
-                    .store_write_all(&nested, b"nested")
+                copy.tez_accounts_mut()
+                    .set(&nested, b"nested")
                     .expect("the write goes through");
-                copy.host_mut()
-                    .store_write_all(&probe(), b"nested")
+                copy.tez_accounts_mut()
+                    .set(&PROBE, b"nested")
                     .expect("the write goes through");
                 Ok(Close::Commit(()))
             },
         )
         .expect("the scope is committed");
 
-        assert_eq!(
-            rk.host().store_read_all(&probe()).expect("readable"),
-            b"outer"
-        );
-        assert_eq!(rk.host().store_has(&nested).expect("readable"), None);
+        assert_eq!(rk.tez_accounts().get(&PROBE).expect("readable"), b"outer");
+        assert_eq!(rk.tez_accounts().get(&nested), None);
     }
 
     /// A savepoint opened in the copy behind the journal's back fails the
@@ -741,8 +729,8 @@ mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = MockRuntimeKeyspaces::init(&mut host).expect("the handle is built");
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        rk.host_mut()
-            .store_write_all(&probe(), b"before")
+        rk.tez_accounts_mut()
+            .set(&PROBE, b"before")
             .expect("the probe is written");
         let index_before = journal.michelson.origination_index();
 
@@ -755,8 +743,8 @@ mod tests {
                     .michelson_savepoint()
                     .expect("the untracked savepoint is open");
                 scoped_rk
-                    .host_mut()
-                    .store_write_all(&probe(), b"inside")
+                    .tez_accounts_mut()
+                    .set(&PROBE, b"inside")
                     .expect("the write goes through");
                 scoped_journal.michelson.next_origination_index();
                 scoped_journal.evm.set_crac_chain_depth(1);
@@ -774,13 +762,10 @@ mod tests {
             }
             other => panic!("expected a release error, got {other:?}"),
         }
-        assert_eq!(
-            rk.host().store_read_all(&probe()).expect("readable"),
-            b"before"
-        );
+        assert_eq!(rk.tez_accounts().get(&PROBE).expect("readable"), b"before");
         assert_eq!(rk.michelson_savepoints(), 0);
-        assert_eq!(rk.host().store_has(&COPY_BACKUP).expect("readable"), None);
-        assert_eq!(rk.host().store_has(&TMP_PATH).expect("readable"), None);
+        assert!(!is_stored(&mut rk, &COPY_BACKUP));
+        assert!(!is_stored(&mut rk, &TMP_PATH));
         assert_eq!(journal.michelson.origination_index(), index_before);
         assert_eq!(journal.evm.crac_chain_depth(), 0);
         assert_eq!(journal.original_source(), None);
