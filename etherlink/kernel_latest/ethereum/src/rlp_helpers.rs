@@ -396,7 +396,15 @@ pub fn decode_public_key(decoder: &Rlp<'_>) -> Result<PublicKey, DecoderError> {
 }
 
 pub trait VersionedEncoding: std::marker::Sized {
+    /// The tag written by [`VersionedEncoding::to_bytes`] by default.
     const VERSION: u8;
+
+    /// The tag written by [`VersionedEncoding::to_bytes`] for this value.
+    /// Types with a single tag do not override it.
+    fn version(&self) -> u8 {
+        Self::VERSION
+    }
+
     fn unversionned_encode(&self) -> bytes::BytesMut;
     fn unversionned_decode(decoder: &Rlp) -> Result<Self, DecoderError>;
 
@@ -415,7 +423,7 @@ pub trait VersionedEncoding: std::marker::Sized {
 
     fn to_bytes(&self) -> Vec<u8> {
         let mut bytes: Vec<u8> = self.unversionned_encode().into();
-        bytes.insert(0, Self::VERSION);
+        bytes.insert(0, self.version());
         bytes
     }
 }

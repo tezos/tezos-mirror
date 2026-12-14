@@ -80,6 +80,9 @@ let block : legacy_transaction_object block =
     blobGasUsed = None;
     excessBlobGas = None;
     parentBeaconBlockRoot = None;
+    slotNumber = None;
+    blockAccessListHash = None;
+    requestsHash = None;
   }
 
 (* A kernel computing another state root yields another block hash. *)

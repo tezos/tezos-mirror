@@ -42,6 +42,9 @@ module Legacy_encodings = struct
              blobGasUsed = _;
              excessBlobGas = _;
              parentBeaconBlockRoot = _;
+             slotNumber = _;
+             blockAccessListHash = _;
+             requestsHash = _;
            }
          ->
         ( ( ( number,
@@ -114,6 +117,9 @@ module Legacy_encodings = struct
           blobGasUsed = None;
           excessBlobGas = None;
           parentBeaconBlockRoot = None;
+          slotNumber = None;
+          blockAccessListHash = None;
+          requestsHash = None;
         })
       (merge_objs
          (merge_objs
@@ -333,11 +339,47 @@ module Q = struct
   let block =
     custom
       ~encode:(fun payload ->
-        Ok
-          (Data_encoding.Binary.to_string_exn
-             Ethereum_types.(block_encoding legacy_transaction_object_encoding)
-             payload))
+        let open Ethereum_types in
+        (* Blocks without the Amsterdam header fields keep the encoding
+           they were always stored with. *)
+        match
+          (payload.slotNumber, payload.blockAccessListHash, payload.requestsHash)
+        with
+        | None, None, None ->
+            Ok
+              (Data_encoding.Binary.to_string_exn
+                 (block_encoding_without_amsterdam_fields
+                    legacy_transaction_object_encoding)
+                 payload)
+        | _ ->
+            Ok
+              (Data_encoding.Binary.to_string_exn
+                 (block_encoding legacy_transaction_object_encoding)
+                 payload))
       ~decode:(fun bytes ->
+        let open Ethereum_types in
+        (* A row is read in a single pass: the block without the Amsterdam
+           header fields, then, if bytes remain, these fields. *)
+        let decode_current () =
+          let open Result_syntax in
+          let length = String.length bytes in
+          let* read, block =
+            Data_encoding.Binary.read
+              (block_encoding_without_amsterdam_fields
+                 legacy_transaction_object_encoding)
+              bytes
+              0
+              length
+          in
+          if read = length then return block
+          else
+            let+ slotNumber, blockAccessListHash, requestsHash =
+              Data_encoding.Binary.of_string
+                amsterdam_fields_encoding
+                (String.sub bytes read (length - read))
+            in
+            {block with slotNumber; blockAccessListHash; requestsHash}
+        in
         Result.map_error
           (Format.asprintf
              "Not a valid block payload: %a"
@@ -348,12 +390,7 @@ module Q = struct
              As a consequence, it is possible for a block to be serialized
              with the previous encoding. We fallback to this legacy encoding
              just in case. *)
-          (Result.bind_error
-             (Data_encoding.Binary.of_string
-                Ethereum_types.(
-                  block_encoding legacy_transaction_object_encoding)
-                bytes)
-             (fun _ ->
+          (Result.bind_error (decode_current ()) (fun _ ->
                Data_encoding.Binary.of_string
                  Legacy_encodings.block_encoding
                  bytes)))
