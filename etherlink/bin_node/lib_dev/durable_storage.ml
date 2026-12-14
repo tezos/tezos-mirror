@@ -419,6 +419,18 @@ let safe_binary_decode enc bytes =
   | Error e ->
       Result_syntax.tzfail (Tezos_base.Data_encoding_wrapper.Decoding_error e)
 
+(** Decode [bytes] with a decoder that raises on malformed payloads, such as
+    [L2_types.block_from_bytes], and surface the exceptions it raises as a
+    [tzresult] instead of letting them escape [read_opt]'s [let*?] into the
+    surrounding Lwt task. *)
+let raising_decode decode bytes =
+  match decode bytes with
+  | v -> Ok v
+  | exception
+      ((Invalid_argument _ | Failure _ | Data_encoding.Binary.Read_error _) as
+       exn) ->
+      error_with_exn exn
+
 (** Empty-body presence flags: the value on disk is an (empty) marker; we only
     care about existence. *)
 let unit_flag_codec ~path : unit rw_resolved =
@@ -471,10 +483,7 @@ let rlp_codec ~path : Rlp.item rw_resolved =
     [L2_types.block_from_bytes] for the given [chain_family]. *)
 let block_ro_codec (type f) ~path ~(chain_family : f L2_types.chain_family) :
     Ethereum_types.legacy_transaction_object L2_types.block ro_resolved =
-  {
-    path;
-    decode = (fun bytes -> Ok (L2_types.block_from_bytes ~chain_family bytes));
-  }
+  {path; decode = raising_decode (L2_types.block_from_bytes ~chain_family)}
 
 (** Placeholder block hash used to decode the receipts of the block in
     progress, whose hash is not known yet. *)
@@ -650,8 +659,7 @@ let resolve : type a cap. (a, cap) path -> (a, cap) resolution = function
       static_read_delete
         {
           path = Durable_storage_path.Block.by_hash ~root block_hash;
-          decode =
-            (fun bytes -> Ok (L2_types.block_from_bytes ~chain_family bytes));
+          decode = raising_decode (L2_types.block_from_bytes ~chain_family);
         }
   | Block_index (chain_family, block_number) ->
       let root = Durable_storage_path.block_root_of_chain_family chain_family in
@@ -679,7 +687,7 @@ let resolve : type a cap. (a, cap) path -> (a, cap) resolution = function
             Durable_storage_path.Block.by_hash
               ~root:Durable_storage_path.etherlink_root
               block_hash;
-          decode = infallible_decode Ethereum_types.block_from_rlp;
+          decode = raising_decode Ethereum_types.block_from_rlp;
         }
   | Evm_legacy_current_block ->
       static_ro
@@ -687,7 +695,7 @@ let resolve : type a cap. (a, cap) path -> (a, cap) resolution = function
           path =
             Durable_storage_path.Block.current_block
               ~root:Durable_storage_path.etherlink_root;
-          decode = infallible_decode Ethereum_types.block_from_rlp;
+          decode = raising_decode Ethereum_types.block_from_rlp;
         }
   | Current_receipts ->
       static_ro
