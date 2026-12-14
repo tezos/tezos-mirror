@@ -80,12 +80,18 @@ let pkh_encoding =
            Tezos_crypto.Signature.Mldsa44.Public_key_hash.encoding
            (function Pkh (Mldsa44 x) -> Some x | _ -> None)
            (function x -> Pkh (Mldsa44 x));
+         case
+           (Tag 7)
+           ~title:"Bls48"
+           Tezos_crypto.Signature.Bls48.Public_key_hash.encoding
+           (function Pkh (Bls48 x) -> Some x | _ -> None)
+           (function x -> Pkh (Bls48 x));
        ]
 
 let request_pkh ?version (pkh : Tezos_crypto.Signature.Public_key_hash.t) =
   match (pkh, version) with
   | _, None -> Pkh pkh
-  | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _), Some _ -> Pkh pkh
+  | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _), Some _ -> Pkh pkh
   | Bls _, Some version -> Pkh_with_version (pkh, version)
 
 (* [to_sign_with_tag ~tag ~pkh ~data] is the payload an authorized key signs to
@@ -355,6 +361,45 @@ module Bls_prove_possession = struct
   end
 end
 
+module Bls48_prove_possession = struct
+  module Request = struct
+    type t = {
+      pkh : Tezos_crypto.Signature.Public_key_hash.t;
+      signature : Tezos_crypto.Signature.t option;
+    }
+
+    (* Distinct from the tags of the other authenticated requests: [Sign]
+       (1), [Deterministic_nonce] (2), [Deterministic_nonce_hash] (3),
+       [Bls_prove_possession] (4), and 5, taken by the request for a BLS
+       proof over a message (!501). *)
+    let tag = 6
+
+    (* The proof is over the public key of [pkh] alone: the payload has no
+       data. *)
+    let to_sign ~pkh = to_sign_with_tag ~tag ~pkh ~data:Bytes.empty
+
+    let encoding =
+      let open Data_encoding in
+      def "signer_messages.bls48_prove_possession.request"
+      @@ conv
+           (fun {pkh; signature} -> (pkh, signature))
+           (fun (pkh, signature) -> {pkh; signature})
+           (obj2
+              (req "pkh" Tezos_crypto.Signature.Public_key_hash.encoding)
+              (opt "signature" Tezos_crypto.Signature.encoding))
+  end
+
+  module Response = struct
+    type t = Tezos_crypto.Signature.Bls48.t
+
+    let encoding =
+      let open Data_encoding in
+      def "signer_messages.bls48_prove_possession.response"
+      @@ obj1
+           (req "bls48_prove_possession" Tezos_crypto.Signature.Bls48.encoding)
+  end
+end
+
 module Request = struct
   type t =
     | Sign of Sign.Request.t
@@ -365,6 +410,7 @@ module Request = struct
     | Supports_deterministic_nonces of Supports_deterministic_nonces.Request.t
     | Known_keys
     | Bls_prove_possession of Bls_prove_possession.Request.t
+    | Bls48_prove_possession of Bls48_prove_possession.Request.t
 
   let encoding =
     let open Data_encoding in
@@ -433,6 +479,17 @@ module Request = struct
                 Bls_prove_possession.Request.encoding)
              (function Bls_prove_possession req -> Some ((), req) | _ -> None)
              (fun ((), req) -> Bls_prove_possession req);
+           (* Tag 8 is taken by the request for a BLS proof over a message
+              (!501). *)
+           case
+             (Tag 9)
+             ~title:"Bls48_prove_possession"
+             (merge_objs
+                (obj1 (req "kind" (constant "bls48_prove_possession")))
+                Bls48_prove_possession.Request.encoding)
+             (function
+               | Bls48_prove_possession req -> Some ((), req) | _ -> None)
+             (fun ((), req) -> Bls48_prove_possession req);
          ]
 end
 
@@ -445,4 +502,5 @@ let () =
   register Supports_deterministic_nonces.Response.encoding ;
   register Public_key.Response.encoding ;
   register Known_keys.Response.encoding ;
-  register Bls_prove_possession.Response.encoding
+  register Bls_prove_possession.Response.encoding ;
+  register Bls48_prove_possession.Response.encoding

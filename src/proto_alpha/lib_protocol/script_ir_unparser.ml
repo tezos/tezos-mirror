@@ -241,11 +241,15 @@ let unparse_signature ~loc ctxt mode s =
   let s = Script_signature.get s in
   match mode with
   | Optimized | Optimized_legacy ->
-      let+ ctxt = Gas.consume ctxt Unparse_costs.signature_optimized in
+      let+ ctxt =
+        Gas.consume ctxt (Unparse_costs.signature_optimized_of_signature s)
+      in
       let bytes = Data_encoding.Binary.to_bytes_exn Signature.encoding s in
       (Bytes (loc, bytes), ctxt)
   | Readable ->
-      let+ ctxt = Gas.consume ctxt Unparse_costs.signature_readable in
+      let+ ctxt =
+        Gas.consume ctxt (Unparse_costs.signature_readable_of_signature s)
+      in
       (String (loc, Signature.to_b58check s), ctxt)
 
 let unparse_mutez ~loc ctxt v = Ok (Int (loc, Z.of_int64 (Tez.to_mutez v)), ctxt)
@@ -254,13 +258,17 @@ let unparse_key ~loc ctxt mode k =
   let open Result_syntax in
   match mode with
   | Optimized | Optimized_legacy ->
-      let+ ctxt = Gas.consume ctxt Unparse_costs.public_key_optimized in
+      let+ ctxt =
+        Gas.consume ctxt (Unparse_costs.public_key_optimized_of_key k)
+      in
       let bytes =
         Data_encoding.Binary.to_bytes_exn Signature.Public_key.encoding k
       in
       (Bytes (loc, bytes), ctxt)
   | Readable ->
-      let+ ctxt = Gas.consume ctxt Unparse_costs.public_key_readable in
+      let+ ctxt =
+        Gas.consume ctxt (Unparse_costs.public_key_readable_of_key k)
+      in
       (String (loc, Signature.Public_key.to_b58check k), ctxt)
 
 let unparse_key_hash ~loc ctxt mode k =

@@ -87,6 +87,7 @@ module Contract = struct
     | (* `Temporary *) Active_delegate
     | (* `Permanent *) Empty_delegate_account of Implicit_account_repr.t
     | (* `Permanent *) Tz5_cannot_be_a_delegate of Mldsa44.Public_key_hash.t
+    | (* `Permanent *) Tz7_cannot_be_a_delegate of Bls48.Public_key_hash.t
 
   let () =
     register_error_kind
@@ -130,7 +131,23 @@ module Contract = struct
           implicit)
       Data_encoding.(obj1 (req "delegate" Mldsa44.Public_key_hash.encoding))
       (function Tz5_cannot_be_a_delegate d -> Some d | _ -> None)
-      (fun d -> Tz5_cannot_be_a_delegate d)
+      (fun d -> Tz5_cannot_be_a_delegate d) ;
+    register_error_kind
+      `Branch
+      ~id:"delegate.tz7_cannot_be_a_delegate"
+      ~title:"Tz7 cannot be a delegate"
+      ~description:
+        "Tz7 (BLS48-581) account is forbidden to be registered as a delegate."
+      ~pp:(fun ppf implicit ->
+        Format.fprintf
+          ppf
+          "The account %a cannot be registered as a delegate because it is a \
+           BLS48-581 public key hash."
+          Bls48.Public_key_hash.pp
+          implicit)
+      Data_encoding.(obj1 (req "delegate" Bls48.Public_key_hash.encoding))
+      (function Tz7_cannot_be_a_delegate d -> Some d | _ -> None)
+      (fun d -> Tz7_cannot_be_a_delegate d)
 
   let check_not_tz5 : Implicit_account_repr.t -> unit tzresult =
     let open Result_syntax in
@@ -139,7 +156,19 @@ module Contract = struct
         (* FIXME-PA *)
         match Implicit_account_repr.Forbidden.to_pkh delegate with
         | Mldsa44 tz5 -> tzfail (Tz5_cannot_be_a_delegate tz5)
-        | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ -> return_unit
+        | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Bls48 _ -> return_unit
+      else return_unit
+
+  (* A tz7 key is revealed without a proof of possession, which a BLS
+     consensus key needs: a tz7 account cannot be a delegate, whose key would
+     be its first consensus key. *)
+  let check_not_tz7 : Implicit_account_repr.t -> unit tzresult =
+    let open Result_syntax in
+    fun delegate ->
+      if Implicit_account_repr.is_tz7 delegate then
+        match Implicit_account_repr.Forbidden.to_pkh delegate with
+        | Bls48 tz7 -> tzfail (Tz7_cannot_be_a_delegate tz7)
+        | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ -> return_unit
       else return_unit
 
   let set_self_delegate c delegate =
@@ -151,6 +180,7 @@ module Contract = struct
       Stake_storage.set_active c delegate
     else
       let*? () = check_not_tz5 delegate in
+      let*? () = check_not_tz7 delegate in
       let contract = Contract_repr.Implicit delegate in
       let* pk =
         Contract_manager_storage.get_manager_key
@@ -252,6 +282,7 @@ module Contract = struct
         return c
     | Some delegate ->
         let*? () = check_not_tz5 delegate in
+        let*? () = check_not_tz7 delegate in
         let* () =
           let*! is_delegate_registered = registered c delegate in
           fail_when

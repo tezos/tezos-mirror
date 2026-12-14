@@ -2868,6 +2868,16 @@ module Manager = struct
         result_error Tz5_account_disabled
     | _ -> Ok ()
 
+  let check_tz7_account_enabled ctxt (contract : Contract.t) =
+    match contract with
+    | Implicit pkh ->
+        if
+          Implicit_account_repr.is_tz7 pkh
+          && not (Constants.tz7_account_enable ctxt)
+        then result_error Tz7_account_disabled
+        else Ok ()
+    | Originated _ -> Ok ()
+
   let check_source ~expected_source ~source =
     Option.iter_e
       (fun expected_source ->
@@ -2986,6 +2996,7 @@ module Manager = struct
           (source, counter)
     in
     let*? () = check_tz5_account_enabled vi.ctxt (Implicit source) in
+    let*? () = check_tz7_account_enabled vi.ctxt (Implicit source) in
     let* balance = Contract.check_allocated_and_get_balance vi.ctxt source in
     let* () = Contract.check_counter_increment vi.ctxt source first_counter in
     let revealed_key =
@@ -3091,6 +3102,26 @@ module Manager = struct
            trace to this effect. *)
         record_trace Gas.Gas_limit_too_high
 
+  (* The binary encoding does not check the point of a tz7 key (it would
+     cost about 0.4 ms per key, while the operation is parsed, before its
+     source and fees are checked). A tz7 key is checked here, once the source
+     is known to be enabled and the gas of the check is reserved. *)
+  let check_tz7_public_key remaining_gas (public_key : Signature.Public_key.t) =
+    let open Result_syntax in
+    match public_key with
+    | Bls48 pk ->
+        let* (_ : Gas.Arith.fp) =
+          record_trace
+            Insufficient_gas_for_manager
+            (Gas.consume_from
+               (Gas.Arith.fp remaining_gas)
+               Michelson_v1_gas.Cost_of.Typechecking.public_key_check_bls48)
+        in
+        error_unless
+          (Bls48.check_public_key pk)
+          (Validate_errors.Manager.Invalid_tz7_public_key public_key)
+    | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ -> return_unit
+
   let check_bls_proof_for_manager_pk remaining_gas source
       (public_key : Signature.Public_key.t) proof =
     let open Result_syntax in
@@ -3127,17 +3158,19 @@ module Manager = struct
                gas_cost_for_sig_check)
         in
         return_unit
-    | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _), Some _proof ->
+    | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _), Some _proof ->
         result_error
           (Validate_errors.Manager.Unused_bls_proof
              {kind = Manager_pk; source; public_key})
-    | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _), None -> return_unit
+    | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _), None ->
+        return_unit
 
   let check_update_consensus_key _vi remaining_gas source
       (public_key : Signature.Public_key.t) proof
       (kind : Operation_repr.consensus_key_kind) =
     let open Result_syntax in
     let* () = Delegate.Consensus_key.check_not_tz5 kind public_key in
+    let* () = Delegate.Consensus_key.check_not_tz7 kind public_key in
     match (public_key, proof, kind) with
     | Bls _bls_public_key, None, kind ->
         result_error
@@ -3167,17 +3200,20 @@ module Manager = struct
                gas_cost_for_sig_check)
         in
         return_unit
-    | ( (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _),
+    | ( (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _),
         _,
         Operation_repr.Companion ) ->
         result_error
           (Validate_errors.Manager.Update_companion_key_not_tz4
              {source; public_key})
-    | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _), Some _proof, Consensus ->
+    | ( (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _),
+        Some _proof,
+        Consensus ) ->
         result_error
           (Validate_errors.Manager.Unused_bls_proof
              {kind = Consensus_pk; source; public_key})
-    | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _), None, Consensus ->
+    | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _), None, Consensus
+      ->
         return_unit
 
   let validate_sc_rollup_refute ctxt source rollup opponent refutation =
@@ -3236,12 +3272,14 @@ module Manager = struct
     match operation with
     | Reveal {public_key; proof} ->
         let*? () = Contract.check_public_key public_key source in
+        let*? () = check_tz7_public_key remaining_gas public_key in
         let*? () =
           check_bls_proof_for_manager_pk remaining_gas source public_key proof
         in
         return_unit
     | Transaction {parameters; destination; _} ->
         let*? () = check_tz5_account_enabled vi.ctxt destination in
+        let*? () = check_tz7_account_enabled vi.ctxt destination in
         let*? (_ : Gas.Arith.fp) =
           consume_decoding_gas remaining_gas parameters
         in
@@ -3257,6 +3295,7 @@ module Manager = struct
         return_unit
     | Delegation (Some pkh) ->
         let*? () = Delegate.check_not_tz5 pkh in
+        let*? () = Delegate.check_not_tz7 pkh in
         return_unit
     | Update_consensus_key {public_key; proof; kind} ->
         check_update_consensus_key vi remaining_gas source public_key proof kind
@@ -3267,6 +3306,7 @@ module Manager = struct
         return_unit
     | Transfer_ticket {contents; ty; destination; _} ->
         let*? () = check_tz5_account_enabled vi.ctxt destination in
+        let*? () = check_tz7_account_enabled vi.ctxt destination in
         let*? remaining_gas = consume_decoding_gas remaining_gas contents in
         let*? (_ : Gas.Arith.fp) = consume_decoding_gas remaining_gas ty in
         return_unit

@@ -1678,6 +1678,8 @@ module Manager = struct
     | Sc_rollup_riscv_pvm_disabled
     | Zk_rollup_feature_disabled
     | Tz5_account_disabled
+    | Tz7_account_disabled
+    | Invalid_tz7_public_key of public_key
     | Sc_rollup_refutation_game_start_too_early of {
         current_level : Raw_level.t;
         earliest_start_level : Raw_level.t;
@@ -1960,7 +1962,35 @@ module Manager = struct
         Format.fprintf ppf "%s" tz5_account_disabled_description)
       Data_encoding.unit
       (function Tz5_account_disabled -> Some () | _ -> None)
-      (fun () -> Tz5_account_disabled)
+      (fun () -> Tz5_account_disabled) ;
+    let tz7_account_disabled_description =
+      "tz7 BLS48-581 accounts are disabled"
+    in
+    register_error_kind
+      `Permanent
+      ~id:"validate.operation.tz7_account_disabled"
+      ~title:"tz7 BLS48-581 accounts are disabled"
+      ~description:tz7_account_disabled_description
+      ~pp:(fun ppf () ->
+        Format.fprintf ppf "%s" tz7_account_disabled_description)
+      Data_encoding.unit
+      (function Tz7_account_disabled -> Some () | _ -> None)
+      (fun () -> Tz7_account_disabled) ;
+    register_error_kind
+      `Permanent
+      ~id:"validate.operation.invalid_tz7_public_key"
+      ~title:"Invalid tz7 public key"
+      ~description:
+        "A tz7 (BLS48-581) public key is not the encoding of a point of G1."
+      ~pp:(fun ppf public_key ->
+        Format.fprintf
+          ppf
+          "The tz7 public key %a is not the encoding of a point of G1."
+          Signature.Public_key.pp
+          public_key)
+      Data_encoding.(obj1 (req "public_key" Signature.Public_key.encoding))
+      (function Invalid_tz7_public_key pk -> Some pk | _ -> None)
+      (fun pk -> Invalid_tz7_public_key pk)
 
   let () =
     register_error_kind

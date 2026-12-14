@@ -141,3 +141,14 @@ let bls_prove_possession ?override_pk sk_uri =
   | _ ->
       Error_monad.failwith
         "Proof of possession can only be requested for BLS keys."
+
+let bls48_prove_possession sk_uri =
+  let open Lwt_result_syntax in
+  let* sk = secret_key sk_uri in
+  match sk with
+  | Bls48 sk ->
+      return @@ Signature.Bls48.of_bytes_exn (Signature.Bls48.pop_prove sk)
+  | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ ->
+      Error_monad.failwith
+        "A BLS48-581 proof of possession can only be requested for BLS48-581 \
+         keys."

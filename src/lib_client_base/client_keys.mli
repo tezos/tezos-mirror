@@ -164,6 +164,11 @@ module type SIGNER = sig
     ?override_pk:Tezos_crypto.Signature.Bls.Public_key.t ->
     sk_uri ->
     Tezos_crypto.Signature.Bls.t tzresult Lwt.t
+
+  (** [bls48_prove_possession sk_uri] is the proof of possession of the
+      BLS48-581 ([tz7]) key [sk_uri], over its public key. *)
+  val bls48_prove_possession :
+    sk_uri -> Tezos_crypto.Signature.Bls48.t tzresult Lwt.t
 end
 
 type signer = (module SIGNER)
@@ -246,6 +251,14 @@ module type S = sig
     ?override_pk:Tezos_crypto.Signature.Bls.Public_key.t ->
     sk_uri ->
     Tezos_crypto.Signature.Bls.t tzresult Lwt.t
+
+  (** [bls48_prove_possession cctxt sk_uri] is the proof of possession of
+      the BLS48-581 ([tz7]) key [sk_uri], over its public key. The proof is
+      checked before it is returned. *)
+  val bls48_prove_possession :
+    #Client_context.wallet ->
+    sk_uri ->
+    Tezos_crypto.Signature.Bls48.t tzresult Lwt.t
 
   val deterministic_nonce : sk_uri -> Bytes.t -> Bytes.t tzresult Lwt.t
 

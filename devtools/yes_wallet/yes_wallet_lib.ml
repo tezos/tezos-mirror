@@ -66,6 +66,9 @@ let fake_sk_of_pk (pk_s : string) : string =
     | Mldsa44 _ ->
         let _pkh, _pk, sk = Signature.Mldsa44.generate_key () in
         Mldsa44 sk
+    | Bls48 _ ->
+        let _pkh, _pk, sk = Signature.Bls48.generate_key () in
+        Bls48 sk
     | Bls _ ->
         (* For BLS we cannot easily encode secret key from public key bytes. It
            is simpler to generate a new random secret key with the public key as

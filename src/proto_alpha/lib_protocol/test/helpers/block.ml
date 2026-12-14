@@ -623,8 +623,8 @@ let prepare_initial_context_params ?consensus_committee_size
     ?sc_rollup_private_enable ?sc_rollup_riscv_pvm_enable ?dal_enable
     ?dal_incentives_enable ?zk_rollup_enable ?hard_gas_limit_per_block
     ?nonce_revelation_threshold ?dal ?adaptive_issuance ?consensus_rights_delay
-    ?native_contracts_enable ?tz5_account_enable ?swrr_new_baker_lottery_enable
-    () =
+    ?native_contracts_enable ?tz5_account_enable ?tz7_account_enable
+    ?tz7_consensus_key_enable ?swrr_new_baker_lottery_enable () =
   let open Lwt_result_syntax in
   let open Tezos_protocol_alpha_parameters in
   let constants = Default_parameters.constants_test in
@@ -710,6 +710,14 @@ let prepare_initial_context_params ?consensus_committee_size
   let tz5_account_enable =
     Option.value ~default:constants.tz5_account_enable tz5_account_enable
   in
+  let tz7_account_enable =
+    Option.value ~default:constants.tz7_account_enable tz7_account_enable
+  in
+  let tz7_consensus_key_enable =
+    Option.value
+      ~default:constants.tz7_consensus_key_enable
+      tz7_consensus_key_enable
+  in
   let swrr_new_baker_lottery_enable =
     Option.value
       ~default:constants.swrr_new_baker_lottery_enable
@@ -759,6 +767,8 @@ let prepare_initial_context_params ?consensus_committee_size
       cache_swrr_selected_distribution_cycles;
       native_contracts_enable;
       tz5_account_enable;
+      tz7_account_enable;
+      tz7_consensus_key_enable;
       swrr_new_baker_lottery_enable;
     }
   in
@@ -794,7 +804,8 @@ let genesis ?commitments ?consensus_committee_size ?consensus_threshold_size
     ?sc_rollup_private_enable ?sc_rollup_riscv_pvm_enable ?dal_enable
     ?dal_incentives_enable ?zk_rollup_enable ?hard_gas_limit_per_block
     ?nonce_revelation_threshold ?dal ?adaptive_issuance ?native_contracts_enable
-    ?tz5_account_enable ?swrr_new_baker_lottery_enable
+    ?tz5_account_enable ?tz7_account_enable ?tz7_consensus_key_enable
+    ?swrr_new_baker_lottery_enable
     (bootstrap_accounts : Parameters.bootstrap_account list) =
   let open Lwt_result_syntax in
   let* constants, shell, hash =
@@ -820,6 +831,8 @@ let genesis ?commitments ?consensus_committee_size ?consensus_threshold_size
       ?adaptive_issuance
       ?native_contracts_enable
       ?tz5_account_enable
+      ?tz7_account_enable
+      ?tz7_consensus_key_enable
       ?swrr_new_baker_lottery_enable
       ()
   in

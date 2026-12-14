@@ -885,6 +885,9 @@ module Signer_implementation : Client_keys.SIGNER = struct
 
   let bls_prove_possession ?override_pk:_ _sk_uri =
     Lwt_result_syntax.tzfail Ledger_BLS_and_proof_of_possession_not_supported
+
+  let bls48_prove_possession _sk_uri =
+    Lwt_result_syntax.tzfail Ledger_BLS_and_proof_of_possession_not_supported
 end
 
 (* The Ledger uses a special value 0x00000000 for the “any” chain-id: *)

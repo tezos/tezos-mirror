@@ -100,3 +100,16 @@ val bls_prove_possession :
     unit,
     Tezos_crypto.Signature.Bls.t )
   Tezos_rpc.Service.t
+
+(** The proof of possession of a BLS48-581 ([tz7]) key, over its public key.
+    The query carries the authentication signature required by a signer
+    started with [--require-authentication], over
+    {!Signer_messages.Bls48_prove_possession.Request.to_sign}. *)
+val bls48_prove_possession :
+  ( [`GET],
+    unit,
+    unit * Tezos_crypto.Signature.Public_key_hash.t,
+    Tezos_crypto.Signature.t option,
+    unit,
+    Tezos_crypto.Signature.Bls48.t )
+  Tezos_rpc.Service.t

@@ -1003,6 +1003,8 @@ module Constants : sig
       native_contracts_enable : bool;
       swrr_new_baker_lottery_enable : bool;
       tz5_account_enable : bool;
+      tz7_account_enable : bool;
+      tz7_consensus_key_enable : bool;
     }
 
     val encoding : t Data_encoding.t
@@ -1154,6 +1156,10 @@ module Constants : sig
   val direct_ticket_spending_enable : context -> bool
 
   val tz5_account_enable : context -> bool
+
+  val tz7_account_enable : context -> bool
+
+  val tz7_consensus_key_enable : context -> bool
 
   val native_contracts_enable : context -> bool
 
@@ -2427,6 +2433,8 @@ end
 module Delegate : sig
   val check_not_tz5 : Implicit_account_repr.t -> unit tzresult
 
+  val check_not_tz7 : Implicit_account_repr.t -> unit tzresult
+
   val frozen_deposits_limit :
     context -> Implicit_account_repr.t -> Tez.t option tzresult Lwt.t
 
@@ -2515,6 +2523,9 @@ module Delegate : sig
 
   module Consensus_key : sig
     val check_not_tz5 :
+      Operation_repr.consensus_key_kind -> Signature.public_key -> unit tzresult
+
+    val check_not_tz7 :
       Operation_repr.consensus_key_kind -> Signature.public_key -> unit tzresult
 
     val active_pubkey :

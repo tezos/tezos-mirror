@@ -1026,6 +1026,7 @@ let _octez_crypto_tests =
       "test_merkle";
       "test_signature";
       "test_signature_encodings";
+      "test_bls48";
       "test_timelock_legacy";
       "test_timelock";
       "test_context_hash";
@@ -7779,8 +7780,13 @@ let hash = Protocol.hash
   module Secp256k1 = Tezos_crypto.Signature.Secp256k1%s
   include Tezos_crypto.Signature.V%d|}
                  (if env_version <= 15 then ""
-                  else {|
-module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
+                  else if env_version <= 17 then
+                    {|
+module Mldsa44 = Tezos_crypto.Signature.Mldsa44|}
+                  else
+                    {|
+module Mldsa44 = Tezos_crypto.Signature.Mldsa44
+module Bls48 = Tezos_crypto.Signature.Bls48|})
                  (signature_version_number ~env_version));
           ]
     in
@@ -8807,6 +8813,8 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
             plugin |> if_some |> open_;
             octez_protocol_environment;
             octez_smart_rollup_wasm_in_memory |> if_ N.(number >= 025);
+            (* tz7 exists from the protocol after 026 on. *)
+            octez_bls48_581_signature |> if_ N.(number >= 027);
           ]
         ~linkall:true
         ~dune:[dune_signatures_version_rule]

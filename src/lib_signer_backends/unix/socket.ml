@@ -183,6 +183,26 @@ struct
         | Error _ as e -> Lwt.return e
         | Ok proof_of_possession -> return proof_of_possession)
 
+  let bls48_prove_possession path pkh =
+    let open Lwt_result_syntax in
+    Tezos_base_unix.Socket.with_connection path (fun conn ->
+        let* signature =
+          maybe_authenticate_payload
+            (Bls48_prove_possession.Request.to_sign ~pkh)
+            conn
+        in
+        let* () =
+          Tezos_base_unix.Socket.send
+            conn
+            Request.encoding
+            (Request.Bls48_prove_possession {pkh; signature})
+        in
+        let encoding =
+          result_encoding Bls48_prove_possession.Response.encoding
+        in
+        let* proof = Tezos_base_unix.Socket.recv conn encoding in
+        Lwt.return proof)
+
   let public_key path pkh =
     let open Lwt_result_syntax in
     Tezos_base_unix.Socket.with_connection path (fun conn ->
@@ -272,6 +292,11 @@ struct
       let open Lwt_result_syntax in
       let* path, pkh = parse (uri : sk_uri :> Uri.t) in
       bls_prove_possession path ?override_pk pkh
+
+    let bls48_prove_possession uri =
+      let open Lwt_result_syntax in
+      let* path, pkh = parse (uri : sk_uri :> Uri.t) in
+      bls48_prove_possession path pkh
   end
 
   module Tcp = struct
@@ -357,6 +382,11 @@ struct
       let open Lwt_result_syntax in
       let* path, pkh = parse (uri : sk_uri :> Uri.t) in
       bls_prove_possession path ?override_pk pkh
+
+    let bls48_prove_possession uri =
+      let open Lwt_result_syntax in
+      let* path, pkh = parse (uri : sk_uri :> Uri.t) in
+      bls48_prove_possession path pkh
   end
 end
 

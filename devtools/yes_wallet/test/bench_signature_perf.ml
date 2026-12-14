@@ -34,12 +34,14 @@ let keys =
   let keys_s = Tezos_crypto.Signature.generate_key ~algo:Secp256k1 () in
   let keys_b = Tezos_crypto.Signature.generate_key ~algo:Bls () in
   let keys_m = Tezos_crypto.Signature.generate_key ~algo:Mldsa44 () in
+  let keys_b48 = Tezos_crypto.Signature.generate_key ~algo:Bls48 () in
   function
   | Tezos_crypto.Signature.P256 -> keys_p
   | Ed25519 -> keys_e
   | Secp256k1 -> keys_s
   | Bls -> keys_b
   | Mldsa44 -> keys_m
+  | Bls48 -> keys_b48
 
 let wrong_keys =
   let keys_p = Tezos_crypto.Signature.generate_key ~algo:P256 () in
@@ -47,6 +49,7 @@ let wrong_keys =
   let keys_s = Tezos_crypto.Signature.generate_key ~algo:Secp256k1 () in
   let keys_b = Tezos_crypto.Signature.generate_key ~algo:Bls () in
   let keys_m = Tezos_crypto.Signature.generate_key ~algo:Mldsa44 () in
+  let keys_b48 = Tezos_crypto.Signature.generate_key ~algo:Bls48 () in
 
   function
   | Tezos_crypto.Signature.P256 -> keys_p
@@ -54,6 +57,7 @@ let wrong_keys =
   | Secp256k1 -> keys_s
   | Bls -> keys_b
   | Mldsa44 -> keys_m
+  | Bls48 -> keys_b48
 
 let wrong_pk algo =
   let _, pk, _ = wrong_keys algo in
@@ -113,6 +117,7 @@ let str_of_algo = function
   | Tezos_crypto.Signature.P256 -> "P256"
   | Tezos_crypto.Signature.Bls -> "Bls"
   | Tezos_crypto.Signature.Mldsa44 -> "Mldsa44"
+  | Tezos_crypto.Signature.Bls48 -> "Bls48"
 
 let time ~yes_crypto ~algo size datas =
   Format.eprintf "generating signatures...@?" ;

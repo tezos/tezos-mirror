@@ -75,6 +75,8 @@ module Signer_implementation : Client_keys.SIGNER = struct
 
   let bls_prove_possession ?override_pk:_ _sk_uri =
     Lwt_result_syntax.tzfail NoLedgerSupport
+
+  let bls48_prove_possession _sk_uri = Lwt_result_syntax.tzfail NoLedgerSupport
 end
 
 let commands () = []

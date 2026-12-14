@@ -1584,24 +1584,41 @@ let check_tz5_enabled ctxt ~loc ~is_mldsa44 =
     Result_syntax.tzfail @@ Tz5_account_disabled loc
   else Result_syntax.return_unit
 
+(* [String.starts_with] from the stdlib 4.14, with [unsafe_get] replaced by
+   [get], comparators replaced by their versions in [Compare.*], as in
+   [Bond_id_repr]. It compares the characters in place, to avoid allocating a
+   substring. *)
+let starts_with ~prefix s =
+  let open String in
+  let len_s = length s and len_pre = length prefix in
+  let rec aux i =
+    if Compare.Int.(i = len_pre) then true
+    else if Compare.Char.(get s i <> get prefix i) then false
+    else aux (i + 1)
+  in
+  Compare.Int.(len_s >= len_pre) && aux 0
+
 let check_tz5_readable_prefix ctxt ~loc ~prefix s =
   if Constants.tz5_account_enable ctxt then Result_syntax.return_unit
-  else
-    (* [String.starts_with] from the stdlib 4.14, with [unsafe_get] replaced
-       by [get], comparators replaced by their versions in [Compare.*], as in
-       [Bond_id_repr]. It compares the characters in place, to avoid
-       allocating a substring. *)
-    let starts_with ~prefix s =
-      let open String in
-      let len_s = length s and len_pre = length prefix in
-      let rec aux i =
-        if Compare.Int.(i = len_pre) then true
-        else if Compare.Char.(get s i <> get prefix i) then false
-        else aux (i + 1)
-      in
-      Compare.Int.(len_s >= len_pre) && aux 0
-    in
-    check_tz5_enabled ctxt ~loc ~is_mldsa44:(starts_with ~prefix s)
+  else check_tz5_enabled ctxt ~loc ~is_mldsa44:(starts_with ~prefix s)
+
+(* BLS48-581 public keys, public key hashes and signatures are gated behind
+   the [tz7_account_enable] feature flag, as tz7 addresses are, in the same
+   way: strings with the base58 prefix of BLS48-581 public keys ([B8pk]) or
+   signatures ([B8sig]) are rejected with [Tz7_account_disabled] without
+   being decoded. *)
+let tz7_public_key_readable_prefix = "B8pk"
+
+let tz7_signature_readable_prefix = "B8sig"
+
+let check_tz7_enabled ctxt ~loc ~is_bls48 =
+  if is_bls48 && not (Constants.tz7_account_enable ctxt) then
+    Result_syntax.tzfail @@ Tz7_account_disabled loc
+  else Result_syntax.return_unit
+
+let check_tz7_readable_prefix ctxt ~loc ~prefix s =
+  if Constants.tz7_account_enable ctxt then Result_syntax.return_unit
+  else check_tz7_enabled ctxt ~loc ~is_bls48:(starts_with ~prefix s)
 
 (* Parsing a key, a key hash or an address from a base58 string has a flat
    cost, but base58 decoding is quadratic in the length of the string, and
@@ -1613,18 +1630,21 @@ let check_tz5_readable_prefix ctxt ~loc ~prefix s =
    decodes a string only up to the length of the scheme given by its
    prefix. *)
 
-(* [tz1] to [tz5] key hashes have 36 characters. *)
+(* [tz1] to [tz5] and [tz7] key hashes have 36 characters. *)
 let key_hash_readable_max_length = 36
 
-(* [tz1] to [tz5], [KT1] and [sr1] addresses have 36 characters, [epx1]
+(* [tz1] to [tz5], [tz7], [KT1] and [sr1] addresses have 36 characters, [epx1]
    addresses have 37 (checked in [Contract_hash], [Sc_rollup_repr] and
    [Zk_rollup_repr]). *)
 let address_readable_max_length = 37
 
 (* [BLpk] keys (76 characters) are the longest keys but [mdpk] (ML-DSA-44)
-   keys, which have 1802 characters. *)
+   keys, which have 1802 characters, and [B8pk] (BLS48-581) keys, which have
+   110. *)
 let public_key_readable_max_length ctxt =
-  if Constants.tz5_account_enable ctxt then 1802 else 76
+  if Constants.tz5_account_enable ctxt then 1802
+  else if Constants.tz7_account_enable ctxt then 110
+  else 76
 
 (* The prefixes and lengths above are those of the current encodings. *)
 let () =
@@ -1648,6 +1668,10 @@ let () =
     Mldsa44.Public_key_hash.b58check_encoding
     "tz5"
     key_hash_readable_max_length ;
+  Base58.check_encoded_prefix
+    Bls48.Public_key_hash.b58check_encoding
+    "tz7"
+    key_hash_readable_max_length ;
   Base58.check_encoded_prefix Ed25519.Public_key.b58check_encoding "edpk" 54 ;
   Base58.check_encoded_prefix Secp256k1.Public_key.b58check_encoding "sppk" 55 ;
   Base58.check_encoded_prefix P256.Public_key.b58check_encoding "p2pk" 55 ;
@@ -1659,14 +1683,22 @@ let () =
   Base58.check_encoded_prefix
     Mldsa44.b58check_encoding
     tz5_signature_readable_prefix
-    3316
+    3316 ;
+  Base58.check_encoded_prefix
+    Bls48.Public_key.b58check_encoding
+    tz7_public_key_readable_prefix
+    110 ;
+  Base58.check_encoded_prefix
+    Bls48.b58check_encoding
+    tz7_signature_readable_prefix
+    809
 
 (* The maximal lengths above are correct only if the check above lists every
    scheme. These functions are never called: their matches are exhaustive, so
    a new scheme fails to compile until its length is added here, to the check
    above and, if it is longer, to the maximal length. *)
 let _key_hash_readable_length : Signature.public_key_hash -> int = function
-  | Signature.Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ ->
+  | Signature.Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Bls48 _ ->
       key_hash_readable_max_length
 
 let _public_key_readable_length : Signature.public_key -> int = function
@@ -1675,6 +1707,7 @@ let _public_key_readable_length : Signature.public_key -> int = function
   | P256 _ -> 55
   | Bls _ -> 76
   | Mldsa44 _ -> 1802
+  | Bls48 _ -> 110
 
 (* Same for addresses: a new kind of destination fails to compile until its
    length is added here and, if it is longer, to the maximal length. *)
@@ -1699,29 +1732,56 @@ let parse_key ctxt : Script.node -> (public_key * context) tzresult =
   let open Result_syntax in
   let key_allowed loc (k : public_key) ctxt =
     let is_mldsa44 = match k with Signature.Mldsa44 _ -> true | _ -> false in
-    let+ () = check_tz5_enabled ctxt ~loc ~is_mldsa44 in
+    let* () = check_tz5_enabled ctxt ~loc ~is_mldsa44 in
+    let is_bls48 =
+      match k with
+      | Signature.Bls48 _ -> true
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ -> false
+    in
+    let+ () = check_tz7_enabled ctxt ~loc ~is_bls48 in
     (k, ctxt)
   in
   function
   | Bytes (loc, bytes) as expr -> (
       (* As unparsed with [Optimized]. *)
-      let* ctxt = Gas.consume ctxt Typecheck_costs.public_key_optimized in
+      let* ctxt =
+        Gas.consume ctxt (Typecheck_costs.public_key_optimized_of_bytes bytes)
+      in
       match
         Data_encoding.Binary.of_bytes_opt Signature.Public_key.encoding bytes
       with
-      | Some k -> key_allowed loc k ctxt
+      | Some k -> (
+          let* k, ctxt = key_allowed loc k ctxt in
+          (* The binary encoding does not check the point of a tz7 key: its
+             cost is in [public_key_optimized_of_bytes]. *)
+          match k with
+          | Bls48 pk when not (Bls48.check_public_key pk) ->
+              tzfail
+              @@ Invalid_syntactic_constant
+                   (loc, strip_locations expr, "a valid public key")
+          | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Bls48 _ ->
+              return (k, ctxt))
       | None ->
           tzfail
           @@ Invalid_syntactic_constant
                (loc, strip_locations expr, "a valid public key"))
   | String (loc, s) as expr -> (
       (* As unparsed with [Readable]. *)
-      let* ctxt = Gas.consume ctxt Typecheck_costs.public_key_readable in
+      let* ctxt =
+        Gas.consume ctxt (Typecheck_costs.public_key_readable_of_string s)
+      in
       let* () =
         check_tz5_readable_prefix
           ctxt
           ~loc
           ~prefix:tz5_public_key_readable_prefix
+          s
+      in
+      let* () =
+        check_tz7_readable_prefix
+          ctxt
+          ~loc
+          ~prefix:tz7_public_key_readable_prefix
           s
       in
       let* () =
@@ -1747,7 +1807,13 @@ let parse_key_hash ctxt :
   let open Result_syntax in
   let key_hash_allowed loc (k : Signature.Public_key_hash.t) ctxt =
     let is_mldsa44 = match k with Signature.Mldsa44 _ -> true | _ -> false in
-    let+ () = check_tz5_enabled ctxt ~loc ~is_mldsa44 in
+    let* () = check_tz5_enabled ctxt ~loc ~is_mldsa44 in
+    let is_bls48 =
+      match k with
+      | Signature.Bls48 _ -> true
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ -> false
+    in
+    let+ () = check_tz7_enabled ctxt ~loc ~is_bls48 in
     (k, ctxt)
   in
   function
@@ -1794,12 +1860,21 @@ let parse_signature ctxt : Script.node -> (signature * context) tzresult =
       | Signature.Mldsa44 _ -> true
       | _ -> false
     in
-    let+ () = check_tz5_enabled ctxt ~loc ~is_mldsa44 in
+    let* () = check_tz5_enabled ctxt ~loc ~is_mldsa44 in
+    let is_bls48 =
+      match Script_signature.get s with
+      | Signature.Bls48 _ -> true
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Unknown _ ->
+          false
+    in
+    let+ () = check_tz7_enabled ctxt ~loc ~is_bls48 in
     (s, ctxt)
   in
   function
   | Bytes (loc, bytes) as expr (* As unparsed with [Optimized]. *) -> (
-      let* ctxt = Gas.consume ctxt Typecheck_costs.signature_optimized in
+      let* ctxt =
+        Gas.consume ctxt (Typecheck_costs.signature_optimized_of_bytes bytes)
+      in
       match
         Data_encoding.Binary.of_bytes_opt Script_signature.encoding bytes
       with
@@ -1809,12 +1884,21 @@ let parse_signature ctxt : Script.node -> (signature * context) tzresult =
           @@ Invalid_syntactic_constant
                (loc, strip_locations expr, "a valid signature"))
   | String (loc, s) as expr (* As unparsed with [Readable]. *) -> (
-      let* ctxt = Gas.consume ctxt Typecheck_costs.signature_readable in
+      let* ctxt =
+        Gas.consume ctxt (Typecheck_costs.signature_readable_of_string s)
+      in
       let* () =
         check_tz5_readable_prefix
           ctxt
           ~loc
           ~prefix:tz5_signature_readable_prefix
+          s
+      in
+      let* () =
+        check_tz7_readable_prefix
+          ctxt
+          ~loc
+          ~prefix:tz7_signature_readable_prefix
           s
       in
       match Script_signature.of_b58check_opt s with
@@ -1863,6 +1947,10 @@ let parse_address ctxt : Script.node -> (address * context) tzresult =
       when Implicit_account_repr.is_tz5 pkh
            && not (Constants.tz5_account_enable ctxt) ->
         tzfail @@ Tz5_account_disabled loc
+    | Destination.Contract (Implicit pkh)
+      when Implicit_account_repr.is_tz7 pkh
+           && not (Constants.tz7_account_enable ctxt) ->
+        tzfail @@ Tz7_account_disabled loc
     | _ -> Ok ({destination; entrypoint}, ctxt)
   in
   function

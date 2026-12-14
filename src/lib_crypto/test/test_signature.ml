@@ -81,7 +81,7 @@ let test_of_bytes_without_validation () =
       in
       let pk2 = Signature.Public_key.of_bytes_without_validation bytes in
       assert (Some pk = pk2))
-    [Ed25519; Secp256k1; P256; Bls]
+    [Ed25519; Secp256k1; P256; Bls; Bls48]
 
 let secp256k1_sig_to_hex signature =
   Hex.show @@ Hex.of_string

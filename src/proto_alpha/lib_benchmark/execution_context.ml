@@ -37,6 +37,9 @@ let context_init_memory ?dal ~rng_state () =
       ~rng_state
       ~dal_enable
       ?dal
+        (* The benchmarks measure BLS48-581 (tz7) keys and signatures, which
+         the default constants refuse. *)
+      ~tz7_account_enable:true
       ~consensus_committee_size:7000
       ~bootstrap_balances:
         [

@@ -29,6 +29,68 @@
 include Michelson_v1_gas_costs_generated
 module S = Saturation_repr
 
+(* TODO: !532
+   The costs of tz7 (BLS48-581) below (models encoding/*_bls48 and
+   interpreter/N_ICheck_signature_bls48) were not inferred on the reference
+   machine: the snoop benchmarks ran on another machine, and
+   their results were scaled by 2.33 x 1.1, 2.33 being the largest ratio
+   between the reference costs of BLS12-381 (tz4) and the same benchmarks of
+   tz4 on that machine (the CHECK_SIGNATURE intercept and slope give 2.33 and
+   2.31, the other tz4 models 1.03 to 1.88). Run these benchmarks on the
+   reference machine, add the results to gas_parameters.json and move these
+   functions to [Michelson_v1_gas_costs_generated].
+
+   tz7 keys and signatures are left out of the maxima of [Michelson_v1_gas],
+   which would multiply the cost of every key by 13 and of every Base58Check
+   signature by 12: they are recognised before decoding and charged their own
+   costs instead. A tz7 signature is decoded lazily (its length only: the
+   curve point is checked by CHECK_SIGNATURE, whose model includes it), so its
+   Base58Check decoding is mostly the Base58 of its 584 bytes.
+
+   Their key hashes are charged as the others (same 20-byte hash), so they
+   have no costs of their own: the models
+   encoding/*_PUBLIC_KEY_HASH_bls48 measured locally below tz4, but above
+   the maxima once scaled, another sign that the scaling overestimates. *)
+
+(* model encoding/B58CHECK_DECODING_PUBLIC_KEY_bls48 *)
+(* max 10 1000000. *)
+let cost_B58CHECK_DECODING_PUBLIC_KEY_bls48 = S.safe_int 1000000
+
+(* model encoding/B58CHECK_DECODING_SIGNATURE_bls48 *)
+(* max 10 76000. *)
+let cost_B58CHECK_DECODING_SIGNATURE_bls48 = S.safe_int 76000
+
+(* model encoding/B58CHECK_ENCODING_PUBLIC_KEY_bls48 *)
+(* max 10 15000. *)
+let cost_B58CHECK_ENCODING_PUBLIC_KEY_bls48 = S.safe_int 15000
+
+(* model encoding/B58CHECK_ENCODING_SIGNATURE_bls48 *)
+(* max 10 250000. *)
+let cost_B58CHECK_ENCODING_SIGNATURE_bls48 = S.safe_int 250000
+
+(* model encoding/DECODING_PUBLIC_KEY_bls48 *)
+(* max 10 990000. *)
+let cost_DECODING_PUBLIC_KEY_bls48 = S.safe_int 990000
+
+(* model encoding/DECODING_SIGNATURE_bls48 *)
+(* max 10 110. *)
+let cost_DECODING_SIGNATURE_bls48 = S.safe_int 110
+
+(* model encoding/ENCODING_PUBLIC_KEY_bls48 *)
+(* max 10 240. *)
+let cost_ENCODING_PUBLIC_KEY_bls48 = S.safe_int 240
+
+(* model encoding/ENCODING_SIGNATURE_bls48 *)
+(* max 10 800. *)
+let cost_ENCODING_SIGNATURE_bls48 = S.safe_int 800
+
+(* model interpreter/N_ICheck_signature_bls48 *)
+(* fun size -> max 10 (110000000. + (19. * size)) *)
+let cost_N_ICheck_signature_bls48 size =
+  let open S.Syntax in
+  let size = S.safe_int size in
+  (size * S.safe_int 19) + S.safe_int 110000000
+
 (** Hand-edited/written cost functions *)
 
 (* Functions to be replaced by the generated code.

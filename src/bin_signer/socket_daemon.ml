@@ -98,6 +98,14 @@ let handle_client_step ?signing_version ?magic_bytes ?timeout
         else failwith "Request to prove possession is not allowed"
       in
       Tezos_base_unix.Socket.send fd encoding res
+  | Bls48_prove_possession {pkh; signature} ->
+      let encoding = result_encoding Bls48_prove_possession.Response.encoding in
+      let*! res =
+        if allow_to_prove_possession then
+          Handler.bls48_prove_possession cctxt ~require_auth pkh signature
+        else failwith "Request to prove possession is not allowed"
+      in
+      Tezos_base_unix.Socket.send fd encoding res
 
 let handle_client_loop ?signing_version ?magic_bytes ?timeout
     ?allow_list_known_keys ?allow_to_prove_possession ~check_high_watermark

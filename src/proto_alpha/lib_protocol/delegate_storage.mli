@@ -56,9 +56,17 @@ module Contract : sig
         Mldsa44.Public_key_hash.t
           (** tz5 accounts (i.e. ML-DSA-44 public key hashes) cannot be delegates.
             This error is returned when we try to register such a delegate. *)
+    | (* `Permanent *)
+        Tz7_cannot_be_a_delegate of
+        Bls48.Public_key_hash.t
+          (** tz7 accounts (i.e. BLS48-581 public key hashes) cannot be delegates.
+            This error is returned when we try to register such a delegate. *)
 
   (** [check_not_tz5 pkh] checks that [pkh] is not a ML-DSA-44 address. *)
   val check_not_tz5 : Implicit_account_repr.t -> unit tzresult
+
+  (** [check_not_tz7 pkh] checks that [pkh] is not a BLS48-581 address. *)
+  val check_not_tz7 : Implicit_account_repr.t -> unit tzresult
 
   (** [init ctxt contract delegate] registers a delegate when
       creating a contract.
