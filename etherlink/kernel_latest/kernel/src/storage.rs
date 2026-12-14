@@ -1103,21 +1103,13 @@ pub(crate) mod tests {
     use tezos_smart_rollup_encoding::public_key::PublicKey;
     use tezos_smart_rollup_encoding::public_key_hash::PublicKeyHash;
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
-    use tezos_smart_rollup_host::path::RefPath;
-    use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_smart_rollup_keyspace::extensions::KeySpaceExtNum;
-    use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceError};
+    use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceError};
     use tezosx_journal::TezosXHashes;
     use tezosx_journal::{CracId, TezosXJournal};
 
     use crate::storage::DAL_SLOTS_KEY;
     use crate::storage::ENABLE_DAL_KEY;
-    use crate::storage::ENABLE_FA_BRIDGE;
-
-    // Canonical durable path of the storage version: the writer/reader go
-    // through the `/base` keyspace via [`super::STORAGE_VERSION_KEY`]; tests
-    // assert against this resolved absolute form.
-    const STORAGE_VERSION_PATH: RefPath = RefPath::assert_from(b"/base/storage_version");
 
     /// Writes the EVM chain id to the `/evm/world_state` keyspace.
     /// Errors when the write fails.
@@ -1174,71 +1166,56 @@ pub(crate) mod tests {
     }
 
     // Byte-compat check for the values migrated to the `/base` keyspace:
-    // each value written through the raw host at its historical absolute
-    // path must be read back through the keyspace reader, proving the
-    // resolved durable paths never moved.
+    // each value written at its historical key, spelled out, must be read
+    // back through the keyspace reader, proving the keys never moved.
     #[test]
     fn base_keyspace_readers_resolve_to_absolute_paths() {
         let mut host = MockKernelHost::default();
-        let base = load_base(&mut host).unwrap();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut base = load_base(&mut host).unwrap();
         let kt1 = tezos_crypto_rs::hash::ContractKt1Hash::from_base58_check(
             "KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT",
         )
         .unwrap();
         let kt1_bytes = kt1.to_base58_check().into_bytes();
 
-        for path in [
-            b"/base/admin".as_slice(),
-            b"/base/kernel_governance",
-            b"/base/kernel_security_governance",
-            b"/base/delayed_bridge",
+        for key in [
+            b"/admin".as_slice(),
+            b"/kernel_governance",
+            b"/kernel_security_governance",
+            b"/delayed_bridge",
         ] {
-            rk.host_mut()
-                .store_write_all(&RefPath::assert_from(path), &kt1_bytes)
-                .unwrap();
+            base.set(&Key::from_static(key), &kt1_bytes).unwrap();
         }
-        rk.host_mut()
-            .store_write_all(
-                &RefPath::assert_from(b"/base/maximum_allowed_ticks"),
-                &42u64.to_le_bytes(),
-            )
-            .unwrap();
-        rk.host_mut()
-            .store_write_all(
-                &RefPath::assert_from(b"/base/max_blueprint_lookahead_in_seconds"),
-                &300i64.to_le_bytes(),
-            )
-            .unwrap();
-        rk.host_mut()
-            .store_write_all(&ENABLE_FA_BRIDGE, &[1u8])
+        base.set(
+            &Key::from_static(b"/maximum_allowed_ticks"),
+            42u64.to_le_bytes(),
+        )
+        .unwrap();
+        base.set(
+            &Key::from_static(b"/max_blueprint_lookahead_in_seconds"),
+            300i64.to_le_bytes(),
+        )
+        .unwrap();
+        base.set(&Key::from_static(b"/feature_flags/enable_fa_bridge"), [1u8])
             .unwrap();
 
-        // DAL readers go through `/base`; seed their durable paths raw here
-        // so the reader side is exercised against a known on-chain layout.
-        rk.host_mut()
-            .store_write_all(
-                &RefPath::assert_from(b"/base/feature_flags/enable_dal"),
-                &[1u8],
-            )
+        // The DAL readers read these keys of `/base`.
+        base.set(&Key::from_static(b"/feature_flags/enable_dal"), [1u8])
             .unwrap();
-        rk.host_mut()
-            .store_write_all(
-                &RefPath::assert_from(b"/base/feature_flags/disable_legacy_dal_signals"),
-                &[1u8],
-            )
-            .unwrap();
-        rk.host_mut()
-            .store_write_all(&RefPath::assert_from(b"/base/dal_slots"), &[3u8, 7u8])
+        base.set(
+            &Key::from_static(b"/feature_flags/disable_legacy_dal_signals"),
+            [1u8],
+        )
+        .unwrap();
+        base.set(&Key::from_static(b"/dal_slots"), [3u8, 7u8])
             .unwrap();
         let pkh =
             PublicKeyHash::from_b58check("tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx").unwrap();
-        rk.host_mut()
-            .store_write_all(
-                &RefPath::assert_from(b"/base/dal_publishers_whitelist"),
-                &encode_dal_publishers_whitelist(std::slice::from_ref(&pkh)),
-            )
-            .unwrap();
+        base.set(
+            &Key::from_static(b"/dal_publishers_whitelist"),
+            encode_dal_publishers_whitelist(std::slice::from_ref(&pkh)),
+        )
+        .unwrap();
 
         assert_eq!(super::read_admin(&base).unwrap(), Some(kt1.clone()));
         assert_eq!(
@@ -1292,22 +1269,19 @@ pub(crate) mod tests {
 
     // The steady-state scalars now go through the `/base` keyspace on both
     // sides. This round-trip proves keyspace writer and reader agree and that
-    // the value still lands at the historical absolute path.
+    // the value still lands at its historical key.
     #[test]
     fn base_keyspace_scalar_writers_resolve_to_absolute_paths() {
         use tezos_smart_rollup_encoding::timestamp::Timestamp;
 
         let mut host = MockKernelHost::default();
         let mut base = load_base(&mut host).unwrap();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         super::store_l1_level(&mut base, 99).unwrap();
         assert_eq!(super::read_l1_level(&base).unwrap(), 99);
-        // The keyspace writer must land at the historical absolute path.
+        // The keyspace writer must land at the historical key.
         assert_eq!(
-            rk.host_mut()
-                .store_read_all(&RefPath::assert_from(b"/base/l1_level"))
-                .unwrap(),
+            base.get(&Key::from_static(b"/l1_level")).unwrap(),
             99u32.to_le_bytes()
         );
 
@@ -1318,8 +1292,7 @@ pub(crate) mod tests {
             Timestamp::from(123)
         );
         assert_eq!(
-            rk.host_mut()
-                .store_read_all(&RefPath::assert_from(b"/base/info_per_level/timestamp"))
+            base.get(&Key::from_static(b"/info_per_level/timestamp"))
                 .unwrap(),
             123i64.to_le_bytes()
         );
@@ -1327,67 +1300,58 @@ pub(crate) mod tests {
 
     // The DAL writers (migration-only) now go through the `/base` keyspace,
     // matching their already-keyspace readers. This proves the keyspace
-    // writer lands at the historical absolute path and round-trips through
+    // writer lands at the historical key and round-trips through
     // the reader, and that disabling deletes the flag.
     #[test]
     fn base_keyspace_dal_writers_resolve_to_absolute_paths() {
         let mut host = MockKernelHost::default();
         let mut base = load_base(&mut host).unwrap();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
-        let enable_dal_path = RefPath::assert_from(b"/base/feature_flags/enable_dal");
-        let dal_slots_path = RefPath::assert_from(b"/base/dal_slots");
+        let enable_dal_key = Key::from_static(b"/feature_flags/enable_dal");
+        let dal_slots_key = Key::from_static(b"/dal_slots");
 
         tweak_dal_activation(&mut base, true).unwrap();
-        assert!(rk.host_mut().store_read_all(&enable_dal_path).is_ok());
+        assert!(base.contains(&enable_dal_key));
         assert!(super::enable_dal(&base, false));
 
         tweak_dal_activation(&mut base, false).unwrap();
-        assert!(rk.host_mut().store_read_all(&enable_dal_path).is_err());
+        assert!(!base.contains(&enable_dal_key));
         assert!(!super::enable_dal(&base, false));
 
         store_dal_slots(&mut base, &[0, 1, 2]).unwrap();
-        assert_eq!(
-            rk.host_mut().store_read_all(&dal_slots_path).unwrap(),
-            vec![0, 1, 2]
-        );
+        assert_eq!(base.get(&dal_slots_key).unwrap(), vec![0, 1, 2]);
         assert_eq!(super::dal_slots(&base), Some(vec![0, 1, 2]));
     }
 
     // The read-only config readers (set by the installer/node, read by the
-    // kernel) now go through the `/base` keyspace. Each value seeded at its
-    // historical absolute path must read back through the migrated reader,
-    // proving the resolved durable paths never moved.
+    // kernel) go through the `/base` keyspace. Each value written at its
+    // historical key must read back through the migrated reader, proving the
+    // keys never moved.
     #[test]
     fn base_keyspace_config_readers_resolve_to_absolute_paths() {
         let mut host = MockKernelHost::default();
-        let base = load_base(&mut host).unwrap();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut base = load_base(&mut host).unwrap();
 
-        rk.host_mut()
-            .store_write_all(
-                &RefPath::assert_from(b"/base/delayed_inbox_timeout"),
-                &3600u64.to_le_bytes(),
-            )
-            .unwrap();
-        rk.host_mut()
-            .store_write_all(
-                &RefPath::assert_from(b"/base/delayed_inbox_min_levels"),
-                &120u32.to_le_bytes(),
-            )
-            .unwrap();
-        rk.host_mut()
-            .store_write_all(
-                &RefPath::assert_from(b"/base/feature_flags/enable_tezos_runtime"),
-                &[1u8],
-            )
-            .unwrap();
-        rk.host_mut()
-            .store_write_all(
-                &RefPath::assert_from(b"/base/feature_flags/enable_michelson_gas_refund"),
-                &[1u8],
-            )
-            .unwrap();
+        base.set(
+            &Key::from_static(b"/delayed_inbox_timeout"),
+            3600u64.to_le_bytes(),
+        )
+        .unwrap();
+        base.set(
+            &Key::from_static(b"/delayed_inbox_min_levels"),
+            120u32.to_le_bytes(),
+        )
+        .unwrap();
+        base.set(
+            &Key::from_static(b"/feature_flags/enable_tezos_runtime"),
+            [1u8],
+        )
+        .unwrap();
+        base.set(
+            &Key::from_static(b"/feature_flags/enable_michelson_gas_refund"),
+            [1u8],
+        )
+        .unwrap();
 
         assert_eq!(super::read_delayed_inbox_timeout_or_default(&base), 3600);
         assert_eq!(super::read_delayed_inbox_min_levels_or_default(&base), 120);
@@ -1415,14 +1379,12 @@ pub(crate) mod tests {
     fn clear_events_consumes_keep_flag_through_keyspace() {
         let mut host = MockKernelHost::default();
         let mut base = load_base(&mut host).unwrap();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let keep_path = RefPath::assert_from(b"/base/keep_rollup_events");
+        let keep_key = Key::from_static(b"/keep_rollup_events");
 
-        // Flag set at its historical absolute path: clear_events keeps the
-        // events and consumes the flag.
-        rk.host_mut().store_write_all(&keep_path, &[]).unwrap();
+        // Flag set: clear_events keeps the events and consumes the flag.
+        base.set(&keep_key, []).unwrap();
         super::clear_events(&mut base).unwrap();
-        assert!(rk.host_mut().store_read_all(&keep_path).is_err());
+        assert!(!base.contains(&keep_key));
 
         // Flag absent: clear_events takes the index-clearing branch and
         // succeeds (no events to clear on a fresh base).
@@ -1431,12 +1393,11 @@ pub(crate) mod tests {
 
     // Storage and kernel version now go through the `/base` keyspace on both
     // sides. This round-trip proves keyspace writer and reader agree and that
-    // each value still lands at its historical absolute path.
+    // each value still lands at its historical key.
     #[test]
     fn base_keyspace_version_writers_resolve_to_absolute_paths() {
         let mut host = MockKernelHost::default();
         let mut base = load_base(&mut host).unwrap();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         // On a fresh base, versioning is not yet initialised.
         assert!(!base.contains(&super::STORAGE_VERSION_KEY));
@@ -1446,9 +1407,9 @@ pub(crate) mod tests {
             super::read_storage_version(&base).unwrap(),
             Some(super::STORAGE_VERSION)
         );
-        // The keyspace writer must land at the historical absolute path.
+        // The keyspace writer must land at the historical key.
         assert_eq!(
-            rk.host_mut().store_read_all(&STORAGE_VERSION_PATH).unwrap(),
+            base.get(&Key::from_static(b"/storage_version")).unwrap(),
             u64::from(super::STORAGE_VERSION).to_le_bytes()
         );
         assert!(base.contains(&super::STORAGE_VERSION_KEY));
@@ -1459,9 +1420,7 @@ pub(crate) mod tests {
             Some("kernel-test")
         );
         assert_eq!(
-            rk.host_mut()
-                .store_read_all(&RefPath::assert_from(b"/base/kernel_version"))
-                .unwrap(),
+            base.get(&Key::from_static(b"/kernel_version")).unwrap(),
             b"kernel-test"
         );
     }
@@ -1677,17 +1636,10 @@ pub(crate) mod tests {
 
         let key = super::http_traces_key(&tx_hash).unwrap();
         let bytes = rk.common_world_state().get(&key).unwrap();
-        // The traces resolve to `/common_world_state/__http_trace/traces/<hex>`.
-        let path = format!(
-            "/common_world_state/__http_trace/traces/{}",
-            "ab".repeat(32)
-        );
-        assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(path.as_bytes()))
-                .unwrap(),
-            bytes
-        );
+        // The traces resolve to `/__http_trace/traces/<hex>` of
+        // `/common_world_state`.
+        let literal = format!("/__http_trace/traces/{}", "ab".repeat(32));
+        assert_eq!(key, Key::from_bytes(literal.as_bytes()).unwrap());
 
         // Decoding the payload as an RLP list of [HttpTrace] yields the one
         // exchange we recorded.
@@ -1786,10 +1738,8 @@ pub(crate) mod tests {
         let mut bytes = [0u8; 32];
         level.to_little_endian(&mut bytes);
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/tez/world_state/michelson_runtime/sunrise_level"
-                ))
+            rk.tez_world_state()
+                .get(&Key::from_static(b"/michelson_runtime/sunrise_level"))
                 .unwrap(),
             bytes
         );
@@ -1810,8 +1760,8 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(b"/tez/world_state/chain_id"))
+            rk.tez_world_state()
+                .get(&Key::from_static(b"/chain_id"))
                 .unwrap(),
             [1u8, 2, 3, 4]
         );
@@ -1834,10 +1784,8 @@ pub(crate) mod tests {
         let mut bytes = [0u8; 32];
         price.to_little_endian(&mut bytes);
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/evm/world_state/fees/minimum_base_fee_per_gas"
-                ))
+            rk.evm_world_state()
+                .get(&Key::from_static(b"/fees/minimum_base_fee_per_gas"))
                 .unwrap(),
             bytes
         );
@@ -1859,10 +1807,8 @@ pub(crate) mod tests {
         let mut bytes = [0u8; 32];
         da_fee.to_little_endian(&mut bytes);
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/evm/world_state/fees/da_fee_per_byte"
-                ))
+            rk.evm_world_state()
+                .get(&Key::from_static(b"/fees/da_fee_per_byte"))
                 .unwrap(),
             bytes
         );
@@ -1878,10 +1824,8 @@ pub(crate) mod tests {
         super::store_backlog(rk.common_world_state_mut(), 42).unwrap();
 
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/common_world_state/fees/backlog"
-                ))
+            rk.common_world_state()
+                .get(&Key::from_static(b"/fees/backlog"))
                 .unwrap(),
             42u64.to_le_bytes()
         );
@@ -1898,10 +1842,8 @@ pub(crate) mod tests {
         super::store_backlog_timestamp(rk.common_world_state_mut(), 1_000).unwrap();
 
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/common_world_state/fees/last_timestamp"
-                ))
+            rk.common_world_state()
+                .get(&Key::from_static(b"/fees/last_timestamp"))
                 .unwrap(),
             1_000u64.to_le_bytes()
         );
@@ -1922,10 +1864,8 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/evm/world_state/fees/michelson_to_evm_gas_multiplier"
-                ))
+            rk.evm_world_state()
+                .get(&Key::from_static(b"/fees/michelson_to_evm_gas_multiplier"))
                 .unwrap(),
             7u64.to_le_bytes()
         );
@@ -1940,28 +1880,15 @@ pub(crate) mod tests {
     fn sequencer_pool_key_resolves_to_the_common_world_state() {
         let pool = primitive_types::H160::from_low_u64_be(42);
         let mut host = MockKernelHost::default();
-        {
-            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-            super::store_sequencer_pool_address(rk.common_world_state_mut(), pool)
-                .unwrap();
-            assert_eq!(
-                super::read_sequencer_pool_address(rk.common_world_state()),
-                Some(pool)
-            );
-        }
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        super::store_sequencer_pool_address(rk.common_world_state_mut(), pool).unwrap();
         assert_eq!(
-            host.store_read_all(&RefPath::assert_from(
-                b"/common_world_state/sequencer_pool_address"
-            ))
-            .unwrap(),
-            pool.as_bytes()
+            super::read_sequencer_pool_address(rk.common_world_state()),
+            Some(pool)
         );
-        assert!(host
-            .store_has(&RefPath::assert_from(
-                b"/evm/world_state/sequencer_pool_address"
-            ))
-            .unwrap()
-            .is_none());
+        let key = Key::from_static(b"/sequencer_pool_address");
+        assert_eq!(rk.common_world_state().get(&key).unwrap(), pool.as_bytes());
+        assert!(!rk.evm_world_state().contains(&key));
     }
 
     /// The maximum gas per transaction resolves to
@@ -1977,10 +1904,8 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(
-                    b"/evm/world_state/maximum_gas_per_transaction"
-                ))
+            rk.evm_world_state()
+                .get(&Key::from_static(b"/maximum_gas_per_transaction"))
                 .unwrap(),
             gas_limit.to_le_bytes()
         );
@@ -2046,8 +1971,8 @@ pub(crate) mod tests {
         let mut bytes = [0u8; 32];
         evm_chain_id.to_little_endian(&mut bytes);
         assert_eq!(
-            rk.host()
-                .store_read_all(&RefPath::assert_from(b"/evm/world_state/chain_id"))
+            rk.evm_world_state()
+                .get(&Key::from_static(b"/chain_id"))
                 .unwrap(),
             bytes
         );
@@ -2099,8 +2024,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// Checks the raw bytes of the five keys under `root`, and none under `/evm`.
-    fn assert_sequencer_state_bytes(host: &impl StorageV1, root: &str) {
+    /// Checks the bytes of the five keys in `common_world_state`, and that
+    /// `evm_world_state` holds none of them.
+    fn assert_sequencer_state_bytes(
+        common_world_state: &impl KeySpace,
+        evm_world_state: &impl KeySpace,
+    ) {
         let key_change = EVMBasedSequencerKeyChange::new(
             sequencer_state_key(),
             Timestamp::from(100i64),
@@ -2120,18 +2049,9 @@ pub(crate) mod tests {
             ("sequencer_change_counter", counter.to_vec()),
             ("sequencer_governance", SEQUENCER_STATE_GOVERNANCE.to_vec()),
         ] {
-            let path = format!("{root}/{key}");
-            assert_eq!(
-                host.store_read_all(&RefPath::assert_from(path.as_bytes()))
-                    .unwrap(),
-                bytes,
-                "{path}"
-            );
-            let old = format!("/evm/world_state/{key}");
-            assert!(host
-                .store_has(&RefPath::assert_from(old.as_bytes()))
-                .unwrap()
-                .is_none());
+            let key = Key::try_from(format!("/{key}")).unwrap();
+            assert_eq!(common_world_state.get(&key).unwrap(), bytes, "{key}");
+            assert!(!evm_world_state.contains(&key), "{key}");
         }
     }
 
@@ -2172,57 +2092,46 @@ pub(crate) mod tests {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         write_sequencer_state(rk.common_world_state_mut());
-        assert_sequencer_state_bytes(rk.host(), "/common_world_state");
+        assert_sequencer_state_bytes(rk.common_world_state(), rk.evm_world_state());
         assert_sequencer_state_reads(rk.common_world_state());
 
         remove_sequencer(rk.common_world_state_mut());
-        assert!(rk
-            .host()
-            .store_has(&RefPath::assert_from(b"/common_world_state/sequencer"))
-            .unwrap()
-            .is_none());
+        assert!(!rk
+            .common_world_state()
+            .contains(&Key::from_static(b"/sequencer")));
     }
 
-    // The keys resolve to `/base/chunked_transactions/<hash>/..`.
+    // The keys resolve to `/chunked_transactions/<hash>/..` of `/base`.
     #[test]
     fn chunked_transaction_resolves_to_the_base_paths() {
-        use tezos_smart_rollup_host::path::OwnedPath;
-
         let mut host = MockKernelHost::default();
         let mut base = load_base(&mut host).unwrap();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
         let tx_hash = [0x11u8; 32];
         let chunk_hashes = vec![[1u8; 32], [2u8; 32]];
         super::create_chunked_transaction(&mut base, &tx_hash, 2, chunk_hashes.clone())
             .unwrap();
-        let root = format!("/base/chunked_transactions/{}", hex::encode(tx_hash));
-        let path = |suffix: &str| OwnedPath::try_from(format!("{root}{suffix}")).unwrap();
-        assert_eq!(
-            rk.host_mut().store_read_all(&path("/num_chunks")).unwrap(),
-            2u16.to_le_bytes()
-        );
-        let announced: Vec<Vec<u8>> = rlp::Rlp::new(
-            &rk.host_mut()
-                .store_read_all(&path("/chunk_hashes"))
-                .unwrap(),
-        )
-        .as_list()
-        .unwrap();
+        let root = format!("/chunked_transactions/{}", hex::encode(tx_hash));
+        let key = |suffix: &str| Key::try_from(format!("{root}{suffix}")).unwrap();
+        assert_eq!(base.get(&key("/num_chunks")).unwrap(), 2u16.to_le_bytes());
+        let announced: Vec<Vec<u8>> =
+            rlp::Rlp::new(&base.get(&key("/chunk_hashes")).unwrap())
+                .as_list()
+                .unwrap();
         assert_eq!(announced, chunk_hashes);
 
         let reassembled =
             super::store_transaction_chunk(&mut base, &tx_hash, 2, 0, b"first".to_vec())
                 .unwrap();
         assert_eq!(reassembled, None);
-        assert_eq!(rk.host_mut().store_read_all(&path("/0")).unwrap(), b"first");
+        assert_eq!(base.get(&key("/0")).unwrap(), b"first");
         let reassembled =
             super::store_transaction_chunk(&mut base, &tx_hash, 2, 1, b"second".to_vec())
                 .unwrap();
         assert_eq!(reassembled, Some(b"firstsecond".to_vec()));
         // The reassembled transaction leaves nothing behind.
         for suffix in ["/num_chunks", "/chunk_hashes", "/0", "/1"] {
-            assert!(rk.host_mut().store_has(&path(suffix)).unwrap().is_none());
+            assert!(!base.contains(&key(suffix)));
         }
     }
 }
