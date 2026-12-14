@@ -22,12 +22,10 @@
 //!
 //! [`RuntimeKeyspaces::start_safe`] gives a safe copy of a handle: a handle
 //! of its own, over copies of the keyspaces under `/tmp` and the prefix of
-//! the handle, whose raw accesses go under that same prefix (see
+//! the handle, which loads its keyspaces under that same prefix (see
 //! [`RawHost`]). It is closed by [`RuntimeKeyspaces::into_keyspaces`] and
 //! [`RuntimeKeyspaces::promote_from`] on the handle it copies, which keep
 //! its writes, or by [`RuntimeKeyspaces::revert_safe`], which drops them.
-//! Closing a copy acts on its keyspaces and its big maps only: its other raw
-//! writes stay under its prefix.
 //! Safe copies nest: a copy of a copy is under `/tmp/tmp`.
 //!
 //! Each big map has a keyspace of its own, `/tez/big_maps/{id}`, loaded on
@@ -41,9 +39,9 @@
 //! a handle back up its `/tez/tez_accounts` when they open, and each map it
 //! loaded on the first write to it under each of them.
 //!
-//! `/tmp` is reserved under every handle: a raw access to a path under `/tmp`
-//! lands under the prefix of the next safe copy. `/__savepoint` is reserved
-//! too: it holds the backups of the savepoints of the handle.
+//! `/tmp` is reserved under every handle: the keyspaces of its safe copies
+//! are loaded under it. `/__savepoint` is reserved too: it holds the backups
+//! of the savepoints of the handle.
 //!
 //! [`BlueprintKeyspaces`] is the handle of the stages before block production:
 //! it holds `/base`, `/tez/world_state`, `/evm/world_state`,
@@ -758,12 +756,13 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
         &mut self.keyspaces.common_world_state
     }
 
-    /// The host, for the durable accesses that have no keyspace yet.
+    /// The host of the handle, which loads keyspaces under the prefix of the
+    /// handle, see [`RawHost`].
     pub fn host(&self) -> &RawHost<&'host mut Host> {
         &self.host
     }
 
-    /// The host, for the durable accesses that have no keyspace yet.
+    /// The host of the handle, for the writers. See [`Self::host`].
     pub fn host_mut(&mut self) -> &mut RawHost<&'host mut Host> {
         &mut self.host
     }
@@ -1647,9 +1646,6 @@ mod tests {
         assert!(!is_open_copy(rk.common_world_state()));
     }
 
-    /// A raw path outside the keyspaces.
-    const RAW: RefPath = RefPath::assert_from(b"/raw");
-
     /// A key that only a copy holds, e.g. a trace of an interrupted block.
     const STALE: Key = Key::from_static(b"/trace/call_trace/0");
 
@@ -1707,47 +1703,6 @@ mod tests {
         assert_eq!(held.get(&PROBE), None);
         drop(held);
         assert_eq!(probes_in(&mut host, TMP_NAMES), NONE);
-    }
-
-    /// The raw accesses of a copy go under its prefix, and stay there when it
-    /// closes: only its keyspaces are promoted or dropped.
-    #[test]
-    fn raw_accesses_follow_the_copy_and_are_not_promoted() {
-        let tmp_raw = RefPath::assert_from(b"/tmp/raw");
-        let tmp_tmp_raw = RefPath::assert_from(b"/tmp/tmp/raw");
-        let mut host = seeded_host();
-        host.store_write_all(&RAW, b"live").unwrap();
-        {
-            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-            let mut outer = rk.start_safe().unwrap();
-            // Only the keyspaces are copied.
-            assert_eq!(outer.host().store_has(&RAW).unwrap(), None);
-            outer.host_mut().store_write_all(&RAW, b"outer").unwrap();
-            set_probes(&mut outer, b"outer");
-            assert_eq!(
-                outer.host().host.store_read_all(&tmp_raw).unwrap(),
-                b"outer"
-            );
-            assert_eq!(outer.host().host.store_read_all(&RAW).unwrap(), b"live");
-            let mut inner = outer.start_safe().unwrap();
-            assert_eq!(inner.host().store_has(&RAW).unwrap(), None);
-            inner.host_mut().store_write_all(&RAW, b"inner").unwrap();
-            assert_eq!(
-                inner.host().host.store_read_all(&tmp_tmp_raw).unwrap(),
-                b"inner"
-            );
-            inner.revert_safe().unwrap();
-            assert_eq!(
-                outer.host().host.store_read_all(&tmp_tmp_raw).unwrap(),
-                b"inner"
-            );
-            assert_eq!(outer.host().store_read_all(&RAW).unwrap(), b"outer");
-            let keyspaces = outer.into_keyspaces().unwrap();
-            rk.promote_from(keyspaces).unwrap();
-            assert_eq!(get_probes(&rk), all(b"outer"));
-        }
-        assert_eq!(host.store_read_all(&RAW).unwrap(), b"live");
-        assert_eq!(host.store_read_all(&tmp_raw).unwrap(), b"outer");
     }
 
     #[test]
