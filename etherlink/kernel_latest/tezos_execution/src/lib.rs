@@ -5014,7 +5014,7 @@ mod tests {
     // outlives, whether the batch is applied, backtracked or invalid.
     #[test]
     fn operations_leave_no_safe_copy() {
-        use tezos_evm_runtime::runtime_keyspaces::TMP_PATH;
+        use tezos_evm_runtime::runtime_keyspaces::{SafeCopyError, TMP_PATH};
 
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -5044,7 +5044,15 @@ mod tests {
                 None,
                 None,
             );
-            assert_eq!(rk.host().store_has(&TMP_PATH).unwrap(), None);
+            assert!(matches!(rk.resume_safe(), Err(SafeCopyError::NoCopy)));
+            assert_eq!(
+                rk.host_mut()
+                    .unprefixed_mut()
+                    .unwrap()
+                    .store_has(&TMP_PATH)
+                    .unwrap(),
+                None
+            );
             result
         };
 
@@ -12547,7 +12555,7 @@ mod tests {
     /// what the caller writes next lands in the keyspaces it lent before.
     #[test]
     fn block_abort_leaves_no_safe_copy() {
-        use tezos_evm_runtime::runtime_keyspaces::TMP_PATH;
+        use tezos_evm_runtime::runtime_keyspaces::{SafeCopyError, TMP_PATH};
 
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -12599,7 +12607,15 @@ mod tests {
         );
         assert_eq!(rk.tez_accounts().name().to_string(), "/tez/tez_accounts");
         assert_eq!(rk.michelson_savepoints(), 0);
-        assert_eq!(rk.host().store_has(&TMP_PATH).unwrap(), None);
+        assert!(matches!(rk.resume_safe(), Err(SafeCopyError::NoCopy)));
+        assert_eq!(
+            rk.host_mut()
+                .unprefixed_mut()
+                .unwrap()
+                .store_has(&TMP_PATH)
+                .unwrap(),
+            None
+        );
         // The validation writes stay: the fee is paid, the amount is not.
         assert_eq!(
             source_account
@@ -13183,7 +13199,14 @@ mod tests {
         // those of its safe copies.
         for backups in [&b"/__savepoint"[..], &b"/tmp/__savepoint"[..]] {
             let backups = tezos_smart_rollup_host::path::RefPath::assert_from(backups);
-            assert_eq!(rk.host().store_has(&backups).unwrap(), None);
+            assert_eq!(
+                rk.host_mut()
+                    .unprefixed_mut()
+                    .unwrap()
+                    .store_has(&backups)
+                    .unwrap(),
+                None
+            );
         }
     }
 

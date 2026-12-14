@@ -959,10 +959,15 @@ mod tests {
     }
 
     /// Whether the backup of savepoint `i` is held.
-    fn has_snap(rk: &MockRuntimeKeyspaces<'_>, i: usize) -> bool {
+    fn has_snap(rk: &mut MockRuntimeKeyspaces<'_>, i: usize) -> bool {
         let path = OwnedPath::try_from(format!("/__savepoint/{i}/tez/tez_accounts/data"))
             .unwrap();
-        rk.host().store_has(&path).unwrap().is_some()
+        rk.host_mut()
+            .unprefixed_mut()
+            .unwrap()
+            .store_has(&path)
+            .unwrap()
+            .is_some()
     }
 
     // US-1: EVM(A), Mich(B), FAILWITH
@@ -985,7 +990,7 @@ mod tests {
         journal.checkpoint_revert(&mut rk, idx_b).unwrap();
 
         assert_eq!(read_data(&rk), b"v0");
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
 
         // A catches: no snapshots in A's frame, commit is noop
         journal.commit_frame(&mut rk).unwrap();
@@ -1031,9 +1036,9 @@ mod tests {
         // A catches: no snapshots remain, commit is noop
         journal.commit_frame(&mut rk).unwrap();
 
-        assert!(!has_snap(&rk, 0));
-        assert!(!has_snap(&rk, 1));
-        assert!(!has_snap(&rk, 2));
+        assert!(!has_snap(&mut rk, 0));
+        assert!(!has_snap(&mut rk, 1));
+        assert!(!has_snap(&mut rk, 2));
     }
 
     // US-3: EVM(A), Mich(B), EVM(C, try-catch), Mich(D), FAILWITH
@@ -1067,7 +1072,7 @@ mod tests {
         journal.commit_frame(&mut rk).unwrap();
 
         // snap 0 from B is intact
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         // B commits: snaps above idx_b drained (none), snap 0 remains
         journal.checkpoint_commit(&mut rk, idx_b).unwrap();
@@ -1075,7 +1080,7 @@ mod tests {
         // A commits: outermost, snap 0 deleted
         journal.commit_frame(&mut rk).unwrap();
 
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
         assert_eq!(read_data(&rk), b"vb");
     }
 
@@ -1106,13 +1111,13 @@ mod tests {
         // B has no catch: revert_frame is noop (no snaps at watermark or above remain)
         journal.revert_frame(&mut rk).unwrap();
         assert_eq!(read_data(&rk), b"va");
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         // A propagates failure: snap 0 consumed, world restored to v0
         journal.checkpoint_revert(&mut rk, idx_a).unwrap();
 
         assert_eq!(read_data(&rk), b"v0");
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
     }
 
     // US-5: EVM(A, try-catch): Mich(B) succeeds, then EVM op fails
@@ -1132,13 +1137,13 @@ mod tests {
         let idx_b = journal.checkpoint(&mut rk).unwrap();
         write_data(&mut rk, b"vb");
         journal.checkpoint_commit(&mut rk, idx_b).unwrap();
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         // EVM op fails: try block reverts, snap 0 consumed, world restored to v0
         journal.revert_frame(&mut rk).unwrap();
 
         assert_eq!(read_data(&rk), b"v0");
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
     }
 
     // US-6: EVM(A), Mich(B), EVM(C), Mich(D), EVM(E), Mich(F), FAILWITH
@@ -1182,17 +1187,17 @@ mod tests {
         assert_eq!(read_data(&rk), b"vd");
 
         // snaps 0 and 1 are intact: only F's snap was consumed
-        assert!(has_snap(&rk, 0));
-        assert!(has_snap(&rk, 1));
+        assert!(has_snap(&mut rk, 0));
+        assert!(has_snap(&mut rk, 1));
 
         // C commits: sub-call (A still on stack), snap 1 deferred to A's commit
         journal.commit_frame(&mut rk).unwrap();
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         // A commits: outermost, snaps 0 and 1 deleted
         journal.commit_frame(&mut rk).unwrap();
-        assert!(!has_snap(&rk, 0));
-        assert!(!has_snap(&rk, 1));
+        assert!(!has_snap(&mut rk, 0));
+        assert!(!has_snap(&mut rk, 1));
 
         assert_eq!(read_data(&rk), b"vd");
     }
@@ -1221,13 +1226,13 @@ mod tests {
         journal.commit_frame(&mut rk).unwrap();
 
         // snap 0 from B is still present
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         // A reverts: outermost, snap 0 consumed, world restored to v0
         journal.revert_frame(&mut rk).unwrap();
 
         assert_eq!(read_data(&rk), b"v0");
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
     }
 
     // US-8: Mich(A), EVM(B), Mich(C) succeed, then Mich(A), EVM(D) REVERT
@@ -1254,8 +1259,8 @@ mod tests {
 
         // B commits: outermost EVM frame, snap 1 deleted
         journal.commit_frame(&mut rk).unwrap();
-        assert!(!has_snap(&rk, 1));
-        assert!(has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 1));
+        assert!(has_snap(&mut rk, 0));
         assert_eq!(read_data(&rk), b"vc");
 
         // A makes a second EVM call: D enters, no Michelson CRACs
@@ -1263,13 +1268,13 @@ mod tests {
         // D reverts: outermost, noop (no snaps at watermark=1 or above)
         journal.revert_frame(&mut rk).unwrap();
         assert_eq!(read_data(&rk), b"vc");
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         // A reverts all-or-nothing: snap 0 consumed, world restored to v0
         journal.checkpoint_revert(&mut rk, idx_a).unwrap();
 
         assert_eq!(read_data(&rk), b"v0");
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
     }
 
     // US-9: EVM(top) -> EVM(1) ~CRAC~> Mich -> REVERT
@@ -1293,18 +1298,18 @@ mod tests {
         let idx = journal.checkpoint(&mut rk).unwrap();
         write_data(&mut rk, b"vb");
         journal.checkpoint_commit(&mut rk, idx).unwrap();
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         // EVM(1) commits: sub-call (EVM(top) is still on the stack)
         // snap 0 must survive for EVM(top)'s potential revert
         journal.commit_frame(&mut rk).unwrap();
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         // EVM(top) reverts: outermost, snap 0 consumed, world restored to v0
         journal.revert_frame(&mut rk).unwrap();
 
         assert_eq!(read_data(&rk), b"v0");
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
     }
 
     // edge case: revert with no snapshots is a noop
@@ -1341,7 +1346,7 @@ mod tests {
         journal.revert_frame(&mut rk).unwrap();
 
         assert_eq!(read_data(&rk), b"v1");
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
     }
 
     // edge case: external frame with no Michelson CRACs, commit is noop
@@ -1363,7 +1368,7 @@ mod tests {
         journal.commit_frame(&mut rk).unwrap();
 
         assert_eq!(read_data(&rk), b"v1");
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
     }
 
     // edge case: commit and revert scoped to watermark do not touch earlier snapshots
@@ -1393,9 +1398,9 @@ mod tests {
         // commit: outermost, only snap 2 deleted, snaps 0 and 1 untouched
         journal.commit_frame(&mut rk).unwrap();
 
-        assert!(!has_snap(&rk, 2));
-        assert!(has_snap(&rk, 0));
-        assert!(has_snap(&rk, 1));
+        assert!(!has_snap(&mut rk, 2));
+        assert!(has_snap(&mut rk, 0));
+        assert!(has_snap(&mut rk, 1));
         assert_eq!(read_data(&rk), b"v3");
 
         // inner frame adds another CRAC: snap 2 again (index reused after deletion)
@@ -1407,9 +1412,9 @@ mod tests {
         // revert: outermost, only snap 2 consumed, snaps 0 and 1 untouched, world restored to v3
         journal.revert_frame(&mut rk).unwrap();
 
-        assert!(!has_snap(&rk, 2));
-        assert!(has_snap(&rk, 0));
-        assert!(has_snap(&rk, 1));
+        assert!(!has_snap(&mut rk, 2));
+        assert!(has_snap(&mut rk, 0));
+        assert!(has_snap(&mut rk, 1));
         assert_eq!(read_data(&rk), b"v3");
     }
 
@@ -1430,15 +1435,15 @@ mod tests {
         let idx = journal.checkpoint(&mut rk).unwrap();
         write_data(&mut rk, b"vb");
         journal.checkpoint_commit(&mut rk, idx).unwrap();
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         // EVM(1) commits: sub-call, snap 0 deferred
         journal.commit_frame(&mut rk).unwrap();
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         // EVM(top) commits: outermost, snap 0 deleted, vb persists
         journal.commit_frame(&mut rk).unwrap();
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
         assert_eq!(read_data(&rk), b"vb");
     }
 
@@ -1461,7 +1466,7 @@ mod tests {
         write_data(&mut rk, b"vb");
         journal.checkpoint_commit(&mut rk, idx_b1).unwrap();
         journal.commit_frame(&mut rk).unwrap();
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         // B2: CRAC vb->vc, commits as sub-call
         journal.push_external_checkpoint();
@@ -1469,14 +1474,14 @@ mod tests {
         write_data(&mut rk, b"vc");
         journal.checkpoint_commit(&mut rk, idx_b2).unwrap();
         journal.commit_frame(&mut rk).unwrap();
-        assert!(has_snap(&rk, 0));
-        assert!(has_snap(&rk, 1));
+        assert!(has_snap(&mut rk, 0));
+        assert!(has_snap(&mut rk, 1));
 
         // EVM(top) reverts: snap 1 deleted, snap 0 restores v0
         journal.revert_frame(&mut rk).unwrap();
         assert_eq!(read_data(&rk), b"v0");
-        assert!(!has_snap(&rk, 0));
-        assert!(!has_snap(&rk, 1));
+        assert!(!has_snap(&mut rk, 0));
+        assert!(!has_snap(&mut rk, 1));
     }
 
     // Same as above but outer commits: both sub-calls' changes persist.
@@ -1504,8 +1509,8 @@ mod tests {
 
         // EVM(top) commits: all snaps deleted, vc persists
         journal.commit_frame(&mut rk).unwrap();
-        assert!(!has_snap(&rk, 0));
-        assert!(!has_snap(&rk, 1));
+        assert!(!has_snap(&mut rk, 0));
+        assert!(!has_snap(&mut rk, 1));
         assert_eq!(read_data(&rk), b"vc");
     }
 
@@ -1533,13 +1538,13 @@ mod tests {
 
         // B commits: sub-call, snap 1 pruned, snap 0 deferred
         journal.commit_frame(&mut rk).unwrap();
-        assert!(has_snap(&rk, 0));
-        assert!(!has_snap(&rk, 1));
+        assert!(has_snap(&mut rk, 0));
+        assert!(!has_snap(&mut rk, 1));
 
         // EVM(top) reverts: snap 0 restores v0
         journal.revert_frame(&mut rk).unwrap();
         assert_eq!(read_data(&rk), b"v0");
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
     }
 
     // Same as above but outer commits: both CRACs' net effect (vc) persists.
@@ -1563,10 +1568,10 @@ mod tests {
         journal.checkpoint_commit(&mut rk, idx2).unwrap();
 
         journal.commit_frame(&mut rk).unwrap();
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         journal.commit_frame(&mut rk).unwrap();
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
         assert_eq!(read_data(&rk), b"vc");
     }
 
@@ -1590,16 +1595,16 @@ mod tests {
 
         // C commits: sub-call (B, A still on stack)
         journal.commit_frame(&mut rk).unwrap();
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         // B commits: sub-call (A still on stack)
         journal.commit_frame(&mut rk).unwrap();
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
 
         // A reverts: outermost, snap 0 restores v0
         journal.revert_frame(&mut rk).unwrap();
         assert_eq!(read_data(&rk), b"v0");
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
     }
 
     // EVM(top) -> EVM(B) ~CRAC~> [B reverts via revert_frame] -> EVM(top) reverts
@@ -1622,7 +1627,7 @@ mod tests {
         // B reverts: restores v0, snap 0 consumed
         journal.revert_frame(&mut rk).unwrap();
         assert_eq!(read_data(&rk), b"v0");
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
 
         // EVM(top) reverts: no snaps, noop
         journal.revert_frame(&mut rk).unwrap();
@@ -1652,7 +1657,7 @@ mod tests {
 
         // EVM(top) commits: no snaps to clean up, v0 persists
         journal.commit_frame(&mut rk).unwrap();
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
         assert_eq!(read_data(&rk), b"v0");
     }
 
@@ -2171,7 +2176,7 @@ mod tests {
         journal.release_savepoints_from(&mut rk, watermark).unwrap();
 
         assert_eq!(journal.savepoint_count(), 0);
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
         assert_eq!(read_data(&rk), b"v1");
     }
 
@@ -2193,8 +2198,8 @@ mod tests {
         journal.release_savepoints_from(&mut rk, watermark).unwrap();
 
         assert_eq!(journal.savepoint_count(), 1);
-        assert!(has_snap(&rk, 0));
-        assert!(!has_snap(&rk, 1));
+        assert!(has_snap(&mut rk, 0));
+        assert!(!has_snap(&mut rk, 1));
         journal.revert_frame(&mut rk).unwrap();
         assert_eq!(read_data(&rk), b"v0");
     }
@@ -2216,7 +2221,7 @@ mod tests {
         journal.release_savepoints_from(&mut rk, watermark).unwrap();
 
         assert_eq!(journal.savepoint_count(), 1);
-        assert!(!has_snap(&rk, 1));
+        assert!(!has_snap(&mut rk, 1));
         journal.revert_frame(&mut rk).unwrap();
         assert_eq!(read_data(&rk), b"v0");
     }
@@ -2236,7 +2241,7 @@ mod tests {
 
         assert_eq!(read_data(&rk), b"v0");
         assert_eq!(journal.savepoint_count(), 0);
-        assert!(!has_snap(&rk, 0));
+        assert!(!has_snap(&mut rk, 0));
     }
 
     // A work that failed before taking any snapshot must not restore one taken
@@ -2274,7 +2279,7 @@ mod tests {
 
         assert_eq!(read_data(&rk), b"v0");
         assert_eq!(journal.savepoint_count(), 1);
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
     }
 
     // Undoing a work that wrote a big map under a savepoint above the
@@ -2449,7 +2454,7 @@ mod tests {
         );
         assert_eq!(read_data(&rk), b"vb");
         assert_eq!(journal.savepoint_count(), 1);
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
     }
 
     // A savepoint held by an enclosing snapshot cannot be reverted to
@@ -2603,7 +2608,7 @@ mod tests {
         );
         assert_eq!(read_data(&rk), b"vc");
         assert_eq!(journal.savepoint_count(), 1);
-        assert!(has_snap(&rk, 0));
+        assert!(has_snap(&mut rk, 0));
     }
 
     // A savepoint held by an enclosing snapshot cannot be committed
@@ -2716,7 +2721,7 @@ mod tests {
         assert_eq!(journal.release_all_savepoints(&mut rk), untracked());
         assert_eq!(read_data(&rk), b"va");
         assert_eq!(rk.michelson_savepoints(), 0);
-        assert!(!has_snap(&rk, 0));
-        assert!(!has_snap(&rk, 1));
+        assert!(!has_snap(&mut rk, 0));
+        assert!(!has_snap(&mut rk, 1));
     }
 }

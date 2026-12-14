@@ -1564,6 +1564,7 @@ impl<'a, 'host, Host: KeySpaceLoader + StorageV1> LazyStorage<'a>
 pub mod tests {
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_smart_rollup_host::path::OwnedPath;
+    use tezos_smart_rollup_host::storage::StorageV1;
     use tezosx_journal::TezosXHashes;
 
     use super::*;
@@ -1683,14 +1684,17 @@ pub mod tests {
         rk.big_map_mut(&keyspace_id(id).unwrap()).unwrap()
     }
 
-    /// Whether the durable storage of `rk` holds anything for big map `id`.
-    /// The path is written in full, so this fails if the root changes.
-    fn is_stored<Host: KeySpaceLoader + StorageV1>(
-        rk: &RuntimeKeyspaces<'_, Host>,
-        id: &BigMapId,
-    ) -> bool {
+    /// Whether the durable storage holds anything for big map `id`, read
+    /// through `rk`, a handle with no prefix. The path is written in full, so
+    /// this fails if the root changes.
+    fn is_stored(rk: &mut RuntimeKeyspaces<'_, MockKernelHost>, id: &BigMapId) -> bool {
         let path = OwnedPath::try_from(format!("/tez/big_maps/{id}")).unwrap();
-        rk.host().store_has(&path).unwrap().is_some()
+        rk.host_mut()
+            .unprefixed_mut()
+            .expect("the handle has no prefix")
+            .store_has(&path)
+            .unwrap()
+            .is_some()
     }
 
     fn assert_big_map_removed<'a, Host: KeySpaceLoader + StorageV1>(
@@ -2949,7 +2953,7 @@ pub mod tests {
         clear_temporary_big_maps(&mut rk, &allocator).unwrap();
 
         for id in [&outer, &inner] {
-            assert!(!is_stored(&rk, id), "clear must remove {id}");
+            assert!(!is_stored(&mut rk, id), "clear must remove {id}");
         }
     }
 
@@ -3371,15 +3375,13 @@ pub mod tests {
 
     #[test]
     fn address_registry_seeding() {
-        use tezos_smart_rollup_host::path::RefPath;
-
-        // Pinned layout: seeded networks hold exactly these bytes, so the
-        // helpers must keep resolving to them.
-        const NULL_ENTRY_PATH: RefPath = RefPath::assert_from(
-            b"/tez/tez_accounts/address_registry/00000000000000000000000000000000000000000000",
+        // Pinned layout: seeded networks hold exactly these bytes at these
+        // keys of `/tez/tez_accounts`, so the helpers must keep resolving to
+        // them.
+        const NULL_ENTRY_KEY: Key = Key::from_static(
+            b"/address_registry/00000000000000000000000000000000000000000000",
         );
-        const COUNTER_PATH: RefPath =
-            RefPath::assert_from(b"/tez/tez_accounts/address_registry/counter");
+        const COUNTER_KEY: Key = Key::from_static(b"/address_registry/counter");
 
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -3392,11 +3394,8 @@ pub mod tests {
 
         // Seeding installs null@0 and the next-free counter at 1.
         super::init_address_registry(rk.tez_accounts_mut()).unwrap();
-        assert_eq!(
-            rk.host_mut().store_read_all(&NULL_ENTRY_PATH).unwrap(),
-            [0x00]
-        );
-        assert_eq!(rk.host_mut().store_read_all(&COUNTER_PATH).unwrap(), [0x01]);
+        assert_eq!(rk.tez_accounts().get(&NULL_ENTRY_KEY).unwrap(), [0x00]);
+        assert_eq!(rk.tez_accounts().get(&COUNTER_KEY).unwrap(), [0x01]);
         assert_eq!(
             super::read_address_counter(rk.tez_accounts()).unwrap(),
             BigUint::from(1u32)
@@ -3407,7 +3406,7 @@ pub mod tests {
             super::init_address_registry(rk.tez_accounts_mut()),
             Err(AddressRegistryError::AlreadySeeded(BigUint::from(1u32)))
         );
-        assert_eq!(rk.host_mut().store_read_all(&COUNTER_PATH).unwrap(), [0x01]);
+        assert_eq!(rk.tez_accounts().get(&COUNTER_KEY).unwrap(), [0x01]);
     }
 
     #[test]
