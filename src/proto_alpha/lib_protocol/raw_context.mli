@@ -454,10 +454,11 @@ module type CONSENSUS = sig
 
   (** [set_preattestations_quorum_round ctx round] sets the round for
      preattestations included in this block. This function should be
-     called only once.
+     called only once: it fails with [Misc.Unreachable_error] if a
+     different round is already set.
 
       This function is only used in [Full_construction] mode.  *)
-  val set_preattestations_quorum_round : t -> round -> t
+  val set_preattestations_quorum_round : t -> round -> t tzresult
 
   (** [locked_round_evidence ctx] returns the round of the recorded
      preattestations as well as their power. *)

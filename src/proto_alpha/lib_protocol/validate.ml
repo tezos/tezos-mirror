@@ -47,6 +47,13 @@ let init_consensus_info ctxt (predecessor_level, predecessor_round) =
 (** Helper used to run all the pending checks after an operation validation. *)
 let resolve_checks = List.iter_e (fun check -> check ())
 
+(** [level_of_operation ctxt raw_level] converts a level supplied by an
+    operation, which validation has not bounded yet. [Level.from_raw] raises
+    for a level before the first level of the protocol family; this fails with
+    [Level_not_in_alpha] instead. *)
+let level_of_operation ctxt raw_level =
+  Level.from_raw_with_offset ctxt ~offset:0l raw_level
+
 (** Map used to detect consensus operation conflicts. Each delegate may
     (pre)attest at most once for each level and round, so two attestations
     (resp. two DAL attestations or two preattestations) conflict when they have
@@ -619,7 +626,7 @@ module Consensus = struct
           (Consensus_operation_for_future_level {kind; expected; provided})
       else ok_unit
     in
-    let level = Level.from_raw vi.ctxt level in
+    let* level = level_of_operation vi.ctxt level in
     match consensus_info.consensus_slot_map with
     | None -> tzfail (Consensus.Slot_map_not_found {loc = __LOC__})
     | Some level_map ->
@@ -1894,7 +1901,7 @@ module Anonymous = struct
   let check_denunciation_age vi kind given_level =
     let open Result_syntax in
     let current_cycle = vi.current_level.cycle in
-    let given_cycle = (Level.from_raw vi.ctxt given_level).cycle in
+    let* {cycle = given_cycle; _} = level_of_operation vi.ctxt given_level in
     let last_denunciable_cycle =
       Cycle.add given_cycle Constants.denunciation_period
     in
@@ -2153,7 +2160,7 @@ module Anonymous = struct
         Operation_hash.(Operation.hash op1 < Operation.hash op2)
         (Invalid_denunciation kind)
     in
-    let level = Level.from_raw vi.ctxt level in
+    let*? level = level_of_operation vi.ctxt level in
     let*? () =
       check_denunciation_age vi (`Consensus_denounciation kind) level.level
     in
@@ -2246,15 +2253,22 @@ module Anonymous = struct
       (Inconsistent_denounced_block_header
          {hash = Block_header.hash bh; shell_level; fitness_level})
 
-  (** The bytes that the signature of [bh] covers. This raises only on a
-      header on which [Block_header.hash] raises, because the hash serializes
-      the same fields and the signature. *)
-  let unsigned_header_bytes (bh : Block_header.t) =
-    (* TODO: switch to [to_bytes_opt] with [unreachable_e], as in U026, once
-       Alpha has [Misc.Unreachable_error]. *)
-    Data_encoding.Binary.to_bytes_exn
-      Block_header.unsigned_encoding
-      (bh.shell, bh.protocol_data.contents)
+  (** The bytes that the signature of [bh] covers. [hash] is the hash of
+      [bh], used only in the error. *)
+  let unsigned_header_bytes (bh : Block_header.t) ~hash =
+    match
+      Data_encoding.Binary.to_bytes_opt
+        Block_header.unsigned_encoding
+        (bh.shell, bh.protocol_data.contents)
+    with
+    | Some bytes -> Ok bytes
+    | None ->
+        (* [Block_header.hash] already serialized the whole header. *)
+        unreachable_e
+          ~loc:__LOC__
+          "cannot serialize the unsigned header of %a"
+          Block_hash.pp
+          hash
 
   let check_double_baking_evidence vi
       (operation : Kind.double_baking_evidence operation) =
@@ -2285,9 +2299,11 @@ module Anonymous = struct
        unsigned header. Some schemes, such as P256, accept more than one
        signature of the same bytes. So two headers with distinct hashes can
        still be one block, and the evidence must show two unsigned headers. *)
+    let*? unsigned1 = unsigned_header_bytes bh1 ~hash:hash1 in
+    let*? unsigned2 = unsigned_header_bytes bh2 ~hash:hash2 in
     let*? () =
       error_when
-        (Bytes.equal (unsigned_header_bytes bh1) (unsigned_header_bytes bh2))
+        (Bytes.equal unsigned1 unsigned2)
         (Invalid_double_baking_evidence
            {hash1; level1; round1; hash2; level2; round2})
     in
@@ -2731,7 +2747,7 @@ module Anonymous = struct
     let (Single (Seed_nonce_revelation {level = commitment_raw_level; nonce})) =
       operation.protocol_data.contents
     in
-    let commitment_level = Level.from_raw vi.ctxt commitment_raw_level in
+    let*? commitment_level = level_of_operation vi.ctxt commitment_raw_level in
     let* () = Nonce.check_unrevealed vi.ctxt commitment_level nonce in
     return_unit
 
@@ -4075,9 +4091,11 @@ let check_attesting_power vi bs =
     (* The attested level is the predecessor of the block's level. *)
     match Level.pred vi.ctxt vi.current_level with
     | None ->
-        (* This cannot happen because [required_attestations = true]
-           ensures that [vi.current_level >= 2]. *)
-        assert false
+        (* Unreachable: [are_attestations_required = true] means that
+           [vi.current_level] is at least two levels after the protocol
+           activation level, so its predecessor is in the protocol
+           family. *)
+        unreachable_es ~loc:__LOC__ "The current level has no predecessor"
     | Some attested_level ->
         (* We can safely drop the context: it is only updated for the
            cache of the stake info for a given level, which should

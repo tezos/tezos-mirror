@@ -295,12 +295,149 @@ let test_first_level_in_cycle () =
   in
   List.iter_es f test_cases
 
+(** [Level_repr.first_level_in_cycle_from_eras] rejects a cycle whose
+    first-level offset overflows [int32], whatever the sign of the wrapped
+    value. With 14400 blocks per cycle, the largest valid position is 149130.
+    Position 149131 wraps to a large negative offset, 298261 to -8896, and
+    298262 to +5504. *)
+let test_first_level_in_cycle_overflow () =
+  let open Lwt_result_wrap_syntax in
+  let*?@ cycle_eras =
+    Level_repr.create_cycle_eras
+      [
+        Level_repr.
+          {
+            first_level = Raw_level_repr.of_int32_exn 10_000l;
+            first_cycle = Cycle_repr.root;
+            blocks_per_cycle = 14400l;
+            blocks_per_commitment = 240l;
+          };
+      ]
+  in
+  let first_level cycle =
+    Level_repr.first_level_in_cycle_from_eras
+      ~cycle_eras
+      (Cycle_repr.of_int32_exn cycle)
+  in
+  let* () =
+    let level = first_level 149130l in
+    Assert.equal_int32
+      ~loc:__LOC__
+      (Raw_level_repr.to_int32 level.level)
+      (Int32.add 10_000l (Int32.mul 14400l 149130l))
+  in
+  List.iter_es
+    (fun cycle ->
+      match first_level cycle with
+      | exception Invalid_argument _ -> return_unit
+      | level ->
+          failwith
+            "first_level_in_cycle_from_eras: cycle %ld: expected \
+             Invalid_argument, got level %ld"
+            cycle
+            (Raw_level_repr.to_int32 level.level))
+    [149131l; 298261l; 298262l]
+
+(** [Level_repr.update_cycle_eras] fails with an error, rather than raising,
+    when the previous protocol's constants do not match the last era. *)
+let test_update_cycle_eras_mismatch () =
+  let open Lwt_result_wrap_syntax in
+  let*?@ cycle_eras =
+    Level_repr.Internal_for_tests.make_cycle_eras
+      ~blocks_per_cycle:8l
+      ~blocks_per_commitment:4l
+  in
+  let update ~prev_blocks_per_cycle ~prev_blocks_per_commitment =
+    Level_repr.update_cycle_eras
+      cycle_eras
+      ~level:100l
+      ~prev_blocks_per_cycle
+      ~new_blocks_per_cycle:16l
+      ~prev_blocks_per_commitment
+      ~new_blocks_per_commitment:8l
+    |> Environment.wrap_tzresult
+  in
+  let expect_unreachable ~loc res =
+    Assert.proto_error ~loc res (function
+      | Misc.Unreachable_error _ -> true
+      | _ -> false)
+  in
+  let* () =
+    expect_unreachable
+      ~loc:__LOC__
+      (update ~prev_blocks_per_cycle:9l ~prev_blocks_per_commitment:4l)
+  in
+  let* () =
+    expect_unreachable
+      ~loc:__LOC__
+      (update ~prev_blocks_per_cycle:8l ~prev_blocks_per_commitment:5l)
+  in
+  let*?@ updated =
+    Level_repr.update_cycle_eras
+      cycle_eras
+      ~level:100l
+      ~prev_blocks_per_cycle:8l
+      ~new_blocks_per_cycle:16l
+      ~prev_blocks_per_commitment:4l
+      ~new_blocks_per_commitment:8l
+  in
+  (* The single era starts at level 0 with 8 blocks per cycle, so level 100
+     is in cycle 12. The new era starts at the next level and cycle. *)
+  let {
+    Level_repr.first_level;
+    first_cycle;
+    blocks_per_cycle;
+    blocks_per_commitment;
+  } =
+    Level_repr.current_era updated
+  in
+  let* () =
+    Assert.equal_int32 ~loc:__LOC__ (Raw_level_repr.to_int32 first_level) 101l
+  in
+  let* () =
+    Assert.equal_int32 ~loc:__LOC__ (Cycle_repr.to_int32 first_cycle) 13l
+  in
+  let* () = Assert.equal_int32 ~loc:__LOC__ blocks_per_cycle 16l in
+  let* () = Assert.equal_int32 ~loc:__LOC__ blocks_per_commitment 8l in
+  let number_of_eras =
+    match
+      Data_encoding.Json.construct Level_repr.cycle_eras_encoding updated
+    with
+    | `A eras -> List.length eras
+    | _ -> -1
+  in
+  Assert.equal_int ~loc:__LOC__ number_of_eras 2
+
+let test_cycle_of_string_opt () =
+  let open Lwt_result_syntax in
+  let check s expected =
+    let actual = Option.map Cycle_repr.to_int32 (Cycle_repr.of_string_opt s) in
+    if Option.equal Int32.equal actual expected then return_unit
+    else failwith "Cycle_repr.of_string_opt %S: unexpected result" s
+  in
+  let* () = check "0" (Some 0l) in
+  let* () = check "42" (Some 42l) in
+  let* () = check "2147483647" (Some Int32.max_int) in
+  let* () = check "-1" None in
+  let* () = check "abc" None in
+  let* () = check "" None in
+  check "2147483648" None
+
 let tests =
   [
+    Tztest.tztest "Cycle_repr.of_string_opt" `Quick test_cycle_of_string_opt;
     Tztest.tztest "create_cycle_eras" `Quick test_create_cycle_eras;
     Tztest.tztest "cycle_from_raw" `Quick test_cycle_from_raw;
     Tztest.tztest "level_from_raw" `Quick test_level_from_raw;
     Tztest.tztest "first_level_in_cycle" `Quick test_first_level_in_cycle;
+    Tztest.tztest
+      "first_level_in_cycle: int32 overflow"
+      `Quick
+      test_first_level_in_cycle_overflow;
+    Tztest.tztest
+      "update_cycle_eras: mismatching previous constants"
+      `Quick
+      test_update_cycle_eras_mismatch;
   ]
 
 let () =

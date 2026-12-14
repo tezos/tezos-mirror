@@ -109,7 +109,14 @@ type cycle_era = {
   blocks_per_commitment : int32;
 }
 
-type cycle_eras = cycle_era list
+(* The newest era first, then the older ones in decreasing order. A pair,
+   so that there is always at least one era. *)
+type cycle_eras = cycle_era * cycle_era list
+
+let eras_to_list (newest_era, older_eras) = newest_era :: older_eras
+
+let oldest_era (newest_era, older_eras) =
+  Option.value ~default:newest_era (List.last_opt older_eras)
 
 type error += Invalid_cycle_eras
 
@@ -151,21 +158,44 @@ let create_cycle_eras cycle_eras =
         | [] -> return_unit
       in
       let* () = aux newest_era older_eras in
-      return cycle_eras
+      return (newest_era, older_eras)
 
-let add_cycle_era new_era cycle_eras = create_cycle_eras (new_era :: cycle_eras)
+let add_cycle_era new_era cycle_eras =
+  create_cycle_eras (new_era :: eras_to_list cycle_eras)
 
-let current_era = function [] -> assert false | cycle_era :: _ -> cycle_era
+let current_era (newest_era, _) = newest_era
 
 let update_cycle_eras cycle_eras ~(level : int32) ~prev_blocks_per_cycle
     ~new_blocks_per_cycle ~prev_blocks_per_commitment ~new_blocks_per_commitment
     =
+  let open Result_syntax in
   let previous_era = current_era cycle_eras in
   (* making sure that previous protocol's constants match the last cycle era *)
-  assert (Compare.Int32.(prev_blocks_per_cycle = previous_era.blocks_per_cycle)) ;
-  assert (
-    Compare.Int32.(
-      prev_blocks_per_commitment = previous_era.blocks_per_commitment)) ;
+  let check_previous ~loc name ~prev ~era =
+    if Compare.Int32.(prev = era) then return_unit
+    else
+      Misc.unreachable_e
+        ~loc
+        "The previous protocol's %s (%ld) differs from the last cycle era's \
+         (%ld)"
+        name
+        prev
+        era
+  in
+  let* () =
+    check_previous
+      ~loc:__LOC__
+      "blocks_per_cycle"
+      ~prev:prev_blocks_per_cycle
+      ~era:previous_era.blocks_per_cycle
+  in
+  let* () =
+    check_previous
+      ~loc:__LOC__
+      "blocks_per_commitment"
+      ~prev:prev_blocks_per_commitment
+      ~era:previous_era.blocks_per_commitment
+  in
   let current_cycle =
     let level_position =
       Int32.sub level (Raw_level_repr.to_int32 previous_era.first_level)
@@ -215,7 +245,7 @@ let cycle_era_encoding =
 
 let cycle_eras_encoding =
   Data_encoding.conv_with_guard
-    (fun eras -> eras)
+    eras_to_list
     (fun eras ->
       match create_cycle_eras eras with
       | Ok eras -> Ok eras
@@ -223,16 +253,7 @@ let cycle_eras_encoding =
     (Data_encoding.list cycle_era_encoding)
 
 let root_level cycle_eras =
-  let first_era = List.last_opt cycle_eras in
-  let first_era =
-    match first_era with
-    | Some first_era -> first_era
-    | None ->
-        (* {!create_cycle_eras} fails if the list is empty.
-           {!cycle_eras_encoding} uses {!create_cycle_eras} and so fails on empty
-           lists too. *)
-        assert false
-  in
+  let first_era = oldest_era cycle_eras in
   {
     level = first_era.first_level;
     level_position = 0l;
@@ -250,14 +271,17 @@ let level_zero_use_with_care =
     expected_commitment = false;
   }
 
-(* This function returns the cycle era to which [level] belongs. *)
+(* This function returns the cycle era to which [level] belongs, and the
+   position of [level] in that era, which is non-negative. *)
 let era_of_level ~cycle_eras level =
   let rec aux = function
     | ({first_level; _} as era) :: previous_eras ->
-        if Raw_level_repr.(level >= first_level) then era else aux previous_eras
+        if Raw_level_repr.(level >= first_level) then
+          (era, Raw_level_repr.diff level first_level)
+        else aux previous_eras
     | [] -> assert false
   in
-  aux cycle_eras
+  aux (eras_to_list cycle_eras)
 
 (* This function returns the cycle era to which [cycle] belongs. *)
 let era_of_cycle ~cycle_eras cycle =
@@ -266,24 +290,24 @@ let era_of_cycle ~cycle_eras cycle =
         if Cycle_repr.(cycle >= first_cycle) then era else aux previous_eras
     | [] -> assert false
   in
-  aux cycle_eras
+  aux (eras_to_list cycle_eras)
 
-(* precondition: [level] belongs to [era] *)
-let cycle_from_raw_with_era era level =
-  let {first_level; first_cycle; blocks_per_cycle; _} = era in
-  let level_position_in_era = Raw_level_repr.diff level first_level in
-  assert (Compare.Int32.(level_position_in_era >= 0l)) ;
+(* [level_position_in_era] is the non-negative position of a level in [era]. *)
+let cycle_from_raw_with_era era ~level_position_in_era =
+  let {first_cycle; blocks_per_cycle; _} = era in
   let cycles_since_era_start =
     Int32.div level_position_in_era blocks_per_cycle
   in
   let cycle =
     Cycle_repr.add first_cycle (Int32.to_int cycles_since_era_start)
   in
-  (cycle, level_position_in_era)
+  cycle
 
-(* precondition: [level] belongs to [era] *)
-let level_from_raw_with_era era ~first_level_in_alpha_family level =
-  let cycle, level_position_in_era = cycle_from_raw_with_era era level in
+(* [level_position_in_era] is the non-negative position of [level] in
+   [era]. *)
+let level_from_raw_with_era era ~level_position_in_era
+    ~first_level_in_alpha_family level =
+  let cycle = cycle_from_raw_with_era era ~level_position_in_era in
   let cycle_position = Int32.rem level_position_in_era era.blocks_per_cycle in
   let level_position = Raw_level_repr.diff level first_level_in_alpha_family in
   let expected_commitment =
@@ -294,17 +318,17 @@ let level_from_raw_with_era era ~first_level_in_alpha_family level =
   {level; level_position; cycle; cycle_position; expected_commitment}
 
 let cycle_from_raw ~cycle_eras l =
-  let era = era_of_level ~cycle_eras l in
-  fst @@ cycle_from_raw_with_era era l
+  let era, level_position_in_era = era_of_level ~cycle_eras l in
+  cycle_from_raw_with_era era ~level_position_in_era
 
 let level_from_raw_aux_exn ~cycle_eras level =
-  let first_level_in_alpha_family =
-    match List.rev cycle_eras with
-    | [] -> assert false
-    | {first_level; _} :: _ -> first_level
-  in
-  let era = era_of_level ~cycle_eras level in
-  level_from_raw_with_era era ~first_level_in_alpha_family level
+  let first_level_in_alpha_family = (oldest_era cycle_eras).first_level in
+  let era, level_position_in_era = era_of_level ~cycle_eras level in
+  level_from_raw_with_era
+    era
+    ~level_position_in_era
+    ~first_level_in_alpha_family
+    level
 
 let level_from_raw ~cycle_eras l = level_from_raw_aux_exn ~cycle_eras l
 
@@ -328,18 +352,18 @@ let () =
 
 let level_from_raw_aux ~cycle_eras level =
   let open Result_syntax in
-  let first_level_in_alpha_family =
-    match List.rev cycle_eras with
-    | [] -> assert false
-    | {first_level; _} :: _ -> first_level
-  in
+  let first_level_in_alpha_family = (oldest_era cycle_eras).first_level in
   let+ () =
     error_when
       Raw_level_repr.(level < first_level_in_alpha_family)
       (Level_not_in_alpha level)
   in
-  let era = era_of_level ~cycle_eras level in
-  level_from_raw_with_era era ~first_level_in_alpha_family level
+  let era, level_position_in_era = era_of_level ~cycle_eras level in
+  level_from_raw_with_era
+    era
+    ~level_position_in_era
+    ~first_level_in_alpha_family
+    level
 
 type error += Negative_level_and_offset_sum of int32 * int32
 
@@ -371,21 +395,30 @@ let level_from_raw_with_offset ~cycle_eras ~offset raw_level =
            (Raw_level_repr.to_int32 raw_level, offset))
 
 let first_level_in_cycle_from_eras ~cycle_eras cycle =
-  let first_level_in_alpha_family =
-    match List.rev cycle_eras with
-    | [] -> assert false
-    | {first_level; _} :: _ -> first_level
-  in
+  let first_level_in_alpha_family = (oldest_era cycle_eras).first_level in
   let era = era_of_cycle ~cycle_eras cycle in
+  (* [era_of_cycle] returns an era with [cycle >= era.first_cycle], so
+     [cycle_position] is non-negative, and [blocks_per_cycle] is positive.
+     The check below rejects every [cycle_position] for which the product
+     overflows [int32]. *)
   let cycle_position = Cycle_repr.diff cycle era.first_cycle in
-  let offset = Int32.mul era.blocks_per_cycle cycle_position in
+  if
+    Compare.Int32.(
+      cycle_position > Int32.div Int32.max_int era.blocks_per_cycle)
+  then invalid_arg "Level_repr.first_level_in_cycle_from_eras: level overflow" ;
+  let level_position_in_era = Int32.mul era.blocks_per_cycle cycle_position in
   let first_level_in_cycle =
-    Raw_level_repr.(of_int32_exn (Int32.add (to_int32 era.first_level) offset))
+    Raw_level_repr.(
+      of_int32_exn (Int32.add (to_int32 era.first_level) level_position_in_era))
   in
-  level_from_raw_with_era era ~first_level_in_alpha_family first_level_in_cycle
+  level_from_raw_with_era
+    era
+    ~level_position_in_era
+    ~first_level_in_alpha_family
+    first_level_in_cycle
 
 let last_of_cycle ~cycle_eras level =
-  let era = era_of_level ~cycle_eras level.level in
+  let era, _ = era_of_level ~cycle_eras level.level in
   Compare.Int32.(Int32.succ level.cycle_position = era.blocks_per_cycle)
 
 module Internal_for_tests = struct

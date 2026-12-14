@@ -60,6 +60,17 @@ type t
 
 type context = t
 
+(** See {!Misc.Unreachable_error}. *)
+type error += Unreachable_error of {loc : string; message : string}
+
+(** See {!Misc.unreachable_e}. *)
+val unreachable_e :
+  loc:string -> ('a, Format.formatter, unit, 'b tzresult) format4 -> 'a
+
+(** See {!Misc.unreachable_es}. *)
+val unreachable_es :
+  loc:string -> ('a, Format.formatter, unit, 'b tzresult Lwt.t) format4 -> 'a
+
 type public_key = Signature.Public_key.t
 
 type signature = Signature.t
@@ -1291,6 +1302,8 @@ module Level : sig
 
   val succ : context -> level -> level
 
+  (** Return the predecessor of the given level, or [None] if the given level
+      is the first level of the protocol family (or below it). *)
   val pred : context -> level -> level option
 
   val from_raw : context -> Raw_level.t -> level
@@ -4927,7 +4940,7 @@ module Cache : sig
     val find :
       context -> identifier -> (context * cached_value option) tzresult Lwt.t
 
-    val list_identifiers : context -> (string * int) list
+    val list_identifiers : context -> (string * int) list tzresult
 
     val identifier_rank : context -> string -> int option
 

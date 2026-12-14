@@ -374,20 +374,31 @@ let burn_pseudotokens ctxt (delegator_balances_before : delegator_balances)
 (** {0} Conversion between tez and pseudotokens *)
 
 (** Tez -> pseudotokens conversion.
-    Precondition:
-      tez_amount <> 0 /\
-      delegate_balances.frozen_deposits_pseudotokens <> 0 /\
-      delegate_balances.frozen_deposits_staked_tez <> 0.
+    Fails with [Unreachable_error] if [tez_amount],
+    [delegate_balances.frozen_deposits_pseudotokens] or
+    [delegate_balances.frozen_deposits_staked_tez] is zero.
 
     When [rounding] is [`Up]: Postcondition: result <> 0.
 *)
 let pseudotokens_of ~rounding (delegate_balances : delegate_balances) tez_amount
     =
-  assert (
-    Staking_pseudotoken_repr.(
-      delegate_balances.frozen_deposits_pseudotokens <> zero)) ;
-  assert (Tez_repr.(delegate_balances.frozen_deposits_staked_tez <> zero)) ;
-  assert (Tez_repr.(tez_amount <> zero)) ;
+  let open Result_syntax in
+  let* () =
+    if
+      Staking_pseudotoken_repr.(
+        delegate_balances.frozen_deposits_pseudotokens = zero)
+    then
+      Misc.unreachable_e
+        ~loc:__LOC__
+        "converting tez to staking shares, but the delegate has none"
+    else if Tez_repr.(tez_amount = zero) then
+      Misc.unreachable_e ~loc:__LOC__ "converting zero tez to staking shares"
+    else if Tez_repr.(delegate_balances.frozen_deposits_staked_tez = zero) then
+      Misc.unreachable_e
+        ~loc:__LOC__
+        "converting tez to staking shares, but the delegate has no staked tez"
+    else return_unit
+  in
   Staking_pseudotoken_repr.mul_ratio
     ~rounding
     delegate_balances.frozen_deposits_pseudotokens
@@ -395,14 +406,22 @@ let pseudotokens_of ~rounding (delegate_balances : delegate_balances) tez_amount
     ~den:(Tez_repr.to_mutez delegate_balances.frozen_deposits_staked_tez)
 
 (** Pseudotokens -> tez conversion.
-    Precondition:
-      delegate_balances.frozen_deposits_pseudotokens <> 0.
+    Fails with [Unreachable_error] if
+    [delegate_balances.frozen_deposits_pseudotokens] is zero.
 *)
 let tez_of ~rounding (delegate_balances : delegate_balances) pseudotoken_amount
     =
-  assert (
-    Staking_pseudotoken_repr.(
-      delegate_balances.frozen_deposits_pseudotokens <> zero)) ;
+  let open Result_syntax in
+  let* () =
+    if
+      Staking_pseudotoken_repr.(
+        delegate_balances.frozen_deposits_pseudotokens = zero)
+    then
+      Misc.unreachable_e
+        ~loc:__LOC__
+        "converting staking shares to tez, but the delegate has none"
+    else return_unit
+  in
   Tez_repr.mul_ratio
     ~rounding
     delegate_balances.frozen_deposits_staked_tez
@@ -492,10 +511,19 @@ let request_unstake ctxt ~delegator ~delegate requested_amount =
     in
     if Staking_pseudotoken_repr.(delegator_balances.pseudotoken_balance = zero)
     then return (ctxt, Tez_repr.zero, [])
-    else (
-      assert (
-        Staking_pseudotoken_repr.(
-          delegate_balances.frozen_deposits_pseudotokens <> zero)) ;
+    else
+      let*? () =
+        if
+          Staking_pseudotoken_repr.(
+            delegate_balances.frozen_deposits_pseudotokens = zero)
+        then
+          (* By Invariant 3, since the delegator has pseudotokens. *)
+          Misc.unreachable_e
+            ~loc:__LOC__
+            "request_unstake: the delegator has staking shares but its \
+             delegate has none"
+        else Result_syntax.return_unit
+      in
       let*? max_to_request =
         tez_of
           ~rounding:`Down
@@ -524,30 +552,40 @@ let request_unstake ctxt ~delegator ~delegate requested_amount =
           let* tez_to_unstake =
             tez_of ~rounding:`Down delegate_balances pseudotokens_to_unstake
           in
-          if Tez_repr.(tez_to_unstake > requested_amount) then (
+          if Tez_repr.(tez_to_unstake > requested_amount) then
             (* this may happen because of the rounding up of pseudotokens, in
                this case we resort to unstaking a bit less *)
-            let pseudotokens_to_unstake =
+            let* pseudotokens_to_unstake =
               match Staking_pseudotoken_repr.pred pseudotokens_to_unstake with
               | None ->
-                  assert false
                   (* because:
                      - [requested_pseudotokens <> zero]
                          by postcondition of [pseudotokens_of ~rounding:`Up]
                      - [delegator_balances.pseudotoken_balance <> zero] *)
-              | Some pt -> pt
+                  Misc.unreachable_e
+                    ~loc:__LOC__
+                    "request_unstake: zero staking shares to unstake"
+              | Some pt -> return pt
             in
             let* tez_to_unstake =
               tez_of ~rounding:`Down delegate_balances pseudotokens_to_unstake
             in
-            assert (Tez_repr.(tez_to_unstake <= requested_amount)) ;
-            return (pseudotokens_to_unstake, tez_to_unstake))
+            if Tez_repr.(tez_to_unstake <= requested_amount) then
+              return (pseudotokens_to_unstake, tez_to_unstake)
+            else
+              Misc.unreachable_e
+                ~loc:__LOC__
+                "request_unstake: %a to unstake exceeds the requested %a"
+                Tez_repr.pp
+                tez_to_unstake
+                Tez_repr.pp
+                requested_amount
           else return (pseudotokens_to_unstake, tez_to_unstake)
       in
       let+ ctxt, balance_updates =
         burn_pseudotokens ctxt delegator_balances pseudotokens_to_unstake
       in
-      (ctxt, tez_to_unstake, balance_updates))
+      (ctxt, tez_to_unstake, balance_updates)
 
 let request_unstake ctxt ~contract ~delegate requested_amount =
   let open Lwt_result_syntax in
@@ -575,10 +613,15 @@ module For_RPC = struct
            ~rounding:`Down
            delegate_balances
            delegator_balances.pseudotoken_balance
-    else (
-      assert (
-        Staking_pseudotoken_repr.(delegator_balances.pseudotoken_balance = zero)) ;
-      return Tez_repr.zero)
+    else if
+      Staking_pseudotoken_repr.(delegator_balances.pseudotoken_balance = zero)
+    then return Tez_repr.zero
+    else
+      (* By Invariant 3. *)
+      Misc.unreachable_es
+        ~loc:__LOC__
+        "staked_balance: the delegator has staking shares but its delegate has \
+         none"
 
   let staked_balance ctxt ~contract ~delegate =
     if Contract_repr.(contract = Implicit delegate) then

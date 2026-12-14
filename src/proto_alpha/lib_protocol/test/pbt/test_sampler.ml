@@ -160,7 +160,10 @@ struct
       @@ Helpers.empirical_distribution
            (module Int)
            ~nsamples:5_000_000
-           (fun () -> sampler S.sample)
+           (fun () ->
+             match sampler S.sample with
+             | Ok x -> x
+             | Error _ -> Stdlib.failwith "Sampler.sample failed")
     in
     (* We need to rescale the empirical to match that the total mass is not necessarily one. *)
     let empirical =
@@ -263,8 +266,39 @@ let alias_z_test =
       list_size (int_range 1 20) (nat >>= fun n -> return (Z.of_int n)))
     Test_z.make
 
+(* A decoded state whose only cell has neither enough mass nor an alias
+   breaks the invariant of [create]: [sample] must fail, not raise. *)
+let test_sample_corrupted_state () =
+  let module Probability = Internal_for_tests.Make (Probability_mass_z) in
+  let array fallback elements =
+    `O
+      [("length", `Float 1.); ("fallback", fallback); ("elements", `A elements)]
+  in
+  let json =
+    `O
+      [
+        ("total", `String "10");
+        ("support", array (`Float 0.) [`Float 0.]);
+        ("p", array (`String "0") [`String "0"]);
+        ("alias", array (`Float (-1.)) [`Float (-1.)]);
+      ]
+  in
+  let state =
+    Data_encoding.Json.destruct (Probability.encoding Data_encoding.int31) json
+  in
+  match
+    Probability.sample state (fun ~int_bound:_ ~mass_bound:_ -> (0, Z.zero))
+  with
+  | Ok _ -> Alcotest.fail "sampling a corrupted state must fail"
+  | Error _ -> ()
+
 let () =
   Alcotest.run
     ~__FILE__
     Protocol.name
-    [("sampling", qcheck_wrap [alias_float_test; alias_z_test])]
+    [
+      ("sampling", qcheck_wrap [alias_float_test; alias_z_test]);
+      ( "corrupted state",
+        [Alcotest.test_case "sample fails" `Quick test_sample_corrupted_state]
+      );
+    ]

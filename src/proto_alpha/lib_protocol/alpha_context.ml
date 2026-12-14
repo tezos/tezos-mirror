@@ -29,6 +29,12 @@ type t = Raw_context.t
 
 type context = t
 
+type error += Unreachable_error = Misc.Unreachable_error
+
+let unreachable_e = Misc.unreachable_e
+
+let unreachable_es = Misc.unreachable_es
+
 module type BASIC_DATA = sig
   type t
 

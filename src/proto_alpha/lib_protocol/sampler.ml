@@ -59,7 +59,8 @@ module type S = sig
 
   val create : ('a * mass) list -> 'a t
 
-  val sample : 'a t -> (int_bound:int -> mass_bound:mass -> int * mass) -> 'a
+  val sample :
+    'a t -> (int_bound:int -> mass_bound:mass -> int * mass) -> 'a tzresult
 
   val encoding : 'a Data_encoding.t -> 'a t Data_encoding.t
 
@@ -134,11 +135,14 @@ module Make (Mass : SMass) : S with type mass = Mass.t = struct
     let n = FallbackArray.length support in
     let i, elt = draw_i_elt ~int_bound:n ~mass_bound:total in
     let p = FallbackArray.get p i in
-    if Mass.(elt < p) then FallbackArray.get support i
+    if Mass.(elt < p) then Ok (FallbackArray.get support i)
     else
       let j = FallbackArray.get alias i in
-      assert (Compare.Int.(j >= 0)) ;
-      FallbackArray.get support j
+      if Compare.Int.(j >= 0) then Ok (FallbackArray.get support j)
+      else
+        (* Unreachable: [init_loop] gives every cell without an alias the
+           probability [total], and [elt < total]. *)
+        Misc.unreachable_e ~loc:__LOC__ "Sampler cell %d has no alias" i
 
   (* Note: this could go in the environment maybe? *)
   let array_encoding : 'a Data_encoding.t -> 'a FallbackArray.t Data_encoding.t

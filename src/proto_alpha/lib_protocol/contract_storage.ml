@@ -303,76 +303,6 @@ module Legacy_big_map_diff = struct
 
   let encoding = Data_encoding.list item_encoding
 
-  let to_lazy_storage_diff legacy_diffs =
-    let rev_head (diffs : (_ * (_, _, _) Lazy_storage_diff.diff) list) =
-      match diffs with
-      | [] -> []
-      | (_, Remove) :: _ -> diffs
-      | (id, Update {init; updates}) :: rest ->
-          (id, Update {init; updates = List.rev updates}) :: rest
-    in
-    (* Invariant:
-       Updates are collected one by one, in reverse order, on the head diff
-       item. So only and exactly the head diff item has its updates reversed.
-    *)
-    List.fold_left
-      (fun (new_diff : (_ * (_, _, _) Lazy_storage_diff.diff) list) item ->
-        match item with
-        | Clear id -> (id, Lazy_storage_diff.Remove) :: rev_head new_diff
-        | Copy {src; dst} ->
-            let src =
-              Lazy_storage_kind.Big_map.Id
-              .of_legacy_USE_ONLY_IN_Legacy_big_map_diff
-                src
-            in
-            (dst, Lazy_storage_diff.Update {init = Copy {src}; updates = []})
-            :: rev_head new_diff
-        | Alloc {big_map; key_type; value_type} ->
-            ( big_map,
-              Lazy_storage_diff.(
-                Update
-                  {
-                    init = Alloc Lazy_storage_kind.Big_map.{key_type; value_type};
-                    updates = [];
-                  }) )
-            :: rev_head new_diff
-        | Update
-            {
-              big_map;
-              diff_key = key;
-              diff_key_hash = key_hash;
-              diff_value = value;
-            } -> (
-            match new_diff with
-            | (id, diff) :: rest when Compare.Z.(id = big_map) ->
-                let diff =
-                  match diff with
-                  | Remove -> assert false
-                  | Update {init; updates} ->
-                      let updates =
-                        Lazy_storage_kind.Big_map.{key; key_hash; value}
-                        :: updates
-                      in
-                      Lazy_storage_diff.Update {init; updates}
-                in
-                (id, diff) :: rest
-            | new_diff ->
-                let updates =
-                  [Lazy_storage_kind.Big_map.{key; key_hash; value}]
-                in
-                (big_map, Update {init = Existing; updates})
-                :: rev_head new_diff))
-      []
-      legacy_diffs
-    |> rev_head
-    |> List.rev_map (fun (id, diff) ->
-           let id =
-             Lazy_storage_kind.Big_map.Id
-             .of_legacy_USE_ONLY_IN_Legacy_big_map_diff
-               id
-           in
-           Lazy_storage_diff.make Lazy_storage_kind.Big_map id diff)
-
   let of_lazy_storage_diff diffs =
     List.fold_left
       (fun legacy_diffs (Lazy_storage_diff.Item (kind, id, diff)) ->
@@ -416,11 +346,89 @@ module Legacy_big_map_diff = struct
       []
       diffs
     |> List.rev |> List.flatten
+
+  module Internal_for_tests = struct
+    let to_lazy_storage_diff legacy_diffs =
+      let rev_head (diffs : (_ * (_, _, _) Lazy_storage_diff.diff) list) =
+        match diffs with
+        | [] -> []
+        | (_, Remove) :: _ -> diffs
+        | (id, Update {init; updates}) :: rest ->
+            (id, Update {init; updates = List.rev updates}) :: rest
+      in
+      (* Invariant:
+         Updates are collected one by one, in reverse order, on the head diff
+         item. So only and exactly the head diff item has its updates reversed.
+      *)
+      List.fold_left
+        (fun (new_diff : (_ * (_, _, _) Lazy_storage_diff.diff) list) item ->
+          match item with
+          | Clear id -> (id, Lazy_storage_diff.Remove) :: rev_head new_diff
+          | Copy {src; dst} ->
+              let src =
+                Lazy_storage_kind.Big_map.Id
+                .of_legacy_USE_ONLY_IN_Legacy_big_map_diff
+                  src
+              in
+              (dst, Lazy_storage_diff.Update {init = Copy {src}; updates = []})
+              :: rev_head new_diff
+          | Alloc {big_map; key_type; value_type} ->
+              ( big_map,
+                Lazy_storage_diff.(
+                  Update
+                    {
+                      init =
+                        Alloc Lazy_storage_kind.Big_map.{key_type; value_type};
+                      updates = [];
+                    }) )
+              :: rev_head new_diff
+          | Update
+              {
+                big_map;
+                diff_key = key;
+                diff_key_hash = key_hash;
+                diff_value = value;
+              } -> (
+              match new_diff with
+              | (id, Update {init; updates}) :: rest
+                when Compare.Z.(id = big_map) ->
+                  let updates =
+                    Lazy_storage_kind.Big_map.{key; key_hash; value} :: updates
+                  in
+                  (id, Lazy_storage_diff.Update {init; updates}) :: rest
+              | new_diff ->
+                  let updates =
+                    [Lazy_storage_kind.Big_map.{key; key_hash; value}]
+                  in
+                  (big_map, Update {init = Existing; updates})
+                  :: rev_head new_diff))
+        []
+        legacy_diffs
+      |> rev_head
+      |> List.rev_map (fun (id, diff) ->
+             let id =
+               Lazy_storage_kind.Big_map.Id
+               .of_legacy_USE_ONLY_IN_Legacy_big_map_diff
+                 id
+             in
+             Lazy_storage_diff.make Lazy_storage_kind.Big_map id diff)
+  end
 end
 
 let update_script_lazy_storage c = function
   | None -> return (c, Z.zero)
   | Some diffs -> Lazy_storage_diff.apply c diffs
+
+(* The size change from [Lazy_storage_diff.apply] can be negative in general,
+   but not for the diff of an origination. *)
+let check_total_size_non_negative total_size =
+  if Compare.Z.(total_size >= Z.zero) then Result_syntax.return_unit
+  else
+    Misc.unreachable_e
+      ~loc:__LOC__
+      "negative total size %a for a new contract"
+      Z.pp_print
+      total_size
 
 let raw_originate c ~prepaid_bootstrap_storage
     (* Free space for bootstrap contracts *) contract ~script =
@@ -434,7 +442,7 @@ let raw_originate c ~prepaid_bootstrap_storage
   let total_size =
     Z.add (Z.add (Z.of_int code_size) (Z.of_int storage_size)) lazy_storage_size
   in
-  assert (Compare.Z.(total_size >= Z.zero)) ;
+  let*? () = check_total_size_non_negative total_size in
   let prepaid_bootstrap_storage =
     if prepaid_bootstrap_storage then total_size else Z.zero
   in
@@ -463,7 +471,7 @@ let native_originate ctxt contract ~script =
   let total_size =
     Z.add (Z.add (Z.of_int kind_size) (Z.of_int storage_size)) lazy_storage_size
   in
-  assert (Compare.Z.(total_size >= Z.zero)) ;
+  let*? () = check_total_size_non_negative total_size in
   let* ctxt =
     Storage.Contract.Paid_storage_space.init ctxt contract total_size
   in
@@ -538,10 +546,23 @@ let originated_from_current_nonce ~since:ctxt_since ~until:ctxt_until =
   let open Lwt_result_syntax in
   let*? since = Raw_context.get_origination_nonce ctxt_since in
   let*? until = Raw_context.get_origination_nonce ctxt_until in
+  let* () =
+    if Operation_hash.equal since.operation_hash until.operation_hash then
+      return_unit
+    else
+      Misc.unreachable_es
+        ~loc:__LOC__
+        "originated_from_current_nonce: nonces of different operations %a and \
+         %a"
+        Operation_hash.pp
+        since.operation_hash
+        Operation_hash.pp
+        until.operation_hash
+  in
   let*! result =
     List.filter_s
       (fun contract -> exists ctxt_until (Contract_repr.Originated contract))
-      (Contract_repr.originated_contracts ~since ~until)
+      (Contract_repr.originated_contracts ~since:since.origination_index ~until)
   in
   return result
 

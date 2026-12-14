@@ -89,3 +89,30 @@ let rec remove_elem_from_list nb = function
   | [] -> []
   | _ :: _ as l when Compare.Int.(nb <= 0) -> l
   | _ :: tl -> remove_elem_from_list (nb - 1) tl
+
+type error += Unreachable_error of {loc : string; message : string}
+
+let () =
+  register_error_kind
+    `Permanent
+    ~id:"unreachable_error"
+    ~title:"Unreachable error"
+    ~description:
+      "An execution path that the protocol considers unreachable was reached."
+    ~pp:(fun ppf (loc, message) ->
+      Format.fprintf ppf "Unreachable error at %s: %s" loc message)
+    Data_encoding.(
+      obj2 (req "loc" (string Plain)) (req "message" (string Plain)))
+    (function
+      | Unreachable_error {loc; message} -> Some (loc, message) | _ -> None)
+    (fun (loc, message) -> Unreachable_error {loc; message})
+
+let unreachable_e ~loc fmt =
+  Format.kasprintf
+    (fun message -> Result_syntax.tzfail (Unreachable_error {loc; message}))
+    fmt
+
+let unreachable_es ~loc fmt =
+  Format.kasprintf
+    (fun message -> Lwt_result_syntax.tzfail (Unreachable_error {loc; message}))
+    fmt

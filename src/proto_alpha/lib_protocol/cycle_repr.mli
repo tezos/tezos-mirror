@@ -46,6 +46,11 @@ val pred : cycle -> cycle option
 
 val add : cycle -> int -> cycle
 
+(** [sub c i] is [Some (c - i)] if [c - i] is a valid (non-negative) cycle,
+    and [None] otherwise.
+
+    The offset [i] must be non-negative.
+    @raise Assert_failure if [i] is negative. *)
 val sub : cycle -> int -> cycle option
 
 val succ : cycle -> cycle
@@ -59,7 +64,9 @@ val to_int32 : cycle -> int32
 
 val of_int32_exn : int32 -> cycle
 
-val of_string_exn : string -> cycle
+(** [of_string_opt s] parses [s] as a non-negative cycle number. It returns
+    [None] if [Int32.of_string_opt s] fails or the value is negative. *)
+val of_string_opt : string -> cycle option
 
 module Map : Map.S with type key = cycle
 

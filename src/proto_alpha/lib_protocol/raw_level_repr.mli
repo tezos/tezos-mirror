@@ -63,9 +63,6 @@ val succ : raw_level -> raw_level
 
 val pred : raw_level -> raw_level option
 
-(** Return the predecessor of [l] when [l >= 2], otherwise return [None]. *)
-val pred_dontreturnzero : raw_level -> raw_level option
-
 (** [add l i] i must be positive *)
 val add : raw_level -> int -> raw_level
 
@@ -74,7 +71,11 @@ val add : raw_level -> int -> raw_level
     overflow [int32]. *)
 val add_opt : raw_level -> int -> raw_level option
 
-(** [sub l i] i must be positive *)
+(** [sub l i] is [Some (l - i)] if [l - i] is a valid (non-negative) level,
+    and [None] otherwise.
+
+    The offset [i] must be non-negative.
+    @raise Assert_failure if [i] is negative. *)
 val sub : raw_level -> int -> raw_level option
 
 module Index : Storage_description.INDEX with type t = raw_level

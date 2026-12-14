@@ -141,6 +141,13 @@ module Frozen_tez = struct
       in
       String.Map.map f co_current
 
+  (* The baker's portion of the frozen tez that count. As in the protocol,
+     if the baker has no frozen tez, no staked tez count either, and the
+     baker's portion is 0: the stakers get the whole share. *)
+  let baker_portion self_current total_current_with_limit =
+    if Tez.(equal total_current_with_limit zero) then Q.zero
+    else Tez.ratio self_current total_current_with_limit
+
   (* For rewards, distribute equally *)
   let add_tez_to_all_current ~edge ~limit tez a =
     let total_current = total_current a in
@@ -150,12 +157,13 @@ module Frozen_tez = struct
         |> of_q ~round:`Up |> min total_current)
     in
     let self_quantity =
-      (* Special cases. As in the protocol, a baker with no own frozen tez
-         gets no share, only its edge over the stakers' share. *)
+      (* Special case. A baker with no own frozen tez gets no share, only
+         its edge over the stakers' share (see [baker_portion]). *)
       if Tez.(equal total_current zero) then tez
-      else if Tez.(equal a.self_current zero) then Tez.zero
       else
-        let self_portion = Tez.ratio a.self_current total_current_with_limit in
+        let self_portion =
+          baker_portion a.self_current total_current_with_limit
+        in
         (* Baker's advantage for the mutez *)
         Tez.mul_q tez self_portion |> Tez.of_q ~round:`Up
     in
@@ -176,17 +184,14 @@ module Frozen_tez = struct
         mul_q a.self_current Q.(add one limit)
         |> of_q ~round:`Up |> min total_current)
     in
+    let self_portion = baker_portion a.self_current total_current_with_limit in
+    (* As in the protocol, the baker part is capped by the baker's own
+       frozen tez, and the stakers pay the rest. *)
     let self_quantity =
-      (* As in the protocol, a baker with no own frozen tez has no share. *)
-      if Tez.(equal a.self_current zero) then Tez.zero
-      else
-        let self_portion = Tez.ratio a.self_current total_current_with_limit in
-        Tez.mul_q tez self_portion |> Tez.of_q ~round:`Up
+      Tez.mul_q tez self_portion |> Tez.of_q ~round:`Up
+      |> Tez.min a.self_current
     in
-    let self_current =
-      if Tez.(self_quantity >= a.self_current) then Tez.zero
-      else Tez.(a.self_current -! self_quantity)
-    in
+    let self_current = Tez.(a.self_current -! self_quantity) in
     let co_quantity = Tez.(tez -! self_quantity) in
     let s = total_co_current_q a.co_current in
     if Partial_tez.(geq (of_tez co_quantity) s) then
@@ -330,8 +335,8 @@ module Unstaked_frozen = struct
     current : Tez.t;
     (* initial requests, don't apply slash unless finalize or balance query *)
     requests : Tez.t String.Map.t;
-    (* slash pct memory for requests *)
-    slash_pct : Percentage.t;
+    (* slash pct memory for requests, one per misbehaviour cycle *)
+    slash_pcts : (Cycle.t * Percentage.t) list;
   }
 
   type t = r list
@@ -353,12 +358,20 @@ module Unstaked_frozen = struct
       initial = request;
       current = request;
       requests = String.Map.singleton account request;
-      slash_pct = Percentage.p0;
+      slash_pcts = [];
     }
 
-  let apply_slash_to_request slash_pct amount =
-    let slashed_amount = Tez.mul_percentage ~rounding:`Up amount slash_pct in
-    Tez.(amount -! slashed_amount)
+  (* As in the protocol, each misbehaviour cycle slashes the request
+     separately, with its own rounding. *)
+  let apply_slash_to_request slash_pcts amount =
+    List.fold_left
+      (fun remain (_, slash_pct) ->
+        let slashed_amount =
+          Tez.mul_percentage ~rounding:`Up amount slash_pct
+        in
+        Tez.sub_opt remain slashed_amount |> Option.value ~default:Tez.zero)
+      amount
+      slash_pcts
 
   let apply_slash_to_current cst slash_pct initial current =
     let slashed_amount =
@@ -384,13 +397,13 @@ module Unstaked_frozen = struct
 
   let get account unstaked : get_info_list =
     List.filter_map
-      (fun {cycle; requests; slash_pct; _} ->
+      (fun {cycle; requests; slash_pcts; _} ->
         String.Map.find account requests
         |> Option.map (fun request ->
                {
                  cycle;
                  request;
-                 current = apply_slash_to_request slash_pct request;
+                 current = apply_slash_to_request slash_pcts request;
                }))
       unstaked
 
@@ -409,15 +422,15 @@ module Unstaked_frozen = struct
   (* Happens each unstake operation *)
   let rec add_unstake cycle amount account : t -> t = function
     | [] -> [init_r cycle amount account]
-    | ({cycle = c; requests; initial; current; slash_pct} as h) :: t ->
+    | ({cycle = c; requests; initial; current; slash_pcts} as h) :: t ->
         let open Tez in
         if Cycle.equal c cycle then (
-          assert (Percentage.(Internal_for_tests.equal slash_pct p0)) ;
+          assert (List.is_empty slash_pcts) ;
           {
             cycle;
             initial = initial +! amount;
             current = current +! amount;
-            slash_pct;
+            slash_pcts;
             requests =
               String.Map.update
                 account
@@ -430,14 +443,14 @@ module Unstaked_frozen = struct
 
   (* Happens in stake from unstake *)
   let sub_unstake amount account : r -> r =
-   fun {cycle; requests; initial; current; slash_pct} ->
-    assert (Percentage.(Internal_for_tests.equal slash_pct p0)) ;
+   fun {cycle; requests; initial; current; slash_pcts} ->
+    assert (List.is_empty slash_pcts) ;
     let open Tez in
     {
       cycle;
       initial = initial -! amount;
       current = current -! amount;
-      slash_pct;
+      slash_pcts;
       requests =
         String.Map.update
           account
@@ -453,11 +466,11 @@ module Unstaked_frozen = struct
   (* Makes given cycle finalizable (and unslashable) *)
   let rec pop_cycle cycle : t -> finalizable_info * t = function
     | [] -> ({amount = Tez.zero; slashed_requests = String.Map.empty}, [])
-    | ({cycle = c; requests; initial = _; current; slash_pct} as h) :: t ->
+    | ({cycle = c; requests; initial = _; current; slash_pcts} as h) :: t ->
         if Cycle.(c = cycle) then
           let amount = current in
           let slashed_requests =
-            String.Map.map (apply_slash_to_request slash_pct) requests
+            String.Map.map (apply_slash_to_request slash_pcts) requests
           in
           ({amount; slashed_requests}, t)
         else if Cycle.(c < cycle) then
@@ -471,18 +484,22 @@ module Unstaked_frozen = struct
   let slash cst ~slashable_deposits_period slashed_cycle pct a =
     remove_zeros a
     |> List.map
-         (fun
-           ({cycle; requests = _; initial; current; slash_pct = old_slash_pct}
-            as r)
-         ->
+         (fun ({cycle; requests = _; initial; current; slash_pcts} as r) ->
            if Cycle.(add cycle slashable_deposits_period < slashed_cycle) then
              (r, (Tez.zero, Tez.zero))
            else
              let new_current, burnt, rewarded =
                apply_slash_to_current cst pct initial current
              in
-             let slash_pct = Percentage.add_bounded pct old_slash_pct in
-             ({r with slash_pct; current = new_current}, (burnt, rewarded)))
+             let old_pct =
+               List.assoc ~equal:Cycle.equal slashed_cycle slash_pcts
+               |> Option.value ~default:Percentage.p0
+             in
+             let slash_pcts =
+               (slashed_cycle, Percentage.add_bounded pct old_pct)
+               :: List.remove_assoc ~equal:Cycle.equal slashed_cycle slash_pcts
+             in
+             ({r with slash_pcts; current = new_current}, (burnt, rewarded)))
     |> List.split
 end
 

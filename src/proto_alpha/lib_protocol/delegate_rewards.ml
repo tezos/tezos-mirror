@@ -23,7 +23,9 @@
 (*                                                                           *)
 (*****************************************************************************)
 
-(* Sum weights for normalizing *)
+(* Sum weights for normalizing. The sum is not checked to be positive: its
+   only use is as a divisor in [tez_from_weights], where
+   [Tez_repr.mul_ratio] fails on a non-positive divisor. *)
 let sum_weights
     ({
        base_total_issued_per_minute = _;
@@ -40,9 +42,7 @@ let sum_weights
   let r = attesting_reward_weight + r in
   let r = seed_nonce_revelation_tip_weight + r in
   let r = vdf_revelation_tip_weight + r in
-  let r = if dal_incentives_enabled then dal_rewards_weight + r else r in
-  assert (Compare.Int.(r > 0)) ;
-  r
+  if dal_incentives_enabled then dal_rewards_weight + r else r
 
 (* [tez_from_weights] returns an amount of rewards in [Tez.t],
    given a couple of parameters:

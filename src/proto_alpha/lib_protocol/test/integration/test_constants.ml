@@ -102,6 +102,22 @@ let () =
     [constants_mainnet; constants_sandbox; constants_test]
 
 let () =
+  register_test ~title:"a zero minimal stake is rejected" @@ fun () ->
+  let open Lwt_result_syntax in
+  let constants =
+    {
+      Default_parameters.constants_test with
+      minimal_stake = Protocol.Alpha_context.Tez.zero;
+    }
+  in
+  let*! result = Context.init_with_constants1 constants in
+  Assert.proto_error ~loc:__LOC__ result (function
+    | Protocol.Constants_repr.Invalid_protocol_constants
+        "The minimal stake must be greater than zero" ->
+        true
+    | _ -> false)
+
+let () =
   register_test ~title:"max_operations_ttl is 1 hour" @@ fun () ->
   let open Lwt_result_wrap_syntax in
   let open Protocol in

@@ -55,8 +55,15 @@ module Delegate_sampler_state = struct
     let cache_index = 2
 
     let value_of_identifier ctxt identifier =
-      let cycle = Cycle_repr.of_string_exn identifier in
-      Storage.Delegate_sampler_state.get ctxt cycle
+      match Cycle_repr.of_string_opt identifier with
+      | Some cycle -> Storage.Delegate_sampler_state.get ctxt cycle
+      | None ->
+          (* Unreachable: the identifiers of this cache are built by
+             [identifier_of_cycle]. *)
+          Misc.unreachable_es
+            ~loc:__LOC__
+            "Invalid cycle cache identifier %S"
+            identifier
   end
 
   module Cache = (val Cache_repr.register_exn (module Cache_client))
@@ -101,8 +108,15 @@ module Delegate_stake_info = struct
     let cache_index = 3
 
     let value_of_identifier ctxt identifier =
-      let cycle = Cycle_repr.of_string_exn identifier in
-      Storage.Delegate_stake_info.get ctxt cycle
+      match Cycle_repr.of_string_opt identifier with
+      | Some cycle -> Storage.Delegate_stake_info.get ctxt cycle
+      | None ->
+          (* Unreachable: the identifiers of this cache are built by
+             [identifier_of_cycle]. *)
+          Misc.unreachable_es
+            ~loc:__LOC__
+            "Invalid cycle cache identifier %S"
+            identifier
   end
 
   module Cache = (val Cache_repr.register_exn (module Cache_client))
@@ -220,7 +234,7 @@ module Random = struct
       let elt, _ = take_int64 mass_bound state in
       (Int64.to_int i, elt)
     in
-    let pk = Sampler.sample state sample in
+    let*? pk = Sampler.sample state sample in
     return (c, pk)
 end
 
@@ -397,6 +411,20 @@ let select_distribution_for_cycle ctxt cycle =
             Int64.add total_stake_weight stake_weight ))
       ([], 0, 0L)
       stakes
+  in
+  (* [Sampler.create] raises [Invalid_argument] when no weight is positive,
+     and [Swrr_sampler.select_bakers_at_cycle_end] needs a non-empty list.
+     A weight is a sum of mutez, which cannot overflow [Int64], so it is not
+     negative. Thus a positive total implies a positive weight, which covers
+     both samplers. *)
+  let*? () =
+    if Compare.Int64.(total_stake_weight > 0L) then Ok ()
+    else
+      Misc.unreachable_e
+        ~loc:__LOC__
+        "No active stake for cycle %a"
+        Cycle_repr.pp
+        cycle
   in
   (* Cycle-end baker selection dispatch
 
