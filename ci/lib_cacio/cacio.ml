@@ -1170,6 +1170,60 @@ let register_jobs (pipeline : global_pipeline) jobs =
   if not pipeline.allow_manual_jobs then check_no_manual_jobs pipeline.name jobs ;
   pipeline.jobs <- List.rev_append jobs pipeline.jobs
 
+(* The lock file that gives the dune version of the CI images built from
+   this commit. *)
+let dune_lock_file = "opam/virtual/octez-deps.opam.locked"
+
+(* [dune_minor_version] is the version of dune in [dune_lock_file] without
+   its patch number, for instance ["3.24"] for dune 3.24.2. The lock file is
+   expected to contain exactly one line of the form ["dune" {= "3.24.2"}].
+
+   It is part of the key of the dune caches, because two dune versions
+   should not share a cache:
+   - they may store their cache in different folders: dune 3.22 moved it
+     from [_dune_cache] to [_dune_cache/db]. [dune cache trim] only trims
+     the folder of the version that runs it, so the folder of the other
+     version stays in the cache forever;
+   - they may compute different keys for the same rule: dune 3.23 and 3.25
+     changed them. A version then never reuses the entries of the other.
+
+   The patch number is left out so that the caches survive patch upgrades:
+   no patch release from dune 3.10 to dune 3.25 changed the keys.
+
+   Lazy, so that the file is read only when a job uses the dune cache. *)
+let dune_minor_version =
+  lazy
+    (let prefix = "\"dune\" {= \"" in
+     let version_of_line line =
+       let line = String.trim line in
+       if String.starts_with ~prefix line then
+         let start = String.length prefix in
+         match String.index_from_opt line start '"' with
+         | Some stop -> Some (String.sub line start (stop - start))
+         | None -> None
+       else None
+     in
+     let is_version_char = function '0' .. '9' | '.' -> true | _ -> false in
+     match
+       List.filter_map version_of_line (read_lines_from_file dune_lock_file)
+     with
+     | [version] when String.for_all is_version_char version -> (
+         match String.split_on_char '.' version with
+         | major :: minor :: _ when major <> "" && minor <> "" ->
+             major ^ "." ^ minor
+         | _ ->
+             failwith
+               (sf "%s: unexpected dune version %S" dune_lock_file version))
+     | [version] ->
+         failwith (sf "%s: unexpected dune version %S" dune_lock_file version)
+     | versions ->
+         failwith
+           (sf
+              "%s: expected exactly one line of the form \"dune\" {= \
+               \"<version>\"}, found %d"
+              dune_lock_file
+              (List.length versions)))
+
 (* Defined at the end of this module. *)
 let job_trigger : job option ref = ref None
 
@@ -1333,8 +1387,10 @@ module Make (Component : COMPONENT) : COMPONENT_API = struct
         Gitlab_ci.Util.cache
           ~policy:Gitlab_ci.Types.Pull_push
           ~key:
-            ("dune_cache-3.24-"
-            ^ Gitlab_ci.Predefined_vars.(show ci_job_name_slug))
+            (sf
+               "dune_cache-%s-%s"
+               (Lazy.force dune_minor_version)
+               Gitlab_ci.Predefined_vars.(show ci_job_name_slug))
           [dune_cache_path]
         :: cache
       else cache
