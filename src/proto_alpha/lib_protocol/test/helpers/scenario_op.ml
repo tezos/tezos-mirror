@@ -199,8 +199,19 @@ let stake src_name stake_value : (t, t) scenarios =
       let state = State.apply_finalize src_name state in
       let amount = quantity_to_tez src.liquid stake_value in
       let current_cycle = current_cycle block in
+      let* ctxt = Block.get_alpha_ctxt block in
+      let unstake_finalization_delay =
+        Protocol.Alpha_context.Constants.unstake_finalization_delay ctxt
+      in
       let* operation = stake (B block) src.contract amount in
-      let state = State.apply_stake amount current_cycle src_name state in
+      let state =
+        State.apply_stake
+          amount
+          current_cycle
+          ~unstake_finalization_delay
+          src_name
+          state
+      in
       return (state, [operation]))
 
 (** unstake operation *)
@@ -618,7 +629,7 @@ let update_state_denunciation (block, state)
           culprit_name
           {
             culprit_account with
-            slashed_cycles = inclusion_cycle :: culprit_account.slashed_cycles;
+            slashed_cycles = ds_cycle :: culprit_account.slashed_cycles;
           }
           state
       in

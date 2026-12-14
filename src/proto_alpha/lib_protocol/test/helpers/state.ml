@@ -155,13 +155,10 @@ let apply_transfer amount src_name dst_name (state : t) : t =
   let f = apply_transfer amount src_name dst_name in
   update_map ~log_updates:[src_name; dst_name] ~f state
 
-let apply_stake amount current_cycle staker_name (state : t) : t =
+let apply_stake amount current_cycle ~unstake_finalization_delay staker_name
+    (state : t) : t =
   let f =
-    apply_stake
-      amount
-      current_cycle
-      state.constants.consensus_rights_delay
-      staker_name
+    apply_stake amount current_cycle unstake_finalization_delay staker_name
   in
   update_map ~log_updates:[staker_name] ~f state
 
