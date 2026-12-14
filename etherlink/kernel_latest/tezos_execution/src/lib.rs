@@ -3416,7 +3416,7 @@ mod tests {
     use crate::storage_fees::{StorageBudget, COST_PER_BYTES, ORIGINATION_SIZE};
     use crate::storage_read_cost_milligas;
     use crate::{
-        account_storage::{Manager, TezosAccount},
+        account_storage::{Manager, TezosAccount, TezosAccountInfoUpdate},
         burn_pass, cross_runtime_transfer, validate_and_apply_operation,
         CracTransferError, FeeRefundConfig, OperationError, ProcessedOperation,
         TaggedInternalOp,
@@ -4590,7 +4590,7 @@ mod tests {
     }
 
     // A counter past `u64::MAX` passes every check but cannot be stored: the
-    // validation fails before it writes the fee or the counter.
+    // validation fails, and leaves the source as it was.
     #[test]
     fn validation_with_a_counter_past_u64_leaves_the_source_unchanged() {
         use crate::validate::execute_validation;
@@ -4600,11 +4600,9 @@ mod tests {
         let source = bootstrap1();
         let src_account = init_account(rk.tez_accounts_mut(), &source.pkh, 50);
         src_account
-            .set_balance_and_counter(
-                rk.tez_accounts_mut(),
-                &Mutez::try_from(50_u64).unwrap(),
-                &u64::MAX.into(),
-            )
+            .info_update(rk.tez_accounts_mut())
+            .and_then(|update| update.with_counter(&u64::MAX.into()))
+            .and_then(TezosAccountInfoUpdate::apply)
             .unwrap();
 
         let branch = TezBlock::genesis_block_hash();

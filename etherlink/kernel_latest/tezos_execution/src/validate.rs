@@ -23,7 +23,9 @@ use tezos_tezlink::{
 use tezosx_journal::TezosXJournal;
 
 use crate::{
-    account_storage::{Manager, TezosAccount, TezosImplicitAccount},
+    account_storage::{
+        Manager, TezosAccount, TezosAccountInfoUpdate, TezosImplicitAccount,
+    },
     context,
     gas::TezlinkOperationGas,
     scope::{Close, ValidationScope},
@@ -415,8 +417,8 @@ fn check_batch(
 /// `None`.
 ///
 /// Fails with [`OperationError::Validation`] when a check fails, when the
-/// source cannot be read, or when the write of the source fails. The write
-/// comes after every check, under a scope of its own: a failed write leaves
+/// source cannot be read, or when a write of the source fails. The writes
+/// come after every check, under a scope of its own: a failed write leaves
 /// the accounts as they were. Fails with another [`OperationError`] when that
 /// scope cannot be opened or closed.
 pub fn execute_validation<Host: StorageV1 + KeySpaceLoader>(
@@ -439,7 +441,13 @@ pub fn execute_validation<Host: StorageV1 + KeySpaceLoader>(
         #[allow(clippy::disallowed_methods)]
         batch
             .source_account
-            .set_balance_and_counter(tez_accounts, &source_balance, &source_counter)
+            .set_balance(tez_accounts, &source_balance)
+            .map_err(|error| OperationError::Validation(error.into()))?;
+        batch
+            .source_account
+            .info_update(tez_accounts)
+            .and_then(|update| update.with_counter(&source_counter))
+            .and_then(TezosAccountInfoUpdate::apply)
             .map_err(|error| OperationError::Validation(error.into()))?;
         Ok(Close::Commit(batch))
     })
@@ -452,7 +460,7 @@ mod tests {
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_tezlink::operation::Operation;
 
-    // `execute_validation` writes the accounts once, after every check: the
+    // `execute_validation` writes the accounts only after every check: the
     // checks run in `check_batch`, which only reads them. This test stops
     // compiling when `check_batch` gets the accounts by `&mut`.
     #[test]

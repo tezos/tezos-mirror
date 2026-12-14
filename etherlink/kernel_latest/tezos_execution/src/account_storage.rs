@@ -1070,7 +1070,7 @@ fn counter_to_nonce(counter: &Narith) -> Result<u64, WriteKind> {
 
 /// A pending write of an implicit account's info record that cannot
 /// change its balance. Dropping it writes nothing.
-struct TezosAccountInfoUpdate<'a, K: KeySpace> {
+pub(crate) struct TezosAccountInfoUpdate<'a, K: KeySpace> {
     tez_accounts: &'a mut K,
     key: &'a Key,
     info: TezosAccountInfo,
@@ -1082,8 +1082,21 @@ impl<K: KeySpace> TezosAccountInfoUpdate<'_, K> {
         self
     }
 
+    /// Set the account's counter.
+    ///
+    /// Fails with a write error when `counter` does not fit in a `u64`.
+    pub(crate) fn with_counter(
+        mut self,
+        counter: &Narith,
+    ) -> Result<Self, KeySpaceError> {
+        self.info.nonce = counter_to_nonce(counter).map_err(|kind| {
+            KeySpaceError::write(self.tez_accounts.name(), self.key, kind)
+        })?;
+        Ok(self)
+    }
+
     /// Write the record back with the balance it was read with.
-    fn apply(self) -> Result<(), KeySpaceError> {
+    pub(crate) fn apply(self) -> Result<(), KeySpaceError> {
         write_tezos_account_info_at(self.tez_accounts, self.key, self.info)
     }
 }
@@ -1142,7 +1155,7 @@ impl TezosImplicitAccount {
 
     /// Read this account's info record, or the default one when it is
     /// absent, and open it for a balance-preserving update.
-    fn info_update<'a, K: KeySpace>(
+    pub(crate) fn info_update<'a, K: KeySpace>(
         &'a self,
         tez_accounts: &'a mut K,
     ) -> Result<TezosAccountInfoUpdate<'a, K>, KeySpaceError> {
@@ -1162,25 +1175,6 @@ impl TezosImplicitAccount {
             Some(info) => Ok(Narith::from(info.nonce)),
             None => Ok(Narith::from(0u64)),
         }
-    }
-
-    /// Sets the balance and the counter of the account in one write of its record, and
-    /// creates the record when it is absent.
-    ///
-    /// Fails with a read error when the record of the account does not decode, and with a
-    /// write error when `counter` does not fit in a `u64`. Both errors come before the
-    /// write and leave the record as it was.
-    pub fn set_balance_and_counter(
-        &self,
-        tez_accounts: &mut impl KeySpace,
-        balance: &Mutez,
-        counter: &Narith,
-    ) -> Result<(), KeySpaceError> {
-        let mut info = get_tezos_account_info_or_init_at(tez_accounts, &self.key)?;
-        info.balance = *balance;
-        info.nonce = counter_to_nonce(counter)
-            .map_err(|kind| KeySpaceError::write(tez_accounts.name(), &self.key, kind))?;
-        write_tezos_account_info_at(tez_accounts, &self.key, info)
     }
 
     /// Returns the manager of the account: its public key once revealed, its public key
@@ -1881,7 +1875,7 @@ mod test {
     }
 
     #[test]
-    fn test_set_and_read_balance_and_counter() {
+    fn setting_the_counter_keeps_the_balance() {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
 
@@ -1893,9 +1887,14 @@ mod test {
 
         let account = implicit_of(&contract);
 
-        let () = account
-            .set_balance_and_counter(rk.tez_accounts_mut(), &balance, &counter)
-            .expect("set_balance_and_counter should have succeeded");
+        account
+            .set_balance(rk.tez_accounts_mut(), &balance)
+            .expect("set_balance should have succeeded");
+        account
+            .info_update(rk.tez_accounts_mut())
+            .and_then(|update| update.with_counter(&counter))
+            .and_then(TezosAccountInfoUpdate::apply)
+            .expect("the counter update should have succeeded");
 
         let read_balance = account
             .balance(rk.tez_accounts())
