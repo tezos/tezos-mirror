@@ -13,6 +13,7 @@ license = "MIT"
 revm-etherlink.workspace = true
 tezosx-journal.workspace = true
 revm.workspace = true
+rlp.workspace = true
 serde.workspace = true
 primitive-types.workspace = true # TODO: temporary, should be dropped once [evm_execution] is deprecated.
 tezos_ethereum.workspace = true

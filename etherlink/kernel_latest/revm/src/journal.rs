@@ -202,6 +202,21 @@ impl<
         R: Registry<Journal = tezosx_journal::TezosXJournal>,
     > Journal<'a, 'host, Host, R>
 {
+    /// Record the EIP-7708 transfer log of `amount` wei moving from
+    /// `from` to `to`. Nothing is recorded below Amsterdam, for a zero
+    /// amount, or when EIP-7708 is disabled in the configuration.
+    pub fn eip7708_transfer_log(&mut self, from: Address, to: Address, amount: U256) {
+        self.journal
+            .evm
+            .inner
+            .eip7708_transfer_log(from, to, amount);
+    }
+
+    /// Drop the logs recorded after the first `len` ones.
+    pub fn truncate_logs(&mut self, len: usize) {
+        self.journal.evm.inner.logs.truncate(len);
+    }
+
     /// Commit the innermost checkpoint across every runtime's state.
     pub fn checkpoint_commit_checked(&mut self) -> Result<(), SnapshotError> {
         self.journal.evm.inner.checkpoint_commit();
@@ -546,11 +561,13 @@ impl<
 
     #[inline]
     fn take_logs(&mut self) -> Vec<Log> {
-        // Clone instead of drain: inner CRAC EVM executions share the
-        // JournalInner with the outer EVM transaction. Draining would
-        // invalidate checkpoint.log_i indices held by outer CALL frames.
-        // The logs are properly drained by finalize() at the top level.
-        self.journal.evm.inner.logs.clone()
+        // The logs stay in the journal: inner CRAC EVM executions share the
+        // JournalInner with the outer EVM transaction, so draining would
+        // invalidate checkpoint.log_i indices held by outer CALL frames, and
+        // the checkpoints of the transaction are still open when REVM builds
+        // its result. `run_transaction` reads them with `Journal::logs` once
+        // those are closed.
+        Vec::new()
     }
 
     #[inline]

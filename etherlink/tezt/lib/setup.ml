@@ -702,8 +702,8 @@ let register_test ~__FILE__ ?max_delayed_inbox_blueprint_length
     ?dal_publishers_whitelist ?rpc_server ?websockets ?history_mode ?tx_queue
     ?spawn_rpc ?periodic_snapshot_path ?signatory ?l2_setup
     ?sequencer_sunset_sec ?with_runtimes ?enable_michelson_gas_refund
-    ?enable_debug_precompiles ?instant_confirmations body ~title ~tags protocols
-    =
+    ?enable_debug_precompiles ?instant_confirmations ?evm_version body ~title
+    ~tags protocols =
   let kernel_tag, kernel_use = Kernel.to_uses_and_tags kernel in
   let tags = kernel_tag :: tags in
   let additional_uses =
@@ -777,6 +777,7 @@ let register_test ~__FILE__ ?max_delayed_inbox_blueprint_length
         ?enable_michelson_gas_refund
         ?enable_debug_precompiles
         ?instant_confirmations
+        ?evm_version
         protocol
     in
     body sequencer_setup protocol

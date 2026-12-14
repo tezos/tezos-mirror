@@ -8,10 +8,11 @@ use crate::{
 };
 use revm::{
     context::{result::ExecutionResult, transaction::AccessList},
-    primitives::{hardfork::SpecId, Address, HashMap, U256},
+    primitives::{hardfork::SpecId, keccak256, Address, HashMap, Log, B256, U256},
     state::AccountInfo,
 };
 use revm_etherlink::{
+    helpers::legacy::alloy_to_log,
     run_transaction,
     storage::world_state_handler::{
         AccountInfo as EtherlinkAccountInfo, AccountOrigin, StorageAccount,
@@ -86,12 +87,11 @@ fn skip_dir(dir_name: &OsStr) -> bool {
         // Amsterdam gas table lands, keeping exact-name skips for the
         // slot-dependent fixtures.
         "eip7843_slotnum" |
-        // TODO: L2-2404
-        // ETH transfer logs.
-        "eip7708_eth_transfer_logs" |
         // TODO: L2-2411
-        // SELFDESTRUCT no longer burns; the cases only fail on the gas
-        // table.
+        // ETH transfer logs and SELFDESTRUCT no longer burning are
+        // implemented; their suites diverge on gas and the gas-driven
+        // outcomes only.
+        "eip7708_eth_transfer_logs" |
         "eip8246_selfdestruct_no_burn" |
         // TODO: L2-2411
         // DUPN/SWAPN/EXCHANGE opcodes, deterministic factory contract
@@ -356,6 +356,12 @@ fn check_result(
     success
 }
 
+/// Hash of the RLP encoding of the logs, as the fixtures expect it.
+fn logs_hash(logs: &[Log]) -> B256 {
+    let logs: Vec<_> = logs.iter().map(alloy_to_log).collect();
+    keccak256(rlp::encode_list(&logs))
+}
+
 // TODO: These conversions will be droppped once we remove
 // previous evm execution. The API to run transaction should
 // not depend on BlockConstants anymore.
@@ -466,7 +472,13 @@ pub fn main() {
                     report.skipped_fork += post_entrys.len() as u64;
                     continue;
                 };
-                for PostEntry { state, indexes, .. } in post_entrys {
+                for PostEntry {
+                    state,
+                    indexes,
+                    logs: expected_logs,
+                    ..
+                } in post_entrys
+                {
                     let mut host = prepare_host();
                     let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
                     fill_state(rk.eth_accounts_mut(), pre.clone());
@@ -516,12 +528,26 @@ pub fn main() {
                             ))
                             .unwrap();
 
-                    let final_result = check_result(
+                    let state_result = check_result(
                         rk.eth_accounts_mut(),
                         state,
                         &mut output_file,
                         total_gas_refunded,
                     );
+
+                    let emitted_logs = match &execution_result {
+                        Ok(ExecutionOutcome { result, .. }) => result.logs(),
+                        Err(_) => &[],
+                    };
+                    let logs_result = logs_hash(emitted_logs) == expected_logs;
+                    if !logs_result {
+                        write_out!(
+                            output_file,
+                            "==> Logs mismatch, got {} instead of {expected_logs}.",
+                            logs_hash(emitted_logs)
+                        );
+                    }
+                    let final_result = state_result && logs_result;
 
                     let result_output = if final_result {
                         report.success += 1;

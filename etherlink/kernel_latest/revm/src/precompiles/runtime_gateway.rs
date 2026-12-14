@@ -558,6 +558,8 @@ fn dispatch_resolve_address<
 /// Reset the gateway precompile's EVM balance to zero, charging the
 /// value-transfer surcharge, but only when the current balance is
 /// non-zero. Otherwise no SSTORE happens and no surcharge is levied.
+/// The burned balance is logged as a transfer from the gateway to the
+/// zero address.
 ///
 /// Called after each CRAC that may have left truncation residue on the
 /// precompile's balance.
@@ -599,10 +601,17 @@ where
                     snapshot,
                 )
             })?;
+        let burned = *account_load.data.balance();
         // TODO: https://linear.app/tezos/issue/ENG-24
         //   Take the call's value off the gateway through the token module.
         #[allow(clippy::disallowed_methods)]
         account_load.data.set_balance(U256::ZERO);
+        // The residual is destroyed: no EVM account receives it.
+        context.journal_mut().eip7708_transfer_log(
+            RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+            Address::ZERO,
+            burned,
+        );
     }
     Ok(())
 }

@@ -121,6 +121,7 @@ val register_test :
   ?enable_michelson_gas_refund:bool ->
   ?enable_debug_precompiles:bool ->
   ?instant_confirmations:bool ->
+  ?evm_version:Evm_version.t ->
   (sequencer_setup -> Protocol.t -> unit Lwt.t) ->
   title:string ->
   tags:string list ->

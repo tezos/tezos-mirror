@@ -412,18 +412,14 @@ fn cfg_env(
     cfg
 }
 
-/// Make an Amsterdam configuration behave like Osaka: every Amsterdam
-/// feature that can be switched off from the configuration is. Each one is
-/// switched back on by the issue named next to it.
+/// Make an Amsterdam configuration behave like Osaka, except for the
+/// transfer logs of EIP-7708, which are emitted, and the treatment of
+/// selfdestructed accounts of EIP-8246 (those still holding a balance at the
+/// end of the transaction keep it): every other Amsterdam feature that can
+/// be switched off from the configuration is.
 ///
 /// The opcode-level counterpart is [`install_osaka_instruction_set`].
-///
-/// The exception is the treatment of selfdestructed accounts: those still
-/// holding a balance at the end of the transaction keep it.
 fn disable_amsterdam_cfg_features(cfg: &mut CfgEnv) {
-    // TODO: L2-2404
-    // Enable the EIP-7708 transfer logs.
-    cfg.amsterdam_eip7708_disabled = true;
     // TODO: L2-2405
     // Decide the Amsterdam contract size limits (EIP-7954).
     cfg.limit_contract_code_size = Some(OSAKA_MAX_CODE_SIZE);
@@ -798,11 +794,14 @@ where
     // so leaving without closing them leaks a level on each.
     // TODO: https://linear.app/tezos/issue/ENG-25
     //   Mint the cross-runtime credit through the token module.
+    let amount = wei_to_alloy(amount);
     #[allow(clippy::disallowed_methods)]
-    if let Err(err) = journaled_state.balance_incr(address, wei_to_alloy(amount)) {
+    if let Err(err) = journaled_state.balance_incr(address, amount) {
         abandon_credit_checkpoint(journaled_state, Some(checkpoint));
         return Err(EVMError::Database(err).into());
     }
+    // The funds come from the other runtime, not from an EVM account.
+    journaled_state.eip7708_transfer_log(Address::ZERO, address, amount);
     Ok(Some(checkpoint))
 }
 
@@ -887,6 +886,8 @@ where
         abandon_deposit(journaled_state, Some(deposit));
         return Err(EvmKernelError::Token(e).into());
     }
+    // The funds are minted, not moved from an EVM account.
+    journaled_state.eip7708_transfer_log(Address::ZERO, caller, value);
     Ok(Some(deposit))
 }
 
@@ -913,6 +914,9 @@ where
             abandon_deposit(journaled_state, Some(deposit));
             return Err(EvmKernelError::Token(e).into());
         }
+        // The mint is burnt back and committed rather than reverted, so
+        // its log would stay: drop it, with whatever followed.
+        journaled_state.truncate_logs(deposit.checkpoint.log_i);
     }
     journaled_state
         .checkpoint_commit_checked()
@@ -935,6 +939,20 @@ fn abandon_deposit<Host, R>(
             "reverting the deposit checkpoint failed on an exit that was already \
              failing: {err:?}"
         );
+    }
+}
+
+/// Refresh the logs of `result` with the ones that remain in `journal`.
+///
+/// Necessary because REVM builds the `ExecutionResult` before
+/// `close_credit_checkpoint` and `close_deposit` run, and closing the
+/// checkpoints is what decides which logs remain.
+fn refresh_result_logs(result: &mut ExecutionResult, journal: &impl JournalTr) {
+    let new_logs = journal.logs().to_vec();
+    match result {
+        ExecutionResult::Success { logs, .. }
+        | ExecutionResult::Revert { logs, .. }
+        | ExecutionResult::Halt { logs, .. } => *logs = new_logs,
     }
 }
 
@@ -971,22 +989,30 @@ impl TxCheckpoints {
 
     /// Close the deposit, then the credit. If closing the deposit fails, the
     /// credit is abandoned and that error is returned.
+    ///
+    /// When the run failed, the credit and the deposit are taken back and
+    /// so are the logs recorded since they were opened. The logs of
+    /// `result` are read from the journal once the checkpoints are closed,
+    /// so that they are the ones that remain.
     fn close<Host, R>(
         self,
         journaled_state: &mut Journal<'_, '_, Host, R>,
         caller: Address,
-        success: bool,
+        result: &mut ExecutionResult,
     ) -> Result<(), EvmRunError>
     where
         Host: StorageV1 + KeySpaceLoader,
         R: Registry<Journal = tezosx_journal::TezosXJournal>,
     {
         let Self { credit, deposit } = self;
+        let success = result.is_success();
         if let Err(e) = close_deposit(journaled_state, deposit, caller, success) {
             abandon_credit_checkpoint(journaled_state, credit);
             return Err(e);
         }
-        close_credit_checkpoint(journaled_state, credit, success)
+        close_credit_checkpoint(journaled_state, credit, success)?;
+        refresh_result_logs(result, journaled_state);
+        Ok(())
     }
 }
 
@@ -1091,7 +1117,7 @@ where
                 EtherlinkHandler::default()
             }
             .with_call_depth(call_depth);
-        let result = match handler.inspect_run(&mut evm_context) {
+        let mut result = match handler.inspect_run(&mut evm_context) {
             Ok(r) => r,
             Err(e) => {
                 let journaled_state = &mut evm_context.ctx.journaled_state;
@@ -1106,11 +1132,7 @@ where
             );
         }
 
-        checkpoints.close(
-            &mut evm_context.ctx.journaled_state,
-            caller,
-            result.is_success(),
-        )?;
+        checkpoints.close(&mut evm_context.ctx.journaled_state, caller, &mut result)?;
 
         let withdrawals = if matches!(
             origin,
@@ -1151,7 +1173,7 @@ where
         )?;
 
         let is_static_top_frame = matches!(origin, TransactionOrigin::CrossRuntimeStatic);
-        let result = match execute_transaction(
+        let mut result = match execute_transaction(
             &mut evm_context,
             &tx,
             transaction_hash,
@@ -1172,11 +1194,7 @@ where
             );
         }
 
-        checkpoints.close(
-            &mut evm_context.ctx.journaled_state,
-            caller,
-            result.is_success(),
-        )?;
+        checkpoints.close(&mut evm_context.ctx.journaled_state, caller, &mut result)?;
 
         let withdrawals = if matches!(
             origin,
@@ -1573,6 +1591,7 @@ mod test {
                     Some("tezos") | Some("stub") => {
                         self.mock_tezos.serve(self, rk, journal, request)
                     }
+                    Some("ethereum") => self.ethereum.serve(self, rk, journal, request),
                     unknown => http::Response::builder()
                         .status(http::StatusCode::NOT_FOUND)
                         .body(
@@ -1667,6 +1686,55 @@ mod test {
 
         pub(crate) struct MockTezosRuntime;
 
+        /// Destination for which the mock Tezos runtime calls back into the
+        /// EVM runtime, at the address given as the 20 bytes of the request
+        /// body, instead of just recording the amount.
+        pub(crate) const MOCK_TEZOS_REENTER_ADDRESS: &str = "KT1reenter";
+
+        /// Amount, in whole tez, that the mock Tezos runtime sends back to the
+        /// EVM runtime when it re-enters it.
+        pub(crate) const MOCK_TEZOS_REENTER_AMOUNT_TEZ: &str = "2";
+
+        /// The address that the mock Tezos runtime sends from when it
+        /// re-enters the EVM runtime.
+        pub(crate) const MOCK_TEZOS_REENTER_SENDER: Address = Address::new([0x77; 20]);
+
+        impl MockTezosRuntime {
+            /// Call the EVM address held in the body of `request` from
+            /// [`MOCK_TEZOS_REENTER_SENDER`], with
+            /// [`MOCK_TEZOS_REENTER_AMOUNT_TEZ`] tez.
+            fn reenter_ethereum<Host>(
+                registry: &impl RegistryTrait<Journal = TezosXJournal>,
+                rk: &mut RuntimeKeyspaces<'_, Host>,
+                journal: &mut TezosXJournal,
+                request: http::Request<Vec<u8>>,
+            ) -> http::Response<Vec<u8>>
+            where
+                Host: StorageV1 + KeySpaceLoader,
+            {
+                let target = Address::from_slice(request.body());
+                let mut reentry = http::Request::builder()
+                    .method(http::Method::POST)
+                    .uri(format!("http://ethereum/{target}"))
+                    .body(Vec::new())
+                    .unwrap();
+                *reentry.headers_mut() = request.headers().clone();
+                reentry.headers_mut().insert(
+                    tezosx_interfaces::X_TEZOS_SENDER,
+                    MOCK_TEZOS_REENTER_SENDER.to_string().parse().unwrap(),
+                );
+                reentry.headers_mut().insert(
+                    tezosx_interfaces::X_TEZOS_SOURCE,
+                    MOCK_TEZOS_REENTER_SENDER.to_string().parse().unwrap(),
+                );
+                reentry.headers_mut().insert(
+                    tezosx_interfaces::X_TEZOS_AMOUNT,
+                    MOCK_TEZOS_REENTER_AMOUNT_TEZ.parse().unwrap(),
+                );
+                registry.serve(rk, journal, reentry)
+            }
+        }
+
         impl RuntimeInterface for MockTezosRuntime {
             type Journal = TezosXJournal;
 
@@ -1711,9 +1779,9 @@ mod test {
 
             fn serve<Host>(
                 &self,
-                _registry: &impl RegistryTrait,
+                registry: &impl RegistryTrait<Journal = TezosXJournal>,
                 rk: &mut RuntimeKeyspaces<'_, Host>,
-                _journal: &mut TezosXJournal,
+                journal: &mut TezosXJournal,
                 request: http::Request<Vec<u8>>,
             ) -> http::Response<Vec<u8>>
             where
@@ -1735,6 +1803,9 @@ mod test {
                     .strip_prefix('/')
                     .and_then(|rest| rest.split('/').next())
                     .expect("Missing address in URL");
+                if address_str == MOCK_TEZOS_REENTER_ADDRESS {
+                    return Self::reenter_ethereum(registry, rk, journal, request);
+                }
                 // Parse the amount from the X-Tezos-Amount header (TEZ decimal → mutez)
                 let amount = request
                     .headers()
@@ -5613,6 +5684,444 @@ mod test {
             );
         }
 
+        // --- Residual burn log --------------------------------------------
+
+        /// A value of three mutez and a few wei. The gateway holds the whole
+        /// of it while the call runs, then burns the whole of it: the
+        /// Michelson side is credited by the other runtime, not from the
+        /// gateway's balance.
+        const BRIDGED_WEI: u64 = 3 * 1_000_000_000_000 + 7;
+
+        /// Calls the gateway with `calldata` and `value` wei under
+        /// `spec_id` from a funded caller, after `setup` ran on the
+        /// storage. Returns the caller, the outcome and the gateway
+        /// balance left behind.
+        fn call_gateway_with_value(
+            spec_id: revm::primitives::hardfork::SpecId,
+            calldata: Bytes,
+            value: u64,
+            setup: impl FnOnce(&mut MockRuntimeKeyspaces<'_>),
+        ) -> (Address, ExecutionOutcome, U256) {
+            call_with_value_to(
+                spec_id,
+                RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                calldata,
+                value,
+                setup,
+            )
+        }
+
+        /// Same as [`call_gateway_with_value`], towards `destination`.
+        fn call_with_value_to(
+            spec_id: revm::primitives::hardfork::SpecId,
+            destination: Address,
+            calldata: Bytes,
+            value: u64,
+            setup: impl FnOnce(&mut MockRuntimeKeyspaces<'_>),
+        ) -> (Address, ExecutionOutcome, U256) {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let caller = Address::from([1u8; 20]);
+            fund(rk.eth_accounts_mut(), caller);
+            setup(&mut rk);
+            let mut block_constants = block_constants();
+            block_constants.spec_id = spec_id;
+            let registry = Registry::new();
+            // The block the nested legs of the call run against.
+            let mut journal = TezosXJournal::new(
+                tezosx_journal::CracId::mock(RuntimeId::Ethereum),
+                tezosx_journal::TezosXHashes::zero(),
+                block_constants.clone(),
+            );
+            let outcome = run_transaction(
+                &mut rk,
+                &registry,
+                &mut journal,
+                &block_constants,
+                None,
+                caller,
+                Some(destination),
+                calldata,
+                GasData::new(GAS_LIMIT, 1, GAS_LIMIT),
+                U256::from(value),
+                None,
+                false,
+                TransactionOrigin::UserInput {
+                    access_list: AccessList::default(),
+                },
+            )
+            .unwrap();
+            assert!(
+                outcome.result.is_success(),
+                "call failed: {:?}",
+                outcome.result
+            );
+            let gateway = crate::test::get_balance(
+                rk.eth_accounts_mut(),
+                RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+            );
+            (caller, outcome, gateway)
+        }
+
+        /// Logs of `outcome` that are not emitted by the gateway itself.
+        fn transfer_logs(outcome: &ExecutionOutcome) -> Vec<revm::primitives::Log> {
+            outcome
+                .result
+                .logs()
+                .iter()
+                .filter(|log| log.address != RUNTIME_GATEWAY_PRECOMPILE_ADDRESS)
+                .cloned()
+                .collect()
+        }
+
+        /// The `CrossRuntimeCallSent` log of a call of `amount` wei to the
+        /// Michelson contract `target` from the mock transaction.
+        fn crac_sent_log(target: &str, amount: u64) -> revm::primitives::Log {
+            revm::primitives::Log {
+                address: RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                data: CrossRuntimeCallSent {
+                    crossRuntimeCallId: tezosx_journal::CracId::mock(RuntimeId::Ethereum)
+                        .to_string(),
+                    targetRuntime: "tezos".to_string(),
+                    targetAddress: target.to_string(),
+                    amount: U256::from(amount),
+                }
+                .encode_log_data(),
+            }
+        }
+
+        #[test]
+        fn amsterdam_call_michelson_logs_the_bridged_value_then_its_burn() {
+            let (caller, outcome, gateway) = call_gateway_with_value(
+                revm::primitives::hardfork::SpecId::AMSTERDAM,
+                call_michelson_payload(),
+                BRIDGED_WEI,
+                |_| {},
+            );
+            assert_eq!(
+                outcome.result.logs(),
+                &[
+                    crate::test::transfer_log(
+                        caller,
+                        RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                        BRIDGED_WEI
+                    ),
+                    crac_sent_log("KT1abc", BRIDGED_WEI),
+                    crate::test::transfer_log(
+                        RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                        Address::ZERO,
+                        BRIDGED_WEI
+                    ),
+                ]
+            );
+            assert_eq!(gateway, U256::ZERO);
+        }
+
+        #[test]
+        fn amsterdam_call_post_logs_the_burn_of_the_bridged_value() {
+            let (caller, outcome, gateway) = call_gateway_with_value(
+                revm::primitives::hardfork::SpecId::AMSTERDAM,
+                call_payload(1),
+                BRIDGED_WEI,
+                |_| {},
+            );
+            assert_eq!(
+                outcome.result.logs(),
+                &[
+                    crate::test::transfer_log(
+                        caller,
+                        RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                        BRIDGED_WEI
+                    ),
+                    crac_sent_log("KT1abc", BRIDGED_WEI),
+                    crate::test::transfer_log(
+                        RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                        Address::ZERO,
+                        BRIDGED_WEI
+                    ),
+                ]
+            );
+            assert_eq!(gateway, U256::ZERO);
+        }
+
+        #[test]
+        fn amsterdam_call_without_value_logs_no_burn() {
+            let (_, outcome, _) = call_gateway_with_value(
+                revm::primitives::hardfork::SpecId::AMSTERDAM,
+                call_michelson_payload(),
+                0,
+                |_| {},
+            );
+            assert!(transfer_logs(&outcome).is_empty());
+        }
+
+        #[test]
+        fn osaka_call_michelson_logs_no_transfer() {
+            let (_, outcome, gateway) = call_gateway_with_value(
+                revm::primitives::hardfork::SpecId::OSAKA,
+                call_michelson_payload(),
+                BRIDGED_WEI,
+                |_| {},
+            );
+            assert!(transfer_logs(&outcome).is_empty());
+            assert_eq!(outcome.result.logs().len(), 1);
+            assert_eq!(gateway, U256::ZERO);
+        }
+
+        /// Install `code` as the contract at `address`, holding `balance`.
+        fn deploy_code(
+            rk: &mut MockRuntimeKeyspaces<'_>,
+            address: &Address,
+            balance: U256,
+            code: Vec<u8>,
+        ) {
+            use crate::storage::world_state_handler::{AccountInfo, StorageAccount};
+            use crate::test::AccountOrigin;
+            use revm::state::Bytecode;
+
+            let code = Bytecode::new_raw(Bytes::from(code));
+            StorageAccount::from_address(address)
+                .unwrap()
+                .set_info(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        balance,
+                        nonce: 0,
+                        code_hash: crate::helpers::storage::bytes_hash(
+                            code.original_byte_slice(),
+                        ),
+                        origin: AccountOrigin::Unclassified,
+                        code: Some(code),
+                    },
+                )
+                .unwrap();
+        }
+
+        /// Runs a `callMichelson` of [`BRIDGED_WEI`] under `spec_id` whose
+        /// Michelson leg re-enters the EVM runtime to call a contract at
+        /// `callee`, deployed with `callee_code`. Returns the caller, the
+        /// callee and the logs of the call that the gateway did not emit.
+        fn round_trip_transfer_logs(
+            spec_id: revm::primitives::hardfork::SpecId,
+            callee_code: Vec<u8>,
+        ) -> (Address, Address, Vec<revm::primitives::Log>) {
+            let callee = Address::from([0x22; 20]);
+            let (caller, outcome, _) = call_gateway_with_value(
+                spec_id,
+                RuntimeGatewayCalls::callMichelson(callMichelsonCall {
+                    destination: crate::test::utilities::MOCK_TEZOS_REENTER_ADDRESS
+                        .to_string(),
+                    entrypoint: "default".to_string(),
+                    parameters: callee.to_vec().into(),
+                })
+                .abi_encode()
+                .into(),
+                BRIDGED_WEI,
+                |rk| deploy_code(rk, &callee, U256::ZERO, callee_code),
+            );
+            (caller, callee, transfer_logs(&outcome))
+        }
+
+        /// Code that runs `prefix`, then calls `target` with `value` wei and
+        /// `data` as input, then stops whatever the call returned. `prefix`
+        /// does not stop.
+        fn call_with_data(
+            mut prefix: Vec<u8>,
+            target: Address,
+            value: u64,
+            data: &[u8],
+        ) -> Vec<u8> {
+            let length = u16::try_from(data.len()).unwrap().to_be_bytes();
+            // The data follows the 51 bytes of code that follow the prefix.
+            let offset = u16::try_from(prefix.len() + 51).unwrap().to_be_bytes();
+            prefix.extend_from_slice(&[
+                // CODECOPY(destOffset = 0, offset, size = length)
+                0x61, length[0], length[1], 0x61, offset[0], offset[1], 0x60, 0x00, 0x39,
+                // retSize, retOffset
+                0x60, 0x00, 0x60, 0x00, //
+                // argsSize, argsOffset
+                0x61, length[0], length[1], 0x60, 0x00, //
+                // value
+                0x67,
+            ]);
+            prefix.extend_from_slice(&value.to_be_bytes());
+            // address
+            prefix.push(0x73);
+            prefix.extend_from_slice(target.as_slice());
+            // GAS; CALL; STOP
+            prefix.extend_from_slice(&[0x5a, 0xf1, 0x00]);
+            prefix.extend_from_slice(data);
+            prefix
+        }
+
+        /// Code that sends `value` wei to `target`, without stopping.
+        fn send_without_stopping(target: Address, value: u8) -> Vec<u8> {
+            let mut code = crate::test::call_with_value(target, value);
+            // Drop the STOP.
+            code.pop();
+            code
+        }
+
+        /// Code that reverts.
+        fn reverting_code() -> Vec<u8> {
+            // PUSH1 0; PUSH1 0; REVERT
+            vec![0x60, 0x00, 0x60, 0x00, 0xfd]
+        }
+
+        #[test]
+        fn amsterdam_round_trip_logs_the_burn_after_the_nested_logs() {
+            let (caller, callee, logs) = round_trip_transfer_logs(
+                revm::primitives::hardfork::SpecId::AMSTERDAM,
+                crate::test::call_with_value(Address::from([0x44; 20]), 7),
+            );
+            let sender = crate::test::utilities::MOCK_TEZOS_REENTER_SENDER;
+            assert_eq!(
+                logs,
+                vec![
+                    crate::test::transfer_log(
+                        caller,
+                        RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                        BRIDGED_WEI
+                    ),
+                    crate::test::transfer_log(
+                        Address::ZERO,
+                        sender,
+                        2_000_000_000_000_000_000
+                    ),
+                    crate::test::transfer_log(sender, callee, 2_000_000_000_000_000_000),
+                    crate::test::transfer_log(callee, Address::from([0x44; 20]), 7),
+                    crate::test::transfer_log(
+                        RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                        Address::ZERO,
+                        BRIDGED_WEI
+                    ),
+                ]
+            );
+        }
+
+        #[test]
+        fn osaka_round_trip_logs_no_transfer() {
+            let (_, _, logs) = round_trip_transfer_logs(
+                revm::primitives::hardfork::SpecId::OSAKA,
+                crate::test::call_with_value(Address::from([0x44; 20]), 7),
+            );
+            assert!(logs.is_empty());
+        }
+
+        /// A wrapper sends 5 wei to a beneficiary, then calls `callMichelson`
+        /// of [`BRIDGED_WEI`] whose Michelson leg re-enters the EVM runtime
+        /// on a callee with `callee_code`, ignoring whether the call failed.
+        /// Returns the logs of the whole run, the beneficiary being at
+        /// `[0x44; 20]`.
+        fn caught_gateway_call_logs(
+            callee_code: Vec<u8>,
+        ) -> (Address, Vec<revm::primitives::Log>) {
+            let wrapper = Address::from([0x33; 20]);
+            let callee = Address::from([0x22; 20]);
+            let gateway_call = RuntimeGatewayCalls::callMichelson(callMichelsonCall {
+                destination: crate::test::utilities::MOCK_TEZOS_REENTER_ADDRESS
+                    .to_string(),
+                entrypoint: "default".to_string(),
+                parameters: callee.to_vec().into(),
+            })
+            .abi_encode();
+            let (_, outcome, gateway) = call_with_value_to(
+                revm::primitives::hardfork::SpecId::AMSTERDAM,
+                wrapper,
+                Bytes::new(),
+                0,
+                |rk| {
+                    deploy_code(
+                        rk,
+                        &wrapper,
+                        U256::from(BRIDGED_WEI + 5),
+                        call_with_data(
+                            send_without_stopping(Address::from([0x44; 20]), 5),
+                            RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                            BRIDGED_WEI,
+                            &gateway_call,
+                        ),
+                    );
+                    deploy_code(rk, &callee, U256::ZERO, callee_code);
+                },
+            );
+            assert_eq!(gateway, U256::ZERO);
+            (wrapper, outcome.result.logs().to_vec())
+        }
+
+        #[test]
+        fn amsterdam_caught_gateway_call_logs_its_value_and_burn_when_it_succeeds() {
+            let (wrapper, logs) = caught_gateway_call_logs(vec![0x00]);
+            assert_eq!(
+                logs,
+                vec![
+                    crate::test::transfer_log(wrapper, Address::from([0x44; 20]), 5),
+                    crate::test::transfer_log(
+                        wrapper,
+                        RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                        BRIDGED_WEI
+                    ),
+                    crac_sent_log(
+                        crate::test::utilities::MOCK_TEZOS_REENTER_ADDRESS,
+                        BRIDGED_WEI
+                    ),
+                    revm::primitives::Log {
+                        address: RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                        data: tezosx_ethereum_runtime::CrossRuntimeCallReceived {
+                            crossRuntimeCallId: tezosx_journal::CracId::mock(
+                                RuntimeId::Ethereum
+                            )
+                            .to_string(),
+                            sourceRuntime: "ethereum".to_string(),
+                            senderAddress:
+                                crate::test::utilities::MOCK_TEZOS_REENTER_SENDER
+                                    .to_string(),
+                            sourceAddress:
+                                crate::test::utilities::MOCK_TEZOS_REENTER_SENDER
+                                    .to_string(),
+                            targetAddress: Address::from([0x22; 20]).to_string(),
+                            amount: U256::from(2_000_000_000_000_000_000u64),
+                        }
+                        .encode_log_data(),
+                    },
+                    crate::test::transfer_log(
+                        Address::ZERO,
+                        crate::test::utilities::MOCK_TEZOS_REENTER_SENDER,
+                        2_000_000_000_000_000_000
+                    ),
+                    crate::test::transfer_log(
+                        crate::test::utilities::MOCK_TEZOS_REENTER_SENDER,
+                        Address::from([0x22; 20]),
+                        2_000_000_000_000_000_000
+                    ),
+                    crate::test::transfer_log(
+                        RUNTIME_GATEWAY_PRECOMPILE_ADDRESS,
+                        Address::ZERO,
+                        BRIDGED_WEI
+                    ),
+                ]
+            );
+        }
+
+        /// The callee sends 7 wei to the beneficiary, then reverts: the
+        /// Michelson leg fails, so does the gateway call, and the wrapper
+        /// catches it. Everything the failed call logged is dropped, the
+        /// logs of the wrapper before the call stay.
+        #[test]
+        fn amsterdam_caught_gateway_call_with_a_failed_leg_drops_all_its_logs() {
+            let mut callee_code = send_without_stopping(Address::from([0x44; 20]), 7);
+            callee_code.extend_from_slice(&reverting_code());
+            let (wrapper, logs) = caught_gateway_call_logs(callee_code);
+            assert_eq!(
+                logs,
+                vec![crate::test::transfer_log(
+                    wrapper,
+                    Address::from([0x44; 20]),
+                    5
+                )]
+            );
+        }
+
         // A cross-runtime call whose Michelson alias creation runs out of gas
         // used the whole budget: it is charged for it, so that a caller
         // catching the failure can't retry it for cheap.
@@ -8382,6 +8891,55 @@ mod test {
         value: U256,
         inspect: impl FnOnce(&RuntimeKeyspaces<'_, MockKernelHost>) -> T,
     ) -> (ExecutionOutcome, T) {
+        run_under_spec_with_origin_and_inspect(
+            spec_id,
+            number,
+            contracts,
+            destination,
+            call_data,
+            value,
+            TransactionOrigin::UserInput {
+                access_list: AccessList::default(),
+            },
+            inspect,
+        )
+    }
+
+    /// Same as [`run_under_spec`], from the given transaction origin.
+    fn run_under_spec_with_origin(
+        spec_id: SpecId,
+        contracts: &[(Address, Vec<u8>, U256)],
+        destination: Option<Address>,
+        call_data: Vec<u8>,
+        value: U256,
+        origin: TransactionOrigin,
+    ) -> ExecutionOutcome {
+        run_under_spec_with_origin_and_inspect(
+            spec_id,
+            primitive_types::U256::zero(),
+            contracts,
+            destination,
+            call_data,
+            value,
+            origin,
+            |_| (),
+        )
+        .0
+    }
+
+    /// Same as [`run_under_spec_at_block`], from the given transaction
+    /// origin.
+    #[allow(clippy::too_many_arguments)]
+    fn run_under_spec_with_origin_and_inspect<T>(
+        spec_id: SpecId,
+        number: primitive_types::U256,
+        contracts: &[(Address, Vec<u8>, U256)],
+        destination: Option<Address>,
+        call_data: Vec<u8>,
+        value: U256,
+        origin: TransactionOrigin,
+        inspect: impl FnOnce(&RuntimeKeyspaces<'_, MockKernelHost>) -> T,
+    ) -> (ExecutionOutcome, T) {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut block_constants = BlockConstants::test_block_with_no_fees();
@@ -8430,23 +8988,40 @@ mod test {
             value,
             None,
             false,
-            TransactionOrigin::UserInput {
-                access_list: AccessList::default(),
-            },
+            origin,
         )
         .unwrap();
         let inspected = inspect(&rk);
         (outcome, inspected)
     }
 
+    /// Same result, ignoring the logs.
+    fn without_logs(result: &ExecutionResult) -> ExecutionResult {
+        match result.clone() {
+            ExecutionResult::Success {
+                reason,
+                gas,
+                output,
+                ..
+            } => ExecutionResult::Success {
+                reason,
+                gas,
+                logs: vec![],
+                output,
+            },
+            other => other,
+        }
+    }
+
     /// Runs the same transaction under Osaka and Amsterdam, asserts the
-    /// results are identical and returns the Amsterdam outcome.
-    fn run_on_osaka_and_amsterdam(
+    /// results are identical but for the logs, and returns the Osaka and
+    /// Amsterdam outcomes, in that order.
+    fn run_on_osaka_and_amsterdam_with_logs(
         contracts: &[(Address, Vec<u8>, U256)],
         destination: Option<Address>,
         call_data: Vec<u8>,
         value: U256,
-    ) -> ExecutionOutcome {
+    ) -> (ExecutionOutcome, ExecutionOutcome) {
         let osaka = run_under_spec(
             SpecId::OSAKA,
             contracts,
@@ -8456,8 +9031,61 @@ mod test {
         );
         let amsterdam =
             run_under_spec(SpecId::AMSTERDAM, contracts, destination, call_data, value);
-        assert_eq!(osaka.result, amsterdam.result);
+        assert_eq!(without_logs(&osaka.result), without_logs(&amsterdam.result));
+        (osaka, amsterdam)
+    }
+
+    /// Runs the same transaction under Osaka and Amsterdam, asserts the
+    /// results are identical but for the logs, that Osaka emits no log
+    /// and returns the Amsterdam outcome.
+    fn run_on_osaka_and_amsterdam(
+        contracts: &[(Address, Vec<u8>, U256)],
+        destination: Option<Address>,
+        call_data: Vec<u8>,
+        value: U256,
+    ) -> ExecutionOutcome {
+        let (osaka, amsterdam) = run_on_osaka_and_amsterdam_with_logs(
+            contracts,
+            destination,
+            call_data,
+            value,
+        );
+        assert!(osaka.result.logs().is_empty());
         amsterdam
+    }
+
+    /// The log EIP-7708 specifies for a transfer of `amount` wei.
+    fn transfer_log(from: Address, to: Address, amount: u64) -> revm::primitives::Log {
+        use revm::primitives::eip7708::{
+            ETH_TRANSFER_LOG_ADDRESS, ETH_TRANSFER_LOG_TOPIC,
+        };
+        revm::primitives::Log {
+            address: ETH_TRANSFER_LOG_ADDRESS,
+            data: revm::primitives::LogData::new(
+                vec![
+                    ETH_TRANSFER_LOG_TOPIC,
+                    revm::primitives::B256::left_padding_from(from.as_slice()),
+                    revm::primitives::B256::left_padding_from(to.as_slice()),
+                ],
+                Bytes::copy_from_slice(&U256::from(amount).to_be_bytes::<32>()),
+            )
+            .unwrap(),
+        }
+    }
+
+    fn caller_address() -> Address {
+        Address::from_slice(&[0x11; 20])
+    }
+
+    /// Code calling `target` with `value` wei and no data, then stopping.
+    fn call_with_value(target: Address, value: u8) -> Vec<u8> {
+        // retSize, retOffset, argsSize, argsOffset, value, address, gas
+        let mut code = vec![0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00];
+        code.extend_from_slice(&[0x60, value, 0x73]);
+        code.extend_from_slice(target.as_slice());
+        // PUSH2 0xffff; CALL; STOP
+        code.extend_from_slice(&[0x61, 0xff, 0xff, 0xf1, 0x00]);
+        code
     }
 
     /// Initcode that deploys `runtime` as contract code.
@@ -8486,10 +9114,49 @@ mod test {
     }
 
     #[test]
-    fn amsterdam_transfer_matches_osaka_without_transfer_log() {
+    fn amsterdam_transfer_emits_transfer_log() {
+        let recipient = Address::from_slice(&[0x33; 20]);
+        let outcome =
+            run_on_osaka_and_amsterdam(&[], Some(recipient), vec![], U256::from(5));
+        assert!(outcome.result.is_success());
+        assert_eq!(
+            outcome.result.logs(),
+            &[transfer_log(caller_address(), recipient, 5)]
+        );
+    }
+
+    #[test]
+    fn amsterdam_transfer_to_contract_emits_transfer_log() {
+        let outcome = run_on_osaka_and_amsterdam(
+            &[(contract_address(), vec![0x00], U256::ZERO)],
+            Some(contract_address()),
+            vec![],
+            U256::from(5),
+        );
+        assert!(outcome.result.is_success());
+        assert_eq!(
+            outcome.result.logs(),
+            &[transfer_log(caller_address(), contract_address(), 5)]
+        );
+    }
+
+    #[test]
+    fn amsterdam_zero_value_transfer_emits_no_log() {
         let outcome = run_on_osaka_and_amsterdam(
             &[],
             Some(Address::from_slice(&[0x33; 20])),
+            vec![],
+            U256::ZERO,
+        );
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_self_transfer_emits_no_log() {
+        let outcome = run_on_osaka_and_amsterdam(
+            &[],
+            Some(caller_address()),
             vec![],
             U256::from(5),
         );
@@ -8498,15 +9165,94 @@ mod test {
     }
 
     #[test]
-    fn amsterdam_transfer_to_contract_matches_osaka_without_transfer_log() {
+    fn amsterdam_nested_call_with_value_emits_transfer_log() {
+        let target = Address::from_slice(&[0x44; 20]);
         let outcome = run_on_osaka_and_amsterdam(
-            &[(contract_address(), vec![0x00], U256::ZERO)],
+            &[(contract_address(), call_with_value(target, 7), U256::ZERO)],
+            Some(contract_address()),
+            vec![],
+            U256::from(10),
+        );
+        assert!(outcome.result.is_success());
+        assert_eq!(
+            outcome.result.logs(),
+            &[
+                transfer_log(caller_address(), contract_address(), 10),
+                transfer_log(contract_address(), target, 7),
+            ]
+        );
+    }
+
+    #[test]
+    fn amsterdam_contract_self_call_with_value_emits_no_log() {
+        let outcome = run_on_osaka_and_amsterdam(
+            &[(
+                contract_address(),
+                call_with_value(contract_address(), 7),
+                U256::from(1000),
+            )],
+            Some(contract_address()),
+            vec![],
+            U256::ZERO,
+        );
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_reverted_nested_call_emits_no_log() {
+        let reverting = Address::from_slice(&[0x44; 20]);
+        // PUSH1 0; PUSH1 0; REVERT
+        let reverting_code = vec![0x60, 0x00, 0x60, 0x00, 0xfd];
+        let outcome = run_on_osaka_and_amsterdam(
+            &[
+                (
+                    contract_address(),
+                    call_with_value(reverting, 7),
+                    U256::from(1000),
+                ),
+                (reverting, reverting_code, U256::ZERO),
+            ],
+            Some(contract_address()),
+            vec![],
+            U256::ZERO,
+        );
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_reverted_transfer_emits_no_log() {
+        // PUSH1 0; PUSH1 0; REVERT
+        let (osaka, amsterdam) = run_on_osaka_and_amsterdam_with_logs(
+            &[(
+                contract_address(),
+                vec![0x60, 0x00, 0x60, 0x00, 0xfd],
+                U256::ZERO,
+            )],
             Some(contract_address()),
             vec![],
             U256::from(5),
         );
+        assert!(matches!(amsterdam.result, ExecutionResult::Revert { .. }));
+        assert!(osaka.result.logs().is_empty());
+        assert!(amsterdam.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_contract_creation_with_value_emits_transfer_log() {
+        let created = caller_address().create(0);
+        let outcome = run_on_osaka_and_amsterdam(
+            &[],
+            None,
+            initcode_deploying(&[0x00]),
+            U256::from(9),
+        );
         assert!(outcome.result.is_success());
-        assert!(outcome.result.logs().is_empty());
+        assert_eq!(
+            outcome.result.logs(),
+            &[transfer_log(caller_address(), created, 9)]
+        );
     }
 
     #[test]
@@ -8572,12 +9318,24 @@ mod test {
     }
 
     #[test]
-    fn amsterdam_selfdestruct_to_other_account_matches_osaka() {
+    fn amsterdam_selfdestruct_to_other_account_emits_transfer_log() {
+        let beneficiary = Address::from_slice(&[0x55; 20]);
         // SELFDESTRUCT(beneficiary)
         let mut code = vec![0x73];
-        code.extend_from_slice(&[0x55; 20]);
+        code.extend_from_slice(beneficiary.as_slice());
         code.push(0xff);
         let outcome = call_contract_on_osaka_and_amsterdam(code);
+        assert!(outcome.result.is_success());
+        assert_eq!(
+            outcome.result.logs(),
+            &[transfer_log(contract_address(), beneficiary, 1000)]
+        );
+    }
+
+    #[test]
+    fn amsterdam_selfdestruct_to_self_emits_no_log() {
+        // SELFDESTRUCT(ADDRESS)
+        let outcome = call_contract_on_osaka_and_amsterdam(vec![0x30, 0xff]);
         assert!(outcome.result.is_success());
         assert!(outcome.result.logs().is_empty());
     }
@@ -8598,7 +9356,8 @@ mod test {
     }
 
     /// Creation transaction of `initcode` carrying `value`, returning the
-    /// summary of the created account under `spec_id`.
+    /// summary of the created account under `spec_id`. The only log is the
+    /// transfer of `value` to the created account on Amsterdam.
     fn selfdestruct_in_creation(
         spec_id: SpecId,
         initcode: Vec<u8>,
@@ -8611,7 +9370,14 @@ mod test {
                 account_summary(rk, &created, &U256::from(1))
             });
         assert!(outcome.result.is_success());
-        assert!(outcome.result.logs().is_empty());
+        if spec_id == SpecId::AMSTERDAM {
+            assert_eq!(
+                outcome.result.logs(),
+                &[transfer_log(caller, created, value.to::<u64>())]
+            );
+        } else {
+            assert!(outcome.result.logs().is_empty());
+        }
         summary
     }
 
@@ -8681,6 +9447,14 @@ mod test {
                 |rk| account_summary(rk, &child, &U256::ZERO),
             );
             assert!(outcome.result.is_success());
+            // The funding is a transfer between distinct accounts: logged
+            // once. Neither the selfdestruct (no balance) nor the final
+            // clearing logs anything.
+            if spec_id == SpecId::AMSTERDAM {
+                assert_eq!(outcome.result.logs(), &[transfer_log(factory, child, 7)]);
+            } else {
+                assert!(outcome.result.logs().is_empty());
+            }
             summary
         };
         let (balance, nonce, code_hash, _) = run(SpecId::AMSTERDAM);
@@ -8807,7 +9581,7 @@ mod test {
     }
 
     #[test]
-    fn creation_selfdestruct_to_other_moves_balance_without_log() {
+    fn creation_selfdestruct_to_other_moves_balance_logging_each_transfer_once() {
         // SSTORE(1, 1); SELFDESTRUCT(beneficiary)
         let beneficiary = Address::from_slice(&[0x55; 20]);
         let mut initcode = vec![0x60, 0x01, 0x60, 0x01, 0x55, 0x73];
@@ -8829,7 +9603,17 @@ mod test {
                 },
             );
             assert!(outcome.result.is_success());
-            assert!(outcome.result.logs().is_empty(), "{spec_id:?}");
+            if spec_id == SpecId::AMSTERDAM {
+                assert_eq!(
+                    outcome.result.logs(),
+                    &[
+                        transfer_log(caller_address(), created, 500),
+                        transfer_log(created, beneficiary, 500),
+                    ]
+                );
+            } else {
+                assert!(outcome.result.logs().is_empty());
+            }
             assert_eq!(moved, U256::from(500), "{spec_id:?}");
             assert_eq!(kept.0, U256::ZERO, "{spec_id:?}");
             assert_eq!(kept.1, 0, "{spec_id:?}");
@@ -8853,21 +9637,27 @@ mod test {
         }
     }
 
-    /// Runs, as `legs` cross-runtime legs of an operation started elsewhere,
-    /// a factory that creates a child with 500 wei which selfdestructs to
-    /// itself, then commits the EVM journal from outside once. Returns each
-    /// child's balance, nonce and code hash.
-    fn crac_legs_creating_selfdestructing_children(
+    /// Runs, as cross-runtime legs of an operation started elsewhere, one
+    /// call to each address of `legs`, with `factories` (address, code)
+    /// installed with 1000 wei, then commits the EVM journal from outside
+    /// once. `inspect` reads the results of the legs and the logs the
+    /// journal holds before the commit, and the committed state.
+    fn run_crac_legs<T>(
         spec_id: SpecId,
-        legs: u64,
-    ) -> Vec<(U256, u64, revm::primitives::B256)> {
+        factories: &[(Address, Vec<u8>)],
+        legs: &[Address],
+        inspect: impl FnOnce(
+            &[ExecutionResult],
+            &[revm::primitives::Log],
+            &RuntimeKeyspaces<'_, MockKernelHost>,
+        ) -> T,
+    ) -> T {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut block_constants = BlockConstants::test_block_with_no_fees();
         block_constants.spec_id = spec_id;
 
         let caller = Address::from_slice(&[0x11; 20]);
-        let factory = contract_address();
         StorageAccount::from_address(&caller)
             .unwrap()
             .set_info_without_code(
@@ -8878,47 +9668,48 @@ mod test {
                 },
             )
             .unwrap();
-        // MSTORE(0, 0x30ff) (ADDRESS; SELFDESTRUCT); CREATE(500, 30, 2); STOP
-        let code = vec![
-            0x61, 0x30, 0xff, 0x60, 0x00, 0x52, 0x60, 0x02, 0x60, 0x1e, 0x61, 0x01, 0xf4,
-            0xf0, 0x00,
-        ];
-        let bytecode = Bytecode::new_raw(Bytes::from(code));
-        StorageAccount::from_address(&factory)
-            .unwrap()
-            .set_info(
-                rk.eth_accounts_mut(),
-                AccountInfo {
-                    balance: U256::from(1000),
-                    nonce: 0,
-                    code_hash: bytes_hash(bytecode.original_byte_slice()),
-                    origin: AccountOrigin::Unclassified,
-                    code: Some(bytecode),
-                },
-            )
-            .unwrap();
+        for (address, code) in factories {
+            let bytecode = Bytecode::new_raw(Bytes::from(code.clone()));
+            StorageAccount::from_address(address)
+                .unwrap()
+                .set_info(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        balance: U256::from(1000),
+                        nonce: 0,
+                        code_hash: bytes_hash(bytecode.original_byte_slice()),
+                        origin: AccountOrigin::Unclassified,
+                        code: Some(bytecode),
+                    },
+                )
+                .unwrap();
+        }
 
         let registry = Registry::new();
         let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
-        for _ in 0..legs {
-            let outcome = run_transaction(
-                &mut rk,
-                &registry,
-                &mut journal,
-                &block_constants,
-                None,
-                caller,
-                Some(factory),
-                Bytes::new(),
-                GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
-                U256::ZERO,
-                None,
-                false,
-                TransactionOrigin::CrossRuntime { credit: None },
-            )
-            .unwrap();
-            assert!(outcome.result.is_success());
-        }
+        let results: Vec<ExecutionResult> = legs
+            .iter()
+            .map(|leg| {
+                run_transaction(
+                    &mut rk,
+                    &registry,
+                    &mut journal,
+                    &block_constants,
+                    None,
+                    caller,
+                    Some(*leg),
+                    Bytes::new(),
+                    GasData::new(GAS_LIMIT, 0, GAS_LIMIT),
+                    U256::ZERO,
+                    None,
+                    false,
+                    TransactionOrigin::CrossRuntime { credit: None },
+                )
+                .unwrap()
+                .result
+            })
+            .collect();
+        let logs = journal.evm.inner.logs.clone();
         crate::journal::commit_evm_journal_from_external(
             &mut rk,
             &registry,
@@ -8927,14 +9718,73 @@ mod test {
             None,
         )
         .unwrap();
-        (0..legs)
-            .map(|nonce| {
-                let child = factory.create(nonce);
-                let (balance, nonce, code_hash, _) =
-                    account_summary(&rk, &child, &U256::ZERO);
-                (balance, nonce, code_hash)
-            })
-            .collect()
+        inspect(&results, &logs, &rk)
+    }
+
+    // MSTORE(0, 0x30ff) (ADDRESS; SELFDESTRUCT); CREATE(500, 30, 2); STOP
+    const CREATE_SELFDESTRUCTING_CHILD: [u8; 15] = [
+        0x61, 0x30, 0xff, 0x60, 0x00, 0x52, 0x60, 0x02, 0x60, 0x1e, 0x61, 0x01, 0xf4,
+        0xf0, 0x00,
+    ];
+
+    /// Runs, as `legs` cross-runtime legs of an operation started elsewhere,
+    /// a factory that creates a child with 500 wei which selfdestructs to
+    /// itself, then commits the EVM journal from outside once. Returns each
+    /// child's balance, nonce and code hash.
+    fn crac_legs_creating_selfdestructing_children(
+        spec_id: SpecId,
+        legs: u64,
+    ) -> Vec<(U256, u64, revm::primitives::B256)> {
+        let factory = contract_address();
+        run_crac_legs(
+            spec_id,
+            &[(factory, CREATE_SELFDESTRUCTING_CHILD.to_vec())],
+            &vec![factory; legs as usize],
+            |results, _, rk| {
+                assert!(results.iter().all(ExecutionResult::is_success));
+                (0..legs)
+                    .map(|nonce| {
+                        let child = factory.create(nonce);
+                        let (balance, nonce, code_hash, _) =
+                            account_summary(rk, &child, &U256::ZERO);
+                        (balance, nonce, code_hash)
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    #[test]
+    fn amsterdam_reverted_crac_leg_leaves_no_selfdestruct_state_nor_log() {
+        let kept = contract_address();
+        let reverted = Address::from_slice(&[0x33; 20]);
+        let mut reverting = CREATE_SELFDESTRUCTING_CHILD[..14].to_vec();
+        reverting.extend_from_slice(&REVERT);
+        let (kept_child, reverted_child, results, logs) = run_crac_legs(
+            SpecId::AMSTERDAM,
+            &[
+                (kept, CREATE_SELFDESTRUCTING_CHILD.to_vec()),
+                (reverted, reverting),
+            ],
+            &[kept, reverted],
+            |results, logs, rk| {
+                (
+                    account_summary(rk, &kept.create(0), &U256::ZERO),
+                    account_summary(rk, &reverted.create(0), &U256::ZERO),
+                    results.to_vec(),
+                    logs.to_vec(),
+                )
+            },
+        );
+        assert!(results[0].is_success());
+        assert!(matches!(results[1], ExecutionResult::Revert { .. }));
+        // Only the funding of the kept leg's child is logged.
+        assert_eq!(logs, vec![transfer_log(kept, kept.create(0), 500)]);
+        assert_eq!(kept_child.0, U256::from(500));
+        assert_eq!(kept_child.2, revm::primitives::KECCAK_EMPTY);
+        assert_eq!(reverted_child.0, U256::ZERO);
+        assert_eq!(reverted_child.1, 0);
+        assert_eq!(reverted_child.2, revm::primitives::KECCAK_EMPTY);
     }
 
     #[test]
@@ -9584,5 +10434,180 @@ mod test {
                 }
             }
         }
+    }
+
+    fn credit_origin(address: Address, amount: u64) -> TransactionOrigin {
+        TransactionOrigin::CrossRuntime {
+            credit: Some((address, Wei::from_u256(amount.into()))),
+        }
+    }
+
+    #[test]
+    fn amsterdam_credit_logs_transfer_from_zero_address() {
+        let credited = Address::from_slice(&[0x66; 20]);
+        let outcome = run_under_spec_with_origin(
+            SpecId::AMSTERDAM,
+            &[],
+            Some(caller_address()),
+            vec![],
+            U256::ZERO,
+            credit_origin(credited, 42),
+        );
+        assert!(outcome.result.is_success());
+        assert_eq!(
+            outcome.result.logs(),
+            &[transfer_log(Address::ZERO, credited, 42)]
+        );
+    }
+
+    #[test]
+    fn credit_logs_nothing_below_amsterdam() {
+        let outcome = run_under_spec_with_origin(
+            SpecId::OSAKA,
+            &[],
+            Some(caller_address()),
+            vec![],
+            U256::ZERO,
+            credit_origin(Address::from_slice(&[0x66; 20]), 42),
+        );
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_zero_credit_logs_nothing() {
+        let outcome = run_under_spec_with_origin(
+            SpecId::AMSTERDAM,
+            &[],
+            Some(caller_address()),
+            vec![],
+            U256::ZERO,
+            credit_origin(Address::from_slice(&[0x66; 20]), 0),
+        );
+        assert!(outcome.result.is_success());
+        assert!(outcome.result.logs().is_empty());
+    }
+
+    #[test]
+    fn amsterdam_credit_log_precedes_the_logs_of_the_call() {
+        let target = Address::from_slice(&[0x44; 20]);
+        let outcome = run_under_spec_with_origin(
+            SpecId::AMSTERDAM,
+            &[(contract_address(), call_with_value(target, 7), U256::ZERO)],
+            Some(contract_address()),
+            vec![],
+            U256::from(10),
+            credit_origin(caller_address(), 42),
+        );
+        assert!(outcome.result.is_success());
+        assert_eq!(
+            outcome.result.logs(),
+            &[
+                transfer_log(Address::ZERO, caller_address(), 42),
+                transfer_log(caller_address(), contract_address(), 10),
+                transfer_log(contract_address(), target, 7),
+            ]
+        );
+    }
+
+    #[test]
+    fn amsterdam_failed_credited_run_drops_the_credit_log() {
+        // PUSH0 PUSH0 REVERT
+        let reverting = vec![0x5f, 0x5f, 0xfd];
+        let outcome = run_under_spec_with_origin(
+            SpecId::AMSTERDAM,
+            &[(contract_address(), reverting, U256::ZERO)],
+            Some(contract_address()),
+            vec![],
+            U256::ZERO,
+            credit_origin(caller_address(), 42),
+        );
+        assert!(matches!(outcome.result, ExecutionResult::Revert { .. }));
+        assert_eq!(outcome.result.logs(), &[]);
+    }
+
+    /// Opens a credit checkpoint of 42 wei to `credited` under Amsterdam,
+    /// closes it as `success` says and returns the logs left behind and
+    /// the balance of the runtime gateway.
+    fn credit_checkpoint_logs_and_gateway_balance(
+        success: bool,
+    ) -> (Vec<revm::primitives::Log>, U256) {
+        use super::{close_credit_checkpoint, open_credit_checkpoint};
+        use crate::database::EtherlinkVMDB;
+        use crate::journal::Journal;
+        use revm::context_interface::journaled_state::JournalTr;
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let block_constants = BlockConstants::test_block_with_no_fees();
+        let registry = Registry::new();
+        let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let db = EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None).unwrap();
+        let mut journal = Journal::new_with_inner(db, &mut tezosx_journal);
+        journal.set_spec_id(SpecId::AMSTERDAM);
+
+        let credited = Address::from_slice(&[0x66; 20]);
+        let checkpoint = open_credit_checkpoint(
+            &mut journal,
+            Some((credited, Wei::from_u256(42u64.into()))),
+        )
+        .unwrap();
+        assert!(checkpoint.is_some());
+        close_credit_checkpoint(&mut journal, checkpoint, success).unwrap();
+
+        let logs = journal.logs().to_vec();
+        drop(journal);
+        let gateway =
+            get_balance(rk.eth_accounts_mut(), RUNTIME_GATEWAY_PRECOMPILE_ADDRESS);
+        (logs, gateway)
+    }
+
+    /// The sequencer is credited through the journal as
+    /// `commit_evm_journal_from_external` does it: the payment is not a
+    /// transfer from the other runtime and logs nothing, whatever the spec.
+    #[test]
+    fn amsterdam_sequencer_credit_logs_nothing() {
+        use crate::database::EtherlinkVMDB;
+        use crate::journal::Journal;
+        use revm::context_interface::journaled_state::JournalTr;
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let block_constants = BlockConstants::test_block_with_no_fees();
+        let registry = Registry::new();
+        let mut tezosx_journal = TezosXJournal::mock(RuntimeId::Ethereum);
+        let db = EtherlinkVMDB::new(&mut rk, &registry, &block_constants, None).unwrap();
+        let mut journal = Journal::new_with_inner(db, &mut tezosx_journal);
+        journal.set_spec_id(SpecId::AMSTERDAM);
+
+        let sequencer = Address::from_slice(&[0x66; 20]);
+        journal.balance_incr(sequencer, U256::from(42)).unwrap();
+
+        assert_eq!(journal.logs(), &[]);
+        assert_eq!(
+            journal.load_account(sequencer).unwrap().data.info.balance,
+            U256::from(42)
+        );
+    }
+
+    #[test]
+    fn credit_log_survives_a_committed_checkpoint() {
+        let (logs, gateway) = credit_checkpoint_logs_and_gateway_balance(true);
+        assert_eq!(
+            logs,
+            vec![transfer_log(
+                Address::ZERO,
+                Address::from_slice(&[0x66; 20]),
+                42
+            )]
+        );
+        assert_eq!(gateway, U256::ZERO);
+    }
+
+    #[test]
+    fn credit_log_is_dropped_with_a_reverted_checkpoint() {
+        let (logs, gateway) = credit_checkpoint_logs_and_gateway_balance(false);
+        assert!(logs.is_empty());
+        assert_eq!(gateway, U256::ZERO);
     }
 }

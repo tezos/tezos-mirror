@@ -1007,6 +1007,95 @@ let test_xtz_deposit_watchtower_with_fa_whitelist =
        was likely excluded by whitelist JOIN in list_by_receiver query)" ;
   unit
 
+(** The deposit of tez is a transfer that the kernel makes from the feeder
+    account to the bridge, then to the receiver. On Amsterdam the receipt logs
+    the funds of the feeder, then both transfers, before the deposit event. *)
+let register_deposit_transfer_logs ~evm_version ~title ~tags check =
+  register_test
+    ~__FILE__
+    ~kernel:Kernel.Latest
+    ~evm_version
+    ~tags:(["evm"; "deposit"; "transfer_logs"] @ tags)
+    ~title
+    ~enable_dal:false
+    ~time_between_blocks:Nothing
+  @@
+  fun {sequencer; l1_contracts; sc_rollup_node; sc_rollup_address; client; _}
+      _protocol
+    ->
+  let receiver = Eth_account.bootstrap_accounts.(0).address in
+  let deposit_info = {receiver = EthereumAddr receiver; chain_id = None} in
+  let* () =
+    send_deposit_to_delayed_inbox
+      ~amount:Tez.one
+      ~bridge:l1_contracts.bridge
+      ~depositor:Constant.bootstrap5
+      ~deposit_info
+      ~sc_rollup_node
+      ~sc_rollup_address
+      client
+  in
+  let* () =
+    wait_for_delayed_inbox_add_tx_and_injected
+      ~sequencer
+      ~sc_rollup_node
+      ~client
+  in
+  let* receipt = get_one_receipt_from_latest_or_fail sequencer in
+  check ~receiver receipt
+
+let test_deposit_transfer_logs protocols =
+  let bridge = Solidity_contracts.Precompile.xtz_bridge in
+  let feeder = "0x000000000000000000000000000000000000feed" in
+  let amount = Wei.of_tez Tez.one in
+  register_deposit_transfer_logs
+    ~evm_version:Evm_version.Amsterdam
+    ~title:"Transfer logs: XTZ deposit"
+    ~tags:["amsterdam"]
+    (fun ~receiver receipt ->
+      Check.(
+        (transfer_logs receipt.logs
+        = [
+            transfer_log
+              ~from:"0x0000000000000000000000000000000000000000"
+              ~to_:feeder
+              amount;
+            transfer_log ~from:feeder ~to_:bridge amount;
+            transfer_log ~from:bridge ~to_:receiver amount;
+          ])
+          (list (tuple3 string (list string) string))
+          ~error_msg:"Expected the transfer logs %R, got %L") ;
+      Check.(
+        (List.length receipt.logs = 4)
+          int
+          ~error_msg:
+            "Expected the three transfer logs and the deposit event, got %L \
+             logs") ;
+      (match List.rev receipt.logs with
+      | event :: _ ->
+          Check.(
+            (String.lowercase_ascii event.address = bridge)
+              string
+              ~error_msg:"Expected the deposit event of %R last, got %L")
+      | [] -> Test.fail "Expected the logs of the deposit") ;
+      unit)
+    protocols ;
+  register_deposit_transfer_logs
+    ~evm_version:Evm_version.Osaka
+    ~title:"Transfer logs: XTZ deposit before Amsterdam"
+    ~tags:["osaka"]
+    (fun ~receiver:_ receipt ->
+      Check.(
+        (transfer_logs receipt.logs = [])
+          (list (tuple3 string (list string) string))
+          ~error_msg:"Expected no transfer log, got %L") ;
+      Check.(
+        (List.length receipt.logs = 1)
+          int
+          ~error_msg:"Expected only the deposit event, got %L logs") ;
+      unit)
+    protocols
+
 let protocols = [Protocol.Alpha]
 
 let () =
@@ -1019,4 +1108,5 @@ let () =
   test_claim_deposit_event [Alpha] ;
   test_fa_deposit_watchtower [Alpha] ;
   test_xtz_deposit_watchtower [Alpha] ;
-  test_xtz_deposit_watchtower_with_fa_whitelist [Alpha]
+  test_xtz_deposit_watchtower_with_fa_whitelist [Alpha] ;
+  test_deposit_transfer_logs protocols

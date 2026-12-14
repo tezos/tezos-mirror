@@ -1096,3 +1096,27 @@ let deploy_evm_contract ~sequencer ~sender ~nonce ~init_code () =
   | Some {status = false; _} ->
       Test.fail "Contract deployment transaction failed"
   | _ -> Test.fail "No receipt or no contract address for deployment tx"
+
+let transfer_log_emitter = "0xfffffffffffffffffffffffffffffffffffffffe"
+
+let transfer_log_topic =
+  "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+
+let transfer_log ~from ~to_ amount =
+  let pad address =
+    "0x" ^ String.make 24 '0' ^ String.lowercase_ascii (remove_0x address)
+  in
+  ( transfer_log_emitter,
+    [transfer_log_topic; pad from; pad to_],
+    "0x" ^ Z.format "%064x" (Wei.of_wei_z amount) )
+
+let transfer_logs logs =
+  List.filter_map
+    (fun (log : Transaction.tx_log) ->
+      if String.lowercase_ascii log.address = transfer_log_emitter then
+        Some
+          ( String.lowercase_ascii log.address,
+            List.map String.lowercase_ascii log.topics,
+            String.lowercase_ascii log.data )
+      else None)
+    logs

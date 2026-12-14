@@ -4082,6 +4082,189 @@ mod tests {
             .is_none());
     }
 
+    /// Runs, under Amsterdam, a Michelson batch whose first operation calls
+    /// the EVM runtime through the gateway with some value, and whose
+    /// second operation transfers `second_amount` mutez to another account:
+    /// more than the source holds makes it fail, which backtracks the whole
+    /// batch. Returns the EIP-7708 transfer logs the operation hands over
+    /// for its fake EVM transaction, and whether the first operation was
+    /// backtracked.
+    fn amsterdam_call_evm_batch_logs(
+        second_amount: u64,
+    ) -> (Vec<revm::primitives::Log>, bool) {
+        use crate::apply::{CrossRuntimeEffect, RuntimeExecutionInfo};
+        use crate::block_in_progress::BlockInProgress;
+        use mir::gas::Gas;
+        use tezos_crypto_rs::hash::ContractKt1Hash;
+        use tezos_execution::account_storage::TezosAccountInfo;
+        use tezos_tezlink::operation_result::{
+            ContentResult, OperationDataAndMetadata, OperationResult, OperationResultSum,
+        };
+
+        let mut host = MockKernelHost::default();
+        let mut bk = load_keyspaces(&mut host).unwrap();
+        storage::store_da_fee(bk.evm_world_state_mut(), &U256::zero()).unwrap();
+        store_block_fees(bk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
+        host.store_write(&crate::storage::ENABLE_TEZOS_RUNTIME, &[], 0)
+            .unwrap();
+        let chain_config = TezosXChainConfig::create_config(
+            DUMMY_CHAIN_ID,
+            EvmLimits::default(),
+            SpecId::AMSTERDAM,
+            ExperimentalFeatures::read_from_storage(bk.base_mut()),
+            DebugFeatures::read_from_storage(bk.base_mut()),
+            ChainId::try_from_bytes(&1u32.to_le_bytes()).unwrap(),
+        );
+        let base_ks = bk.into_base();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        context::implicit_from_public_key_hash(&bootstrap2().pkh)
+            .unwrap()
+            .allocate(rk.tez_accounts_mut())
+            .unwrap();
+        let bootstrap = bootstrap1();
+        set_tezos_account_info(
+            rk.tez_accounts_mut(),
+            &bootstrap.pkh,
+            TezosAccountInfo {
+                balance: Mutez::try_from(500_000u64).unwrap(),
+                nonce: 0,
+                pub_key: Some(bootstrap.pk.clone()),
+            },
+        )
+        .unwrap();
+
+        let parameter = mir::parser::Parser::new()
+            .parse(
+                r#"Pair "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf" (Pair "" (Pair 0x None))"#,
+            )
+            .unwrap()
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        let branch = TezBlock::genesis_block_hash();
+        let content = [
+            OperationContent::Transfer(TransferContent {
+                amount: 1_000.into(),
+                destination: Contract::Originated(
+                    ContractKt1Hash::from_base58_check(
+                        "KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw",
+                    )
+                    .unwrap(),
+                ),
+                parameters: Parameters {
+                    entrypoint: mir::ast::Entrypoint::try_from("call_evm").unwrap(),
+                    value: parameter,
+                },
+            }),
+            OperationContent::Transfer(TransferContent {
+                amount: second_amount.into(),
+                destination: Contract::Implicit(bootstrap2().pkh),
+                parameters: Parameters::default(),
+            }),
+        ]
+        .into_iter()
+        .zip(1u64..)
+        .map(|(content, counter)| {
+            ManagerOperation {
+                source: bootstrap.pkh.clone(),
+                fee: 1.into(),
+                counter: counter.into(),
+                operation: content,
+                gas_limit: 100_000.into(),
+                storage_limit: 1_000.into(),
+            }
+            .into_manager_operation_content()
+        })
+        .collect::<Vec<ManagerOperationContent>>();
+        let signature = sign_operation(&bootstrap.sk, &branch, &content).unwrap();
+        let operation = Operation {
+            branch,
+            content,
+            signature,
+        };
+        let tx_hash: TransactionHash = operation.hash().unwrap().into();
+
+        drop(rk);
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut block_constants = first_block(&mut rk, &base_ks);
+        block_constants.evm_runtime_block_constants.spec_id = SpecId::AMSTERDAM;
+        let block_in_progress = BlockInProgress::new(
+            block_constants.evm_runtime_block_constants.number,
+            VecDeque::new(),
+            U256::from(MINIMUM_BASE_FEE_PER_GAS),
+        );
+        let result = in_block(&mut rk, |scope| {
+            chain_config.apply_transaction(
+                &block_in_progress,
+                scope,
+                &RegistryImpl::default(),
+                &block_constants,
+                TezosXTransaction::Ethereum(Box::new(Transaction {
+                    tx_hash,
+                    content: TransactionContent::TezosDelayed(operation),
+                })),
+                0,
+                None,
+                None,
+                false,
+                true,
+                false,
+            )
+        })
+        .expect("apply_transaction must not raise a kernel error");
+        let ExecutionResult::Valid(RuntimeExecutionInfo::Tezos(info)) = result else {
+            panic!("the operation must be valid");
+        };
+        let OperationDataAndMetadata::OperationWithMetadata(batch) =
+            &info.op.op_and_receipt;
+        let first_operation_backtracked = matches!(
+            &batch.operations[0].receipt,
+            OperationResultSum::Transfer(OperationResult {
+                result: ContentResult::BackTracked(_),
+                ..
+            })
+        );
+        let logs = info
+            .cross_runtime_effects
+            .into_iter()
+            .flat_map(|effect| match effect {
+                CrossRuntimeEffect::Evm(effect) => effect.logs,
+            })
+            .filter(|log| {
+                log.address == revm::primitives::eip7708::ETH_TRANSFER_LOG_ADDRESS
+            })
+            .collect();
+        (logs, first_operation_backtracked)
+    }
+
+    #[test]
+    fn amsterdam_michelson_call_evm_hands_over_its_credit_and_transfer_logs() {
+        let (logs, backtracked) = amsterdam_call_evm_batch_logs(1);
+        assert!(!backtracked);
+        let destination = h160_to_alloy(
+            &address_from_str("7e5f4552091a69125d5dfcb7b8c2659029395bdf").unwrap(),
+        );
+        // The credit of the alias of the source, then its transfer to the
+        // destination.
+        assert_eq!(logs.len(), 2, "{logs:?}");
+        assert_eq!(logs[0].data.topics()[1], revm::primitives::B256::ZERO);
+        let alias = logs[0].data.topics()[2];
+        assert_eq!(logs[1].data.topics()[1], alias);
+        assert_eq!(
+            logs[1].data.topics()[2],
+            revm::primitives::B256::left_padding_from(destination.as_slice())
+        );
+    }
+
+    #[test]
+    fn amsterdam_backtracked_michelson_batch_hands_over_no_crac_log() {
+        // The second operation fails after the EVM leg of the first one
+        // committed.
+        let (logs, backtracked) = amsterdam_call_evm_batch_logs(100_000_000);
+        assert!(backtracked);
+        assert_eq!(logs, vec![]);
+    }
+
     #[test]
     // Test if the invalid transactions are producing receipts
     fn test_invalid_transactions_receipt_status() {

@@ -2719,6 +2719,7 @@ dependencies = [
  "primitive-types",
  "revm",
  "revm-etherlink",
+ "rlp",
  "serde",
  "serde_json",
  "structopt",
