@@ -134,7 +134,8 @@ Smart Rollup node
 
 - The Octez suite no longer ships ``octez-smart-rollup-node``. The node is now
   released on its own, from a dated tag ``octez-smart-rollup-node-vYYYYMMDD``,
-  and listed at https://octez.tezos.com/releases/octez-smart-rollup-node/. Its
+  and listed on `its release page
+  <https://octez.tezos.com/releases/octez-smart-rollup-node/>`__. Its
   changes are listed in :doc:`/releases/smart_rollup_node_changelog`. Install
   it with octez-manager, the standalone static binaries, or the
   ``tezos/tezos-bare:octez-smart-rollup-node-latest`` Docker image. A

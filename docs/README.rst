@@ -192,6 +192,8 @@ When introducing cross-references between documentation pages as well as referen
   In particular, when referring to a page of the currently active protocol, consider using ``active/`` as the directory of that page, instead of a hardcoded protocol name.
 - When referring to an artifact in the code repository (source file, commit, etc.), you may use an appropriate custom or GitLab role (see `Sphinx extensions`_) instead of a plain HTML link.
   Indeed, specific roles are checked for correctness more effectively and more efficiently than HTML links.
+- When referring to the release pages (under ``octez.tezos.com/releases/``), use a link with a textual description (```text <https://octez.tezos.com/releases/.../>`__``) rather than spelling out the URL.
+  Indeed, these URLs need their trailing slash: a reader copying a URL from the text without it would get a 404 error.
 
 Line breaking
 ~~~~~~~~~~~~~
