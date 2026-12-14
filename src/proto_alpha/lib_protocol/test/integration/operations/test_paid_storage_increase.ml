@@ -112,31 +112,53 @@ let test_balances_simple () = test_balances ~amount:(Z.of_int 100)
 (* Errors *)
 (******************************************************)
 
+(** [test_refused_at_validation ~amount check] checks that validation refuses
+    an [Increase_paid_storage] of [amount] with a permanent error satisfying
+    [check]. *)
+let test_refused_at_validation ~amount check =
+  let open Lwt_result_syntax in
+  let* b, source = Context.init1 () in
+  let* b, destination = contract_originate b source in
+  let* inc = Incremental.begin_construction b in
+  let* op =
+    Op.increase_paid_storage ~fee:Tez.zero (I inc) ~source ~destination amount
+  in
+  let is_permanent = function
+    | Environment.Ecoproto_error err when check err -> (
+        match Error_monad.classify_trace [Environment.wrap_tzerror err] with
+        | Permanent -> true
+        | _ -> false)
+    | _ -> false
+  in
+  let expect_failure errs =
+    let* () = Assert.proto_error ~loc:__LOC__ (Error errs) check in
+    if List.exists is_permanent errs then return_unit
+    else failwith "%s: the error is not permanent" __LOC__
+  in
+  let* (_ : Incremental.t) =
+    Incremental.validate_operation ~expect_failure inc op
+  in
+  return_unit
+
 (** We test the operation when the amount given is null. *)
 let test_null_amount () =
-  let open Lwt_result_syntax in
-  let*! result = test_balances ~amount:Z.zero in
-  Assert.proto_error ~loc:__LOC__ result (function
+  test_refused_at_validation ~amount:Z.zero (function
     | Validate_errors.Manager.Negative_storage_increase_input -> true
     | _ -> false)
 
 (** We test the operation when the amount given is negative. *)
 let test_negative_amount () =
-  let open Lwt_result_syntax in
-  let amount = Z.of_int (-10) in
-  let*! result = test_balances ~amount in
-  Assert.proto_error ~loc:__LOC__ result (function
+  test_refused_at_validation ~amount:(Z.of_int (-10)) (function
     | Validate_errors.Manager.Negative_storage_increase_input -> true
     | _ -> false)
 
 (** We test the operation when the amount given does not fit an [int64] *)
 let test_amount_overflow () =
-  let open Lwt_result_syntax in
-  let amount = Z.succ (Z.of_int64 Int64.max_int) in
-  let*! result = test_balances ~amount in
-  Assert.proto_error ~loc:__LOC__ result (function
-    | Validate_errors.Manager.Storage_increase_amount_overflow _ -> true
-    | _ -> false)
+  test_refused_at_validation
+    ~amount:(Z.succ (Z.of_int64 Int64.max_int))
+    (function
+      | Validate_errors.Manager.Storage_increase_amount_overflow _ -> true
+      | _ -> false)
 
 (** We create an implicit account with not enough tez to pay for the
     storage increase. *)
