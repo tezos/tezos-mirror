@@ -16,6 +16,9 @@ depends: [
   "dream" { >= "1.0.0~alpha8-octez" }
   "octez-libs" { = version }
 ]
+conflicts: [
+  "prettym" { >= "0.0.4" }
+]
 build: [
   ["rm" "-rf" "vendors" "contrib"]
   ["dune" "build" "-p" name "-j" jobs]

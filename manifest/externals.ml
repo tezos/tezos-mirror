@@ -394,6 +394,13 @@ module Conflicts = struct
      Note that tls 2.1.4 and later require x509 >= 1.2.0, so this also limits
      tls to 2.1.3. *)
   let x509 = external_lib "x509" V.(at_least "1.1.0")
+
+  (* prettym is a transitive dependency of Octez through dream, which depends
+     on multipart_form. Starting with 0.0.4, prettym depends on bstr, whose
+     [Bstr.with_range] can create an invalid view of a buffer when the range
+     does not intersect the buffer. Nothing in Octez calls it, but we prefer
+     not to depend on bstr at all. *)
+  let prettym = external_lib "prettym" V.(at_least "0.0.4")
 end
 
 (* DEVELOPMENT-ONLY DEPENDENCIES *)

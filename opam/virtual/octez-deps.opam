@@ -138,6 +138,7 @@ conflicts: [
   "json_data_encoding_browser"
   "json_data_encoding_bson"
   "lwt_domain"
+  "prettym" { >= "0.0.4" }
   "prometheus"
   "prometheus-app"
   "resto"

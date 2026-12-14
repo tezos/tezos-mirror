@@ -3016,6 +3016,7 @@ let tezt_cloud =
         dream;
         data_encoding;
       ]
+    ~conflicts:[Conflicts.prettym]
 
 let tezt_tezos =
   public_lib
