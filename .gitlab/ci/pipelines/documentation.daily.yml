@@ -29,7 +29,7 @@ datadog_pipeline_trace:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
 
 documentation.build_all:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-test:master-31bfd6e2
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-test:master-1bf53cf1
   stage: build
   tags:
   - gcp
@@ -62,7 +62,7 @@ documentation.build_all:
     expose_as: Documentation - excluding old protocols
 
 documentation.docgen:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-test:master-31bfd6e2
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-test:master-1bf53cf1
   stage: build
   tags:
   - gcp_very_high_cpu
@@ -107,7 +107,7 @@ documentation.docgen:
     - docs/shell/p2p_api.rst
 
 documentation.install_python_24_04:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/ubuntu:24.04-master-31bfd6e2
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/ubuntu:24.04-master-1bf53cf1
   stage: test
   tags:
   - gcp
@@ -126,7 +126,7 @@ documentation.install_python_24_04:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
 
 documentation.install_python_trixie:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/debian:trixie-master-31bfd6e2
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/debian:trixie-master-1bf53cf1
   stage: test
   tags:
   - gcp
@@ -145,7 +145,7 @@ documentation.install_python_trixie:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
 
 documentation.install_tzinit_packages_24_04:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/ubuntu:24.04-master-31bfd6e2
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/ubuntu:24.04-master-1bf53cf1
   stage: test
   tags:
   - gcp
@@ -164,7 +164,7 @@ documentation.install_tzinit_packages_24_04:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
 
 documentation.install_tzinit_packages_trixie:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/debian:trixie-master-31bfd6e2
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/debian:trixie-master-1bf53cf1
   stage: test
   tags:
   - gcp
@@ -183,7 +183,7 @@ documentation.install_tzinit_packages_trixie:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
 
 documentation.linkcheck:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-test:master-31bfd6e2
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-test:master-1bf53cf1
   stage: test
   tags:
   - gcp
@@ -213,7 +213,7 @@ documentation.linkcheck:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
 
 documentation.manuals:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-test:master-31bfd6e2
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-test:master-1bf53cf1
   stage: build
   tags:
   - gcp
@@ -247,7 +247,7 @@ documentation.manuals:
     - docs/user/node-config.json
 
 documentation.odoc:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-test:master-31bfd6e2
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-test:master-1bf53cf1
   stage: build
   tags:
   - gcp_very_high_cpu
@@ -290,7 +290,7 @@ documentation.odoc:
     when: always
 
 documentation.rst-check:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-test:master-31bfd6e2
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-test:master-1bf53cf1
   stage: test
   tags:
   - gcp
@@ -310,7 +310,7 @@ documentation.rst-check:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
 
 oc.build_x86_64-exp:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-31bfd6e2
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-1bf53cf1
   stage: build
   tags:
   - gcp_very_high_cpu
@@ -324,7 +324,7 @@ oc.build_x86_64-exp:
     - $CI_PROJECT_DIR/.cargo/registry/index
     - $CI_PROJECT_DIR/.cargo/registry/src
     policy: pull-push
-  - key: dune_cache-$CI_JOB_NAME_SLUG
+  - key: dune_cache-3.24-$CI_JOB_NAME_SLUG
     paths:
     - $CI_PROJECT_DIR/_dune_cache
     policy: pull-push
@@ -374,7 +374,7 @@ oc.build_x86_64-exp:
     when: on_success
 
 oc.build_x86_64-extra-dev:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-31bfd6e2
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-1bf53cf1
   stage: build
   tags:
   - gcp_very_high_cpu
@@ -388,7 +388,7 @@ oc.build_x86_64-extra-dev:
     - $CI_PROJECT_DIR/.cargo/registry/index
     - $CI_PROJECT_DIR/.cargo/registry/src
     policy: pull-push
-  - key: dune_cache-$CI_JOB_NAME_SLUG
+  - key: dune_cache-3.24-$CI_JOB_NAME_SLUG
     paths:
     - $CI_PROJECT_DIR/_dune_cache
     policy: pull-push
@@ -438,7 +438,7 @@ oc.build_x86_64-extra-dev:
     when: on_success
 
 oc.build_x86_64-released:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-31bfd6e2
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-1bf53cf1
   stage: build
   tags:
   - gcp_very_high_cpu
