@@ -30,6 +30,7 @@
   test_activation
   test_combined_operations
   test_failing_noop
+  test_bls48_keys
   test_origination
   test_paid_storage_increase
   test_reveal

@@ -7024,6 +7024,7 @@ end = struct
             ("test_activation", true);
             ("test_combined_operations", true);
             ("test_failing_noop", true);
+            ("test_bls48_keys", N.(number >= 027));
             ("test_origination", true);
             ("test_paid_storage_increase", true);
             ("test_reveal", true);

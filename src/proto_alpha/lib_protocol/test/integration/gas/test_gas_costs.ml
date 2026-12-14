@@ -182,10 +182,18 @@ let all_parsing_costs =
   [
     ("public_key_optimized", public_key_optimized);
     ("public_key_readable", public_key_readable);
+    ("public_key_optimized_of_bytes", public_key_optimized_of_bytes Bytes.empty);
+    ( "public_key_optimized_of_bytes_bls48",
+      public_key_optimized_of_bytes (Bytes.make 74 '\007') );
+    ("public_key_readable_of_string", public_key_readable_of_string "");
+    ("public_key_readable_of_string_bls48", public_key_readable_of_string "B8pk");
     ("key_hash_optimized", key_hash_optimized);
     ("key_hash_readable", key_hash_readable);
     ("signature_optimized", signature_optimized);
     ("signature_readable", signature_readable);
+    ( "signature_optimized_of_bytes_bls48",
+      signature_optimized_of_bytes (Bytes.make 584 '\000') );
+    ("signature_readable_of_string_bls48", signature_readable_of_string "B8sig");
     ("chain_id_optimized", chain_id_optimized);
     ("chain_id_readable", chain_id_readable);
     ("address_optimized", address_optimized);
