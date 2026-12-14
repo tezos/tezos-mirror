@@ -124,12 +124,7 @@ const EVM_CHAIN_ID_KEY: Key = Key::from_static(b"/chain_id");
 // `/tez/world_state` keyspace at this relative key.
 const MICHELSON_RUNTIME_CHAIN_ID_KEY: Key = Key::from_static(b"/chain_id");
 
-// The absolute form of the flag, for the tests that write it through the raw
-// host.
-#[cfg(test)]
-pub const ENABLE_TEZOS_RUNTIME: RefPath =
-    RefPath::assert_from(b"/base/feature_flags/enable_tezos_runtime");
-const ENABLE_TEZOS_RUNTIME_KEY: Key =
+pub(crate) const ENABLE_TEZOS_RUNTIME_KEY: Key =
     Key::from_static(b"/feature_flags/enable_tezos_runtime");
 
 // Target EVM block number for the Michelson runtime sunrise, inside the
