@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! [`RawHost`]: a host whose keyspace loads are put under a prefix.
+//! [`PrefixedHost`]: a host whose keyspace loads are put under a prefix.
 //!
 //! A [`RuntimeKeyspaces`](crate::runtime_keyspaces::RuntimeKeyspaces) holds
 //! one with its own prefix. Without a prefix, it loads the keyspaces
@@ -21,12 +21,12 @@ use crate::extensions::WithGas;
 
 /// A host whose keyspace loads are under `prefix`, or unchanged if it is
 /// `None`.
-pub struct RawHost<H> {
+pub struct PrefixedHost<H> {
     pub(crate) host: H,
     pub(crate) prefix: Option<OwnedPath>,
 }
 
-impl<Host> RawHost<&mut Host> {
+impl<Host> PrefixedHost<&mut Host> {
     /// The wrapped host, if the prefix is `None`: accesses through it are
     /// then the same as through `self`.
     pub fn unprefixed_mut(&mut self) -> Option<&mut Host> {
@@ -49,7 +49,7 @@ pub(crate) fn prefixed_name(
 }
 
 /// Loads the keyspace `name` under the prefix, if any.
-impl<Host: KeySpaceLoader> KeySpaceLoader for RawHost<&mut Host> {
+impl<Host: KeySpaceLoader> KeySpaceLoader for PrefixedHost<&mut Host> {
     type KeySpace = Host::KeySpace;
 
     fn load_or_create(
@@ -63,7 +63,7 @@ impl<Host: KeySpaceLoader> KeySpaceLoader for RawHost<&mut Host> {
     }
 }
 
-impl<Host: WithGas> WithGas for RawHost<&mut Host> {
+impl<Host: WithGas> WithGas for PrefixedHost<&mut Host> {
     fn add_execution_gas(&mut self, gas: u64) {
         self.host.add_execution_gas(gas)
     }
@@ -77,7 +77,7 @@ impl<Host: WithGas> WithGas for RawHost<&mut Host> {
 ///
 /// Needed by the simulation, which reads its inbox through
 /// [`RuntimeKeyspaces::host_mut`](crate::runtime_keyspaces::RuntimeKeyspaces::host_mut).
-impl<Host: WasmHost> WasmHost for RawHost<&mut Host> {
+impl<Host: WasmHost> WasmHost for PrefixedHost<&mut Host> {
     fn write_output(&mut self, from: &[u8]) -> Result<(), RuntimeError> {
         self.host.write_output(from)
     }
@@ -119,7 +119,7 @@ impl<Host: WasmHost> WasmHost for RawHost<&mut Host> {
 ///
 /// Needed by the kernel upgrade, which reveals the new kernel through the
 /// live [`RuntimeKeyspaces::host_mut`](crate::runtime_keyspaces::RuntimeKeyspaces::host_mut).
-impl<Host: HostReveal> HostReveal for RawHost<&mut Host> {
+impl<Host: HostReveal> HostReveal for PrefixedHost<&mut Host> {
     fn reveal_metadata(&self) -> RollupMetadata {
         self.host.reveal_metadata()
     }
@@ -161,15 +161,15 @@ mod tests {
         // The longest name the loader takes on its own.
         let name = Name::try_from(format!("/{}", "a".repeat(MAX_KEYSPACE_NAME_SIZE - 1)))
             .unwrap();
-        let mut raw = RawHost {
+        let mut prefixed = PrefixedHost {
             host: &mut host,
             prefix: Some(OwnedPath::from(TMP_PATH)),
         };
         assert!(matches!(
-            raw.load_or_create(name.clone()),
+            prefixed.load_or_create(name.clone()),
             Err(KeySpaceLoaderError::InvalidName(NameError::NameTooLong))
         ));
-        raw.prefix = None;
-        assert_eq!(raw.load_or_create(name.clone()).unwrap().name(), &name);
+        prefixed.prefix = None;
+        assert_eq!(prefixed.load_or_create(name.clone()).unwrap().name(), &name);
     }
 }

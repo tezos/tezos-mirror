@@ -23,7 +23,7 @@
 //! [`RuntimeKeyspaces::start_safe`] gives a safe copy of a handle: a handle
 //! of its own, over copies of the keyspaces under `/tmp` and the prefix of
 //! the handle, which loads its keyspaces under that same prefix (see
-//! [`RawHost`]). It is closed by [`RuntimeKeyspaces::into_keyspaces`] and
+//! [`PrefixedHost`]). It is closed by [`RuntimeKeyspaces::into_keyspaces`] and
 //! [`RuntimeKeyspaces::promote_from`] on the handle it copies, which keep
 //! its writes, or by [`RuntimeKeyspaces::revert_safe`], which drops them.
 //! Safe copies nest: a copy of a copy is under `/tmp/tmp`.
@@ -61,7 +61,7 @@ use tezos_smart_rollup_keyspace::{
     Key, KeySpace, KeySpaceError, KeySpaceLoader, KeySpaceLoaderError, Name,
 };
 
-use crate::raw_host::{prefixed_name, RawHost};
+use crate::prefixed_host::{prefixed_name, PrefixedHost};
 use crate::runtime::MockKernelHost;
 use crate::snapshot::{LazySnapshot, Snapshot, SnapshotError};
 
@@ -186,8 +186,8 @@ impl fmt::Display for BigMapKeyspaceId {
 }
 
 /// The name of the keyspace of big map `id`, `/tez/big_maps/{id}`. A handle
-/// loads it through its [`RawHost`], which puts the prefix of the handle in
-/// front.
+/// loads it through its [`PrefixedHost`], which puts the prefix of the handle
+/// in front.
 ///
 /// Errors with [`KeySpaceLoaderError::InvalidName`] if it exceeds the name
 /// size limit.
@@ -201,7 +201,7 @@ fn big_map_name(id: &BigMapKeyspaceId) -> Result<Name, KeySpaceLoaderError> {
 /// Errors with [`BigMapError::Loader`]: a name the loader cannot accept, or
 /// a map already held elsewhere.
 fn load_big_map<Host: KeySpaceLoader>(
-    host: &mut RawHost<&mut Host>,
+    host: &mut PrefixedHost<&mut Host>,
     id: &BigMapKeyspaceId,
 ) -> Result<BigMap<Host::KeySpace>, BigMapError> {
     Ok(BigMap::new(host.load_or_create(big_map_name(id)?)?))
@@ -277,7 +277,7 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     /// [`Self::check_host`]. Nothing is loaded then.
     fn get_or_load(
         &mut self,
-        host: &mut RawHost<&mut Host>,
+        host: &mut PrefixedHost<&mut Host>,
         id: &BigMapKeyspaceId,
     ) -> Result<&mut BigMap<Host::KeySpace>, BigMapError> {
         Self::check_host(host)?;
@@ -302,7 +302,7 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     fn load_missing(
         &mut self,
         copy: &LoadedMaps<Host::KeySpace>,
-        host: &mut RawHost<&mut Host>,
+        host: &mut PrefixedHost<&mut Host>,
         height: usize,
     ) -> Result<(), BigMapError> {
         // A failed load leaves the handle as it was: the maps loaded so far
@@ -335,7 +335,7 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     /// as [`Self::get_or_load`], writing nothing.
     fn copy(
         &mut self,
-        host: &mut RawHost<&mut Host>,
+        host: &mut PrefixedHost<&mut Host>,
         height: usize,
         from: &BigMapKeyspaceId,
         to: &BigMapKeyspaceId,
@@ -407,7 +407,7 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     /// Accepts `host`, the host of a handle, with or without a prefix: a safe
     /// copy holds every big map of the handle it copies, see
     /// [`Self::copy_to`].
-    fn check_host(_host: &RawHost<&mut Host>) -> Result<(), BigMapError> {
+    fn check_host(_host: &PrefixedHost<&mut Host>) -> Result<(), BigMapError> {
         Ok(())
     }
 
@@ -422,7 +422,7 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     /// the durable storage: nothing is copied.
     fn copy_to(
         &self,
-        host: &mut RawHost<&mut Host>,
+        host: &mut PrefixedHost<&mut Host>,
         to: &OwnedPath,
     ) -> Result<(), SafeCopyError>
     where
@@ -451,7 +451,7 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     /// the durable storage: nothing is moved.
     fn move_from(
         &self,
-        host: &mut RawHost<&mut Host>,
+        host: &mut PrefixedHost<&mut Host>,
         from: &OwnedPath,
     ) -> Result<(), SafeCopyError>
     where
@@ -472,7 +472,7 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     /// Errors with [`SafeCopyError::Path`] if the big maps root exceeds the
     /// path size limit, or with [`SafeCopyError::Storage`] with the error of
     /// the durable storage.
-    fn drop_tree(host: &mut RawHost<&mut Host>) -> Result<(), SafeCopyError>
+    fn drop_tree(host: &mut PrefixedHost<&mut Host>) -> Result<(), SafeCopyError>
     where
         Host: StorageV1,
     {
@@ -486,7 +486,7 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     ///
     /// Errors with [`RuntimeError::PathNotFound`] if the root exceeds the
     /// path size limit, or with the error of the durable storage.
-    fn hash(host: &RawHost<&mut Host>) -> Result<Option<[u8; 32]>, RuntimeError>
+    fn hash(host: &PrefixedHost<&mut Host>) -> Result<Option<[u8; 32]>, RuntimeError>
     where
         Host: StorageV1,
     {
@@ -513,7 +513,7 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     /// prefix: a safe copy holds no big map.
     ///
     /// Errors with [`BigMapError::UnsupportedInSafeCopy`] then.
-    fn check_host(host: &RawHost<&mut Host>) -> Result<(), BigMapError> {
+    fn check_host(host: &PrefixedHost<&mut Host>) -> Result<(), BigMapError> {
         if host.prefix.is_some() {
             return Err(BigMapError::UnsupportedInSafeCopy);
         }
@@ -523,7 +523,7 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     /// Copies nothing: a safe copy holds no big map.
     fn copy_to(
         &self,
-        _host: &mut RawHost<&mut Host>,
+        _host: &mut PrefixedHost<&mut Host>,
         _to: &OwnedPath,
     ) -> Result<(), SafeCopyError> {
         Ok(())
@@ -532,19 +532,19 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
     /// Moves nothing: a safe copy holds no big map.
     fn move_from(
         &self,
-        _host: &mut RawHost<&mut Host>,
+        _host: &mut PrefixedHost<&mut Host>,
         _from: &OwnedPath,
     ) -> Result<(), SafeCopyError> {
         Ok(())
     }
 
     /// Deletes nothing: a safe copy holds no big map.
-    fn drop_tree(_host: &mut RawHost<&mut Host>) -> Result<(), SafeCopyError> {
+    fn drop_tree(_host: &mut PrefixedHost<&mut Host>) -> Result<(), SafeCopyError> {
         Ok(())
     }
 
     /// No hash: no durable tree holds the big maps.
-    fn hash(_host: &RawHost<&mut Host>) -> Result<Option<[u8; 32]>, RuntimeError> {
+    fn hash(_host: &PrefixedHost<&mut Host>) -> Result<Option<[u8; 32]>, RuntimeError> {
         Ok(None)
     }
 }
@@ -555,7 +555,7 @@ impl<Host: KeySpaceLoader> BigMaps<Host> {
 /// once the handle is gone. A handle built by [`Self::init`] has no prefix;
 /// a safe copy has `/tmp` and the prefix of the handle it copies.
 pub struct RuntimeKeyspaces<'host, Host: KeySpaceLoader> {
-    host: RawHost<&'host mut Host>,
+    host: PrefixedHost<&'host mut Host>,
     keyspaces: Keyspaces<Host::KeySpace>,
     big_maps: BigMaps<Host>,
     /// The snapshot of `/tez/tez_accounts`, on which the Michelson journal
@@ -757,13 +757,13 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
     }
 
     /// The host of the handle, which loads keyspaces under the prefix of the
-    /// handle, see [`RawHost`].
-    pub fn host(&self) -> &RawHost<&'host mut Host> {
+    /// handle, see [`PrefixedHost`].
+    pub fn host(&self) -> &PrefixedHost<&'host mut Host> {
         &self.host
     }
 
     /// The host of the handle, for the writers. See [`Self::host`].
-    pub fn host_mut(&mut self) -> &mut RawHost<&'host mut Host> {
+    pub fn host_mut(&mut self) -> &mut PrefixedHost<&'host mut Host> {
         &mut self.host
     }
 
@@ -774,7 +774,7 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
     pub fn init(host: &'host mut Host) -> Result<Self, KeySpaceLoaderError> {
         let keyspaces = Keyspaces::load(|name| host.load_or_create(name))?;
         Ok(Self {
-            host: RawHost { host, prefix: None },
+            host: PrefixedHost { host, prefix: None },
             keyspaces,
             big_maps: BigMaps::new(),
             tez_accounts_snapshot: Snapshot::new(),
@@ -812,7 +812,7 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
         prefix: OwnedPath,
     ) -> RuntimeKeyspaces<'_, Host> {
         RuntimeKeyspaces {
-            host: RawHost {
+            host: PrefixedHost {
                 host: &mut *self.host.host,
                 prefix: Some(prefix),
             },

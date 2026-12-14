@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 pub mod extensions;
-pub mod raw_host;
+pub mod prefixed_host;
 pub mod runtime;
 pub mod runtime_keyspaces;
 pub mod snapshot;
