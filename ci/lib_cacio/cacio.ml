@@ -1176,7 +1176,7 @@ let dune_lock_file = "opam/virtual/octez-deps.opam.locked"
 
 (* [dune_minor_version] is the version of dune in [dune_lock_file] without
    its patch number, for instance ["3.24"] for dune 3.24.2. The lock file is
-   expected to contain exactly one line of the form ["dune" {= "3.24.2"}].
+   expected to contain exactly one line that matches [dune_version_rex].
 
    It is part of the key of the dune caches, because two dune versions
    should not share a cache:
@@ -1193,35 +1193,23 @@ let dune_lock_file = "opam/virtual/octez-deps.opam.locked"
    Lazy, so that the file is read only when a job uses the dune cache. *)
 let dune_minor_version =
   lazy
-    (let prefix = "\"dune\" {= \"" in
-     let version_of_line line =
-       let line = String.trim line in
-       if String.starts_with ~prefix line then
-         let start = String.length prefix in
-         match String.index_from_opt line start '"' with
-         | Some stop -> Some (String.sub line start (stop - start))
-         | None -> None
-       else None
+    (let open Tezt_core.Base in
+     (* [`Multiline]: [^] and [$] match at the beginning and at the end of
+        each line of the file. The group captures the major and minor
+        numbers. *)
+     let dune_version_rex =
+       rex
+         ~opts:[`Multiline]
+         "^ *\"dune\" *\\{ *= *\"([0-9]+\\.[0-9]+)[0-9.]*\" *} *$"
      in
-     let is_version_char = function '0' .. '9' | '.' -> true | _ -> false in
-     match
-       List.filter_map version_of_line (read_lines_from_file dune_lock_file)
-     with
-     | [version] when String.for_all is_version_char version -> (
-         match String.split_on_char '.' version with
-         | major :: minor :: _ when major <> "" && minor <> "" ->
-             major ^ "." ^ minor
-         | _ ->
-             failwith
-               (sf "%s: unexpected dune version %S" dune_lock_file version))
-     | [version] ->
-         failwith (sf "%s: unexpected dune version %S" dune_lock_file version)
+     match matches (read_file dune_lock_file) dune_version_rex with
+     | [minor_version] -> minor_version
      | versions ->
          failwith
            (sf
-              "%s: expected exactly one line of the form \"dune\" {= \
-               \"<version>\"}, found %d"
+              "%s: expected exactly one line that matches %s, found %d"
               dune_lock_file
+              (show_rex dune_version_rex)
               (List.length versions)))
 
 (* Defined at the end of this module. *)
