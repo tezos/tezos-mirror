@@ -949,25 +949,17 @@ mod tests {
     use tezos_ethereum::transaction::TRANSACTION_HASH_SIZE;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_smart_rollup_encoding::public_key::PublicKey;
-    use tezos_smart_rollup_host::path::{concat, OwnedPath, PathError, RefPath};
-    use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_tezlink::protocol::TARGET_TEZOS_PROTOCOL;
 
-    // Absolute forms of the keys above.
-    const CURRENT_BLOCK_HEADER: RefPath =
-        RefPath::assert_from(b"/common_world_state/current_block_header");
-    const BASE_CURRENT_BLOCK_HEADER: RefPath =
-        RefPath::assert_from(b"/base/current_block_header");
-    const TEZ_CURRENT_BLOCK_HEADER: RefPath =
-        RefPath::assert_from(b"/tez/world_state/current_chain_header");
-    const EVM_BLUEPRINTS: RefPath = RefPath::assert_from(b"/base/blueprints");
+    // The keys above, spelled out: the key of the current block header in
+    // `/common_world_state` and in `/base`, and of the current Michelson
+    // header in `/tez/world_state`.
+    const CURRENT_BLOCK_HEADER: Key = Key::from_static(b"/current_block_header");
+    const TEZ_CURRENT_BLOCK_HEADER: Key = Key::from_static(b"/current_chain_header");
 
-    fn blueprint_path(number: U256) -> Result<OwnedPath, PathError> {
-        let number_as_path: Vec<u8> = format!("/{number}").into();
-        // The key being an integer value, it will always be valid as a path,
-        // `assert_from` cannot fail.
-        let number_subkey = RefPath::assert_from(&number_as_path);
-        concat(&EVM_BLUEPRINTS, &number_subkey)
+    /// The key `suffix` of blueprint `number` in `/base`, spelled out.
+    fn blueprint_key(number: U256, suffix: &str) -> Key {
+        Key::try_from(format!("/blueprints/{number}{suffix}")).unwrap()
     }
 
     fn test_invalid_sequencer_blueprint_is_removed(enable_dal: bool) {
@@ -1170,7 +1162,7 @@ mod tests {
         store_current_block_header(rk.common_world_state_mut(), &block_header).unwrap();
 
         assert_eq!(
-            rk.host().store_read_all(&CURRENT_BLOCK_HEADER).unwrap(),
+            rk.common_world_state().get(&CURRENT_BLOCK_HEADER).unwrap(),
             block_header.rlp_bytes().to_vec()
         );
         let read = read_current_block_header::<EVMBlockHeader>(rk.common_world_state())
@@ -1178,11 +1170,10 @@ mod tests {
             .unwrap();
         assert_eq!(read.blueprint_header.number, 7.into());
         assert_eq!(read.blueprint_header.timestamp, Timestamp::from(10));
-        assert!(rk
-            .host()
-            .store_has(&BASE_CURRENT_BLOCK_HEADER)
+        drop(rk);
+        assert!(!load_base(&mut host)
             .unwrap()
-            .is_none());
+            .contains(&CURRENT_BLOCK_HEADER));
     }
 
     /// The next blueprint is genesis only without a header; a header that does not decode is an error.
@@ -1240,7 +1231,7 @@ mod tests {
         store_current_tez_block_header(rk.tez_world_state_mut(), &header).unwrap();
 
         assert_eq!(
-            rk.host().store_read_all(&TEZ_CURRENT_BLOCK_HEADER).unwrap(),
+            rk.tez_world_state().get(&TEZ_CURRENT_BLOCK_HEADER).unwrap(),
             header.rlp_bytes().to_vec()
         );
         let read = read_current_tez_block_header(rk.tez_world_state())
@@ -1258,7 +1249,6 @@ mod tests {
     fn store_sequencer_blueprint_resolves_to_absolute_paths() {
         let mut host = MockKernelHost::default();
         let mut base = load_base(&mut host).unwrap();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let number = U256::from(3);
         let chunk_index = 2u16;
         let nb_chunks = 5u16;
@@ -1273,23 +1263,18 @@ mod tests {
         };
         store_sequencer_blueprint(&mut base, blueprint).unwrap();
 
-        // The keyspace writes must land at the historical absolute paths,
-        // identical to the `concat`-built ones.
-        let path = blueprint_path(number).unwrap();
-        let nb_chunks_path = concat(&path, &RefPath::assert_from(b"/nb_chunks")).unwrap();
-        let generation_path =
-            concat(&path, &RefPath::assert_from(b"/generation")).unwrap();
-        let chunk_path = concat(&path, &RefPath::assert_from(b"/2")).unwrap();
+        // The keyspace writes must land at the historical keys.
+        let chunk_key = blueprint_key(number, "/2");
         assert_eq!(
-            rk.host_mut().store_read_all(&nb_chunks_path).unwrap(),
+            base.get(&blueprint_key(number, "/nb_chunks")).unwrap(),
             nb_chunks.to_le_bytes()
         );
         // The current generation defaults to zero, so the blueprint inherits it.
         assert_eq!(
-            rk.host_mut().store_read_all(&generation_path).unwrap(),
+            base.get(&blueprint_key(number, "/generation")).unwrap(),
             [0u8; 32]
         );
-        assert!(rk.host_mut().store_read_all(&chunk_path).is_ok());
+        assert!(base.contains(&chunk_key));
 
         // ...and the migrated readers read the same values back.
         assert_eq!(read_blueprint_nb_chunks(&base, number).unwrap(), nb_chunks);
@@ -1308,7 +1293,7 @@ mod tests {
         assert!(blueprint_exists(&base, number).unwrap());
         delete_blueprint(&mut base, number).unwrap();
         assert!(!blueprint_exists(&base, number).unwrap());
-        assert!(rk.host_mut().store_read_all(&chunk_path).is_err());
+        assert!(!base.contains(&chunk_key));
     }
 
     #[test]
