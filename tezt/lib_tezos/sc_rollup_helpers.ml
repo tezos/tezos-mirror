@@ -1312,6 +1312,13 @@ let inputs_for n =
   List.concat @@ List.init n
   @@ fun i -> [swap i ["3 3 +"; "1"; "1 1 x"; "3 7 8 + * y"; "2 2 out"]]
 
+let ticks_per_snapshot = 50_000_000_000_000
+
+let wasm_kernel_run_loser_mode ~level tick =
+  (* The end of level is message 7. The kernel run starts at tick
+     [ticks_per_snapshot] of the level. *)
+  sf "%d 7 %d" level (ticks_per_snapshot - 7 + tick)
+
 (** Wait for the [injecting_pending] event from the injector. *)
 let wait_for_injecting_event ?(tags = []) ?count node =
   Sc_rollup_node.wait_for node "injecting_pending.v0" @@ fun json ->
@@ -1388,5 +1395,3 @@ let serve_files ?(on_request = fun _ -> ()) ~name ~port ~root f =
     serve
   in
   Lwt.finalize f stopper
-
-let ticks_per_snapshot = 50_000_000_000_000

@@ -55,6 +55,19 @@ module Simple = struct
       ("message_tick", Data_encoding.int64)
       ("internal", Data_encoding.bool)
 
+  let unreached_failure =
+    declare_3
+      ~section
+      ~name:"smart_rollup_node_interpreter_unreached_failure"
+      ~msg:
+        "No intended failure at level {level} for message indexed \
+         {message_index}: the message processing ends before tick \
+         {message_tick}"
+      ~level:Warning
+      ("level", Data_encoding.int31)
+      ("message_index", Data_encoding.int31)
+      ("message_tick", Data_encoding.int64)
+
   let missing_pre_image =
     declare_1
       ~section
@@ -206,6 +219,11 @@ let transitioned_pvm inbox_level hash tick num_messages =
    to the PVM. *)
 let intended_failure ~level ~message_index ~message_tick ~internal =
   Simple.(emit intended_failure (level, message_index, message_tick, internal))
+
+(** [unreached_failure ~level ~message_index ~message_tick] emits the event
+    that the processing of the message ends before tick [message_tick]. *)
+let unreached_failure ~level ~message_index ~message_tick =
+  Simple.(emit unreached_failure (level, message_index, message_tick))
 
 let missing_pre_image ~hash = Simple.(emit missing_pre_image) hash
 

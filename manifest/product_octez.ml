@@ -9982,6 +9982,7 @@ let _octez_smart_rollup_node_lib_tests =
     [
       "canary";
       "test_context_gc";
+      "test_loser_mode";
       "test_operation_priority";
       "test_store";
       "test_wasm_2_0_0_dual_state";

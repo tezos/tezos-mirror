@@ -4204,16 +4204,18 @@ let test_refutation protocols ~kind =
              is the inbox level of the failure, the second integer is the
              message index of the failure, and the third integer is the
              index of the failing tick during the processing of this
-             message. *)
+             message. The input of the message is tick 0. *)
+          (* The PVM boots and reveals the metadata before the first message.
+             The input of this message is tick 2. *)
           ( "inbox_proof_at_genesis",
             refutation_scenario_parameters
-              ~loser_modes:["3 0 0"]
+              ~loser_modes:["3 0 2"]
               (inputs_for 10)
               ~final_level:80
               ~priority:`Priority_honest );
           ( "pvm_proof_at_genesis",
             refutation_scenario_parameters
-              ~loser_modes:["3 0 1"]
+              ~loser_modes:["3 0 0"]
               (inputs_for 10)
               ~final_level:80
               ~priority:`Priority_honest );
@@ -4258,22 +4260,23 @@ let test_refutation protocols ~kind =
               (inputs_for 10)
               ~final_level:80
               ~priority:`Priority_honest );
+          (* From level 4, message 2 is "1". It has 4 ticks after its input. *)
           ( "pvm_proof_2",
             refutation_scenario_parameters
-              ~loser_modes:["7 2 5"]
+              ~loser_modes:["7 2 3"]
               (inputs_for 7)
               ~final_level:80
               ~priority:`Priority_honest );
           ( "pvm_proof_3",
             refutation_scenario_parameters
-              ~loser_modes:["9 2 5"]
+              ~loser_modes:["9 2 3"]
               (inputs_for 7)
               ~final_level:80
               ~empty_levels:[4; 5]
               ~priority:`Priority_honest );
           ( "pvm_proof_second_period",
             refutation_scenario_parameters
-              ~loser_modes:["15 2 5"]
+              ~loser_modes:["15 2 3"]
               (inputs_for 18)
               ~final_level:80
               ~priority:`Priority_honest );
@@ -4294,7 +4297,7 @@ let test_refutation protocols ~kind =
               ~priority:`Priority_honest );
           ( "degraded_new",
             refutation_scenario_parameters
-              ~loser_modes:["7 2 5"]
+              ~loser_modes:["7 2 3"]
               (inputs_for 7)
               ~final_level:80
               ~bad_reveal_at:
@@ -4307,7 +4310,7 @@ let test_refutation protocols ~kind =
               ~priority:`Priority_honest );
           ( "degraded_ongoing",
             refutation_scenario_parameters
-              ~loser_modes:["7 2 5"]
+              ~loser_modes:["7 2 3"]
               (inputs_for 7)
               ~final_level:80
               ~bad_reveal_at:[21]
@@ -4315,13 +4318,13 @@ let test_refutation protocols ~kind =
               ~priority:`Priority_honest );
           ( "parallel_games_0",
             refutation_scenario_parameters
-              ~loser_modes:["3 0 0"; "3 0 1"]
+              ~loser_modes:["3 0 2"; "3 0 0"]
               (inputs_for 10)
               ~final_level:80
               ~priority:`Priority_honest );
           ( "parallel_games_1",
             refutation_scenario_parameters
-              ~loser_modes:["3 0 0"; "3 0 1"; "3 0 0"]
+              ~loser_modes:["3 0 2"; "3 0 0"; "3 0 2"]
               (inputs_for 10)
               ~final_level:200
               ~priority:`Priority_honest );
@@ -4342,50 +4345,62 @@ let test_refutation protocols ~kind =
               (inputs_for 10)
               ~final_level:80
               ~priority:`Priority_loser );
-          (* Echo kernel takes around 2,100 ticks to execute *)
+          (* The echo kernel decodes for 523 ticks, links and initialises
+             until tick 1,880 and evaluates until tick 3,172. *)
           (* Second tick of decoding *)
           ( "pvm_proof_0",
             refutation_scenario_parameters
-              ~loser_modes:["5 7 11_000_000_001"]
+              ~loser_modes:[wasm_kernel_run_loser_mode ~level:5 2]
               (inputs_for 10)
               ~final_level:80
               ~priority:`Priority_loser );
+          (* During initialisation *)
           ( "pvm_proof_1",
             refutation_scenario_parameters
-              ~loser_modes:["7 7 11_000_001_000"]
+              ~loser_modes:[wasm_kernel_run_loser_mode ~level:7 1_000]
               (inputs_for 10)
               ~final_level:80
               ~priority:`Priority_loser );
-          (* End of evaluation *)
+          (* Last tick of evaluation *)
           ( "pvm_proof_2",
             refutation_scenario_parameters
-              ~loser_modes:["7 7 22_000_002_000"]
+              ~loser_modes:[wasm_kernel_run_loser_mode ~level:7 3_172]
               (inputs_for 10)
               ~final_level:80
               ~priority:`Priority_loser );
-          (* During padding *)
+          (* During padding of the second kernel run *)
           ( "pvm_proof_3",
             refutation_scenario_parameters
-              ~loser_modes:["7 7 22_010_000_000"]
+              ~loser_modes:
+                [
+                  wasm_kernel_run_loser_mode
+                    ~level:7
+                    (ticks_per_snapshot + 10_000_000);
+                ]
               (inputs_for 10)
               ~final_level:80
               ~priority:`Priority_loser );
           (* Conflict in second commitment period *)
           ( "pvm_proof_second_period",
             refutation_scenario_parameters
-              ~loser_modes:["15 7 11_000_001_000"]
+              ~loser_modes:[wasm_kernel_run_loser_mode ~level:15 1_000]
               (inputs_for 16)
               ~final_level:80
               ~priority:`Priority_loser );
           ( "parallel_games_0",
             refutation_scenario_parameters
-              ~loser_modes:["4 0 0"; "5 7 11_000_000_001"]
+              ~loser_modes:["4 0 0"; wasm_kernel_run_loser_mode ~level:5 2]
               (inputs_for 10)
               ~final_level:80
               ~priority:`Priority_loser );
           ( "parallel_games_1",
             refutation_scenario_parameters
-              ~loser_modes:["4 0 0"; "7 7 22_000_002_000"; "7 7 22_000_002_000"]
+              ~loser_modes:
+                [
+                  "4 0 0";
+                  wasm_kernel_run_loser_mode ~level:7 3_172;
+                  wasm_kernel_run_loser_mode ~level:7 3_172;
+                ]
               (inputs_for 10)
               ~final_level:80
               ~priority:`Priority_loser );
@@ -5146,7 +5161,7 @@ let test_accuser protocols =
     ~commitment_period:10
     ~variant:"pvm_proof_2"
     (refutation_scenario_parameters
-       ~loser_modes:["7 7 22_000_002_000"]
+       ~loser_modes:[wasm_kernel_run_loser_mode ~level:7 3_172]
        (inputs_for 10)
        ~final_level:80
        ~priority:`Priority_honest)
