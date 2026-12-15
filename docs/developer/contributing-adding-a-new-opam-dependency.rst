@@ -23,12 +23,23 @@ To this end:
   in :src:`scripts/version.sh` in the variable ``opam_repository_tag``;
 - ``make build-deps`` and ``make build-dev-deps`` use the lock file and the hash
   to select dependencies;
-- the CI builds and uses Docker images using this information.
+- the CI jobs run in Docker images that contain the dependencies of the lock
+  file, as it was when the images were built;
+- each CI job that uses these dependencies first compares the lock file of its
+  commit with the one of its image. If they differ, the job runs
+  ``make build-deps`` to install the difference before it does anything else
+  (see :src:`scripts/ci/update_opam_switch.sh`).
 
 .. note::
 
     The CI Docker images contain additional dependencies
     such as ``odoc`` which are needed by the CI but not to build Octez.
+
+.. note::
+
+    The CI Docker images are not rebuilt by your MR. They are rebuilt and
+    adopted separately, by a change of ``base_images_tag`` in
+    :src:`ci/ci_version.sh`.
 
 The rest of this document explains the process of adding, removing or
 updating dependencies from the point-of-view of a developer (you). The
@@ -67,8 +78,9 @@ Making an MR
 
 Even though you can compile and run code locally, the CI will likely fail.
 This is because its set of available dependencies is now different from yours.
-You must follow the steps below in order to produce the necessary Docker images,
-allowing your work to eventually be merged.
+You must follow the steps below to update the lock file. The CI jobs then
+install the new dependencies themselves, so the pipeline of your MR tests your
+work with them.
 
 First, in your local copy of Octez, **update the**
 ``opam_repository_tag`` **variable in the** :src:`scripts/version.sh`
@@ -106,6 +118,21 @@ with a title along the lines of “CI: use dependency ``foo``”.
 
 Finally, **push these changes and open an MR**.
 
+What to expect in the CI
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+- **Jobs are slower.** As long as the lock file differs from the one of the CI
+  Docker images, each job installs the difference at its start. This takes
+  about a minute for one small package and up to 15 minutes when many packages
+  are rebuilt, for instance when ``dune`` changes. This lasts after the merge
+  too, on ``master`` and in every other MR, until the CI Docker images are
+  rebuilt and ``base_images_tag`` is updated. Ask the CI maintainers to do it
+  once your MR is merged.
+- **System packages are not installed.** If your dependency needs a system
+  package that is not in the CI Docker images, the jobs fail. The package must
+  first be added to the images (see :src:`images/ci`), in a separate MR, and
+  ``base_images_tag`` must be updated before your MR can pass.
+
 .. _tldr:
 
 TL;DR
@@ -127,3 +154,6 @@ As a merger there are no special steps to take:
 
 - You test, review, etc. the code.
 - You assign the Octez MR to Marge Bot.
+
+After the merge, CI jobs are slower until the CI Docker images are rebuilt and
+``base_images_tag`` is updated.
