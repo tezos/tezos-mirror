@@ -15,6 +15,10 @@ pub const MAX_KEY_NAME_BYTES: usize = 31;
 /// The name of the key which signs the plain signatures of the account.
 pub const DEFAULT_KEY_NAME: &str = "default";
 
+/// The name of the key which recovers the account if the network retires
+/// the schemes of its other keys.
+pub const RESCUE_KEY_NAME: &str = "rescue_key";
+
 /// Why a string is not a key name. Its message is the reason that L1 gives.
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 pub enum InvalidKeyNameReason {

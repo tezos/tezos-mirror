@@ -4,7 +4,7 @@
 
 //! Tezos operations
 
-use crate::key_name::{InvalidKeyNameReason, DEFAULT_KEY_NAME};
+use crate::key_name::{InvalidKeyNameReason, DEFAULT_KEY_NAME, RESCUE_KEY_NAME};
 use crate::lazy_storage_diff::LazyStorageDiffList;
 use crate::operation::{
     ManagerOperation, ManagerOperationContent, ManagerOperationContentConv,
@@ -209,6 +209,13 @@ pub enum StatefulAccountError {
     DuplicateKeyName(String),
     #[error("A keyring must have a key named {}.", DEFAULT_KEY_NAME)]
     MissingDefaultKey,
+    #[error("A keyring must have a key named {}.", RESCUE_KEY_NAME)]
+    MissingRescueKey,
+    #[error(
+        "The key {} of a keyring must be an SLH-DSA-SHA2-128s key.",
+        RESCUE_KEY_NAME
+    )]
+    RescueKeyNotSlhDsa,
     #[error("The keyring has no key named {name:?}; its keys are {known:?}.")]
     UnknownKeyName { name: String, known: Vec<String> },
     #[error("A keyring must keep at least one key.")]
