@@ -17,7 +17,7 @@ use rlp::{Decodable, Encodable, Rlp};
 use tezos_crypto_rs::hash::ContractKt1Hash;
 use tezos_data_encoding::{
     enc::{BinError, BinWriter},
-    nom::NomReader,
+    nom::{NomReader, NomResult},
     types::{Narith, Zarith},
 };
 use tezos_ethereum::rlp_helpers::{
@@ -40,6 +40,30 @@ const INFO_KEY: Key = Key::from_static(b"/info");
 // Key of the keyring of a stateful account, under
 // `key_to_implicit_account_prefix`, next to the info record.
 const KEYRING_KEY: Key = Key::from_static(b"/keyring");
+
+/// The keyring of an account as stored: its paid bytes as a little-endian
+/// `u32`, then its binary Micheline, written at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyringRecord {
+    pub keyring: Keyring,
+    /// The bytes of keyring storage the account paid for: the most bytes its
+    /// keyring ever used.
+    paid_bytes: u32,
+}
+
+impl NomReader<'_> for KeyringRecord {
+    fn nom_read(input: &[u8]) -> NomResult<'_, Self> {
+        let (rest, paid_bytes) = nom::number::complete::le_u32(input)?;
+        let (rest, keyring) = Keyring::nom_read(rest)?;
+        Ok((
+            rest,
+            Self {
+                keyring,
+                paid_bytes,
+            },
+        ))
+    }
+}
 
 /// Upper bound, in bytes, on a `Narith`-encoded balance or counter.
 /// Both hold values that fit in a `u64` in practice — balance is bounded
@@ -276,6 +300,7 @@ pub(crate) fn read_all_metered(
 }
 
 /// Snapshot of a contract's storage-space.
+#[derive(Debug, PartialEq)]
 pub struct StorageSpace {
     pub used_bytes: Zarith,
     pub allocated_bytes: Zarith,
@@ -1220,27 +1245,88 @@ impl TezosImplicitAccount {
         &self,
         tez_accounts: &impl KeySpace,
     ) -> Result<Option<Keyring>, KeySpaceError> {
+        Ok(tez_accounts
+            .read_nom::<KeyringRecord>(&self.keyring_key)?
+            .map(|record| record.keyring))
+    }
+
+    /// [Self::keyring], with the bytes the account paid for it.
+    ///
+    /// Fails with a read error when the stored record does not decode.
+    pub fn keyring_record(
+        &self,
+        tez_accounts: &impl KeySpace,
+    ) -> Result<Option<KeyringRecord>, KeySpaceError> {
         tez_accounts.read_nom(&self.keyring_key)
     }
 
-    /// Writes `keyring` as the keyring of the account, replacing the
-    /// previous one.
+    /// Writes `keyring` as the first keyring of the account, and records all
+    /// its bytes as paid. Returns the
+    /// bytes it uses as both `used_bytes` and `allocated_bytes`.
+    ///
+    /// The account must have no keyring: the bytes it paid for before are
+    /// overwritten.
     ///
     /// Fails with a write error when `keyring` does not encode, before any
     /// write, and when the keyspace refuses the write.
-    pub fn set_keyring(
+    pub fn install_keyring(
         &self,
         tez_accounts: &mut impl KeySpace,
         keyring: &Keyring,
-    ) -> Result<(), KeySpaceError> {
-        let storage = keyring.to_bytes().map_err(|e| {
+    ) -> Result<StorageSpace, KeySpaceError> {
+        self.write_keyring(tez_accounts, keyring, 0)
+    }
+
+    /// Writes `keyring` in place of `previous`, the record of the account
+    /// that the caller read.
+    ///
+    /// Returns the bytes that `keyring` uses, and as `allocated_bytes` the
+    /// bytes to pay: the bytes beyond the paid bytes of `previous`, or 0. The
+    /// paid bytes then become the larger of the two.
+    ///
+    /// Fails as [`Self::install_keyring`] does.
+    pub fn update_keyring(
+        &self,
+        tez_accounts: &mut impl KeySpace,
+        previous: &KeyringRecord,
+        keyring: &Keyring,
+    ) -> Result<StorageSpace, KeySpaceError> {
+        self.write_keyring(tez_accounts, keyring, previous.paid_bytes)
+    }
+
+    /// Writes the record of `keyring`, whose paid bytes are `paid_bytes` or
+    /// the bytes it uses when larger, in a single write.
+    fn write_keyring(
+        &self,
+        tez_accounts: &mut impl KeySpace,
+        keyring: &Keyring,
+        paid_bytes: u32,
+    ) -> Result<StorageSpace, KeySpaceError> {
+        let encode_error = |e| {
             KeySpaceError::write(
                 tez_accounts.name(),
                 &self.keyring_key,
                 WriteKind::Encode(e),
             )
-        })?;
-        tez_accounts.set(&self.keyring_key, &storage)
+        };
+        let storage = keyring.to_bytes().map_err(encode_error)?;
+        // As L1 counts them: with the 4 bytes of the length prefix with which
+        // L1 stores the keyring.
+        let used_bytes = u32::try_from(storage.len())
+            .ok()
+            .and_then(|len| len.checked_add(4))
+            .ok_or_else(|| encode_error(BinError::custom("keyring too large".into())))?;
+        let new_paid_bytes = paid_bytes.max(used_bytes);
+        tez_accounts.set(
+            &self.keyring_key,
+            [&new_paid_bytes.to_le_bytes()[..], &storage].concat(),
+        )?;
+        Ok(StorageSpace {
+            used_bytes: Zarith(BigInt::from(used_bytes)),
+            allocated_bytes: Zarith(BigInt::from(
+                new_paid_bytes.saturating_sub(paid_bytes),
+            )),
+        })
     }
 }
 
@@ -1334,18 +1420,20 @@ mod test {
         // The second keyring is written over the first.
         for keyring in [Keyring::of_default_key(keyring_key1()).unwrap(), changed] {
             account
-                .set_keyring(rk.tez_accounts_mut(), &keyring)
+                .write_keyring(rk.tez_accounts_mut(), &keyring, 0)
                 .unwrap();
             let storage = keyring.to_bytes().unwrap();
+            let paid_bytes = (storage.len() as u32 + 4).to_le_bytes();
             assert_eq!(account.keyring(rk.tez_accounts()).unwrap(), Some(keyring));
-            // Under the account, next to its info record.
+            // Under the account, next to its info record, after its paid
+            // bytes.
             let at = |suffix: &str| {
                 let path =
                     format!("/tezosx/tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx/{suffix}");
                 rk.tez_accounts()
                     .get(&Key::from_bytes(path.as_bytes()).unwrap())
             };
-            assert_eq!(at("keyring"), Some(storage));
+            assert_eq!(at("keyring"), Some([&paid_bytes[..], &storage].concat()));
         }
     }
 
@@ -1357,10 +1445,119 @@ mod test {
             &PublicKeyHash::from_b58check("tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx")
                 .unwrap(),
         );
-        rk.tez_accounts_mut()
-            .set(&account.keyring_key, [0xde, 0xad])
+        // Cut in its paid bytes, then paid bytes with no keyring after them.
+        for stored in [vec![0xde, 0xad], vec![0; 4]] {
+            rk.tez_accounts_mut()
+                .set(&account.keyring_key, &stored)
+                .unwrap();
+            assert!(account.keyring(rk.tez_accounts()).is_err());
+        }
+    }
+
+    /// The keyring `default` and, after it, the keys `k2`, ... in `others`.
+    fn keyring_of(others: &[&str]) -> Keyring {
+        let mut keyring = Keyring::of_default_key(keyring_key1()).unwrap();
+        for (i, key) in others.iter().enumerate() {
+            keyring
+                .add_key(
+                    &format!("k{}", i + 2),
+                    PublicKey::from_b58check(key).unwrap(),
+                )
+                .unwrap();
+        }
+        keyring
+    }
+
+    const SPPK: &str = "sppk7cdA7Afj8MvuBFrP6KsTLfbM5DtH9GwYaRZwCf5tBVCz6UKGQFR";
+    const EDPK2: &str = "edpktzNbDAUjUk697W7gYg2CRuBQjyPxbEg8dLccYYwKSKvkPvjtV9";
+    const EDPK3: &str = "edpkuTXkJDGcFd5nh6VvMz8phXxU3Bi7h6hqgywNFi1vZTfQNnS1RV";
+
+    /// The bytes `keyring` uses.
+    fn used(keyring: &Keyring) -> Zarith {
+        Zarith(BigInt::from(keyring.to_bytes().unwrap().len() + 4))
+    }
+
+    fn space(used_bytes: &Zarith, allocated_bytes: u64) -> StorageSpace {
+        StorageSpace {
+            used_bytes: used_bytes.clone(),
+            allocated_bytes: Zarith(BigInt::from(allocated_bytes)),
+        }
+    }
+
+    fn account() -> TezosImplicitAccount {
+        implicit(
+            &PublicKeyHash::from_b58check("tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx")
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn an_installed_keyring_pays_for_all_its_bytes() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let account = account();
+        let keyring = keyring_of(&[]);
+        // `{ Pair "default" 0x00<32 bytes> }`: the sequence (5 bytes), the
+        // pair (2), the name (12) and the key (38), with a 4-byte length
+        // prefix.
+        let size = Zarith(BigInt::from(61));
+        assert_eq!(used(&keyring), size);
+        assert_eq!(
+            account
+                .install_keyring(rk.tez_accounts_mut(), &keyring)
+                .unwrap(),
+            space(&size, 61)
+        );
+        assert_eq!(
+            account.keyring_record(rk.tez_accounts()).unwrap(),
+            Some(KeyringRecord {
+                keyring,
+                paid_bytes: 61
+            })
+        );
+    }
+
+    #[test]
+    fn a_keyring_pays_only_for_its_growth_beyond_its_paid_bytes() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let account = account();
+        let one = keyring_of(&[]);
+        let two = keyring_of(&[SPPK]);
+        let three = keyring_of(&[SPPK, EDPK2]);
+        let four = keyring_of(&[SPPK, EDPK2, EDPK3]);
+        let size = |keyring: &Keyring| u32::try_from(used(keyring).0).unwrap();
+        account
+            .install_keyring(rk.tez_accounts_mut(), &one)
             .unwrap();
-        assert!(account.keyring(rk.tez_accounts()).is_err());
+        // (keyring, bytes to pay, paid bytes after)
+        let steps = [
+            // It grows: it pays for the growth.
+            (&three, size(&three) - size(&one), size(&three)),
+            // It shrinks: it pays nothing and keeps its paid bytes.
+            (&one, 0, size(&three)),
+            // It grows back within its paid bytes: it pays nothing.
+            (&two, 0, size(&three)),
+            (&three, 0, size(&three)),
+            // It grows beyond them: it pays for the excess only.
+            (&four, size(&four) - size(&three), size(&four)),
+        ];
+        for (keyring, to_pay, paid_bytes) in steps {
+            let previous = account.keyring_record(rk.tez_accounts()).unwrap().unwrap();
+            assert_eq!(
+                account
+                    .update_keyring(rk.tez_accounts_mut(), &previous, keyring)
+                    .unwrap(),
+                space(&used(keyring), u64::from(to_pay))
+            );
+            assert_eq!(
+                account.keyring_record(rk.tez_accounts()).unwrap(),
+                Some(KeyringRecord {
+                    keyring: keyring.clone(),
+                    paid_bytes
+                })
+            );
+        }
     }
 
     /// Makes sure that every key of an originated account resolves to its
