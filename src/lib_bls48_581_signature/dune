@@ -1,0 +1,51 @@
+; This file was automatically generated, do not edit.
+; Edit file manifest/main.ml instead.
+
+(library
+ (name bls48_581_signature)
+ (public_name octez-libs.bls48-581-signature)
+ (instrumentation (backend bisect_ppx))
+ (libraries
+  zarith
+  hex)
+ (library_flags (:standard -linkall))
+ (modules bls48_581_signature)
+ (foreign_stubs
+  (language c)
+  (flags
+   (:standard
+    -include
+    bls48_581_prefix.h
+    -O3
+    -fwrapv
+    -Wno-unused-variable
+    -Wno-array-parameter
+    -Wno-unknown-warning-option))
+  (names
+   bls48_581_stubs
+   big_584_60
+   fp_BLS48581
+   fp2_BLS48581
+   fp4_BLS48581
+   fp8_BLS48581
+   fp16_BLS48581
+   fp48_BLS48581
+   ecp_BLS48581
+   ecp8_BLS48581
+   pair8_BLS48581
+   rom_field_BLS48581
+   rom_curve_BLS48581
+   hash
+   hmac
+   oct
+   rand)))
+
+(data_only_dirs miracl)
+
+(copy_files miracl/*.{c,h})
+
+(rule
+ (alias runtest)
+ (package octez-libs)
+ (deps check_symbols.sh libbls48_581_signature_stubs.a)
+ (action (run sh check_symbols.sh libbls48_581_signature_stubs.a)))
