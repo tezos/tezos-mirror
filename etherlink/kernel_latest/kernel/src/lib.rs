@@ -523,9 +523,7 @@ mod tests {
     use tezos_smart_rollup::types::Entrypoint;
     use tezos_smart_rollup_encoding::inbox::ExternalMessageFrame;
     use tezos_smart_rollup_encoding::smart_rollup::SmartRollupAddress;
-    use tezos_smart_rollup_host::path::RefPath;
-    use tezos_smart_rollup_host::storage::StorageV1;
-    use tezos_smart_rollup_keyspace::KeySpace;
+    use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceLoader};
     use tezos_smart_rollup_mock::TransferMetadata;
 
     const DUMMY_CHAIN_ID: U256 = U256::one();
@@ -742,10 +740,17 @@ mod tests {
         assert_eq!(expected_message, decoded_message);
     }
 
-    /// Returns the miner of the block that a run makes with `pool` at `pool_path`.
-    fn miner_of_a_block_with_pool_address_at(pool_path: &[u8], pool: H160) -> H160 {
+    /// Returns the miner of the block that a run makes with `pool` at
+    /// `/sequencer_pool_address` of the keyspace `name`. The tests spell out the
+    /// name and the key: the EVM node reads this path.
+    fn miner_of_a_block_with_pool_address_at(name: &str, pool: H160) -> H160 {
         let mut host = MockKernelHost::default();
-        host.store_write_all(&RefPath::assert_from(pool_path), pool.as_bytes())
+        host.load_or_create(name.parse().unwrap())
+            .unwrap()
+            .set(
+                &Key::from_static(b"/sequencer_pool_address"),
+                pool.as_bytes(),
+            )
             .unwrap();
         {
             let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -771,17 +776,11 @@ mod tests {
     fn block_miner_is_the_pool_address_of_the_common_world_state() {
         let pool = H160::from_low_u64_be(0x9001);
         assert_eq!(
-            miner_of_a_block_with_pool_address_at(
-                b"/common_world_state/sequencer_pool_address",
-                pool
-            ),
+            miner_of_a_block_with_pool_address_at("/common_world_state", pool),
             pool
         );
         assert_eq!(
-            miner_of_a_block_with_pool_address_at(
-                b"/evm/world_state/sequencer_pool_address",
-                pool
-            ),
+            miner_of_a_block_with_pool_address_at("/evm/world_state", pool),
             H160::zero()
         );
     }
