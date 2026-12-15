@@ -8,7 +8,7 @@ use tezos_data_encoding::types::Narith;
 use tezos_evm_logging::{log, Level::*};
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_protocol::contract::Contract;
-use tezos_smart_rollup::types::{PublicKey, PublicKeyHash};
+use tezos_smart_rollup::types::PublicKey;
 use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezos_tezlink::{
@@ -16,11 +16,10 @@ use tezos_tezlink::{
         serialize_unsigned_operation, ManagerOperation, ManagerOperationContent,
         ManagerOperationContentConv, ManagerOperationField, OperationContent,
     },
-    operation_result::{
-        Balance, CounterError, OperationError, UpdateOrigin, ValidityError,
-    },
+    operation_result::{CounterError, OperationError, ValidityError},
 };
 use tezosx_journal::TezosXJournal;
+use tezosx_token::{Giver, Receiver, Sink, TezosHolder, Token, TokenError};
 
 use crate::{
     account_storage::{
@@ -28,6 +27,7 @@ use crate::{
     },
     context,
     gas::TezlinkOperationGas,
+    ledger::{tezos_receipt, AccountsLedger, AccountsLedgerError},
     scope::{Close, ValidationScope},
     storage_fees::HARD_STORAGE_LIMIT_PER_OPERATION,
     BalanceUpdate,
@@ -72,48 +72,46 @@ fn check_and_increment_counter(
     }
 }
 
-/// Prepares balance updates when accounting fees in the format expected by the Tezos operation.
-/// No updates on a zero amount.
-fn compute_fees_balance_updates(
-    source: &PublicKeyHash,
-    amount: Mutez,
-) -> Vec<BalanceUpdate> {
-    if amount == Mutez::ZERO {
-        return vec![];
-    }
-    let changes: i64 = amount.into();
-    let source_update = BalanceUpdate {
-        balance: Balance::Account(Contract::Implicit(source.clone())),
-        changes: -changes,
-        update_origin: UpdateOrigin::BlockApplication,
-    };
-    let block_fees = BalanceUpdate {
-        balance: Balance::BlockFees,
-        changes,
-        update_origin: UpdateOrigin::BlockApplication,
-    };
-    vec![source_update, block_fees]
-}
-
-/// Debit `fee` from `source`, and return the receipt entries of the debit.
-/// A zero fee has none.
+/// Move `fee` from `source` into [`Sink::BlockFees`], and return the
+/// receipt entries of the move. A zero fee moves nothing and has none.
 ///
 /// Fails with [`ValidityError::CantPayFees`] when `source` does not hold
-/// `fee`.
+/// `fee`. Failures the move cannot produce are reported as
+/// [`ValidityError::UnexpectedTokenFailure`].
 fn debit_fee(
     tez_accounts: &mut impl KeySpace,
-    source: &TezosImplicitAccount,
+    source: &Contract,
     fee: Mutez,
 ) -> Result<Vec<BalanceUpdate>, ValidityError> {
-    let balance = source
-        .balance(tez_accounts)?
-        .checked_sub(fee)
-        .map_err(|_| ValidityError::CantPayFees(fee))?;
-    // TODO: https://linear.app/tezos/issue/ENG-20
-    //   Debit the fee through the token module.
-    #[allow(clippy::disallowed_methods)]
-    source.set_balance(tez_accounts, &balance)?;
-    Ok(compute_fees_balance_updates(source.pkh(), fee))
+    let updates = Token::transfer_mutez(
+        &mut AccountsLedger::new(tez_accounts),
+        Giver::Holder(TezosHolder::Account(source.clone())),
+        Receiver::Burn(Sink::BlockFees),
+        fee,
+    )
+    .map_err(|error| match error {
+        TokenError::Backend(AccountsLedgerError::KeySpace(error)) => {
+            ValidityError::KeySpace(error)
+        }
+        TokenError::Backend(AccountsLedgerError::Key(error)) => error.into(),
+        TokenError::BalanceTooLow { .. } => ValidityError::CantPayFees(fee),
+        // Besides storage, only the source's balance can fail this move: it
+        // credits no holder, and the Michelson ledger takes any amount into
+        // this sink.
+        // TODO: https://linear.app/tezos/issue/ENG-530
+        //   Remove the unreachable cases once the token module's types
+        //   exclude them.
+        TokenError::BalanceOverflow { .. }
+        | TokenError::NotDrained { .. }
+        | TokenError::Backend(AccountsLedgerError::UnsupportedSink(_)) => {
+            ValidityError::UnexpectedTokenFailure(format!("{error:?}"))
+        }
+    })?;
+    // Receipts show both ends of the move: the source, and the sink as the
+    // block fees.
+    tezos_receipt(updates).map_err(|account| {
+        ValidityError::UnexpectedTokenFailure(format!("no Tezos balance for {account:?}"))
+    })
 }
 
 /// In order to validate an operation, we need to check its signature,
@@ -455,10 +453,11 @@ pub fn execute_validation<Host: StorageV1 + KeySpaceLoader>(
         required_fees,
     )
     .map_err(OperationError::Validation)?;
+    let source = Contract::Implicit(batch.source_account.pkh().clone());
     ValidationScope::run(rk, journal, |tez_accounts| {
         for operation in &mut batch.validated_operations {
             operation.balance_updates.extend(
-                debit_fee(tez_accounts, &batch.source_account, operation.fee)
+                debit_fee(tez_accounts, &source, operation.fee)
                     .map_err(OperationError::Validation)?,
             );
         }

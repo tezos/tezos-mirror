@@ -3054,8 +3054,8 @@ fn apply_fee_refund(
         source_pkh
     );
 
-    // Record balance updates in the receipt (same ordering as
-    // compute_fees_balance_updates: Account first, BlockFees second).
+    // Record balance updates in the receipt (same ordering as the debit
+    // of the fee: Account first, BlockFees second).
     let contract = Contract::Implicit(source_pkh);
     let receipt = &mut first_op.operation_with_metadata.receipt;
     receipt.push_balance_update(BalanceUpdate {
