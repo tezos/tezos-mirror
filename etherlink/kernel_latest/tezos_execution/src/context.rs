@@ -25,11 +25,7 @@ use tezosx_types::TezosXRuntimeError;
 pub fn implicit_from_public_key_hash(
     pkh: &PublicKeyHash,
 ) -> Result<TezosImplicitAccount, KeyError> {
-    let key = crate::account_storage::key_to_tezos_account(pkh)?;
-    Ok(TezosImplicitAccount {
-        pkh: pkh.clone(),
-        key,
-    })
+    TezosImplicitAccount::from_pkh(pkh)
 }
 
 /// Resolve the implicit account backing a [`Contract`].

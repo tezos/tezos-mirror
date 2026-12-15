@@ -36,6 +36,12 @@ impl KeyName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Returns the key name `name`, without checking it. `name` must follow
+    /// the rule of [`KeyName`].
+    pub fn new_unchecked(name: String) -> Self {
+        Self(name)
+    }
 }
 
 /// Why `name` is not a key name, if it is not: it is empty, longer than

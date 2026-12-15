@@ -10,6 +10,7 @@ use crate::consume_storage_read_milligas;
 use crate::context::{code, contracts};
 use crate::enshrined_contracts::{self, EnshrinedContracts};
 use crate::gas::TezlinkOperationGas;
+use crate::stateful_account::Keyring;
 use num_bigint::BigInt;
 use primitive_types::U256;
 use rlp::{Decodable, Encodable, Rlp};
@@ -35,6 +36,10 @@ use tezosx_types::{Mutez, MutezError, StorageReadErrorKind};
 // Key of the RLP info record, under `key_to_implicit_account_prefix`. The
 // record holds the balance, the counter and, after a reveal, the public key.
 const INFO_KEY: Key = Key::from_static(b"/info");
+
+// Key of the keyring of a stateful account, under
+// `key_to_implicit_account_prefix`, next to the info record.
+const KEYRING_KEY: Key = Key::from_static(b"/keyring");
 
 /// Upper bound, in bytes, on a `Narith`-encoded balance or counter.
 /// Both hold values that fit in a `u64` in practice — balance is bounded
@@ -1059,6 +1064,8 @@ pub struct TezosImplicitAccount {
     /// Key of the account's RLP info record in the accounts keyspace, as
     /// [`key_to_tezos_account`] derives it from `pkh`.
     pub(crate) key: Key,
+    /// Key of the keyring of the account, `/keyring` under its prefix.
+    keyring_key: Key,
 }
 
 impl TezosAccount for TezosImplicitAccount {
@@ -1088,6 +1095,18 @@ impl TezosAccount for TezosImplicitAccount {
 }
 
 impl TezosImplicitAccount {
+    /// The implicit account `pkh`, with the keys of its records.
+    ///
+    /// Fails with a [`KeyError`] when a key of the account is not a valid key.
+    pub(crate) fn from_pkh(pkh: &PublicKeyHash) -> Result<Self, KeyError> {
+        let prefix = key_to_implicit_account_prefix(pkh)?;
+        Ok(Self {
+            pkh: pkh.clone(),
+            key: prefix.concat(&INFO_KEY)?,
+            keyring_key: prefix.concat(&KEYRING_KEY)?,
+        })
+    }
+
     pub fn pkh(&self) -> &PublicKeyHash {
         &self.pkh
     }
@@ -1193,6 +1212,36 @@ impl TezosImplicitAccount {
         )?;
         Ok(false)
     }
+
+    /// Returns the keyring of the account, if it has one.
+    ///
+    /// Fails with a read error when the stored keyring does not decode.
+    pub fn keyring(
+        &self,
+        tez_accounts: &impl KeySpace,
+    ) -> Result<Option<Keyring>, KeySpaceError> {
+        tez_accounts.read_nom(&self.keyring_key)
+    }
+
+    /// Writes `keyring` as the keyring of the account, replacing the
+    /// previous one.
+    ///
+    /// Fails with a write error when `keyring` does not encode, before any
+    /// write, and when the keyspace refuses the write.
+    pub fn set_keyring(
+        &self,
+        tez_accounts: &mut impl KeySpace,
+        keyring: &Keyring,
+    ) -> Result<(), KeySpaceError> {
+        let storage = keyring.to_bytes().map_err(|e| {
+            KeySpaceError::write(
+                tez_accounts.name(),
+                &self.keyring_key,
+                WriteKind::Encode(e),
+            )
+        })?;
+        tez_accounts.set(&self.keyring_key, &storage)
+    }
 }
 
 #[cfg(test)]
@@ -1256,6 +1305,62 @@ mod test {
     /// Build the originated account for `contract` under the test root.
     fn originated(contract: &Contract) -> TezosOriginatedAccount {
         originated_from_contract(contract).expect("originated account resolution")
+    }
+
+    fn keyring_key1() -> PublicKey {
+        PublicKey::from_b58check("edpkuBknW28nW72KG6RoHtYW7p12T6GKc7nAbwYX5m8Wd9sDVC9yav")
+            .unwrap()
+    }
+
+    #[test]
+    fn a_written_keyring_is_read() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let account = implicit(
+            &PublicKeyHash::from_b58check("tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx")
+                .unwrap(),
+        );
+        assert_eq!(account.keyring(rk.tez_accounts()).unwrap(), None);
+        let mut changed = Keyring::of_default_key(keyring_key1()).unwrap();
+        changed
+            .add_key(
+                "k2",
+                PublicKey::from_b58check(
+                    "sppk7cdA7Afj8MvuBFrP6KsTLfbM5DtH9GwYaRZwCf5tBVCz6UKGQFR",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        // The second keyring is written over the first.
+        for keyring in [Keyring::of_default_key(keyring_key1()).unwrap(), changed] {
+            account
+                .set_keyring(rk.tez_accounts_mut(), &keyring)
+                .unwrap();
+            let storage = keyring.to_bytes().unwrap();
+            assert_eq!(account.keyring(rk.tez_accounts()).unwrap(), Some(keyring));
+            // Under the account, next to its info record.
+            let at = |suffix: &str| {
+                let path =
+                    format!("/tezosx/tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx/{suffix}");
+                rk.tez_accounts()
+                    .get(&Key::from_bytes(path.as_bytes()).unwrap())
+            };
+            assert_eq!(at("keyring"), Some(storage));
+        }
+    }
+
+    #[test]
+    fn a_corrupted_keyring_is_a_read_error() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let account = implicit(
+            &PublicKeyHash::from_b58check("tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx")
+                .unwrap(),
+        );
+        rk.tez_accounts_mut()
+            .set(&account.keyring_key, [0xde, 0xad])
+            .unwrap();
+        assert!(account.keyring(rk.tez_accounts()).is_err());
     }
 
     /// Makes sure that every key of an originated account resolves to its
