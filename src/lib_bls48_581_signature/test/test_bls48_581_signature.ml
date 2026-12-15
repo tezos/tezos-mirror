@@ -811,6 +811,105 @@ let test_threshold () =
 (* The hash to G2 of recent messages is cached: results must not depend on
    whether a hash comes from the cache. *)
 
+module C = Internal_for_tests
+
+let test_hash_cache_hit () =
+  let sk = fresh_sk () in
+  let pk = MinPk.derive_pk sk in
+  let msg = rand_bytes 78 in
+  C.clear_hash_cache () ;
+  let s_miss = MinPk.Pop.sign sk msg in
+  check_bool "cached" true (C.hash_cache_length () = 1) ;
+  let s_hit = MinPk.Pop.sign sk msg in
+  check_bytes
+    "same signature, cached or not"
+    (MinPk.signature_to_bytes s_miss)
+    (MinPk.signature_to_bytes s_hit) ;
+  check_bool "verifies, cached" true (MinPk.Pop.verify pk msg s_hit) ;
+  C.clear_hash_cache () ;
+  check_bool "verifies, not cached" true (MinPk.Pop.verify pk msg s_hit) ;
+  check_bool "hash computed once" true (C.hash_cache_length () = 1)
+
+(* Keys are copies: mutating the caller's message afterwards must not make
+   the cache answer for the old message. *)
+let test_hash_cache_key_copied () =
+  let sk = fresh_sk () in
+  let pk = MinPk.derive_pk sk in
+  let msg = rand_bytes 78 in
+  let original = Bytes.copy msg in
+  C.clear_hash_cache () ;
+  let s = MinPk.Pop.sign sk msg in
+  Bytes.set msg 0 (Char.chr (Char.code (Bytes.get msg 0) lxor 1)) ;
+  check_bool "mutated message" false (MinPk.Pop.verify pk msg s) ;
+  check_bool "original message" true (MinPk.Pop.verify pk original s)
+
+(* The tag is part of the key: a cached hash of one scheme does not serve
+   another. *)
+let test_hash_cache_dst () =
+  let sk = fresh_sk () in
+  let pk = MinPk.derive_pk sk in
+  let msg = rand_bytes 78 in
+  C.clear_hash_cache () ;
+  let basic = MinPk.Basic.sign sk msg in
+  let pop = MinPk.Pop.sign sk msg in
+  check_bool "two entries" true (C.hash_cache_length () = 2) ;
+  check_bool "Basic verifies" true (MinPk.Basic.verify pk msg basic) ;
+  check_bool "Pop verifies" true (MinPk.Pop.verify pk msg pop) ;
+  check_bool "Basic is not Pop" false (MinPk.Pop.verify pk msg basic) ;
+  check_bool "Pop is not Basic" false (MinPk.Basic.verify pk msg pop)
+
+let test_hash_cache_bounded () =
+  let sk = fresh_sk () in
+  let pk = MinPk.derive_pk sk in
+  C.clear_hash_cache () ;
+  for _ = 1 to 2 * C.hash_cache_capacity do
+    let msg = rand_bytes 32 in
+    check_bool "verifies" true (MinPk.Pop.verify pk msg (MinPk.Pop.sign sk msg))
+  done ;
+  check_bool
+    "at most capacity entries"
+    true
+    (C.hash_cache_length () = C.hash_cache_capacity) ;
+  (* Large messages are not kept. *)
+  C.clear_hash_cache () ;
+  let large = rand_bytes 5000 in
+  check_bool
+    "large message"
+    true
+    (MinPk.Pop.verify pk large (MinPk.Pop.sign sk large)) ;
+  check_bool "large message not kept" true (C.hash_cache_length () = 0)
+
+(* A hit moves its entry to the front: a message checked again and again is
+   never evicted while new messages fill the cache; without hits, it is. (A
+   miss would put it back at the front, hence the check before each use.) *)
+let test_hash_cache_lru () =
+  let sk = fresh_sk () in
+  let pk = MinPk.derive_pk sk in
+  let hot = rand_bytes 78 in
+  let s_hot = MinPk.Pop.sign sk hot in
+  let still_cached ~touch =
+    C.clear_hash_cache () ;
+    check_bool "hot verifies" true (MinPk.Pop.verify pk hot s_hot) ;
+    let always = ref true in
+    for _ = 1 to 2 * C.hash_cache_capacity do
+      let msg = rand_bytes 32 in
+      check_bool
+        "verifies"
+        true
+        (MinPk.Pop.verify pk msg (MinPk.Pop.sign sk msg)) ;
+      always := !always && C.hash_cache_mem hot ;
+      if touch then
+        check_bool "hot verifies" true (MinPk.Pop.verify pk hot s_hot)
+    done ;
+    check_bool
+      "at most capacity entries"
+      true
+      (C.hash_cache_length () <= C.hash_cache_capacity) ;
+    !always
+  in
+  check_bool "kept while used" true (still_cached ~touch:true) ;
+  check_bool "evicted when not used" false (still_cached ~touch:false)
+
 let () =
   Random.self_init () ;
   Alcotest.run
@@ -865,5 +964,16 @@ let () =
             "share_secret_key arguments"
             `Quick
             test_share_secret_key_arguments;
+        ] );
+      ( "hash cache",
+        [
+          Alcotest.test_case "hit" `Quick test_hash_cache_hit;
+          Alcotest.test_case "keys are copies" `Quick test_hash_cache_key_copied;
+          Alcotest.test_case "tags" `Quick test_hash_cache_dst;
+          Alcotest.test_case "bounded" `Quick test_hash_cache_bounded;
+          Alcotest.test_case
+            "least recently used evicted"
+            `Quick
+            test_hash_cache_lru;
         ] );
     ]

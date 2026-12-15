@@ -168,13 +168,72 @@ let hash_to_g2 ~dst msg =
   Stubs.hash_to_g2 out msg dst ;
   out
 
-(* [hash_raw ~dst msg] hashes [msg] to G2, in the uncompressed form of the
-   stubs: signing and verifying reload it without the square root of a
-   decompression. *)
-let hash_raw ~dst msg =
-  let point = Bytes.create (1 + (2 * g2_size_in_bytes)) in
-  Stubs.hash_to_g2_raw point msg dst ;
-  point
+(* Hashing to G2 is about 40% of the cost of a signature check and 70% of
+   the cost of signing, and many signatures are on the same message: all the
+   attestations of a block, for instance. [Hash_cache] keeps the hashes of the
+   last few messages, in the uncompressed form of the stubs.
+
+   The cache is bounded ([capacity] entries of at most [max_msg_size] bytes of
+   message). Its keys are private copies: callers may mutate their bytes
+   afterwards. Its points are computed here, never taken from outside, and
+   never handed out. It is an immutable list in an [Atomic.t]: concurrent
+   domains may lose each other's insertions, which costs a recomputation and
+   nothing else. *)
+module Hash_cache = struct
+  let capacity = 8
+
+  let max_msg_size = 4096
+
+  let raw_size = 1 + (2 * g2_size_in_bytes)
+
+  type entry = {dst : Bytes.t; msg : Bytes.t; point : Bytes.t}
+
+  let entries : entry list Atomic.t = Atomic.make []
+
+  let rec take n = function x :: l when n > 0 -> x :: take (n - 1) l | _ -> []
+
+  let hash ~dst msg =
+    match
+      List.find_opt
+        (fun e -> Bytes.equal e.msg msg && Bytes.equal e.dst dst)
+        (Atomic.get entries)
+    with
+    | Some e ->
+        (* Move to front: the least recently used entry is evicted. An
+           entry stays only if it is used again before [capacity] other
+           messages are hashed: one aggregate check over [capacity] distinct
+           messages or keys, or a peer sending [capacity] new messages,
+           flushes it. The gain is a best case. *)
+        (match Atomic.get entries with
+        | first :: _ when first == e -> ()
+        | current ->
+            Atomic.set
+              entries
+              (e :: take (capacity - 1) (List.filter (fun x -> x != e) current))) ;
+        e.point
+    | None ->
+        (* The key is copied before hashing, and the copy is hashed: the
+           stub runs without the runtime lock, and another domain could
+           change the caller's bytes meanwhile. The cache would then keep the
+           hash of one message under another. *)
+        let cached = Bytes.length msg <= max_msg_size in
+        let msg = if cached then Bytes.copy msg else msg in
+        let dst = Bytes.copy dst in
+        let point = Bytes.create raw_size in
+        Stubs.hash_to_g2_raw point msg dst ;
+        if cached then
+          Atomic.set
+            entries
+            ({dst; msg; point} :: take (capacity - 1) (Atomic.get entries)) ;
+        point
+
+  let clear () = Atomic.set entries []
+
+  let length () = List.length (Atomic.get entries)
+
+  let mem msg =
+    List.exists (fun e -> Bytes.equal e.msg msg) (Atomic.get entries)
+end
 
 (* Lagrange coefficients at 0 for the points [ids]: l_i = prod_{j <> i} x_j /
    (x_j - x_i) mod r. Identifiers are public, Zarith is fine here. *)
@@ -272,9 +331,9 @@ module MinPk = struct
 
   let core_sign sk msg dst =
     let s = Bytes.create signature_size_in_bytes in
-    (* The stub fails only on a malformed hash, which [hash_raw] never
+    (* The stub fails only on a malformed hash, which [Hash_cache] never
        produces. *)
-    if not (Stubs.sign s sk (hash_raw ~dst msg)) then
+    if not (Stubs.sign s sk (Hash_cache.hash ~dst msg)) then
       invalid_arg "Bls48_581_signature: invalid hashed message" ;
     s
 
@@ -282,7 +341,7 @@ module MinPk = struct
     let pks, msgs = List.split pks_with_msgs in
     Stubs.core_aggregate_verify
       (Array.of_list pks)
-      (Array.of_list (List.map (hash_raw ~dst) msgs))
+      (Array.of_list (List.map (Hash_cache.hash ~dst) msgs))
       signature
 
   let core_verify pk msg signature dst =
@@ -393,6 +452,14 @@ module Internal_for_tests = struct
     let b = Bytes.create sk_size_in_bytes in
     Stubs.order b ;
     z_of_scalar b
+
+  let hash_cache_capacity = Hash_cache.capacity
+
+  let hash_cache_length = Hash_cache.length
+
+  let clear_hash_cache = Hash_cache.clear
+
+  let hash_cache_mem = Hash_cache.mem
 
   let expand_message_xmd ~dst msg len =
     let out = Bytes.create len in

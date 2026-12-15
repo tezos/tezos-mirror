@@ -231,4 +231,17 @@ module Internal_for_tests : sig
       with SHA-512, as used by {!Primitive.hash_to_g2}.
       @raise Invalid_argument unless [0 < len <= 255 * 64]. *)
   val expand_message_xmd : dst:Bytes.t -> Bytes.t -> int -> Bytes.t
+
+  (** The number of messages whose hash to G2 the library keeps. *)
+  val hash_cache_capacity : int
+
+  (** The number of messages whose hash to G2 the library keeps now. *)
+  val hash_cache_length : unit -> int
+
+  (** Forgets the hashes to G2 the library keeps. *)
+  val clear_hash_cache : unit -> unit
+
+  (** Whether the library keeps the hash to G2 of the message [msg], under
+      any tag. *)
+  val hash_cache_mem : Bytes.t -> bool
 end

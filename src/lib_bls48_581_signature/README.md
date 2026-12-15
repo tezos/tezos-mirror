@@ -104,6 +104,31 @@ to BLS48-581:
   (checked during the review). The tests compare both with [r]P = 0 on random
   points and on points of small order.
 
+### Hash cache
+
+Hashing to G2 is about 40% of a signature check and 70% of signing, and
+many signatures are on the same message: every attestation of a block signs
+the same bytes. The library keeps the hashes of the last 8 messages (of at
+most 4 KiB each), keyed by tag and message. A hit moves its entry to the
+front, and the least recently used entry goes. A message stays only if it is
+used again before 8 other messages are hashed: one aggregate check over 8
+distinct messages or keys (each proof of possession is over its own key), or
+8 new messages from a peer, flush it. The gains are a best case. Gas and
+timing models must assume a miss: a peer can always send a message never seen
+before.
+
+- The keys are copies, taken before hashing, and the copy is what is hashed:
+  a caller changing its bytes during the hash (another domain) cannot store
+  the hash of one message under another. The cached points are computed by
+  the library and never returned: no caller can change what the cache
+  answers.
+- The points are kept uncompressed, so a hit costs a curve equation check
+  rather than a square root.
+- The cache is an immutable list in an `Atomic.t`: domains can share it,
+  and a lost insertion only costs a recomputation.
+- Results do not depend on the cache; only the time does. Timing reveals at
+  most whether a public message was hashed recently.
+
 ### Runtime lock
 
 The long computations (decoding with a subgroup check, hashing to G2,
