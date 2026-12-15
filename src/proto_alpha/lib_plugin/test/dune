@@ -18,7 +18,8 @@
   octez-protocol-alpha-libs.plugin
   tezos-protocol-alpha.protocol
   tezos-protocol-alpha.parameters
-  octez-protocol-alpha-libs.test-helpers)
+  octez-protocol-alpha-libs.test-helpers
+  octez-protocol-alpha-libs.smart-rollup)
  (library_flags (:standard -linkall))
  (flags
   (:standard)
@@ -33,13 +34,15 @@
   -open Tezos_protocol_alpha
   -open Tezos_protocol_alpha.Protocol
   -open Tezos_protocol_alpha_parameters
-  -open Tezos_alpha_test_helpers)
+  -open Tezos_alpha_test_helpers
+  -open Tezos_smart_rollup_alpha)
  (modules
   helpers
   test_conflict_handler
   test_consensus_filter
   test_fee_needed_to_overtake
-  test_fee_needed_to_replace_by_fee))
+  test_fee_needed_to_replace_by_fee
+  test_relabelled_inbox_proof))
 
 (executable
  (name main)

@@ -1319,6 +1319,11 @@ module Scripts = struct
             Run_operation_does_not_support_consensus_operations
       | _ -> Result_syntax.return_unit
     in
+    let*? () =
+      match Block_validation.find_relabelled_inbox_proof packed_operation with
+      | Some trace -> Error trace
+      | None -> Ok ()
+    in
     let oph = Operation.hash_packed packed_operation in
     let validity_state = Validate.begin_no_predecessor_info context chain_id in
     let* _validate_operation_state =

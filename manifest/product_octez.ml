@@ -6770,7 +6770,7 @@ end = struct
      ([Inbox_index_proof]). *)
   let has_inbox_index_proof name =
     let number = Name.number name in
-    N.(number == 025) || N.(number == 026)
+    N.(number >= 025)
 
   let conditional_list =
     List.filter_map (fun (x, b) -> if b then Some x else None)
@@ -7164,7 +7164,7 @@ end = struct
                  protocol number. *)
               plugin |> if_some |> if_ N.(number >= 025) |> open_;
               (* The inbox unit tests check the index proofs of
-                 [Inbox_index_proof], which only 025 and 026 define. *)
+                 [Inbox_index_proof], which 025 and later define. *)
               octez_sc_rollup |> if_some
               |> if_ (has_inbox_index_proof name)
               |> open_;
@@ -7945,8 +7945,10 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
             parameters |> if_some |> open_;
             test_helpers |> open_;
             (* [test_relabelled_inbox_proof] builds the index proofs of
-               [Inbox_index_proof], which only 025 and 026 define. *)
-            octez_sc_rollup |> if_some |> if_ (has_inbox_index_proof name);
+               [Inbox_index_proof], which 025 and later define. *)
+            octez_sc_rollup |> if_some
+            |> if_ (has_inbox_index_proof name)
+            |> open_;
           ]
     in
     let _client_tests =
@@ -8534,7 +8536,7 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
             octez_sc_rollup_layer2 |> if_some |> open_;
             octez_sc_rollup_node |> if_some |> open_;
             (* [test_sc_rollup_injector] reads the statuses the injector
-               reports, which only 025 and 026 collapse. *)
+               reports, which 025 and later collapse. *)
             octez_injector_lib |> if_ (has_inbox_index_proof name) |> open_;
             alcotezt;
           ]

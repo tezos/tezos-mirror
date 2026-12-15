@@ -34,7 +34,8 @@
   -open Tezos_protocol_026_PtUSHuai
   -open Tezos_protocol_026_PtUSHuai.Protocol
   -open Tezos_protocol_026_PtUSHuai_parameters
-  -open Tezos_026_PtUSHuai_test_helpers)
+  -open Tezos_026_PtUSHuai_test_helpers
+  -open Tezos_smart_rollup_026_PtUSHuai)
  (modules
   helpers
   test_conflict_handler
