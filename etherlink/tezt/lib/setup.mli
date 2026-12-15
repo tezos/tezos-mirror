@@ -119,6 +119,7 @@ val register_test :
   ?sequencer_sunset_sec:int ->
   ?with_runtimes:Tezosx_runtime.t list ->
   ?enable_michelson_gas_refund:bool ->
+  ?enable_stateful_accounts:bool ->
   ?enable_debug_precompiles:bool ->
   ?instant_confirmations:bool ->
   ?evm_version:Evm_version.t ->

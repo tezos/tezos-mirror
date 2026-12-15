@@ -338,7 +338,7 @@ let make ~storage_version ~eth_bootstrap_balance ?l2_chain_ids
     ?enable_revm ?enable_dal ?dal_slots ?dal_publishers_whitelist
     ?disable_legacy_dal_signals ?enable_fast_withdrawal
     ?enable_fast_fa_withdrawal ?enable_multichain ?enable_michelson_gas_refund
-    ?enable_debug_precompiles ?set_account_code
+    ?enable_stateful_accounts ?enable_debug_precompiles ?set_account_code
     ?max_delayed_inbox_blueprint_length ?evm_version ?(with_runtimes = [])
     ?tez_bootstrap_accounts ~tez_bootstrap_balance ?tez_bootstrap_contracts
     ~output () =
@@ -605,6 +605,9 @@ let make ~storage_version ~eth_bootstrap_balance ?l2_chain_ids
     @ make_feature_flag_instr
         ~legacy_prefix:feature_flag_prefix_tezlink
         enable_michelson_gas_refund
+    (* Only the kernels that read their feature flags under [/base] know
+       stateful accounts. *)
+    @ make_instr ~path_prefix:feature_flag_prefix_base enable_stateful_accounts
     @ make_governance_instr
         ~convert:(fun s -> Ethereum_types.u16_to_bytes (int_of_string s))
         max_delayed_inbox_blueprint_length
