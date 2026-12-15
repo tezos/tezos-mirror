@@ -1318,6 +1318,8 @@ let prepare_first_block ~level ~timestamp chain_id ctxt =
                  native_contracts_enable;
                  swrr_new_baker_lottery_enable;
                  tz5_account_enable;
+                 tz7_account_enable;
+                 tz7_consensus_key_enable;
                }
                 : Previous.t) =
             c
@@ -1373,6 +1375,8 @@ let prepare_first_block ~level ~timestamp chain_id ctxt =
             native_contracts_enable;
             swrr_new_baker_lottery_enable;
             tz5_account_enable;
+            tz7_account_enable;
+            tz7_consensus_key_enable;
           }
         in
         let*! ctxt = add_constants ctxt constants in
@@ -1682,6 +1686,8 @@ let prepare_first_block ~level ~timestamp chain_id ctxt =
             native_contracts_enable;
             swrr_new_baker_lottery_enable;
             tz5_account_enable;
+            tz7_account_enable = false;
+            tz7_consensus_key_enable = false;
           }
         in
         let*! ctxt = add_constants ctxt constants in

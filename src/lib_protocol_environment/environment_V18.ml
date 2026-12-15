@@ -87,6 +87,10 @@ module type T = sig
        and type Mldsa44.Public_key.t =
         Tezos_crypto.Signature.Mldsa44.Public_key.t
        and type Mldsa44.t = Tezos_crypto.Signature.Mldsa44.t
+       and type Bls48.Public_key_hash.t =
+        Tezos_crypto.Signature.Bls48.Public_key_hash.t
+       and type Bls48.Public_key.t = Tezos_crypto.Signature.Bls48.Public_key.t
+       and type Bls48.t = Tezos_crypto.Signature.Bls48.t
        and type Signature.public_key_hash =
         Tezos_crypto.Signature.V4.public_key_hash
        and type Signature.public_key = Tezos_crypto.Signature.V4.public_key
@@ -348,11 +352,14 @@ struct
   module P256 = Tezos_crypto.Signature.P256
   module Bls = Tezos_crypto.Signature.Bls
   module Mldsa44 = Tezos_crypto.Signature.Mldsa44
+  module Bls48 = Tezos_crypto.Signature.Bls48
 
   module Signature = struct
     include Tezos_crypto.Signature.V4
 
     let pop_verify pk proof = Bls.pop_verify pk proof
+
+    let pop_verify_bls48 pk ?msg proof = Bls48.pop_verify pk ?msg proof
 
     let check ?watermark pk s bytes =
       check
@@ -368,7 +375,8 @@ struct
             | Secp256k1 _ -> "check_signature_secp256k1"
             | P256 _ -> "check_signature_p256"
             | Bls _ -> "check_signature_bls"
-            | Mldsa44 _ -> "check_signature_mldsa44");
+            | Mldsa44 _ -> "check_signature_mldsa44"
+            | Bls48 _ -> "check_signature_bls48");
           ]]
   end
 

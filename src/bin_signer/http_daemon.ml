@@ -70,6 +70,20 @@ let run (cctxt : #Client_context.wallet) ~hosts ?signing_version ?magic_bytes
           failwith "Request to prove possession is not allowed.")
   in
   let dir =
+    if allow_to_prove_possession then
+      Tezos_rpc.Directory.register1
+        dir
+        Signer_services.bls48_prove_possession
+        (fun pkh signature () ->
+          Handler.bls48_prove_possession cctxt ~require_auth pkh signature)
+    else
+      Tezos_rpc.Directory.register1
+        dir
+        Signer_services.bls48_prove_possession
+        (fun _pkh _query () ->
+          failwith "Request to prove possession is not allowed.")
+  in
+  let dir =
     Tezos_rpc.Directory.register0
       dir
       Signer_services.authorized_keys

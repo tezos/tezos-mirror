@@ -13,6 +13,7 @@ type public_key_hash =
   | P256 of P256.Public_key_hash.t
   | Bls of Bls.Public_key_hash.t
   | Mldsa44 of Mldsa44.Public_key_hash.t
+  | Bls48 of Bls48.Public_key_hash.t
 
 type public_key =
   | Ed25519 of Ed25519.Public_key.t
@@ -20,6 +21,7 @@ type public_key =
   | P256 of P256.Public_key.t
   | Bls of Bls.Public_key.t
   | Mldsa44 of Mldsa44.Public_key.t
+  | Bls48 of Bls48.Public_key.t
 
 type secret_key =
   | Ed25519 of Ed25519.Secret_key.t
@@ -27,6 +29,7 @@ type secret_key =
   | P256 of P256.Secret_key.t
   | Bls of Bls.Secret_key.t
   | Mldsa44 of Mldsa44.Secret_key.t
+  | Bls48 of Bls48.Secret_key.t
 
 type watermark = Signature_v0.watermark =
   | Block_header of Chain_id.t
@@ -41,6 +44,7 @@ module Public_key_hash = struct
     | P256 of P256.Public_key_hash.t
     | Bls of Bls.Public_key_hash.t
     | Mldsa44 of Mldsa44.Public_key_hash.t
+    | Bls48 of Bls48.Public_key_hash.t
 
   let name = "Signature.Public_key_hash"
 
@@ -48,7 +52,7 @@ module Public_key_hash = struct
 
   let is_bls : t -> bool = function
     | Bls _ -> true
-    | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ -> false
+    | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _ -> false
 
   type Base58.data += Data of t (* unused *)
 
@@ -96,6 +100,12 @@ module Public_key_hash = struct
              Mldsa44.Public_key_hash.encoding
              (function Mldsa44 x -> Some x | _ -> None)
              (function x -> Mldsa44 x);
+           case
+             (Tag 7)
+             ~title:"Bls48"
+             Bls48.Public_key_hash.encoding
+             (function Bls48 x -> Some x | _ -> None)
+             (function x -> Bls48 x);
          ]
 
   let to_bytes s = Data_encoding.Binary.to_bytes_exn raw_encoding s
@@ -129,6 +139,7 @@ module Public_key_hash = struct
     | Some (P256.Public_key_hash.Data pkh) -> Some (P256 pkh)
     | Some (Bls.Public_key_hash.Data pkh) -> Some (Bls pkh)
     | Some (Mldsa44.Public_key_hash.Data pkh) -> Some (Mldsa44 pkh)
+    | Some (Bls48.Public_key_hash.Data pkh) -> Some (Bls48 pkh)
     | _ -> None
 
   let of_b58check_exn s =
@@ -148,6 +159,7 @@ module Public_key_hash = struct
     | P256 pkh -> P256.Public_key_hash.to_b58check pkh
     | Bls pkh -> Bls.Public_key_hash.to_b58check pkh
     | Mldsa44 pkh -> Mldsa44.Public_key_hash.to_b58check pkh
+    | Bls48 pkh -> Bls48.Public_key_hash.to_b58check pkh
 
   let to_short_b58check = function
     | Ed25519 pkh -> Ed25519.Public_key_hash.to_short_b58check pkh
@@ -155,6 +167,7 @@ module Public_key_hash = struct
     | P256 pkh -> P256.Public_key_hash.to_short_b58check pkh
     | Bls pkh -> Bls.Public_key_hash.to_short_b58check pkh
     | Mldsa44 pkh -> Mldsa44.Public_key_hash.to_short_b58check pkh
+    | Bls48 pkh -> Bls48.Public_key_hash.to_short_b58check pkh
 
   let to_path key l =
     match key with
@@ -163,6 +176,7 @@ module Public_key_hash = struct
     | P256 h -> "p256" :: P256.Public_key_hash.to_path h l
     | Bls h -> "bls" :: Bls.Public_key_hash.to_path h l
     | Mldsa44 h -> "mldsa44" :: Mldsa44.Public_key_hash.to_path h l
+    | Bls48 h -> "bls48" :: Bls48.Public_key_hash.to_path h l
 
   let of_path = function
     | "ed25519" :: q -> (
@@ -185,6 +199,10 @@ module Public_key_hash = struct
         match Mldsa44.Public_key_hash.of_path q with
         | Some pkh -> Some (Mldsa44 pkh)
         | None -> None)
+    | "bls48" :: q -> (
+        match Bls48.Public_key_hash.of_path q with
+        | Some pkh -> Some (Bls48 pkh)
+        | None -> None)
     | _ -> assert false
 
   (* FIXME classification des erreurs *)
@@ -204,11 +222,13 @@ module Public_key_hash = struct
     and l2 = Secp256k1.Public_key_hash.path_length
     and l3 = P256.Public_key_hash.path_length
     and l4 = Bls.Public_key_hash.path_length
-    and l5 = Mldsa44.Public_key_hash.path_length in
+    and l5 = Mldsa44.Public_key_hash.path_length
+    and l6 = Bls48.Public_key_hash.path_length in
     assert (Compare.Int.(l1 = l2)) ;
     assert (Compare.Int.(l1 = l3)) ;
     assert (Compare.Int.(l1 = l4)) ;
     assert (Compare.Int.(l1 = l5)) ;
+    assert (Compare.Int.(l1 = l6)) ;
     1 + l1
 
   let prefix_path _ = assert false (* unused *)
@@ -227,11 +247,13 @@ module Public_key_hash = struct
       | P256 x, P256 y -> P256.Public_key_hash.compare x y
       | Bls x, Bls y -> Bls.Public_key_hash.compare x y
       | Mldsa44 x, Mldsa44 y -> Mldsa44.Public_key_hash.compare x y
-      | Ed25519 _, (Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _)
-      | Secp256k1 _, (Ed25519 _ | P256 _ | Bls _ | Mldsa44 _)
-      | P256 _, (Ed25519 _ | Secp256k1 _ | Bls _ | Mldsa44 _)
-      | Bls _, (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _)
-      | Mldsa44 _, (Ed25519 _ | Secp256k1 _ | P256 _ | Bls _) ->
+      | Bls48 x, Bls48 y -> Bls48.Public_key_hash.compare x y
+      | Ed25519 _, (Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Bls48 _)
+      | Secp256k1 _, (Ed25519 _ | P256 _ | Bls _ | Mldsa44 _ | Bls48 _)
+      | P256 _, (Ed25519 _ | Secp256k1 _ | Bls _ | Mldsa44 _ | Bls48 _)
+      | Bls _, (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _)
+      | Mldsa44 _, (Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Bls48 _)
+      | Bls48 _, (Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _) ->
           Stdlib.compare a b
   end)
 
@@ -287,6 +309,7 @@ module Public_key = struct
     | P256 of P256.Public_key.t
     | Bls of Bls.Public_key.t
     | Mldsa44 of Mldsa44.Public_key.t
+    | Bls48 of Bls48.Public_key.t
 
   let name = "Signature.Public_key"
 
@@ -299,6 +322,7 @@ module Public_key = struct
     | P256 pk -> Public_key_hash.P256 (P256.Public_key.hash pk)
     | Bls pk -> Public_key_hash.Bls (Bls.Public_key.hash pk)
     | Mldsa44 pk -> Public_key_hash.Mldsa44 (Mldsa44.Public_key.hash pk)
+    | Bls48 pk -> Public_key_hash.Bls48 (Bls48.Public_key.hash pk)
 
   include Compare.Make (struct
     type nonrec t = t
@@ -310,10 +334,13 @@ module Public_key = struct
       | P256 x, P256 y -> P256.Public_key.compare x y
       | Bls x, Bls y -> Bls.Public_key.compare x y
       | Mldsa44 x, Mldsa44 y -> Mldsa44.Public_key.compare x y
-      | Ed25519 _, (Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _) -> -1
-      | Secp256k1 _, (P256 _ | Bls _ | Mldsa44 _) -> -1
-      | P256 _, (Bls _ | Mldsa44 _) -> -1
-      | Bls _, Mldsa44 _ -> -1
+      | Bls48 x, Bls48 y -> Bls48.Public_key.compare x y
+      | Ed25519 _, (Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Bls48 _) -> -1
+      | Secp256k1 _, (P256 _ | Bls _ | Mldsa44 _ | Bls48 _) -> -1
+      | P256 _, (Bls _ | Mldsa44 _ | Bls48 _) -> -1
+      | Bls _, (Mldsa44 _ | Bls48 _) -> -1
+      | Mldsa44 _, Bls48 _ -> -1
+      | Bls48 _, (Mldsa44 _ | Bls _ | P256 _ | Secp256k1 _ | Ed25519 _) -> 1
       | Mldsa44 _, (Bls _ | P256 _ | Secp256k1 _ | Ed25519 _) -> 1
       | Bls _, (P256 _ | Secp256k1 _ | Ed25519 _) -> 1
       | P256 _, (Secp256k1 _ | Ed25519 _) -> 1
@@ -338,6 +365,7 @@ module Public_key = struct
     | Some (P256.Public_key.Data public_key) -> Some (P256 public_key)
     | Some (Bls.Public_key.Data public_key) -> Some (Bls public_key)
     | Some (Mldsa44.Public_key.Data public_key) -> Some (Mldsa44 public_key)
+    | Some (Bls48.Public_key.Data public_key) -> Some (Bls48 public_key)
     | _ -> None
 
   let of_b58check_exn s =
@@ -357,6 +385,7 @@ module Public_key = struct
     | P256 pk -> P256.Public_key.to_b58check pk
     | Bls pk -> Bls.Public_key.to_b58check pk
     | Mldsa44 pk -> Mldsa44.Public_key.to_b58check pk
+    | Bls48 pk -> Bls48.Public_key.to_b58check pk
 
   let to_short_b58check = function
     | Ed25519 pk -> Ed25519.Public_key.to_short_b58check pk
@@ -364,6 +393,7 @@ module Public_key = struct
     | P256 pk -> P256.Public_key.to_short_b58check pk
     | Bls pk -> Bls.Public_key.to_short_b58check pk
     | Mldsa44 pk -> Mldsa44.Public_key.to_short_b58check pk
+    | Bls48 pk -> Bls48.Public_key.to_short_b58check pk
 
   let of_bytes_without_validation b =
     let tag = Bytes.(get_int8 b 0) in
@@ -387,6 +417,9 @@ module Public_key = struct
         Option.bind
           (Mldsa44.Public_key.of_bytes_without_validation b)
           (fun pk -> Some (Mldsa44 pk))
+    | 7 ->
+        Option.bind (Bls48.Public_key.of_bytes_without_validation b) (fun pk ->
+            Some (Bls48 pk))
     | _ -> None
 
   include Helpers.MakeEncoder (struct
@@ -431,6 +464,12 @@ module Public_key = struct
                Mldsa44.Public_key.encoding
                (function Mldsa44 x -> Some x | _ -> None)
                (function x -> Mldsa44 x);
+             case
+               (Tag 7)
+               ~title:"Bls48"
+               Bls48.Public_key.encoding
+               (function Bls48 x -> Some x | _ -> None)
+               (function x -> Bls48 x);
            ]
 
     let of_b58check = of_b58check
@@ -456,6 +495,7 @@ module Secret_key = struct
     | P256 of P256.Secret_key.t
     | Bls of Bls.Secret_key.t
     | Mldsa44 of Mldsa44.Secret_key.t
+    | Bls48 of Bls48.Secret_key.t
 
   let name = "Signature.Secret_key"
 
@@ -468,6 +508,7 @@ module Secret_key = struct
     | P256 sk -> Public_key.P256 (P256.Secret_key.to_public_key sk)
     | Bls sk -> Public_key.Bls (Bls.Secret_key.to_public_key sk)
     | Mldsa44 sk -> Public_key.Mldsa44 (Mldsa44.Secret_key.to_public_key sk)
+    | Bls48 sk -> Public_key.Bls48 (Bls48.Secret_key.to_public_key sk)
 
   include Compare.Make (struct
     type nonrec t = t
@@ -479,11 +520,13 @@ module Secret_key = struct
       | P256 x, P256 y -> P256.Secret_key.compare x y
       | Bls x, Bls y -> Bls.Secret_key.compare x y
       | Mldsa44 x, Mldsa44 y -> Mldsa44.Secret_key.compare x y
-      | Ed25519 _, (Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _)
-      | Secp256k1 _, (Ed25519 _ | P256 _ | Bls _ | Mldsa44 _)
-      | P256 _, (Ed25519 _ | Secp256k1 _ | Bls _ | Mldsa44 _)
-      | Bls _, (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _)
-      | Mldsa44 _, (Ed25519 _ | Secp256k1 _ | P256 _ | Bls _) ->
+      | Bls48 x, Bls48 y -> Bls48.Secret_key.compare x y
+      | Ed25519 _, (Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Bls48 _)
+      | Secp256k1 _, (Ed25519 _ | P256 _ | Bls _ | Mldsa44 _ | Bls48 _)
+      | P256 _, (Ed25519 _ | Secp256k1 _ | Bls _ | Mldsa44 _ | Bls48 _)
+      | Bls _, (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _)
+      | Mldsa44 _, (Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Bls48 _)
+      | Bls48 _, (Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _) ->
           Stdlib.compare a b
   end)
 
@@ -505,6 +548,7 @@ module Secret_key = struct
     | Some (P256.Secret_key.Data sk) -> Some (P256 sk)
     | Some (Bls.Secret_key.Data sk) -> Some (Bls sk)
     | Some (Mldsa44.Secret_key.Data sk) -> Some (Mldsa44 sk)
+    | Some (Bls48.Secret_key.Data sk) -> Some (Bls48 sk)
     | _ -> None
 
   let of_b58check_exn s =
@@ -524,6 +568,7 @@ module Secret_key = struct
     | P256 sk -> P256.Secret_key.to_b58check sk
     | Bls sk -> Bls.Secret_key.to_b58check sk
     | Mldsa44 sk -> Mldsa44.Secret_key.to_b58check sk
+    | Bls48 sk -> Bls48.Secret_key.to_b58check sk
 
   let to_short_b58check = function
     | Ed25519 sk -> Ed25519.Secret_key.to_short_b58check sk
@@ -531,6 +576,7 @@ module Secret_key = struct
     | P256 sk -> P256.Secret_key.to_short_b58check sk
     | Bls sk -> Bls.Secret_key.to_short_b58check sk
     | Mldsa44 sk -> Mldsa44.Secret_key.to_short_b58check sk
+    | Bls48 sk -> Bls48.Secret_key.to_short_b58check sk
 
   include Helpers.MakeEncoder (struct
     type nonrec t = t
@@ -574,6 +620,12 @@ module Secret_key = struct
                Mldsa44.Secret_key.encoding
                (function Mldsa44 x -> Some x | _ -> None)
                (function x -> Mldsa44 x);
+             case
+               (Tag 7)
+               ~title:"Bls48"
+               Bls48.Secret_key.encoding
+               (function Bls48 x -> Some x | _ -> None)
+               (function x -> Bls48 x);
            ]
 
     let of_b58check = of_b58check
@@ -596,9 +648,13 @@ type signature =
   | P256 of P256.t
   | Bls of Bls.t
   | Mldsa44 of Mldsa44.t
+  | Bls48 of Bls48.t
   | Unknown of Bytes.t
 
-type prefix = Bls_prefix of Bytes.t | Mldsa44_prefix of Bytes.t
+type prefix =
+  | Bls_prefix of Bytes.t
+  | Mldsa44_prefix of Bytes.t
+  | Bls48_prefix of Bytes.t
 
 type splitted = {prefix : prefix option; suffix : Bytes.t}
 
@@ -606,7 +662,7 @@ type t = signature
 
 let name = "Signature.V4"
 
-let title = "A Ed25519, Secp256k1, P256, BLS or Mldsa44 signature"
+let title = "A Ed25519, Secp256k1, P256, BLS, Mldsa44 or BLS48 signature"
 
 let to_bytes = function
   | Ed25519 b -> Ed25519.to_bytes b
@@ -614,6 +670,7 @@ let to_bytes = function
   | P256 b -> P256.to_bytes b
   | Bls b -> Bls.to_bytes b
   | Mldsa44 b -> Mldsa44.to_bytes b
+  | Bls48 b -> Bls48.to_bytes b
   | Unknown b -> b
 
 let of_bytes_opt s =
@@ -621,6 +678,8 @@ let of_bytes_opt s =
   if len = Bls.size then Option.map (fun b -> Bls b) (Bls.of_bytes_opt s)
   else if len = Mldsa44.size then
     Option.map (fun b -> Mldsa44 b) (Mldsa44.of_bytes_opt s)
+  else if len = Bls48.size then
+    Option.map (fun b -> Bls48 b) (Bls48.of_bytes_opt s)
   else if len = Ed25519.size then Some (Unknown s)
   else None
 
@@ -629,7 +688,8 @@ let () =
   assert (Secp256k1.size = 64) ;
   assert (P256.size = 64) ;
   assert (Bls.size = 96) ;
-  assert (Mldsa44.size = 2420)
+  assert (Mldsa44.size = 2420) ;
+  assert (Bls48.size = 584)
 
 type Base58.data += Data_unknown of Bytes.t
 
@@ -674,6 +734,8 @@ let of_b58check_opt s =
   then Option.map (fun x -> Bls x) (Bls.of_b58check_opt s)
   else if TzString.has_prefix ~prefix:Mldsa44.b58check_encoding.encoded_prefix s
   then Option.map (fun x -> Mldsa44 x) (Mldsa44.of_b58check_opt s)
+  else if TzString.has_prefix ~prefix:Bls48.b58check_encoding.encoded_prefix s
+  then Option.map (fun x -> Bls48 x) (Bls48.of_b58check_opt s)
   else
     Option.map
       (fun x -> Unknown x)
@@ -695,6 +757,7 @@ let to_b58check = function
   | P256 b -> P256.to_b58check b
   | Bls b -> Bls.to_b58check b
   | Mldsa44 b -> Mldsa44.to_b58check b
+  | Bls48 b -> Bls48.to_b58check b
   | Unknown b -> Base58.simple_encode unknown_b58check_encoding b
 
 let to_short_b58check = function
@@ -703,6 +766,7 @@ let to_short_b58check = function
   | P256 b -> P256.to_short_b58check b
   | Bls b -> Bls.to_short_b58check b
   | Mldsa44 b -> Mldsa44.to_short_b58check b
+  | Bls48 b -> Bls48.to_short_b58check b
   | Unknown b -> Base58.simple_encode unknown_b58check_encoding b
 
 let raw_encoding =
@@ -773,6 +837,8 @@ let of_bls s = Bls s
 
 let of_mldsa44 s = Mldsa44 s
 
+let of_bls48 s = Bls48 s
+
 let zero = of_ed25519 Ed25519.zero
 
 (* We reserve the tags 0, 1, 2 and 255 for tags of the other signatures if we
@@ -782,22 +848,28 @@ let prefix_encoding =
   def
     "signature_prefix"
     ~description:
-      "The prefix of a BLS or Mldsa44 signature, i.e. the signature with the \
-       last 64 bytes removed."
+      "The prefix of a BLS, Mldsa44 or BLS48 signature, i.e. the signature \
+       with the last 64 bytes removed."
   @@ union
        [
          case
            (Tag 3)
            ~title:"Bls_prefix"
            (Fixed.bytes (Bls.size - Ed25519.size))
-           (function Bls_prefix x -> Some x | Mldsa44_prefix _ -> None)
+           (function Bls_prefix x -> Some x | _ -> None)
            (function x -> Bls_prefix x);
          case
            (Tag 4)
            ~title:"Mldsa44_prefix"
            (Fixed.bytes (Mldsa44.size - Ed25519.size))
-           (function Mldsa44_prefix x -> Some x | Bls_prefix _ -> None)
+           (function Mldsa44_prefix x -> Some x | _ -> None)
            (function x -> Mldsa44_prefix x);
+         case
+           (Tag 13)
+           ~title:"Bls48_prefix"
+           (Fixed.bytes (Bls48.size - Ed25519.size))
+           (function Bls48_prefix x -> Some x | _ -> None)
+           (function x -> Bls48_prefix x);
        ]
 
 let split_signature = function
@@ -813,6 +885,11 @@ let split_signature = function
       let prefix = Bytes.sub s 0 (Mldsa44.size - 64) in
       let suffix = Bytes.sub s (Mldsa44.size - 64) 64 in
       {prefix = Some (Mldsa44_prefix prefix); suffix}
+  | Bls48 s ->
+      let s = Bls48.to_bytes s in
+      let prefix = Bytes.sub s 0 (Bls48.size - 64) in
+      let suffix = Bytes.sub s (Bls48.size - 64) 64 in
+      {prefix = Some (Bls48_prefix prefix); suffix}
   | Unknown s ->
       assert (Compare.Int.(Bytes.length s = 64)) ;
       {prefix = None; suffix = s}
@@ -827,6 +904,9 @@ let of_splitted {prefix; suffix} =
   | Some (Mldsa44_prefix prefix) ->
       let+ s = Mldsa44.of_bytes_opt (Bytes.cat prefix suffix) in
       Mldsa44 s
+  | Some (Bls48_prefix prefix) ->
+      let+ s = Bls48.of_bytes_opt (Bytes.cat prefix suffix) in
+      Bls48 s
 
 let bytes_of_watermark = function
   | Block_header chain_id ->
@@ -857,6 +937,7 @@ let sign ?watermark secret_key message =
   | P256 sk -> of_p256 (P256.sign ?watermark sk message)
   | Bls sk -> of_bls (Bls.sign ?watermark sk message)
   | Mldsa44 sk -> of_mldsa44 (Mldsa44.sign ?watermark sk message)
+  | Bls48 sk -> of_bls48 (Bls48.sign ?watermark sk message)
 
 let check ?watermark public_key signature message =
   let watermark = Option.map bytes_of_watermark watermark in
@@ -891,13 +972,32 @@ let check ?watermark public_key signature message =
       Bls.check ?watermark pk signature message
   | Public_key.Mldsa44 pk, Mldsa44 signature ->
       Mldsa44.check ?watermark pk signature message
-  | Public_key.Ed25519 _, (Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _) -> false
-  | Public_key.Secp256k1 _, (Ed25519 _ | P256 _ | Bls _ | Mldsa44 _) -> false
-  | Public_key.P256 _, (Ed25519 _ | Secp256k1 _ | Bls _ | Mldsa44 _) -> false
-  | Public_key.Bls _, (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _) -> false
-  | Public_key.Mldsa44 _, (Ed25519 _ | Secp256k1 _ | P256 _ | Bls _) -> false
+  | Public_key.Bls48 pk, Bls48 signature ->
+      Bls48.check ?watermark pk signature message
+  | Public_key.Bls48 _, Unknown _ ->
+      (* A BLS48-581 signature does not have the length of an unknown
+         signature. *)
+      false
+  | Public_key.Ed25519 _, (Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Bls48 _)
+  | Public_key.Secp256k1 _, (Ed25519 _ | P256 _ | Bls _ | Mldsa44 _ | Bls48 _)
+  | Public_key.P256 _, (Ed25519 _ | Secp256k1 _ | Bls _ | Mldsa44 _ | Bls48 _)
+  | Public_key.Bls _, (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _)
+  | Public_key.Mldsa44 _, (Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Bls48 _)
+  | Public_key.Bls48 _, (Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _)
+    ->
+      false
 
-type algo = Ed25519 | Secp256k1 | P256 | Bls | Mldsa44
+type algo = Ed25519 | Secp256k1 | P256 | Bls | Mldsa44 | Bls48
+
+(* BLS48-581, derived from a fixed seed on first use: the key generation
+   (0.4 ms) would otherwise run at the start-up of every binary. *)
+let hardcoded_bls48_sk =
+  lazy
+    (let _, _, sk = Bls48.generate_key ~seed:(Bytes.make 32 '\042') () in
+     (Secret_key.Bls48 sk : Secret_key.t))
+
+let hardcoded_bls48_pk =
+  lazy (Secret_key.to_public_key (Lazy.force hardcoded_bls48_sk))
 
 let hardcoded_sk =
   let ed, secp, p, bls, mldsa44 =
@@ -919,6 +1019,7 @@ let hardcoded_sk =
   | P256 -> p
   | Bls -> bls
   | Mldsa44 -> mldsa44
+  | Bls48 -> Lazy.force hardcoded_bls48_sk
 
 let hardcoded_pk =
   (* precompute signatures *)
@@ -935,6 +1036,7 @@ let hardcoded_pk =
   | P256 -> p
   | Bls -> bls
   | Mldsa44 -> mldsa44
+  | Bls48 -> Lazy.force hardcoded_bls48_pk
 
 let hardcoded_msg = Bytes.of_string "Cheers"
 
@@ -947,12 +1049,23 @@ let hardcoded_sig =
       sign (hardcoded_sk Bls) hardcoded_msg,
       sign (hardcoded_sk Mldsa44) hardcoded_msg )
   in
+  (* Signed on first use, as the BLS48-581 key is derived on first use. *)
+  let bls48 = lazy (sign (hardcoded_sk Bls48) hardcoded_msg) in
   function
   | Ed25519 -> ed
   | Secp256k1 -> secp
   | P256 -> p
   | Bls -> bls
   | Mldsa44 -> mldsa44
+  | Bls48 -> Lazy.force bls48
+
+(* Forced at once when fake signatures are in use (they are used from
+   several domains, which [Lazy.force] does not support), and never
+   otherwise. *)
+let () =
+  if Helpers.is_yes_crypto_enabled then (
+    ignore (Lazy.force hardcoded_bls48_pk) ;
+    ignore (hardcoded_sig Bls48))
 
 let fast_fake_sign ?watermark:_ (sk : Secret_key.t) _msg =
   let algo =
@@ -962,6 +1075,7 @@ let fast_fake_sign ?watermark:_ (sk : Secret_key.t) _msg =
     | P256 _ -> P256
     | Bls _ -> Bls
     | Mldsa44 _ -> Mldsa44
+    | Bls48 _ -> Bls48
   in
   hardcoded_sig algo
 
@@ -977,6 +1091,7 @@ let fake_check ?watermark:_ (pk : Public_key.t) _signature _msg =
     | P256 _ -> P256
     | Bls _ -> Bls
     | Mldsa44 _ -> Mldsa44
+    | Bls48 _ -> Bls48
   in
   ignore (check (hardcoded_pk algo) (hardcoded_sig algo) hardcoded_msg) ;
   true
@@ -1002,17 +1117,23 @@ let append ?watermark sk msg = Bytes.cat msg (to_bytes (sign ?watermark sk msg))
 
 let concat msg signature = Bytes.cat msg (to_bytes signature)
 
-let algos = [Ed25519; Secp256k1; P256; Bls; Mldsa44]
+let algos = [Ed25519; Secp256k1; P256; Bls; Mldsa44; Bls48]
 
-let fake_generate_key (pkh, pk, _) =
+let fake_generate_key (pkh, pk, true_sk) =
   let sk_of_pk (pk : public_key) : secret_key =
     let pk_b = Data_encoding.Binary.to_bytes_exn Public_key.encoding pk in
     let sk_b = Bytes.sub pk_b 0 33 in
     let sk = Data_encoding.Binary.of_bytes_exn Secret_key.encoding sk_b in
     sk
   in
-  let fake_sk = sk_of_pk pk in
-  (pkh, pk, fake_sk)
+  match (pk : public_key) with
+  | Bls48 _ ->
+      (* A BLS48-581 secret key takes 66 bytes in its encoding, not the 33
+         taken. *)
+      (pkh, pk, true_sk)
+  | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ ->
+      let fake_sk = sk_of_pk pk in
+      (pkh, pk, fake_sk)
 
 let generate_key ?(algo = Ed25519) ?seed () =
   match algo with
@@ -1033,6 +1154,9 @@ let generate_key ?(algo = Ed25519) ?seed () =
   | Mldsa44 ->
       let pkh, pk, sk = Mldsa44.generate_key ?seed () in
       (Public_key_hash.Mldsa44 pkh, Public_key.Mldsa44 pk, Secret_key.Mldsa44 sk)
+  | Bls48 ->
+      let pkh, pk, sk = Bls48.generate_key ?seed () in
+      (Public_key_hash.Bls48 pkh, Public_key.Bls48 pk, Secret_key.Bls48 sk)
 
 let fake_generate_key ?(algo = Ed25519) ?seed () =
   let true_keys = generate_key ~algo ?seed () in
@@ -1053,6 +1177,7 @@ let deterministic_nonce sk msg =
   | Secret_key.P256 sk -> P256.deterministic_nonce sk msg
   | Secret_key.Bls sk -> Bls.deterministic_nonce sk msg
   | Secret_key.Mldsa44 sk -> Mldsa44.deterministic_nonce sk msg
+  | Secret_key.Bls48 sk -> Bls48.deterministic_nonce sk msg
 
 let deterministic_nonce_hash sk msg =
   match sk with
@@ -1061,10 +1186,19 @@ let deterministic_nonce_hash sk msg =
   | Secret_key.P256 sk -> P256.deterministic_nonce_hash sk msg
   | Secret_key.Bls sk -> Bls.deterministic_nonce_hash sk msg
   | Secret_key.Mldsa44 sk -> Mldsa44.deterministic_nonce_hash sk msg
+  | Secret_key.Bls48 sk -> Bls48.deterministic_nonce_hash sk msg
 
 let pop_verify pubkey ?msg proof =
   match pubkey with
   | Public_key.Bls pk -> Bls12_381_signature.MinPk.Pop.pop_verify pk ?msg proof
+  | Public_key.Bls48 pk -> (
+      (* [msg] is typed as a BLS12-381 key, so a message given here could
+         never contain the tz7 key: a proof over a message without its key
+         allows rogue keys (see [Bls48_581_signature.MinPk.Pop]). Such a
+         message is refused; [Bls48.pop_verify] takes raw bytes. *)
+      match msg with
+      | None -> Bls48.pop_verify pk proof
+      | Some _ -> false)
   | _ -> false
 
 module Of_V0 = struct

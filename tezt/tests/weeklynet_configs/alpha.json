@@ -167,5 +167,7 @@
     },
     "native_contracts_enable": true,
     "swrr_new_baker_lottery_enable": false,
-    "tz5_account_enable": true
+    "tz5_account_enable": true,
+    "tz7_account_enable": false,
+    "tz7_consensus_key_enable": false
 }

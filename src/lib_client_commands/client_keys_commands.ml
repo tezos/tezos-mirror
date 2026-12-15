@@ -35,7 +35,7 @@ let algo_param () =
   let open Lwt_result_syntax in
   Tezos_clic.parameter
     ~autocomplete:(fun _ ->
-      return ["ed25519"; "secp256k1"; "p256"; "bls"; "mldsa44"])
+      return ["ed25519"; "secp256k1"; "p256"; "bls"; "mldsa44"; "bls48"])
     (fun _ name ->
       match name with
       | "ed25519" -> return Signature.Ed25519
@@ -43,10 +43,11 @@ let algo_param () =
       | "p256" -> return Signature.P256
       | "bls" -> return Signature.Bls
       | "mldsa44" -> return Signature.Mldsa44
+      | "bls48" -> return Signature.Bls48
       | name ->
           failwith
             "Unknown signature algorithm (%s). Available: 'ed25519', \
-             'secp256k1','p256', 'bls' or 'mldsa44'"
+             'secp256k1', 'p256', 'bls', 'mldsa44' or 'bls48'"
             name)
 
 let sig_algo_arg =
@@ -54,7 +55,7 @@ let sig_algo_arg =
     ~doc:"use custom signature algorithm"
     ~long:"sig"
     ~short:'s'
-    ~placeholder:"ed25519|secp256k1|p256|bls|mldsa44"
+    ~placeholder:"ed25519|secp256k1|p256|bls|mldsa44|bls48"
     ~default:"ed25519"
     (algo_param ())
 
@@ -66,6 +67,7 @@ let algo_to_prefix algo =
   | P256 -> "tz3"
   | Bls -> "tz4"
   | Mldsa44 -> "tz5"
+  | Bls48 -> "tz7"
 
 let gen_keys_containing ?(encrypted = false) ?(prefix = false)
     ?(ignore_case = false) ?(force = false) ~algo ~containing ~name

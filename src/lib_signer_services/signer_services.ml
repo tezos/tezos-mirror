@@ -126,6 +126,19 @@ let bls_prove_possession =
       root / "bls_prove_possession"
       /: Tezos_crypto.Signature.Public_key_hash.rpc_arg)
 
+let bls48_prove_possession =
+  Tezos_rpc.Service.get_service
+    ~description:
+      "Obtain a proof of possession for a given remote BLS48-581 (tz7) key"
+    ~query
+    ~output:
+      Data_encoding.(
+        obj1
+          (req "bls48_prove_possession" Tezos_crypto.Signature.Bls48.encoding))
+    Tezos_rpc.Path.(
+      root / "bls48_prove_possession"
+      /: Tezos_crypto.Signature.Public_key_hash.rpc_arg)
+
 let public_key =
   Tezos_rpc.Service.get_service
     ~description:"Retrieve the public key of a given remote key"

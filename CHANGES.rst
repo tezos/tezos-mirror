@@ -143,6 +143,12 @@ Client
   ``typecheck data`` commands of ``octez-client``. Typechecking is then
   performed with unaccounted gas, which produces more detailed error messages.
 
+- Added the BLS48-581 signature scheme (``tz7`` addresses, ``B8pk`` public
+  keys, ``B8sk`` secret keys, ``B8esk`` encrypted secret keys, ``B8sig``
+  signatures): ``octez-client gen keys <alias> -s bls48``. Protocol Alpha
+  does not accept these keys yet: they are behind feature flags
+  (``tz7_account_enable``, ``tz7_consensus_key_enable``) which are unset.
+
 Signer
 ------
 
@@ -157,6 +163,14 @@ Signer
   public key of its choosing (via ``--override-public-key``). These
   requests now carry an authentication signature, bound to the request
   kind and the overridden public key. (MR :gl:`!22920`)
+
+- Added the ``bls48_prove_possession`` request (HTTP service
+  ``/bls48_prove_possession/<pkh>``, socket request tag 9): the proof of
+  possession of a BLS48-581 (``tz7``) key, over its public key. It is
+  answered by a signer started with ``--allow-to-prove-possession``, and
+  authenticated as the other requests by a signer started with
+  ``--require-authentication``. A signer of an earlier version answers it
+  with a missing service (HTTP) or a closed connection (socket).
 
 Baker
 -----

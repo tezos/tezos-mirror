@@ -546,4 +546,24 @@ module Prefix = struct
 
   (* 2420 *)
   let mldsa44_signature = "\001\156\045\210\003" (* mdsig(3316) *)
+
+  (* BLS48-581. Same MinPk arrangement as BLS12-381: public keys in
+     G1, signatures in G2 -- but over a degree-48 extension, so a public key is
+     73 bytes and a signature 584 bytes instead of 48 and 96.
+
+     Prefixes derived with scripts/b58_prefix/b58_prefix.py. Secret keys are 65
+     bytes, as the group order has 518 bits. *)
+  let bls48_581_public_key_hash = "\006\161\174" (* tz7(36) *)
+
+  (* 73 *)
+  let bls48_581_public_key = "\003\162\016\082" (* B8pk(110) *)
+
+  (* 65 *)
+  let bls48_581_secret_key = "\002\174\177\115" (* B8sk(99) *)
+
+  (* 89 *)
+  let bls48_581_encrypted_secret_key = "\001\130\128\114\036" (* B8esk(133) *)
+
+  (* 584 *)
+  let bls48_581_signature = "\001\129\089\184\154" (* B8sig(809) *)
 end

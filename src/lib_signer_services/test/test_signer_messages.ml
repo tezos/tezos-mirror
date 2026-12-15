@@ -61,7 +61,7 @@ let tag bytes = Char.code (Bytes.get bytes 0)
 
 (** The tags must stay those of [Signature_V3.raw_encoding], so that a request
     remains readable by a signer linked against a different signature
-    version. *)
+    version. [Bls48], which only Signature V4 knows, has tag 7. *)
 let test_tags () =
   List.iter
     (fun (algo, expected) ->
@@ -70,7 +70,14 @@ let test_tags () =
         (Format.asprintf "tag of %a" pp_pkh pkh)
         expected
         (tag (encode_exn pkh)))
-    [(S.Ed25519, 0); (S.Secp256k1, 1); (S.P256, 2); (S.Bls, 3); (S.Mldsa44, 4)]
+    [
+      (S.Ed25519, 0);
+      (S.Secp256k1, 1);
+      (S.P256, 2);
+      (S.Bls, 3);
+      (S.Mldsa44, 4);
+      (S.Bls48, 7);
+    ]
 
 (** Every unversioned request round-trips. BLS is the exception: it has no
     unversioned case, so it is normalised to version 3, which signers

@@ -453,6 +453,8 @@ let constants_mainnet : Constants.Parametric.t =
     native_contracts_enable = false;
     swrr_new_baker_lottery_enable = false;
     tz5_account_enable = false;
+    tz7_account_enable = false;
+    tz7_consensus_key_enable = false;
   }
 
 let constants_sandbox =
@@ -491,6 +493,8 @@ let constants_sandbox =
     max_operations_time_to_live = 8;
     native_contracts_enable = true;
     tz5_account_enable = true;
+    tz7_account_enable = false;
+    tz7_consensus_key_enable = false;
     sc_rollup =
       {constants_mainnet.sc_rollup with canonical_rollup_address = None};
   }
@@ -536,6 +540,8 @@ let constants_test =
     max_operations_time_to_live = 8;
     native_contracts_enable = true;
     tz5_account_enable = true;
+    tz7_account_enable = false;
+    tz7_consensus_key_enable = false;
     sc_rollup =
       {constants_mainnet.sc_rollup with canonical_rollup_address = None};
   }

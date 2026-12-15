@@ -11,6 +11,7 @@ type public_key_hash =
   | P256 of P256.Public_key_hash.t
   | Bls of Bls.Public_key_hash.t
   | Mldsa44 of Mldsa44.Public_key_hash.t
+  | Bls48 of Bls48.Public_key_hash.t
 
 type public_key =
   | Ed25519 of Ed25519.Public_key.t
@@ -18,6 +19,7 @@ type public_key =
   | P256 of P256.Public_key.t
   | Bls of Bls.Public_key.t
   | Mldsa44 of Mldsa44.Public_key.t
+  | Bls48 of Bls48.Public_key.t
 
 type secret_key =
   | Ed25519 of Ed25519.Secret_key.t
@@ -25,6 +27,7 @@ type secret_key =
   | P256 of P256.Secret_key.t
   | Bls of Bls.Secret_key.t
   | Mldsa44 of Mldsa44.Secret_key.t
+  | Bls48 of Bls48.Secret_key.t
 
 type watermark = Signature_v0.watermark =
   | Block_header of Chain_id.t
@@ -42,11 +45,15 @@ type signature =
   | P256 of P256.t
   | Bls of Bls.t
   | Mldsa44 of Mldsa44.t
+  | Bls48 of Bls48.t
   | Unknown of Bytes.t
 
 (** A signature prefix holds data only for signature that are more than 64 bytes
     long.  *)
-type prefix = Bls_prefix of Bytes.t | Mldsa44_prefix of Bytes.t
+type prefix =
+  | Bls_prefix of Bytes.t
+  | Mldsa44_prefix of Bytes.t
+  | Bls48_prefix of Bytes.t
 
 include
   S.SPLIT_SIGNATURE
@@ -96,8 +103,12 @@ val of_bls : Bls.t -> t
     {!t}. *)
 val of_mldsa44 : Mldsa44.t -> t
 
+(** [of_bls48 s] returns a wrapped version of the BLS48-581 signature [s] in
+    {!t}. *)
+val of_bls48 : Bls48.t -> t
+
 (** The type of signing algorithms. *)
-type algo = Ed25519 | Secp256k1 | P256 | Bls | Mldsa44
+type algo = Ed25519 | Secp256k1 | P256 | Bls | Mldsa44 | Bls48
 
 (** The list of signing algorithm supported, i.e. all constructors of type
     {!algo}. *)

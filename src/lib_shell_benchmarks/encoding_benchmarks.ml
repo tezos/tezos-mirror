@@ -49,6 +49,7 @@ struct
     | Tezos_crypto.Signature.P256 -> "p256"
     | Tezos_crypto.Signature.Bls -> "bls"
     | Tezos_crypto.Signature.Mldsa44 -> "mldsa44"
+    | Tezos_crypto.Signature.Bls48 -> "bls48"
 
   module Sampler = Crypto_samplers.Make_finite_key_pool (struct
     let size = 256
@@ -234,6 +235,10 @@ end)
 
 module Mldsa44 = Make_signature_encoding_benchmarks (struct
   let algo = Tezos_crypto.Signature.Mldsa44
+end)
+
+module Bls48 = Make_signature_encoding_benchmarks (struct
+  let algo = Tezos_crypto.Signature.Bls48
 end)
 
 let chain_id_encoding =

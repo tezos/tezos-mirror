@@ -258,6 +258,24 @@ struct
         ((), pkh)
         (override_pk, signature)
         ()
+
+    let bls48_prove_possession uri =
+      let open Lwt_result_syntax in
+      let* base, pkh = parse (uri : sk_uri :> Uri.t) in
+      let* signature =
+        authenticate
+          base
+          (Signer_messages.Bls48_prove_possession.Request.to_sign ~pkh)
+      in
+      RPC_client.call_service
+        ~logger:P.logger
+        ?headers
+        Media_type.all_media_types
+        ~base
+        Signer_services.bls48_prove_possession
+        ((), pkh)
+        signature
+        ()
   end
 
   let make_base host port = Uri.make ~scheme ~host ~port ()

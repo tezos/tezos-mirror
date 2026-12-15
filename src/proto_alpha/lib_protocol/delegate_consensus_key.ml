@@ -30,6 +30,8 @@ type error +=
       (Signature.Public_key_hash.t * Operation_repr.consensus_key_kind)
   | Invalid_consensus_key_update_tz5 of
       (Mldsa44.Public_key.t * Operation_repr.consensus_key_kind)
+  | Invalid_consensus_key_update_tz7 of
+      (Bls48.Public_key.t * Operation_repr.consensus_key_kind)
   | Invalid_consensus_key_update_another_delegate of
       (Signature.Public_key_hash.t * Operation_repr.consensus_key_kind)
 
@@ -92,6 +94,27 @@ let () =
         (req "kind" Operation_repr.consensus_key_kind_encoding))
     (function Invalid_consensus_key_update_tz5 c -> Some c | _ -> None)
     (fun c -> Invalid_consensus_key_update_tz5 c) ;
+  register_error_kind
+    `Permanent
+    ~id:"delegate.consensus_key.tz7"
+    ~title:"Consensus key cannot be a tz7"
+    ~description:
+      "Consensus and companion keys cannot be tz7 (BLS48-581 public keys) yet."
+    ~pp:(fun ppf (pk, kind) ->
+      Format.fprintf
+        ppf
+        "The key %a cannot be set as a %a key because BLS48-581 keys are not \
+         accepted as such yet."
+        Bls48.Public_key_hash.pp
+        (Bls48.Public_key.hash pk)
+        Operation_repr.pp_consensus_key_kind
+        kind)
+    Data_encoding.(
+      obj2
+        (req "delegate_pk" Bls48.Public_key.encoding)
+        (req "kind" Operation_repr.consensus_key_kind_encoding))
+    (function Invalid_consensus_key_update_tz7 c -> Some c | _ -> None)
+    (fun c -> Invalid_consensus_key_update_tz7 c) ;
   register_error_kind
     `Permanent
     ~id:"delegate.consensus_key.another_delegate"
@@ -196,7 +219,18 @@ let check_not_tz5 kind : Signature.Public_key.t -> unit tzresult =
   let open Result_syntax in
   function
   | Mldsa44 pk -> tzfail (Invalid_consensus_key_update_tz5 (pk, kind))
-  | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ -> return_unit
+  | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Bls48 _ -> return_unit
+
+(* TODO: !534
+   A BLS48-581 consensus or companion key needs a proof of possession, as a
+   BLS12-381 one does, and [Update_consensus_key] cannot carry it yet: these
+   keys are refused whatever [tz7_consensus_key_enable], until it can.
+*)
+let check_not_tz7 kind : Signature.Public_key.t -> unit tzresult =
+  let open Result_syntax in
+  function
+  | Bls48 pk -> tzfail (Invalid_consensus_key_update_tz7 (pk, kind))
+  | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ -> return_unit
 
 let check_is_not_another_delegate ctxt kind pkh delegate =
   let open Lwt_result_syntax in
@@ -228,6 +262,9 @@ let init ctxt delegate pk =
 
 let init_bootstrap ctxt delegate pk =
   let open Lwt_result_syntax in
+  (* As for [Update_consensus_key]: the parameters cannot carry a proof of
+     possession either. *)
+  let*? () = check_not_tz7 Consensus pk in
   (* bootstrap account should be self delegate *)
   (* FIXME-PA *)
   let*! ctxt =

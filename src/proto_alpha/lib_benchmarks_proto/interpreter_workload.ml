@@ -191,6 +191,7 @@ type instruction_name =
   | N_ICheck_signature_p256
   | N_ICheck_signature_bls
   | N_ICheck_signature_mldsa44
+  | N_ICheck_signature_bls48
   | N_IHash_key
   | N_IPack
   | N_IUnpack
@@ -399,6 +400,7 @@ let string_of_instruction_name : instruction_name -> string =
   | N_ICheck_signature_p256 -> "N_ICheck_signature_p256"
   | N_ICheck_signature_bls -> "N_ICheck_signature_bls"
   | N_ICheck_signature_mldsa44 -> "N_ICheck_signature_mldsa44"
+  | N_ICheck_signature_bls48 -> "N_ICheck_signature_bls48"
   | N_IHash_key -> "N_IHash_key"
   | N_IPack -> "N_IPack"
   | N_IUnpack -> "N_IUnpack"
@@ -635,6 +637,7 @@ let all_instructions =
     N_ICheck_signature_p256;
     N_ICheck_signature_bls;
     N_ICheck_signature_mldsa44;
+    N_ICheck_signature_bls48;
     N_IHash_key;
     N_IPack;
     N_IUnpack;
@@ -1076,6 +1079,9 @@ module Instructions = struct
   let check_signature_mldsa44 _pk _signature message =
     ir_sized_step N_ICheck_signature_mldsa44 (unary "message" message)
 
+  let check_signature_bls48 _pk _signature message =
+    ir_sized_step N_ICheck_signature_bls48 (unary "message" message)
+
   let hash_key = ir_sized_step N_IHash_key nullary
 
   let pack (micheline_size : Size.micheline_size) =
@@ -1487,6 +1493,13 @@ let extract_ir_sized_step : type bef_top bef res_top res.
           let signature = Size.of_int Signature.Bls.size in
           let message = Size.bytes message in
           Instructions.check_signature_bls pk signature message
+      | Signature.Bls48 pk ->
+          (* A workload of its own, so that a sampled tz7 key does not skew
+             the BLS12-381 model. *)
+          let pk = Size.of_int (Signature.Bls48.Public_key.size pk) in
+          let signature = Size.of_int Signature.Bls48.size in
+          let message = Size.bytes message in
+          Instructions.check_signature_bls48 pk signature message
       | Signature.Mldsa44 pk ->
           let pk = Size.of_int (Signature.Mldsa44.Public_key.size pk) in
           let signature = Size.of_int Signature.Mldsa44.size in

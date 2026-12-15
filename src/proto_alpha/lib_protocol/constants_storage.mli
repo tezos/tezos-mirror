@@ -163,6 +163,10 @@ val direct_ticket_spending_enable : Raw_context.t -> bool
 
 val tz5_account_enable : Raw_context.t -> bool
 
+val tz7_account_enable : Raw_context.t -> bool
+
+val tz7_consensus_key_enable : Raw_context.t -> bool
+
 (** Tolerated period of inactivity, in cycles, before a delegate is
     deactivated *)
 val tolerated_inactivity_period : Raw_context.t -> int

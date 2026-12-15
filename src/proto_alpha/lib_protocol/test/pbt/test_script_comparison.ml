@@ -192,7 +192,9 @@ let assert_return x = assert_ok (Lwt_main.run x)
 let ctxt =
   assert_return
     (let open Lwt_result_syntax in
-     let* b, _cs = Context.init3 () in
+     (* The samplers draw keys of every scheme, tz7 included, which Michelson
+        refuses unless tz7 accounts are enabled. *)
+     let* b, _cs = Context.init3 ~tz7_account_enable:true () in
      let* v = Incremental.begin_construction b in
      return (Incremental.alpha_ctxt v))
 

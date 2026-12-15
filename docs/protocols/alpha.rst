@@ -16,6 +16,17 @@ Environment Version
 
 Protocol Alpha uses environment version V18, a copy of environment V17.
 
+- Environment V18 adds BLS48-581 signatures (``tz7`` addresses, ``B8pk``
+  public keys, ``B8sig`` signatures; public keys of 73 bytes, signatures of
+  584 bytes): the constructors ``Bls48`` of the types of module
+  ``Signature``, the module ``Bls48`` (aggregation, as for ``Bls``) and the
+  function ``Signature.pop_verify_bls48``, whose optional message is raw
+  bytes (``Signature.pop_verify`` refuses a message for a ``tz7`` key). The
+  binary encoding of ``tz7`` public keys only checks their length; their
+  point is checked by the functions which use them, and by
+  ``Bls48.check_public_key``. Protocol Alpha does not accept these keys yet:
+  see the protocol parameters below.
+
 Smart Rollups
 -------------
 
@@ -99,6 +110,31 @@ Protocol parameters
   parametric constants. Both feature flags had been ``true`` since their
   introduction (in protocols 022 and 023 respectively) and the conditional
   logic they gated was dead code. (MR :gl:`!21007`)
+
+- Added the feature flags ``tz7_account_enable`` and
+  ``tz7_consensus_key_enable`` of BLS48-581 (``tz7``) keys, both ``false``.
+  While ``tz7_account_enable`` is unset, a manager operation from or to a
+  ``tz7`` account fails with ``validate.operation.tz7_account_disabled``,
+  and a BLS48-581 key, key hash, address or signature in Michelson with
+  ``michelson_v1.tz7_account_disabled``. Once it is set,
+  ``CHECK_SIGNATURE`` checks ``tz7`` signatures. A ``tz7`` signature is
+  decoded lazily: any 584 bytes make a ``signature`` value, and whether
+  they encode a point of the curve is checked by ``CHECK_SIGNATURE``, which
+  returns ``False`` if not. ``tz7`` keys and signatures have gas costs of
+  their own, from snoop benchmarks not yet run on the reference machine:
+  decoding 990 gas (public keys) and 76 gas (signatures in Base58Check;
+  0.11 gas in binary), Base58Check encoding of a signature 250 gas, and
+  ``CHECK_SIGNATURE`` 110,000 gas plus 0.019 gas per byte of message (a
+  message whose hash is not cached). ``tz7_consensus_key_enable`` gates
+  nothing yet: whatever the flags, a ``tz7`` key cannot be a consensus or
+  companion key (``delegate.consensus_key.tz7``), nor a ``tz7`` account a
+  delegate (``delegate.tz7_cannot_be_a_delegate``), nor the consensus key
+  of a bootstrap account. A ``tz7`` public key is decoded lazily from
+  binary, so that an operation is not charged its check before it is
+  validated: a ``Reveal`` checks it (for 990 gas), and fails with
+  ``validate.operation.invalid_tz7_public_key`` if it is not a point of the
+  curve, as a Michelson ``key`` in bytes does with
+  ``michelson_v1.invalid_syntactic_constant``.
 
 Bug Fixes
 ---------

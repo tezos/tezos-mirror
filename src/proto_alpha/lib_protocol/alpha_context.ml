@@ -674,6 +674,8 @@ module Delegate = struct
 
   let check_not_tz5 = Delegate_storage.Contract.check_not_tz5
 
+  let check_not_tz7 = Delegate_storage.Contract.check_not_tz7
+
   let delegated_contracts = Contract_delegate_storage.delegated_contracts
 
   let deactivated = Delegate_activation_storage.is_inactive

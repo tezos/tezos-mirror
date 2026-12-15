@@ -97,9 +97,12 @@ module High_watermark = struct
     try
       let level_offset =
         match pkh with
-        | Bls _ ->
+        | Bls _ | Bls48 _ ->
             (* Slot is not part of the signed payload when
-               signing with a tz4 address *)
+               signing with a tz4 or tz7 address.
+               TODO: !534
+               No protocol defines tz7 consensus yet: this assumes it will
+               sign in BLS mode, as tz4 does. *)
             1 + 4 + 32 + 1
         | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ -> 1 + 4 + 32 + 1 + 2
       in
@@ -338,9 +341,19 @@ let sign ?signing_version ?magic_bytes ~check_high_watermark ~require_auth
     | Some Version_2 ->
         let* s = Client_keys.V2.sign cctxt sk_uri bytes in
         return (Signature.V_latest.Of_V2.signature s)
-    | Some Version_3 ->
-        let* s = Client_keys.V3.sign cctxt sk_uri bytes in
-        return (Signature.Of_V3.signature s)
+    | Some Version_3 -> (
+        (* Version 4 is version 3 with BLS48-581 (tz7), and signs as version
+           3 does with the schemes of version 3. Sign with version 4, which
+           reads the wallet with its encodings: version 3 cannot read a
+           wallet holding a tz7 key. *)
+        let* s = Client_keys.V_latest.sign cctxt sk_uri bytes in
+        match Signature.V3.Of_V_latest.signature s with
+        | Some _ -> return s
+        | None ->
+            failwith
+              "The key of %a has no signature version 3"
+              Signature.Public_key_hash.pp
+              pkh)
     | Some Version_4 | None -> Client_keys.V_latest.sign cctxt sk_uri bytes
   in
   if check_high_watermark then
@@ -414,3 +427,17 @@ let bls_prove_possession (cctxt : #Client_context.wallet) ?override_pk
   in
   let* _name, _pkh, sk_uri = Client_keys.get_key cctxt pkh in
   Client_keys.bls_prove_possession cctxt ?override_pk sk_uri
+
+let bls48_prove_possession (cctxt : #Client_context.wallet) ~require_auth pkh
+    signature =
+  let open Lwt_result_syntax in
+  let*! () = Events.(emit request_for_proof_of_possession pkh) in
+  let* () =
+    check_authorization_of
+      cctxt
+      ~to_sign:(Signer_messages.Bls48_prove_possession.Request.to_sign ~pkh)
+      require_auth
+      signature
+  in
+  let* _name, _pkh, sk_uri = Client_keys.get_key cctxt pkh in
+  Client_keys.bls48_prove_possession cctxt sk_uri

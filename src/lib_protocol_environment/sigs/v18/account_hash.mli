@@ -30,6 +30,10 @@ val zero : t
 
 val is_tz5 : t -> bool
 
+(** [is_tz7 pkh] is [true] if [pkh] is the hash of a BLS48-581 public
+    key. *)
+val is_tz7 : t -> bool
+
 type error += Account_hash_invalid_notation of string (* `Permanent *)
 
 module Map : sig

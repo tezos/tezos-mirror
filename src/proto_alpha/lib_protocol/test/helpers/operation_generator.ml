@@ -182,6 +182,13 @@ let random_tz5 =
   Implicit_account_repr.Forbidden.of_pkh
     (Mldsa44 (Signature.Mldsa44.Public_key_hash.of_string_exn str))
 
+let random_tz7 =
+  let open QCheck2.Gen in
+  let+ str = string_size (pure Signature.Bls48.Public_key_hash.size) in
+  (* FIXME-PA *)
+  Implicit_account_repr.Forbidden.of_pkh
+    (Bls48 (Signature.Bls48.Public_key_hash.of_string_exn str))
+
 let random_pkh =
   let open QCheck2.Gen in
   let* algo = gen_algo in
@@ -191,6 +198,7 @@ let random_pkh =
   | P256 -> random_tz3
   | Bls -> random_tz4
   | Mldsa44 -> random_tz5
+  | Bls48 -> random_tz7
 
 let random_pk =
   let open QCheck2.Gen in
@@ -216,6 +224,10 @@ let random_signature =
   | Some Bls ->
       let+ seed = random_seed in
       let _, _, sk = Signature.generate_key ~algo:Bls ~seed () in
+      Signature.sign sk Bytes.empty
+  | Some Bls48 ->
+      let+ seed = random_seed in
+      let _, _, sk = Signature.generate_key ~algo:Bls48 ~seed () in
       Signature.sign sk Bytes.empty
   | Some Mldsa44 ->
       let+ str = string_size (pure Signature.Mldsa44.size) in

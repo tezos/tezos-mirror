@@ -92,3 +92,15 @@ val bls_prove_possession :
   Signature.public_key_hash ->
   Tezos_crypto.Signature.t option ->
   Tezos_crypto.Signature.Bls.t tzresult Lwt.t
+
+(** [bls48_prove_possession cctxt ~require_auth pkh signature] returns the
+    proof of possession of the BLS48-581 ([tz7]) key [pkh], over its public
+    key. When [require_auth] is set, [signature] must be a signature by one
+    of the authorized keys over
+    {!Signer_messages.Bls48_prove_possession.Request.to_sign}. *)
+val bls48_prove_possession :
+  #Client_context.wallet ->
+  require_auth:bool ->
+  Signature.public_key_hash ->
+  Tezos_crypto.Signature.t option ->
+  Tezos_crypto.Signature.Bls48.t tzresult Lwt.t

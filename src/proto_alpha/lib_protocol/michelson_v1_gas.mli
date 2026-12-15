@@ -239,7 +239,7 @@ module Cost_of : sig
 
     val dip : Gas.cost
 
-    type algo = Ed25519 | Secp256k1 | P256 | Bls | Mldsa44
+    type algo = Ed25519 | Secp256k1 | P256 | Bls | Mldsa44 | Bls48
 
     val algo_of_public_key : Signature.public_key -> algo
 
@@ -452,17 +452,42 @@ module Cost_of : sig
   end
 
   module Typechecking : sig
+    (** The decoding of a public key of any scheme but tz7, in binary
+        form. *)
     val public_key_optimized : Gas.cost
 
+    (** The decoding of a public key of any scheme but tz7, in Base58Check
+        form. *)
     val public_key_readable : Gas.cost
+
+    (** The decoding of the public key [bytes], of any scheme: tz7 keys
+        are recognised by their tag. *)
+    val public_key_optimized_of_bytes : bytes -> Gas.cost
+
+    (** The cost of checking that a tz7 (BLS48-581) public key, decoded
+        without checking its point, is valid: the cost of its decoding. *)
+    val public_key_check_bls48 : Gas.cost
+
+    (** The decoding of the public key [s], of any scheme: tz7 keys are
+        recognised by their prefix. *)
+    val public_key_readable_of_string : string -> Gas.cost
 
     val key_hash_optimized : Gas.cost
 
     val key_hash_readable : Gas.cost
 
+    (** The decoding of a signature of any scheme but tz7. *)
     val signature_optimized : Gas.cost
 
     val signature_readable : Gas.cost
+
+    (** The decoding of the signature [bytes], of any scheme: tz7
+        signatures are recognised by their size. *)
+    val signature_optimized_of_bytes : bytes -> Gas.cost
+
+    (** The decoding of the signature [s], of any scheme: tz7 signatures
+        are recognised by their prefix. *)
+    val signature_readable_of_string : string -> Gas.cost
 
     val chain_id_optimized : Gas.cost
 
@@ -512,17 +537,34 @@ module Cost_of : sig
   end
 
   module Unparsing : sig
+    (** The encoding of a public key of any scheme but tz7: the maximum
+        over these schemes. *)
     val public_key_optimized : Gas.cost
 
     val public_key_readable : Gas.cost
+
+    (** The encoding of the public key [pk]: its own cost for a tz7 key,
+        {!public_key_optimized} otherwise. *)
+    val public_key_optimized_of_key : Signature.public_key -> Gas.cost
+
+    (** As {!public_key_optimized_of_key}, in Base58Check. *)
+    val public_key_readable_of_key : Signature.public_key -> Gas.cost
 
     val key_hash_optimized : Gas.cost
 
     val key_hash_readable : Gas.cost
 
+    (** The encoding of a signature of any scheme but tz7. *)
     val signature_optimized : Gas.cost
 
     val signature_readable : Gas.cost
+
+    (** The encoding of the signature [s]: its own cost for a tz7
+        signature, {!signature_optimized} otherwise. *)
+    val signature_optimized_of_signature : Signature.t -> Gas.cost
+
+    (** As {!signature_optimized_of_signature}, in Base58Check. *)
+    val signature_readable_of_signature : Signature.t -> Gas.cost
 
     val chain_id_optimized : Gas.cost
 

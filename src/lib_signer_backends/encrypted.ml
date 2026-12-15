@@ -36,6 +36,8 @@ type Tezos_crypto.Base58.data += Encrypted_bls12_381 of Bytes.t
 
 type Tezos_crypto.Base58.data += Encrypted_mldsa44 of Bytes.t
 
+type Tezos_crypto.Base58.data += Encrypted_bls48_581 of Bytes.t
+
 type encrypted_sk = Encrypted_sk of Signature.algo
 
 type decrypted_sk = Decrypted_sk of Signature.Secret_key.t
@@ -65,6 +67,9 @@ module Raw = struct
         ( Signature.Ed25519 | Signature.P256 | Signature.Secp256k1
         | Signature.Bls ) ->
         Tezos_crypto.Crypto_box.tag_length + Tezos_crypto.Hacl.Ed25519.sk_size
+    | Encrypted_sk Signature.Bls48 ->
+        Tezos_crypto.Crypto_box.tag_length
+        + Bls48_581_signature.sk_size_in_bytes
     | Encrypted_sk Signature.Mldsa44 ->
         Tezos_crypto.Crypto_box.tag_length
         + Octez_ml_dsa.Ml_dsa_44.(signing_key_size + verification_key_size)
@@ -93,6 +98,10 @@ module Raw = struct
             sk
       | Decrypted_sk (Bls sk) ->
           Data_encoding.Binary.to_bytes_exn Signature.Bls.Secret_key.encoding sk
+      | Decrypted_sk (Bls48 sk) ->
+          Data_encoding.Binary.to_bytes_exn
+            Signature.Bls48.Secret_key.encoding
+            sk
       | Decrypted_sk (Mldsa44 sk) ->
           Data_encoding.Binary.to_bytes_exn
             Signature.Mldsa44.Secret_key.encoding
@@ -160,6 +169,19 @@ module Raw = struct
         | None ->
             failwith
               "Corrupted wallet, deciphered key is not a valid BLS12_381 \
+               secret key")
+    | Some bytes, Encrypted_sk Signature.Bls48 -> (
+        match
+          Data_encoding.Binary.of_bytes_opt
+            Signature.Bls48.Secret_key.encoding
+            bytes
+        with
+        | Some sk ->
+            return_some
+              (Decrypted_sk (Bls48 sk : Tezos_crypto.Signature.Secret_key.t))
+        | None ->
+            failwith
+              "Corrupted wallet, deciphered key is not a valid BLS48-581 \
                secret key")
     | Some bytes, Encrypted_sk Signature.Mldsa44 -> (
         match
@@ -230,6 +252,20 @@ module Encodings = struct
         if String.length buf <> length then None else Some (Bytes.of_string buf))
       ~wrap:(fun sk -> Encrypted_bls12_381 sk)
 
+  let bls48_581 =
+    let length =
+      (* 65 + 16 + 8 = 89 *)
+      Bls48_581_signature.sk_size_in_bytes + Tezos_crypto.Crypto_box.tag_length
+      + Raw.salt_len
+    in
+    Tezos_crypto.Base58.register_encoding
+      ~prefix:Tezos_crypto.Base58.Prefix.bls48_581_encrypted_secret_key
+      ~length
+      ~to_raw:(fun sk -> Bytes.to_string sk)
+      ~of_raw:(fun buf ->
+        if String.length buf <> length then None else Some (Bytes.of_string buf))
+      ~wrap:(fun sk -> Encrypted_bls48_581 sk)
+
   let secp256k1_scalar =
     let length = 36 + Tezos_crypto.Crypto_box.tag_length + Raw.salt_len in
     Tezos_crypto.Base58.register_encoding
@@ -259,7 +295,8 @@ module Encodings = struct
     Tezos_crypto.Base58.check_encoded_prefix p256 "p2esk" 88 ;
     Tezos_crypto.Base58.check_encoded_prefix bls12_381 "BLesk" 88 ;
     Tezos_crypto.Base58.check_encoded_prefix secp256k1_scalar "seesk" 93 ;
-    Tezos_crypto.Base58.check_encoded_prefix mldsa44 "mdesk" 5332
+    Tezos_crypto.Base58.check_encoded_prefix mldsa44 "mdesk" 5332 ;
+    Tezos_crypto.Base58.check_encoded_prefix bls48_581 "B8esk" 133
 end
 
 (* we cache the password in this list to avoid
@@ -346,6 +383,8 @@ let decrypt_payload cctxt ?name encrypted_sk =
         return (Encrypted_sk Signature.Bls, encrypted_sk)
     | Some (Encrypted_mldsa44 encrypted_sk) ->
         return (Encrypted_sk Signature.Mldsa44, encrypted_sk)
+    | Some (Encrypted_bls48_581 encrypted_sk) ->
+        return (Encrypted_sk Signature.Bls48, encrypted_sk)
     | _ -> failwith "Not a Base58Check-encoded encrypted key"
   in
   let* o = noninteractive_decrypt_loop algo ~encrypted_sk !passwords in
@@ -413,6 +452,7 @@ let common_encrypt sk password =
     | Decrypted_sk (P256 _) -> Encodings.p256
     | Decrypted_sk (Bls _) -> Encodings.bls12_381
     | Decrypted_sk (Mldsa44 _) -> Encodings.mldsa44
+    | Decrypted_sk (Bls48 _) -> Encodings.bls48_581
   in
   Tezos_crypto.Base58.simple_encode encoding payload
 
@@ -611,4 +651,15 @@ struct
     | _ ->
         Error_monad.failwith
           "Proof of possession can only be requested for BLS keys."
+
+  let bls48_prove_possession sk_uri =
+    let open Lwt_result_syntax in
+    let* sk = decrypt C.cctxt sk_uri in
+    match sk with
+    | Bls48 sk ->
+        return @@ Signature.Bls48.of_bytes_exn (Signature.Bls48.pop_prove sk)
+    | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ ->
+        Error_monad.failwith
+          "A BLS48-581 proof of possession can only be requested for BLS48-581 \
+           keys."
 end

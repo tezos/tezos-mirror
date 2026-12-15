@@ -217,7 +217,7 @@ let test_random algo =
   in
   inner 0
 
-(** For each of the algorithms [[Ed25519; Secp256k1; P256; Bls]], creates a
+(** For each of the algorithms [[Ed25519; Secp256k1; P256; Bls; Bls48]], creates a
     dummy context. It randomly generates a Base58-encoded secret key,
     then encrypts it into a URI and decrypts it. It it asserted that
     the secret key is preserved after Base58-decoding comparison. This
@@ -228,7 +228,7 @@ let test_random _switch () =
   let* r =
     List.iter_es
       test_random
-      Tezos_crypto.Signature.[Ed25519; Secp256k1; P256; Bls]
+      Tezos_crypto.Signature.[Ed25519; Secp256k1; P256; Bls; Bls48]
   in
   match r with
   | Ok _ -> Lwt.return_unit

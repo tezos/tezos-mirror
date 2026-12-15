@@ -306,7 +306,7 @@ module Cost_of = struct
 
     let view = atomic_step_cost cost_N_IView
 
-    type algo = Ed25519 | Secp256k1 | P256 | Bls | Mldsa44
+    type algo = Ed25519 | Secp256k1 | P256 | Bls | Mldsa44 | Bls48
 
     let algo_of_public_key (pkey : Signature.public_key) =
       match pkey with
@@ -315,6 +315,7 @@ module Cost_of = struct
       | P256 _ -> P256
       | Bls _ -> Bls
       | Mldsa44 _ -> Mldsa44
+      | Bls48 _ -> Bls48
 
     let algo_of_public_key_hash (pkh : Implicit_account_repr.t) =
       (* FIXME-PA: probably irrelevant for tza, would need a new cost function *)
@@ -324,6 +325,7 @@ module Cost_of = struct
       | P256 _ -> P256
       | Bls _ -> Bls
       | Mldsa44 _ -> Mldsa44
+      | Bls48 _ -> Bls48
 
     let check_signature_on_algo algo length =
       match algo with
@@ -332,6 +334,11 @@ module Cost_of = struct
       | P256 -> cost_N_ICheck_signature_p256 length
       | Bls -> cost_N_ICheck_signature_bls length
       | Mldsa44 -> cost_N_ICheck_signature_mldsa44 length
+      | Bls48 ->
+          (* Benchmarked with the hash cache of BLS48-581 cleared before
+             each check: gas covers a message never seen before, the only
+             case a caller cannot avoid. *)
+          cost_N_ICheck_signature_bls48 length
 
     let check_signature pkey b =
       check_signature_on_algo (algo_of_public_key pkey) (Bytes.length b)
@@ -740,6 +747,23 @@ module Cost_of = struct
                       cost_DECODING_PUBLIC_KEY_bls
                       cost_DECODING_PUBLIC_KEY_mldsa44))))
 
+    (* tz7 keys and signatures are left out of the maxima of this module:
+       they are recognised before they are decoded, and charged their own
+       costs. *)
+    let has_prefix s ~prefix =
+      Compare.Int.(String.length s >= String.length prefix)
+      && String.equal (String.sub s 0 (String.length prefix)) prefix
+
+    (* The binary encoding of a tz7 public key starts with tag 7. *)
+    let public_key_check_bls48 = atomic_step_cost cost_DECODING_PUBLIC_KEY_bls48
+
+    let public_key_optimized_of_bytes bytes =
+      if
+        Compare.Int.(Bytes.length bytes > 0)
+        && Compare.Char.(Bytes.get bytes 0 = '\007')
+      then atomic_step_cost cost_DECODING_PUBLIC_KEY_bls48
+      else public_key_optimized
+
     let public_key_readable =
       atomic_step_cost
       @@ S.(
@@ -752,6 +776,11 @@ module Cost_of = struct
                    (max
                       cost_B58CHECK_DECODING_PUBLIC_KEY_bls
                       cost_B58CHECK_DECODING_PUBLIC_KEY_mldsa44))))
+
+    let public_key_readable_of_string s =
+      if has_prefix s ~prefix:"B8pk" then
+        atomic_step_cost cost_B58CHECK_DECODING_PUBLIC_KEY_bls48
+      else public_key_readable
 
     let key_hash_optimized =
       atomic_step_cost
@@ -792,6 +821,12 @@ module Cost_of = struct
                       cost_DECODING_SIGNATURE_bls
                       cost_DECODING_SIGNATURE_mldsa44))))
 
+    (* tz7 signatures are recognised by their size, 584 bytes. *)
+    let signature_optimized_of_bytes bytes =
+      if Compare.Int.(Bytes.length bytes = 584) then
+        atomic_step_cost cost_DECODING_SIGNATURE_bls48
+      else signature_optimized
+
     let signature_readable =
       atomic_step_cost
       @@ S.(
@@ -804,6 +839,11 @@ module Cost_of = struct
                    (max
                       cost_B58CHECK_DECODING_SIGNATURE_bls
                       cost_B58CHECK_DECODING_SIGNATURE_mldsa44))))
+
+    let signature_readable_of_string s =
+      if has_prefix s ~prefix:"B8sig" then
+        atomic_step_cost cost_B58CHECK_DECODING_SIGNATURE_bls48
+      else signature_readable
 
     let chain_id_optimized = atomic_step_cost cost_DECODING_CHAIN_ID
 
@@ -885,6 +925,14 @@ module Cost_of = struct
                       cost_ENCODING_PUBLIC_KEY_bls
                       cost_ENCODING_PUBLIC_KEY_mldsa44))))
 
+    (* tz7 keys and signatures are charged their own encoding costs, and are
+       left out of the maxima of this module. *)
+    let public_key_optimized_of_key : Signature.public_key -> Gas.cost =
+      function
+      | Bls48 _ -> atomic_step_cost cost_ENCODING_PUBLIC_KEY_bls48
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ ->
+          public_key_optimized
+
     let public_key_readable =
       atomic_step_cost
       @@ S.(
@@ -897,6 +945,11 @@ module Cost_of = struct
                    (max
                       cost_B58CHECK_ENCODING_PUBLIC_KEY_bls
                       cost_B58CHECK_ENCODING_PUBLIC_KEY_mldsa44))))
+
+    let public_key_readable_of_key : Signature.public_key -> Gas.cost = function
+      | Bls48 _ -> atomic_step_cost cost_B58CHECK_ENCODING_PUBLIC_KEY_bls48
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ ->
+          public_key_readable
 
     let key_hash_optimized =
       atomic_step_cost
@@ -937,6 +990,11 @@ module Cost_of = struct
                       cost_ENCODING_SIGNATURE_bls
                       cost_ENCODING_SIGNATURE_mldsa44))))
 
+    let signature_optimized_of_signature : Signature.t -> Gas.cost = function
+      | Bls48 _ -> atomic_step_cost cost_ENCODING_SIGNATURE_bls48
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Unknown _ ->
+          signature_optimized
+
     let signature_readable =
       atomic_step_cost
       @@ S.(
@@ -949,6 +1007,11 @@ module Cost_of = struct
                    (max
                       cost_B58CHECK_ENCODING_SIGNATURE_bls
                       cost_B58CHECK_ENCODING_SIGNATURE_mldsa44))))
+
+    let signature_readable_of_signature : Signature.t -> Gas.cost = function
+      | Bls48 _ -> atomic_step_cost cost_B58CHECK_ENCODING_SIGNATURE_bls48
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Unknown _ ->
+          signature_readable
 
     let chain_id_optimized = atomic_step_cost cost_ENCODING_CHAIN_ID
 

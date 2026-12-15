@@ -294,6 +294,17 @@ let () =
     (obj1 (req "location" Script.location_encoding))
     (function Tz5_account_disabled loc -> Some loc | _ -> None)
     (fun loc -> Tz5_account_disabled loc) ;
+  (* Tz7 account disabled *)
+  register_error_kind
+    `Permanent
+    ~id:"michelson_v1.tz7_account_disabled"
+    ~title:"Tz7 accounts are disabled"
+    ~description:
+      "Cannot use tz7 addresses, BLS48-581 public keys, tz7 public key hashes \
+       or BLS48-581 signatures as they are disabled."
+    (obj1 (req "location" Script.location_encoding))
+    (function Tz7_account_disabled loc -> Some loc | _ -> None)
+    (fun loc -> Tz7_account_disabled loc) ;
   (* Duplicate entrypoint *)
   register_error_kind
     `Permanent

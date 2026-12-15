@@ -288,6 +288,11 @@ let direct_ticket_spending_enable c =
 
 let tz5_account_enable c = (Raw_context.constants c).tz5_account_enable
 
+let tz7_account_enable c = (Raw_context.constants c).tz7_account_enable
+
+let tz7_consensus_key_enable c =
+  (Raw_context.constants c).tz7_consensus_key_enable
+
 let all_bakers_attest_activation_threshold c =
   (Raw_context.constants c).all_bakers_attest_activation_threshold
 

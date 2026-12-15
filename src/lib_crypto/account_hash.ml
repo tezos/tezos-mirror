@@ -28,6 +28,7 @@ let of_b58data : Base58.data -> Signature.public_key_hash option = function
   | P256.Public_key_hash.Data h -> Some (Signature.P256 h)
   | Bls.Public_key_hash.Data h -> Some (Signature.Bls h)
   | Mldsa44.Public_key_hash.Data h -> Some (Signature.Mldsa44 h)
+  | Bls48.Public_key_hash.Data h -> Some (Signature.Bls48 h)
   | _ -> None
 
 let of_b58check s =
@@ -39,6 +40,10 @@ let of_b58check s =
 let is_tz5 = function
   | (Signature.Mldsa44 _ : Signature.Public_key_hash.t) -> true
   | _ -> false
+
+let is_tz7 = function
+  | (Signature.Bls48 _ : Signature.Public_key_hash.t) -> true
+  | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ -> false
 
 module Make_hex (H : sig
   type t
@@ -65,6 +70,7 @@ module Path = struct
   module Path_P256 = Make_hex (P256.Public_key_hash)
   module Path_Bls = Make_hex (Bls.Public_key_hash)
   module Path_Mldsa44 = Make_hex (Mldsa44.Public_key_hash)
+  module Path_Bls48 = Make_hex (Bls48.Public_key_hash)
 
   let to_path (key : t) l =
     match key with
@@ -73,6 +79,7 @@ module Path = struct
     | P256 h -> "p256" :: Path_P256.to_path h l
     | Bls h -> "bls" :: Path_Bls.to_path h l
     | Mldsa44 h -> "mldsa44" :: Path_Mldsa44.to_path h l
+    | Bls48 h -> "bls48" :: Path_Bls48.to_path h l
 
   let of_path : string list -> t option = function
     | "ed25519" :: rest -> (
@@ -95,6 +102,10 @@ module Path = struct
         match Path_Mldsa44.of_path rest with
         | Some pkh -> Some (Mldsa44 pkh)
         | None -> None)
+    | "bls48" :: rest -> (
+        match Path_Bls48.of_path rest with
+        | Some pkh -> Some (Signature.Bls48 pkh)
+        | None -> None)
     | _ -> None
 
   let path_length =
@@ -102,8 +113,9 @@ module Path = struct
     and l2 = Path_Secp256k1.path_length
     and l3 = Path_P256.path_length
     and l4 = Path_Bls.path_length
-    and l5 = Path_Mldsa44.path_length in
-    assert (Compare.Int.(l1 = l2 && l2 = l3 && l3 = l4 && l4 = l5)) ;
+    and l5 = Path_Mldsa44.path_length
+    and l6 = Path_Bls48.path_length in
+    assert (Compare.Int.(l1 = l2 && l2 = l3 && l3 = l4 && l4 = l5 && l5 = l6)) ;
     l1 + 1
 end
 

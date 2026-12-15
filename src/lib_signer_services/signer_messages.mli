@@ -173,6 +173,31 @@ module Bls_prove_possession : sig
   end
 end
 
+(** A request for a proof of possession of a BLS48-581 ([tz7]) key, over
+    its public key. *)
+module Bls48_prove_possession : sig
+  module Request : sig
+    type t = {
+      pkh : Tezos_crypto.Signature.Public_key_hash.t;
+      signature : Tezos_crypto.Signature.t option;
+    }
+
+    (** [to_sign ~pkh] is the payload that an authorized key must sign to
+        authenticate a request for the proof of possession of [pkh]. Its
+        request tag is its own: an authentication signature is not
+        replayable on another request kind. *)
+    val to_sign : pkh:Tezos_crypto.Signature.Public_key_hash.t -> Bytes.t
+
+    val encoding : t Data_encoding.t
+  end
+
+  module Response : sig
+    type t = Tezos_crypto.Signature.Bls48.t
+
+    val encoding : t Data_encoding.t
+  end
+end
+
 module Request : sig
   type t =
     | Sign of Sign.Request.t
@@ -183,6 +208,7 @@ module Request : sig
     | Supports_deterministic_nonces of Supports_deterministic_nonces.Request.t
     | Known_keys
     | Bls_prove_possession of Bls_prove_possession.Request.t
+    | Bls48_prove_possession of Bls48_prove_possession.Request.t
 
   val encoding : t Data_encoding.t
 end

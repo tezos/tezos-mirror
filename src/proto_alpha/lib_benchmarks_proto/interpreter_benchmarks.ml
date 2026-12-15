@@ -226,13 +226,21 @@ let prepare_workload ?amplification ctxt step_constants stack_type kinstr stack
   | None -> workload
   | Some n -> List.repeat n workload |> List.flatten
 
+(* [before_each], run in the measured closure before each execution, resets
+   what an execution leaves behind and would make the next one cheaper (the
+   hash cache of BLS48-581). It must be negligible next to the execution. *)
 let time_benchmark_from_kinstr_and_stack :
     ?amplification:int ->
+    ?before_each:(unit -> unit) ->
     Alpha_context.context ->
     Protocol.Script_interpreter.step_constants ->
     ex_stack_and_kinstr ->
     Interpreter_workload.ir_sized_step list Generator.benchmark =
- fun ?amplification ctxt step_constants stack_kinstr ->
+ fun ?amplification
+     ?(before_each = fun () -> ())
+     ctxt
+     step_constants
+     stack_kinstr ->
   let ctxt = Gas_helpers.set_limit ctxt in
   let (Ex_stack_and_kinstr {stack = bef_top, bef; stack_type; kinstr}) =
     stack_kinstr
@@ -254,6 +262,7 @@ let time_benchmark_from_kinstr_and_stack :
     match amplification with
     | None ->
         let closure () =
+          before_each () ;
           (* Lwt_main.run *)
           ignore
             (Script_interpreter.Internals.step
@@ -268,6 +277,7 @@ let time_benchmark_from_kinstr_and_stack :
         assert (amplification_factor > 0) ;
         let closure () =
           for _i = 1 to amplification_factor do
+            before_each () ;
             ignore
               (* Lwt_main.run *)
               (Script_interpreter.Internals.step
@@ -327,14 +337,15 @@ let alloc_benchmark_from_kinstr_and_stack :
 
 let benchmark_from_kinstr_and_stack :
     ?amplification:int ->
+    ?before_each:(unit -> unit) ->
     benchmark_type ->
     Alpha_context.context ->
     Protocol.Script_interpreter.step_constants ->
     ex_stack_and_kinstr ->
     Interpreter_workload.ir_sized_step list Generator.benchmark =
- fun ?amplification benchmark_type ->
+ fun ?amplification ?before_each benchmark_type ->
   match benchmark_type with
-  | Time -> time_benchmark_from_kinstr_and_stack ?amplification
+  | Time -> time_benchmark_from_kinstr_and_stack ?amplification ?before_each
   | Alloc ->
       (* amplification wouldn't make sense,
          because the measurement resolution doesn't matter for the allocation *)
@@ -347,6 +358,7 @@ let time_and_alloc (f : benchmark_type -> unit) =
 
 let make_benchmark :
     ?amplification:int ->
+    ?before_each:(unit -> unit) ->
     ?intercept:bool ->
     ?salt:string ->
     ?more_tags:string list ->
@@ -358,6 +370,7 @@ let make_benchmark :
     unit ->
     Benchmark.t =
  fun ?amplification
+     ?before_each
      ?(intercept = false)
      ?salt
      ?(more_tags = [])
@@ -395,6 +408,7 @@ let make_benchmark :
       let stack_instr = kinstr_and_stack_sampler () in
       benchmark_from_kinstr_and_stack
         ?amplification
+        ?before_each
         benchmark_type
         ctxt
         step_constants
@@ -499,8 +513,8 @@ let time_alloc_benchmark ?amplification ?intercept ?more_tags ?salt ?check ~name
   register_time_alloc_codegen_model (Instr_name name)
 
 let benchmark_with_stack_sampler ?(benchmark_type = Time) ?amplification
-    ?intercept ?more_tags ?salt ?check ~stack_type ~name ~kinstr ~stack_sampler
-    () =
+    ?before_each ?intercept ?more_tags ?salt ?check ~stack_type ~name ~kinstr
+    ~stack_sampler () =
   let kinstr_and_stack_sampler config rng_state =
     let stack_sampler = stack_sampler config rng_state in
     fun () -> Ex_stack_and_kinstr {stack = stack_sampler (); stack_type; kinstr}
@@ -508,6 +522,7 @@ let benchmark_with_stack_sampler ?(benchmark_type = Time) ?amplification
   let bench =
     make_benchmark
       ?amplification
+      ?before_each
       ?intercept
       ?more_tags
       ?salt
@@ -3106,9 +3121,19 @@ module Registration_section = struct
       | Signature.P256 -> Interpreter_workload.N_ICheck_signature_p256
       | Signature.Bls -> Interpreter_workload.N_ICheck_signature_bls
       | Signature.Mldsa44 -> Interpreter_workload.N_ICheck_signature_mldsa44
+      | Signature.Bls48 -> Interpreter_workload.N_ICheck_signature_bls48
+
+    (* BLS48-581 keeps the hashes to G2 of recent messages: without clearing
+       them, every repetition of a measurement but the first would find the
+       hash of its message, which the signing of the sampler computed too. Gas
+       must cover a message never seen before. *)
+    let before_each : Signature.algo -> (unit -> unit) option = function
+      | Bls48 -> Some Bls48_581_signature.Internal_for_tests.clear_hash_cache
+      | Ed25519 | Secp256k1 | P256 | Bls | Mldsa44 -> None
 
     let check_signature (algo : Signature.algo) ~benchmark_type ~for_intercept =
       benchmark_with_stack_sampler
+        ?before_each:(before_each algo)
         ~benchmark_type
         ~intercept:for_intercept
         ~name:(name_of_algo algo)
@@ -3144,6 +3169,8 @@ module Registration_section = struct
     let () = check_signature Signature.Bls
 
     let () = check_signature Signature.Mldsa44
+
+    let () = check_signature Signature.Bls48
 
     let () =
       simple_time_alloc_benchmark

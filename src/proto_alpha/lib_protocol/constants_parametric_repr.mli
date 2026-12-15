@@ -314,6 +314,11 @@ type t = {
   swrr_new_baker_lottery_enable : bool;
   (* Tz5 ML-DSA-44 account feature flag *)
   tz5_account_enable : bool;
+  (* Tz7 BLS48-581 account feature flag: tz7 accounts, and BLS48-581 keys,
+     key hashes and signatures in Michelson *)
+  tz7_account_enable : bool;
+  (* Tz7 BLS48-581 consensus and companion keys feature flag *)
+  tz7_consensus_key_enable : bool;
 }
 
 val encoding : t Data_encoding.encoding
