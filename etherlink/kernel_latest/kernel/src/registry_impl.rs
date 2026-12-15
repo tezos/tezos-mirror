@@ -1,6 +1,6 @@
 pub struct RegistryImpl {
     ethereum: tezosx_ethereum_runtime::EthereumRuntime,
-    tezos: tezosx_tezos_runtime::TezosRuntime,
+    pub(crate) tezos: tezosx_tezos_runtime::TezosRuntime,
 }
 
 impl Default for RegistryImpl {
@@ -14,6 +14,14 @@ impl RegistryImpl {
         Self {
             ethereum: EthereumRuntime::new(eth_chain_id),
             tezos: TezosRuntime::new(tez_chain_id),
+        }
+    }
+
+    /// The registry, with stateful accounts enabled or not.
+    pub fn with_stateful_accounts(self, stateful_accounts_enabled: bool) -> Self {
+        Self {
+            tezos: self.tezos.with_stateful_accounts(stateful_accounts_enabled),
+            ..self
         }
     }
 }

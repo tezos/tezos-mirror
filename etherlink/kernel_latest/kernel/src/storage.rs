@@ -928,7 +928,8 @@ pub fn enable_michelson_gas_refund(base: &impl KeySpace) -> bool {
     base.contains(&ENABLE_MICHELSON_GAS_REFUND_KEY)
 }
 
-/// Whether implicit accounts of the Michelson runtime may become stateful.
+/// Whether implicit accounts of the Michelson runtime may become stateful, and
+/// its scripts use SLH-DSA.
 pub fn enable_stateful_accounts(base: &impl KeySpace) -> bool {
     base.contains(&ENABLE_STATEFUL_ACCOUNTS_KEY)
 }

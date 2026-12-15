@@ -1714,11 +1714,13 @@ fn interpret_step<'a, 'b>(
                 stack.push(V::Option(None));
                 return Ok(StepResult::Done);
             };
+            let stateful_accounts = ctx.stateful_accounts();
             let code = match crate::typechecker::typecheck_view(
                 instrs,
                 ctx.gas(),
                 Type::Pair(PairBox::new(input_type.clone(), storage_ty)),
                 output_type.clone(),
+                stateful_accounts,
             ) {
                 Ok(code) => code,
                 // Gas exhaustion / cost overflow must abort like L1, not
@@ -3168,6 +3170,11 @@ fn interpret_one<'a>(
             let key = pop!(V::Key);
             let sig = pop!(V::Signature);
             pop_ref!(msg, Bytes);
+            crate::typechecker::ensure_slh_dsa(
+                ctx,
+                matches!(key, tezos_crypto_rs::public_key::PublicKey::SlhDsa(_))
+                    || matches!(sig, Signature::SlhDsa(_)),
+            )?;
             ctx.gas()
                 .consume(interpret_cost::check_signature(&key, msg)?)?;
             stack.push(V::Bool(key.verify_signature(&sig, msg).unwrap_or(false)));
@@ -8515,6 +8522,61 @@ mod interpreter_tests {
     }
 
     #[test]
+    fn check_signature_slh_dsa_as_l1() {
+        use crate::slh_dsa_vector::{key, signature, signed_bytes};
+        let msg = signed_bytes();
+        // 3929 hash calls of 290 milligas, then the message, as L1.
+        let len = msg.len() as u32;
+        assert_eq!(
+            interpret_cost::check_signature(&key(), &msg),
+            Ok(3929 * 290 + (len >> 3) + len)
+        );
+        for (msg, res) in [(msg.clone(), true), ([&msg[..], b"!"].concat(), false)] {
+            let mut stack = stk![V::Bytes(msg), V::Signature(signature()), V::Key(key())];
+            assert_eq!(
+                interpret_one(&CheckSignature, &mut Ctx::default(), &mut stack),
+                Ok(())
+            );
+            assert_eq!(stack, stk![V::Bool(res)])
+        }
+    }
+
+    #[test]
+    fn check_signature_slh_dsa_is_refused_when_disabled() {
+        use crate::slh_dsa_vector::{key, signature, signed_bytes};
+        let mut ctx = Ctx::default();
+        ctx.stateful_accounts = crate::context::StatefulAccounts::Disabled;
+        let mut stack = stk![
+            V::Bytes(signed_bytes()),
+            V::Signature(signature()),
+            V::Key(key())
+        ];
+        assert_eq!(
+            interpret_one(&CheckSignature, &mut ctx, &mut stack),
+            Err(InterpretError::TcError(TcError::SlhDsaDisabled))
+        );
+    }
+
+    #[test]
+    fn unpack_gives_no_slh_dsa_key_when_disabled() {
+        let key = crate::slh_dsa_vector::key();
+        let packed = Micheline::Bytes(key.to_bytes().unwrap())
+            .encode_for_pack()
+            .unwrap()
+            .unwrap();
+        for (stateful_accounts, unpacked) in [
+            (crate::context::StatefulAccounts::Enabled, Some(V::Key(key))),
+            (crate::context::StatefulAccounts::Disabled, None),
+        ] {
+            let mut ctx = Ctx::default();
+            ctx.stateful_accounts = stateful_accounts;
+            let mut stack = stk![V::Bytes(packed.clone())];
+            interpret_one(&Unpack(Type::Key), &mut ctx, &mut stack).unwrap();
+            assert_eq!(stack, stk![V::new_option(unpacked)]);
+        }
+    }
+
+    #[test]
     fn address_instr() {
         let address: addr::Address =
             "KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT%some_entrypoint"
@@ -11112,7 +11174,12 @@ mod interpreter_tests {
         let cs = cs_mich
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(ctx.gas(), true, true)
+            .typecheck_script(
+                ctx.gas(),
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled,
+            )
             .unwrap();
         let expected_addr = "KT1UvfyLytrt71jh63YV4Yex5SmbNXpWHxtg";
         let expected_op = TypedValue::new_operation(
@@ -11178,7 +11245,12 @@ mod interpreter_tests {
         .unwrap()
         .split_script(&mut Gas::default())
         .unwrap()
-        .typecheck_script(&mut Gas::default(), true, true)
+        .typecheck_script(
+            &mut Gas::default(),
+            true,
+            true,
+            crate::context::StatefulAccounts::Enabled,
+        )
         .unwrap();
 
         let (ops, _storage) = script
@@ -11221,7 +11293,7 @@ mod interpreter_tests {
         .unwrap()
         .split_script(&mut Gas::default())
         .unwrap()
-        .typecheck_script(&mut Gas::default(), true, false)
+        .typecheck_script(&mut Gas::default(), true, false, crate::context::StatefulAccounts::Enabled)
         .unwrap();
         let bad = parse(concat!(
             "{ DROP; UNIT; PUSH mutez 0; NONE key_hash;",
@@ -11275,7 +11347,12 @@ mod interpreter_tests {
         let cs = cs_mich
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut Gas::default(), true, true)
+            .typecheck_script(
+                &mut Gas::default(),
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled,
+            )
             .unwrap();
 
         let expected_entrypoints = HashMap::from([
@@ -11387,7 +11464,12 @@ mod interpreter_tests {
         let cs = cs_mich
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut Gas::default(), true, true)
+            .typecheck_script(
+                &mut Gas::default(),
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled,
+            )
             .unwrap();
 
         let parsed_entrypoints = cs.annotations;
@@ -11537,7 +11619,12 @@ mod interpreter_tests {
         let cs = cs_mich
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut Gas::default(), true, true)
+            .typecheck_script(
+                &mut Gas::default(),
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled,
+            )
             .unwrap();
 
         let parsed_entrypoints = cs.annotations;
@@ -11687,7 +11774,12 @@ mod interpreter_tests {
         let cs = cs_mich
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut Gas::default(), true, true)
+            .typecheck_script(
+                &mut Gas::default(),
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled,
+            )
             .unwrap();
 
         let parsed_entrypoints = cs.annotations;

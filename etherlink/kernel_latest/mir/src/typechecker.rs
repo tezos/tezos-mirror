@@ -32,7 +32,7 @@ use crate::ast::michelson_address::AddressHash;
 use crate::ast::*;
 #[cfg(feature = "bls")]
 use crate::bls;
-use crate::context::TypecheckingCtx;
+use crate::context::{StatefulAccounts, TypecheckingCtx};
 use crate::gas::{self, tc_cost, CompareError, CostOverflow, Gas, OutOfGas};
 use crate::interpreter::MichelineBytes;
 use crate::lexer::Prim;
@@ -53,6 +53,9 @@ pub enum TcError {
     /// Ran out of gas during typechecking (direct `Gas::consume`).
     #[error(transparent)]
     OutOfGas(#[from] OutOfGas),
+    /// An SLH-DSA key, key hash or signature while they are disabled.
+    #[error("SLH-DSA is not enabled")]
+    SlhDsaDisabled,
     /// A cost-helper overflowed while computing a gas cost (the helpers do
     /// pure cost arithmetic; gas is charged separately at the call site).
     /// Kept structure-preserving rather than flattened into
@@ -662,6 +665,7 @@ impl<'arena> MichelineContractScript<&'_ Micheline<'arena>> {
         gas: &mut Gas,
         allow_lazy_storage_in_storage: bool,
         typecheck_views: bool,
+        stateful_accounts: StatefulAccounts,
     ) -> Result<ContractScript<'arena>, TcError> {
         let MichelineContractScript {
             parameter_ty,
@@ -703,6 +707,7 @@ impl<'arena> MichelineContractScript<&'_ Micheline<'arena>> {
                 view.input_pair,
                 view.output_ty,
                 tc_views,
+                stateful_accounts,
             )?;
         }
         let mut stack = tc_stk![Type::new_pair(parameter.clone(), storage.clone())];
@@ -713,6 +718,7 @@ impl<'arena> MichelineContractScript<&'_ Micheline<'arena>> {
             &mut stack,
             false,
             tc_views,
+            stateful_accounts,
         )?;
         unify_stacks(
             gas,
@@ -753,6 +759,8 @@ impl<'a> Micheline<'a> {
     ///
     /// When `self_type` is `None`, `SELF` instruction is forbidden (e.g. like
     /// in lambdas).
+    ///
+    /// For tests and tools: the features of stateful accounts are enabled.
     pub fn typecheck_instruction(
         &self,
         gas: &mut Gas,
@@ -772,7 +780,14 @@ impl<'a> Micheline<'a> {
             .map(|ty| parse_ty(gas, ty))
             .collect::<Result<_, TcError>>()?;
         let mut opt_stack = FailingTypeStack::Ok(checked_stack);
-        typecheck_instruction(self, gas, entrypoints.as_ref(), &mut opt_stack, false)
+        typecheck_instruction(
+            self,
+            gas,
+            entrypoints.as_ref(),
+            &mut opt_stack,
+            false,
+            StatefulAccounts::Enabled,
+        )
     }
 
     /// Parse `Micheline` as a type. Validates the type.
@@ -2886,8 +2901,12 @@ fn typecheck<'a, 'b>(
     opt_stack: &mut FailingTypeStack,
     in_view: bool,
     typecheck_views: TypecheckViews,
+    stateful_accounts: StatefulAccounts,
 ) -> Result<Vec<Instruction<'a>>, TcError> {
-    let mut ctx = crate::context::PushableTypecheckingContext { gas };
+    let mut ctx = crate::context::PushableTypecheckingContext {
+        gas,
+        stateful_accounts,
+    };
     let frames = FrameStack(vec![WFrame::I(TcIFrame::NextInstr { block: ast, idx: 0 })]);
     let cur_self_entrypoints = match self_entrypoints {
         Some(e) => DriverSelfEp::Borrowed(e),
@@ -2951,6 +2970,7 @@ pub(crate) fn typecheck_instruction<'a>(
     self_entrypoints: Option<&Entrypoints>,
     opt_stack: &mut FailingTypeStack,
     in_view: bool,
+    stateful_accounts: StatefulAccounts,
 ) -> Result<Instruction<'a>, TcError> {
     typecheck_instruction_with_views(
         i,
@@ -2959,6 +2979,7 @@ pub(crate) fn typecheck_instruction<'a>(
         opt_stack,
         in_view,
         TypecheckViews::Disabled,
+        stateful_accounts,
     )
 }
 
@@ -2972,6 +2993,7 @@ fn typecheck_instruction_with_views<'a>(
     opt_stack: &mut FailingTypeStack,
     in_view: bool,
     typecheck_views: TypecheckViews,
+    stateful_accounts: StatefulAccounts,
 ) -> Result<Instruction<'a>, TcError> {
     let mut results = typecheck(
         std::slice::from_ref(i),
@@ -2980,6 +3002,7 @@ fn typecheck_instruction_with_views<'a>(
         opt_stack,
         in_view,
         typecheck_views,
+        stateful_accounts,
     )?;
     results
         .pop()
@@ -5642,6 +5665,17 @@ fn step_typecheck_value<'a, 'b>(
     }
 }
 
+/// Refuses a value of the SLH-DSA scheme (`is_slh_dsa`) while it is disabled.
+pub(crate) fn ensure_slh_dsa<'a>(
+    ctx: &impl TypecheckingCtx<'a>,
+    is_slh_dsa: bool,
+) -> Result<(), TcError> {
+    match ctx.stateful_accounts() {
+        StatefulAccounts::Disabled if is_slh_dsa => Err(TcError::SlhDsaDisabled),
+        StatefulAccounts::Enabled | StatefulAccounts::Disabled => Ok(()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn visit_value<'a, 'b>(
     v: &'b Micheline<'a>,
@@ -5926,6 +5960,7 @@ fn visit_value<'a, 'b>(
                 .map_err(|e| TcError::ByteReprError(T::Key, e.into()))?;
             key.check_validity()
                 .map_err(|e| TcError::ByteReprError(T::Key, e.into()))?;
+            ensure_slh_dsa(ctx, matches!(key, PublicKey::SlhDsa(_)))?;
             results.push(TV::Key(key));
         }
         (T::Key, V::Bytes(bs)) => {
@@ -5934,43 +5969,46 @@ fn visit_value<'a, 'b>(
                 .map_err(|e| TcError::ByteReprError(T::Key, e.into()))?;
             key.check_validity()
                 .map_err(|e| TcError::ByteReprError(T::Key, e.into()))?;
+            ensure_slh_dsa(ctx, matches!(key, PublicKey::SlhDsa(_)))?;
             results.push(TV::Key(key));
         }
         (T::Signature, V::String(str)) => {
-            ctx.gas().consume(gas::tc_cost::SIGNATURE_READABLE)?;
+            ctx.gas().consume(gas::tc_cost::signature_readable(str))?;
             let sig = Signature::from_base58_check(str)
                 .map_err(|e| TcError::ByteReprError(T::Signature, e.into()))?;
             sig.check_validity()
                 .map_err(|e| TcError::ByteReprError(T::Signature, e.into()))?;
+            ensure_slh_dsa(ctx, matches!(sig, Signature::SlhDsa(_)))?;
             results.push(TV::Signature(sig));
         }
         (T::Signature, V::Bytes(bs)) => {
-            ctx.gas().consume(gas::tc_cost::SIGNATURE_OPTIMIZED)?;
+            ctx.gas().consume(gas::tc_cost::signature_optimized(bs))?;
             let sig = Signature::try_from(bs.clone())
                 .map_err(|e| TcError::ByteReprError(T::Signature, e.into()))?;
             sig.check_validity()
                 .map_err(|e| TcError::ByteReprError(T::Signature, e.into()))?;
+            ensure_slh_dsa(ctx, matches!(sig, Signature::SlhDsa(_)))?;
             results.push(TV::Signature(sig));
         }
         (T::KeyHash, V::String(str)) => {
             ctx.gas().consume(gas::tc_cost::KEY_HASH_READABLE)?;
-            results.push(TV::KeyHash(
-                PublicKeyHash::from_b58check(str)
-                    .map_err(|e| TcError::ByteReprError(T::KeyHash, e.into()))?,
-            ));
+            let hash = PublicKeyHash::from_b58check(str)
+                .map_err(|e| TcError::ByteReprError(T::KeyHash, e.into()))?;
+            ensure_slh_dsa(ctx, matches!(hash, PublicKeyHash::SlhDsa(_)))?;
+            results.push(TV::KeyHash(hash));
         }
         (T::KeyHash, V::Bytes(bs)) => {
             ctx.gas().consume(gas::tc_cost::KEY_HASH_OPTIMIZED)?;
-            results.push(TV::KeyHash(PublicKeyHash::nom_read_exact(bs).map_err(
-                |err| {
-                    TcError::ByteReprError(
-                        T::KeyHash,
-                        ByteReprError::WrongFormat(format!(
-                            "public key hash, optimized {err}"
-                        )),
-                    )
-                },
-            )?));
+            let hash = PublicKeyHash::nom_read_exact(bs).map_err(|err| {
+                TcError::ByteReprError(
+                    T::KeyHash,
+                    ByteReprError::WrongFormat(format!(
+                        "public key hash, optimized {err}"
+                    )),
+                )
+            })?;
+            ensure_slh_dsa(ctx, matches!(hash, PublicKeyHash::SlhDsa(_)))?;
+            results.push(TV::KeyHash(hash));
         }
         (T::Timestamp, V::Int(n)) => results.push(TV::Timestamp(n.clone())),
         (T::Timestamp, V::String(n)) => {
@@ -6193,8 +6231,16 @@ pub fn typecheck_view<'a>(
     gas: &mut Gas,
     in_ty: Type,
     out_ty: Type,
+    stateful_accounts: StatefulAccounts,
 ) -> Result<Rc<[Instruction<'a>]>, TcError> {
-    typecheck_view_with_views(instrs, gas, in_ty, out_ty, TypecheckViews::Disabled)
+    typecheck_view_with_views(
+        instrs,
+        gas,
+        in_ty,
+        out_ty,
+        TypecheckViews::Disabled,
+        stateful_accounts,
+    )
 }
 
 /// [typecheck_view] threading `typecheck_views`. `CREATE_CONTRACT` is forbidden
@@ -6206,9 +6252,18 @@ pub(crate) fn typecheck_view_with_views<'a>(
     in_ty: Type,
     out_ty: Type,
     typecheck_views: TypecheckViews,
+    stateful_accounts: StatefulAccounts,
 ) -> Result<Rc<[Instruction<'a>]>, TcError> {
     let stk = &mut tc_stk![in_ty];
-    let code = Rc::from(typecheck(instrs, gas, None, stk, true, typecheck_views)?);
+    let code = Rc::from(typecheck(
+        instrs,
+        gas,
+        None,
+        stk,
+        true,
+        typecheck_views,
+        stateful_accounts,
+    )?);
     unify_stacks(gas, stk, tc_stk![out_ty])?;
     Ok(code)
 }
@@ -6518,6 +6573,7 @@ mod typecheck_tests {
             &mut stack,
             false,
             TypecheckViews::Disabled,
+            StatefulAccounts::Enabled,
         )
         .expect("deep IF typechecks");
     }
@@ -6666,13 +6722,113 @@ mod typecheck_tests {
         assert_eq!(value_typecheck_gas(&v, &Type::Signature), 142);
     }
 
+    #[test]
+    fn slh_dsa_signature_literal_gas() {
+        use crate::slh_dsa_vector::field;
+        let readable = Micheline::String(field("signature").to_string());
+        // VALUE_STEP (100) + 8 parts of 153_001, as L1
+        assert_eq!(
+            value_typecheck_gas(&readable, &Type::Signature),
+            100 + 8 * 153_001
+        );
+        let optimized = Micheline::Bytes(hex::decode(field("signature_bytes")).unwrap());
+        // VALUE_STEP (100) + one per byte, as L1
+        assert_eq!(
+            value_typecheck_gas(&optimized, &Type::Signature),
+            100 + 7856
+        );
+    }
+
+    #[test]
+    fn slh_dsa_values_are_refused_when_disabled() {
+        use crate::slh_dsa_vector::{field, key};
+        use tezos_crypto_rs::PublicKeyWithHash;
+        let string = |s: &str| Micheline::String(s.to_string());
+        let hash = key().pk_hash();
+        let values = [
+            (Type::Key, string(field("public_key"))),
+            (Type::Key, Micheline::Bytes(key().to_bytes().unwrap())),
+            (Type::KeyHash, string(&hash.to_b58check())),
+            (Type::KeyHash, Micheline::Bytes(hash.to_bytes().unwrap())),
+            (Type::Signature, string(field("signature"))),
+            (
+                Type::Signature,
+                Micheline::Bytes(hex::decode(field("signature_bytes")).unwrap()),
+            ),
+        ];
+        for (ty, value) in values {
+            let typecheck = |stateful_accounts| {
+                let mut ctx = Ctx::default();
+                ctx.stateful_accounts = stateful_accounts;
+                typecheck_value(&value, &mut ctx, &ty, AllowForgedLazyStorageId::No)
+            };
+            assert!(typecheck(StatefulAccounts::Enabled).is_ok(), "{value:?}");
+            assert_eq!(
+                typecheck(StatefulAccounts::Disabled),
+                Err(TcError::SlhDsaDisabled),
+                "{value:?}"
+            );
+        }
+    }
+
+    // The code is typechecked without the context: the code of a script, of its
+    // views, of its lambdas and of the contracts it originates.
+    #[test]
+    fn slh_dsa_keys_in_code_are_refused_when_disabled() {
+        let push = format!(
+            "PUSH key \"{}\"; DROP",
+            crate::slh_dsa_vector::field("public_key")
+        );
+        let end = "CDR; NIL operation; PAIR";
+        let header = "parameter unit; storage unit";
+        let scripts = [
+            format!("{header}; code {{ {push}; {end} }}"),
+            format!("{header}; code {{ LAMBDA unit unit {{ {push} }}; DROP; {end} }}"),
+            format!(
+                "{header}; code {{ PUSH (lambda unit unit) {{ {push} }}; DROP; {end} }}"
+            ),
+            format!("{header}; code {{ {end} }}; view \"v\" unit unit {{ CDR; {push} }}"),
+            format!(
+                "{header}; code {{ UNIT; PUSH mutez 0; NONE key_hash; \
+                 CREATE_CONTRACT {{ {header}; code {{ {push}; {end} }} }}; \
+                 DROP 2; {end} }}"
+            ),
+        ];
+        for script in &scripts {
+            let typecheck = |stateful_accounts| {
+                let gas = &mut Gas::default();
+                let parser = crate::parser::Parser::new();
+                parser
+                    .parse_top_level(script)
+                    .unwrap()
+                    .split_script(gas)
+                    .unwrap()
+                    .typecheck_script(gas, true, true, stateful_accounts)
+                    .map(|_| ())
+            };
+            assert_eq!(typecheck(StatefulAccounts::Enabled), Ok(()), "{script}");
+            assert_eq!(
+                typecheck(StatefulAccounts::Disabled),
+                Err(TcError::SlhDsaDisabled),
+                "{script}"
+            );
+        }
+    }
+
     /// hack to simplify syntax in tests
     fn typecheck_instruction<'a>(
         i: &Micheline<'a>,
         gas: &mut Gas,
         opt_stack: &mut FailingTypeStack,
     ) -> Result<Instruction<'a>, TcError> {
-        super::typecheck_instruction(i, gas, None, opt_stack, false)
+        super::typecheck_instruction(
+            i,
+            gas,
+            None,
+            opt_stack,
+            false,
+            StatefulAccounts::Enabled,
+        )
     }
 
     #[test]
@@ -6742,6 +6898,7 @@ mod typecheck_tests {
                 Some(&eps),
                 &mut stack,
                 false,
+                StatefulAccounts::Enabled,
             )
             .unwrap();
             assert_eq!(
@@ -10309,7 +10466,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Err(TcError::InvalidTypeProperty(
                 TypeProperty::Passable,
                 Type::Operation
@@ -10329,7 +10491,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Err(TcError::InvalidTypeProperty(
                 TypeProperty::Storable,
                 Type::Operation
@@ -10351,7 +10518,12 @@ mod typecheck_tests {
                 .unwrap()
                 .split_script(&mut Gas::default())
                 .unwrap()
-                .typecheck_script(&mut Gas::default(), true, true)
+                .typecheck_script(
+                    &mut Gas::default(),
+                    true,
+                    true,
+                    crate::context::StatefulAccounts::Enabled,
+                )
                 .map(|_| ())
         }
         fn re_typecheck(src: &str) -> Result<(), TcError> {
@@ -10359,7 +10531,12 @@ mod typecheck_tests {
                 .unwrap()
                 .split_script(&mut Gas::default())
                 .unwrap()
-                .typecheck_script(&mut Gas::default(), true, false)
+                .typecheck_script(
+                    &mut Gas::default(),
+                    true,
+                    false,
+                    crate::context::StatefulAccounts::Enabled,
+                )
                 .map(|_| ())
         }
 
@@ -10483,7 +10660,7 @@ mod typecheck_tests {
         .unwrap()
         .split_script(&mut Gas::default())
         .unwrap()
-        .typecheck_script(&mut Gas::default(), true, false)
+        .typecheck_script(&mut Gas::default(), true, false, crate::context::StatefulAccounts::Enabled)
         .unwrap();
         let storage_lambda = parse(concat!(
             "{ DROP; UNIT; PUSH mutez 0; NONE key_hash;",
@@ -10528,7 +10705,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Err(TcError::InvalidTypeProperty(
                 TypeProperty::Comparable,
                 Type::new_list(Type::Unit)
@@ -10569,7 +10751,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Err(TcError::InvalidTypeProperty(
                 TypeProperty::Comparable,
                 Type::new_list(Type::Unit)
@@ -10589,7 +10776,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Err(TcError::InvalidTypeProperty(
                 TypeProperty::Comparable,
                 Type::new_list(Type::Unit)
@@ -10609,7 +10801,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Err(TcError::InvalidTypeProperty(
                 TypeProperty::BigMapValue,
                 Type::new_contract(Type::Unit)
@@ -10795,7 +10992,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Err(TcError::InvalidTypeProperty(
                 TypeProperty::Storable,
                 Type::new_contract(Type::Unit)
@@ -10831,7 +11033,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Err(TcError::InvalidTypeProperty(
                 TypeProperty::Passable,
                 Type::Operation
@@ -10851,7 +11058,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Ok(ContractScript {
                 parameter: Type::Unit,
                 storage: Type::Unit,
@@ -10878,7 +11090,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Ok(ContractScript {
                 parameter: Type::Unit,
                 storage: Type::Unit,
@@ -10913,7 +11130,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Ok(ContractScript {
                 parameter: Type::Unit,
                 storage: Type::Unit,
@@ -11005,7 +11227,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Err(TcError::InvalidTypeProperty(
                 TypeProperty::ViewInput,
                 Type::BigMap(PairBox::new(Type::String, Type::Nat))
@@ -11024,7 +11251,7 @@ mod typecheck_tests {
                 r#"view "big_map_output_view" unit (big_map string nat) { DROP ; EMPTY_BIG_MAP string nat; };"#,
             ))
             .unwrap()
-            .split_script(&mut Gas::default()).unwrap().typecheck_script(&mut gas, true, true),
+            .split_script(&mut Gas::default()).unwrap().typecheck_script(&mut gas, true, true, crate::context::StatefulAccounts::Enabled),
             Err(TcError::InvalidTypeProperty(
                 TypeProperty::ViewOutput,
                 Type::BigMap(PairBox::new(Type::String, Type::Nat))
@@ -11045,7 +11272,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Err(TcError::NoMatchingOverload {
                 instr: Prim::MUL,
                 stack: stk![Type::String, Type::Nat],
@@ -11067,7 +11299,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Err(TcError::NonSeqViewInstrs("non_seq_view".into()))
         );
     }
@@ -11082,7 +11319,7 @@ mod typecheck_tests {
                 r#"code { CAR ; NIL operation ; PAIR ; PUSH address "KT1ThEdxfUcWUwqsdergy3QnbCWGHSUHeHJq" ; UNIT ; VIEW "hello_view" string ; DROP ; };"#
             ))
             .unwrap()
-            .split_script(&mut Gas::default()).unwrap().typecheck_script(&mut gas, true, true),
+            .split_script(&mut Gas::default()).unwrap().typecheck_script(&mut gas, true, true, crate::context::StatefulAccounts::Enabled),
             Ok(ContractScript {
                 parameter: Type::Unit,
                 storage: Type::Unit,
@@ -11122,7 +11359,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Ok(ContractScript {
                 parameter: Type::new_contract(Type::Unit),
                 storage: Type::Unit,
@@ -11148,7 +11390,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Err(TcError::InvalidTypeProperty(
                 TypeProperty::Pushable,
                 Type::new_contract(Type::Unit)
@@ -11581,7 +11828,8 @@ mod typecheck_tests {
                 &mut Gas::default(),
                 None,
                 stk,
-                false
+                false,
+                StatefulAccounts::Enabled
             ),
             Ok(Instruction::Pack)
         );
@@ -11613,6 +11861,7 @@ mod typecheck_tests {
                 Some(&[(Entrypoint::default(), Type::Nat)].into()),
                 stk,
                 false,
+                StatefulAccounts::Enabled
             ),
             Ok(Instruction::ISelf(Entrypoint::default()))
         );
@@ -11635,6 +11884,7 @@ mod typecheck_tests {
                 ),
                 stk,
                 false,
+                StatefulAccounts::Enabled
             ),
             Ok(Instruction::ISelf(Entrypoint::try_from("foo").unwrap()))
         );
@@ -11651,6 +11901,7 @@ mod typecheck_tests {
                 Some(&[(Entrypoint::default(), Type::Nat)].into()),
                 stk,
                 false,
+                StatefulAccounts::Enabled
             ),
             Err(TcError::NoSuchEntrypoint("bar".try_into().unwrap()))
         );
@@ -11666,6 +11917,7 @@ mod typecheck_tests {
                 Some(&[(Entrypoint::default(), Type::Nat)].into()),
                 stk,
                 false,
+                StatefulAccounts::Enabled
             ),
             Err(AnnotationError::TooManyFieldAnns("baz".into()).into())
         );
@@ -11683,7 +11935,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Ok(ContractScript {
                 parameter: Type::new_or(Type::Int, Type::Unit),
                 storage: Type::Unit,
@@ -11720,7 +11977,7 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(&mut gas, true, true, crate::context::StatefulAccounts::Enabled),
             Err(TcError::EntrypointError(ByteReprError::WrongFormat(
                 "entrypoint name must be at most 31 characters long, but it is 32 characters long"
                     .into()
@@ -11742,7 +11999,12 @@ mod typecheck_tests {
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled
+            ),
             Ok(ContractScript {
                 parameter: Type::new_or(Type::Int, Type::Unit),
                 storage: Type::Unit,
@@ -11848,7 +12110,12 @@ mod typecheck_tests {
             parse_contract_script(s)
                 .unwrap()
                 .split_script(&mut Gas::default())?
-                .typecheck_script(&mut Gas::default(), true, true)
+                .typecheck_script(
+                    &mut Gas::default(),
+                    true,
+                    true,
+                    crate::context::StatefulAccounts::Enabled,
+                )
         };
 
         // duplicate
@@ -12767,6 +13034,7 @@ mod typecheck_tests {
             stk,
             false,
             TypecheckViews::Disabled,
+            StatefulAccounts::Enabled,
         );
         std::mem::forget(std::mem::replace(stk, tc_stk![]));
         match result {
@@ -13188,6 +13456,7 @@ mod typecheck_tests {
                     stk,
                     false,
                     TypecheckViews::Disabled,
+                    StatefulAccounts::Enabled,
                 );
                 std::mem::forget(std::mem::replace(stk, tc_stk![]));
                 let body = result.expect("deep lambda nesting must typecheck");
@@ -13309,7 +13578,12 @@ mod typecheck_tests {
                 let result = script
                     .split_script(&mut Gas::default())
                     .expect("nested script splits")
-                    .typecheck_script(&mut gas, true, true);
+                    .typecheck_script(
+                        &mut gas,
+                        true,
+                        true,
+                        crate::context::StatefulAccounts::Enabled,
+                    );
                 let ts =
                     result.expect("nested CREATE_CONTRACT must typecheck iteratively");
                 // Skip the recursive Drop on the deep result, like the lambda test.
@@ -13368,7 +13642,12 @@ mod typecheck_tests {
         let child_cs = child_mich
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut Gas::default(), true, true)
+            .typecheck_script(
+                &mut Gas::default(),
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled,
+            )
             .unwrap();
         let stk = &mut tc_stk![Type::Unit, Type::Mutez, Type::new_option(Type::KeyHash)];
         assert_eq!(
@@ -13500,7 +13779,12 @@ mod typecheck_tests {
                 let ts = script
                     .split_script(&mut Gas::default())
                     .expect("splits")
-                    .typecheck_script(&mut gas, true, true)
+                    .typecheck_script(
+                        &mut gas,
+                        true,
+                        true,
+                        crate::context::StatefulAccounts::Enabled,
+                    )
                     .expect("view-nested CREATE_CONTRACT must typecheck iteratively");
                 std::mem::forget(ts);
                 TYPECHECK_RECURSION_DEPTH
@@ -13527,7 +13811,7 @@ code { DROP ;
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true),
+            .typecheck_script(&mut gas, true, true, crate::context::StatefulAccounts::Enabled),
             Err(TcError::DuplicateElements(Type::new_set(Type::Signature)))
         );
     }
@@ -14773,7 +15057,12 @@ code { DROP ;
         let cs = cs_mich
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut gas, true, true)
+            .typecheck_script(
+                &mut gas,
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled,
+            )
             .unwrap();
         assert_eq!(
             typecheck_instruction(
@@ -14930,7 +15219,12 @@ code { DROP ;
             .unwrap()
             .split_script(&mut Gas::default())
             .unwrap()
-            .typecheck_script(&mut Gas::default(), true, true)?;
+            .typecheck_script(
+                &mut Gas::default(),
+                true,
+                true,
+                crate::context::StatefulAccounts::Enabled,
+            )?;
         Ok(())
     }
 

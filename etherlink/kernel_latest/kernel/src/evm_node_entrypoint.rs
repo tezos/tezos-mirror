@@ -745,6 +745,7 @@ fn run_code_params(
     input: RunCodeInput,
     default_now: i64,
     default_level: u32,
+    stateful_accounts_enabled: bool,
 ) -> Result<RunCodeParams, String> {
     use tezos_execution::TezlinkOperationGas;
 
@@ -797,6 +798,7 @@ fn run_code_params(
             block_number: input.level.unwrap_or(default_level),
         },
         now: tezos_smart_rollup::types::Timestamp::from(input.now.unwrap_or(default_now)),
+        stateful_accounts_enabled,
     })
 }
 
@@ -827,6 +829,9 @@ where
         input,
         blueprint_header.timestamp.as_u64() as i64,
         blueprint_header.number.low_u32(),
+        chain_config
+            .experimental_features
+            .is_stateful_accounts_enabled(),
     )
     .map_err(RunCodeError::Execution)?;
 
@@ -1302,6 +1307,45 @@ mod tests {
             );
         }
 
+        // The flag of stateful accounts in `/base` enables SLH-DSA.
+        #[test]
+        fn run_code_accepts_slh_dsa_keys_only_with_stateful_accounts() {
+            use tezos_smart_rollup_keyspace::{Key, KeySpace};
+            let mut host = MockKernelHost::default();
+            let parser = Parser::new();
+            let mut run = |stateful_accounts_enabled| {
+                let flag = Key::from_static(b"/feature_flags/enable_stateful_accounts");
+                let mut base = crate::load_base(&mut host).unwrap();
+                if stateful_accounts_enabled {
+                    base.set(&flag, []).unwrap();
+                }
+                drop(base);
+                run(
+                    &mut host,
+                    parser
+                        .parse_top_level(
+                            "parameter nat; storage unit; \
+                             code { PUSH key \"SLpk1s8JAG7bvj8qEETpaRk9VnZ4n7F3U6dht9rLaJE73TSUeVbunb\"; \
+                             DROP; CDR; NIL operation; PAIR }",
+                        )
+                        .unwrap(),
+                    parser.parse("Unit").unwrap(),
+                    parser.parse("7").unwrap(),
+                )
+                .map(|output| output.storage)
+            };
+            match run(false) {
+                Err(RunCodeError::Execution(e)) => {
+                    assert!(e.contains("SlhDsaDisabled"), "{e}")
+                }
+                other => panic!("SLH-DSA is refused, got {other:?}"),
+            }
+            assert_eq!(
+                run(true).unwrap(),
+                micheline_bytes(parser.parse("Unit").unwrap())
+            );
+        }
+
         fn bare_input() -> RunCodeInput {
             RunCodeInput {
                 sender: None,
@@ -1394,7 +1438,7 @@ mod tests {
                 ),
             ];
             for (label, input, expected) in cases {
-                let err = match run_code_params(input, 0, 0) {
+                let err = match run_code_params(input, 0, 0, false) {
                     Ok(_) => panic!("{label} must not validate"),
                     Err(err) => err,
                 };
@@ -1415,6 +1459,7 @@ mod tests {
                     },
                     0,
                     0,
+                    false,
                 )
                 .expect("validates")
             };
@@ -1430,7 +1475,8 @@ mod tests {
         /// silently run at the epoch / level 0.
         #[test]
         fn absent_options_fall_back_to_the_block() {
-            let params = run_code_params(bare_input(), 1234, 42).expect("validates");
+            let params =
+                run_code_params(bare_input(), 1234, 42, false).expect("validates");
             assert_eq!(params.now.as_u64(), 1234);
             assert_eq!(params.level.block_number, 42);
             assert!(params.sender.is_none());

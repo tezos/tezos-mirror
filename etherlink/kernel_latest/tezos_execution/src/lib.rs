@@ -20,6 +20,7 @@ use mir::ast::{
 };
 use mir::context::CtxTrait;
 use mir::context::LookupViewError;
+use mir::context::StatefulAccounts;
 use mir::context::TypecheckingCtx;
 use mir::{
     gas::{Gas, OutOfGas},
@@ -1785,7 +1786,8 @@ fn typecheck_originated_script(
     let typechecked = micheline
         .split_script(gas)
         .ok()?
-        .typecheck_script(gas, true, false)
+        // The script is only described here: running it typechecks it again.
+        .typecheck_script(gas, true, false, StatefulAccounts::Enabled)
         .ok()?;
     // `typechecked` is only used afterwards via `.annotations`, so the
     // (recursive, non-trivial) storage type can be moved out instead of cloned.
@@ -2045,6 +2047,8 @@ pub struct RunCodeParams {
     pub level: tezos_tezlink::enc_wrappers::BlockNumber,
     /// Value of `NOW`.
     pub now: tezos_smart_rollup::types::Timestamp,
+    /// Whether implicit accounts may become stateful.
+    pub stateful_accounts_enabled: bool,
 }
 
 /// Output of [`run_code`].
@@ -2192,6 +2196,7 @@ where
         big_map_diff: BTreeMap::new(),
         interpret_context: InterpretContext::new(),
         temporary_big_map_id_allocator: TemporaryBigMapIdAllocator::new(),
+        stateful_accounts_enabled: params.stateful_accounts_enabled,
     };
     let mut operation_ctx = OperationCtx {
         source: &payer_account,
@@ -2579,10 +2584,16 @@ pub fn typecheck_code_and_storage<'a, Host: KeySpaceLoader>(
             .map_err(OriginationError::from)?
             .map_err(|e| OriginationError::MichelineSerializationError(e.to_string()))?;
     let allow_lazy_storage_in_storage = true;
+    let stateful_accounts = ctx.stateful_accounts();
     let contract_typechecked = contract_micheline
         .split_script(ctx.gas())
         .map_err(|e| origination_tc_error("Splitting script", e))?
-        .typecheck_script(ctx.gas(), allow_lazy_storage_in_storage, true)
+        .typecheck_script(
+            ctx.gas(),
+            allow_lazy_storage_in_storage,
+            true,
+            stateful_accounts,
+        )
         .map_err(|e| origination_tc_error("Script", e))?;
     let storage_micheline =
         Micheline::decode_raw(&parser.arena, &script.storage, ctx.gas())
@@ -2836,9 +2847,10 @@ fn interpret_encoded_script<'a>(
 ) -> Result<(impl Iterator<Item = OperationInfo<'a>>, Vec<u8>), ScriptError> {
     // Parse and typecheck the contract
     let contract_micheline = Micheline::decode_raw(&parser.arena, code, ctx.gas())??;
+    let stateful_accounts = ctx.stateful_accounts();
     let contract_typechecked = contract_micheline
         .split_script(ctx.gas())?
-        .typecheck_script(ctx.gas(), true, false)?;
+        .typecheck_script(ctx.gas(), true, false, stateful_accounts)?;
     let storage_micheline = Micheline::decode_raw(&parser.arena, storage, ctx.gas())??;
 
     // Execute the contract
@@ -3152,6 +3164,7 @@ where
         temporary_big_map_id_allocator: journal
             .michelson
             .temporary_big_map_id_allocator(),
+        stateful_accounts_enabled: block_ctx.stateful_accounts_enabled,
     };
     let parser = Parser::new();
     // Block-cumulative internal-operation counter: the block's prior count
@@ -3461,6 +3474,7 @@ mod tests {
                 chain_id: ChainId::from([0u8; 4]),
                 level: BlockNumber { block_number: 1 },
                 now: Timestamp::from(0i64),
+                stateful_accounts_enabled: false,
             }
         }
 
@@ -10313,6 +10327,73 @@ mod tests {
         ), "Expected Failed Origination operation result with MirTypecheckingError, got {:?}", receipts[0]);
     }
 
+    // Without stateful accounts, a contract with an SLH-DSA key is not
+    // originated.
+    #[test]
+    fn slh_dsa_keys_are_originated_only_with_stateful_accounts() {
+        let script = "parameter unit; storage key; code { CDR; NIL operation; PAIR }";
+        let encode = |m: Micheline| m.encode(&mut Gas::default()).unwrap().unwrap();
+        for stateful_accounts_enabled in [false, true] {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let src = bootstrap1();
+            init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+            reveal_account(rk.tez_accounts_mut(), &src);
+            let parser = mir::parser::Parser::new();
+            let origination = OriginationContent {
+                balance: 10.into(),
+                delegate: None,
+                script: Script {
+                    code: encode(parser.parse_top_level(script).unwrap()),
+                    storage: encode(Micheline::String(
+                        "SLpk1s8JAG7bvj8qEETpaRk9VnZ4n7F3U6dht9rLaJE73TSUeVbunb".into(),
+                    )),
+                },
+            };
+            let operation = make_operation(
+                10,
+                1,
+                10_000,
+                1000,
+                src,
+                vec![OperationContent::Origination(origination)],
+            );
+            let receipts = ProcessedOperation::into_receipts(
+                validate_and_apply_operation(
+                    &mut rk,
+                    &NotWiredRegistry,
+                    &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                    operation,
+                    &BlockCtx {
+                        stateful_accounts_enabled,
+                        ..block_ctx!()
+                    },
+                    false,
+                    None,
+                    None,
+                )
+                .expect("no kernel error"),
+            );
+            match &receipts[0].receipt {
+                OperationResultSum::Origination(OperationResult {
+                    result: ContentResult::Applied(_),
+                    ..
+                }) => assert!(stateful_accounts_enabled),
+                OperationResultSum::Origination(OperationResult {
+                    result: ContentResult::Failed(errors),
+                    ..
+                }) => {
+                    assert!(!stateful_accounts_enabled, "{errors:?}");
+                    assert!(
+                        format!("{errors:?}").contains("SLH-DSA is not enabled"),
+                        "{errors:?}"
+                    );
+                }
+                other => panic!("unexpected receipt: {other:?}"),
+            }
+        }
+    }
+
     // `DUP 1024` in the originated code is reported as L1 reports it, an
     // invalid syntactic constant, with `1024` in binary Micheline.
     #[test]
@@ -12868,6 +12949,7 @@ mod tests {
             interpret_context: crate::mir_ctx::InterpretContext::new(),
             temporary_big_map_id_allocator:
                 tezosx_journal::TemporaryBigMapIdAllocator::new(),
+            stateful_accounts_enabled: true,
         };
         let mut counter = 0u128;
         let level = BlockNumber { block_number: 0 };
@@ -13695,6 +13777,7 @@ mod tests {
             interpret_context: crate::mir_ctx::InterpretContext::new(),
             temporary_big_map_id_allocator:
                 tezosx_journal::TemporaryBigMapIdAllocator::new(),
+            stateful_accounts_enabled: true,
         };
         let mut counter = 0u128;
         let level = BlockNumber { block_number: 0 };
@@ -14386,6 +14469,7 @@ mod tests {
             interpret_context: crate::mir_ctx::InterpretContext::new(),
             temporary_big_map_id_allocator:
                 tezosx_journal::TemporaryBigMapIdAllocator::new(),
+            stateful_accounts_enabled: true,
         };
         let mut counter = 0u128;
         let level = BlockNumber { block_number: 0 };
@@ -14536,6 +14620,7 @@ mod tests {
             interpret_context: crate::mir_ctx::InterpretContext::new(),
             temporary_big_map_id_allocator:
                 tezosx_journal::TemporaryBigMapIdAllocator::new(),
+            stateful_accounts_enabled: true,
         };
         let mut counter = 0u128;
         let level = BlockNumber { block_number: 0 };

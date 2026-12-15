@@ -13,7 +13,7 @@ thiserror = "1.0"
 logos = { version = "0.14.2", optional = true }
 hex = "0.4"
 tezos_data_encoding = { path = "../../../sdk/rust/encoding" }
-tezos_crypto_rs = { path = "../../../sdk/rust/crypto", default-features = false}
+tezos_crypto_rs = { path = "../../../sdk/rust/crypto", default-features = false, features = ["slh-dsa"] }
 tezos-protocol = { path = "../../../sdk/rust/protocol" }
 tezos-smart-rollup-host = { path = "../../../src/kernel_sdk/host" }
 tezos-smart-rollup-keyspace.workspace = true

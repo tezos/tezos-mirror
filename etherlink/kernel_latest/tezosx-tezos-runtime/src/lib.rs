@@ -67,7 +67,11 @@ pub(crate) use tezos_execution::NULL_PKH;
 use tezos_execution::account_storage::TezosOriginatedAccount;
 use tezosx_types::Mutez;
 
-pub struct TezosRuntime(pub ChainId);
+pub struct TezosRuntime {
+    pub chain_id: ChainId,
+    /// Whether implicit accounts may become stateful.
+    pub stateful_accounts_enabled: bool,
+}
 
 pub mod alias_forwarder;
 pub mod headers;
@@ -644,7 +648,7 @@ where
 /// [`ExecuteRequestOutcome`] on success or [`RequestFailure`] on error;
 /// a failure before metering carries no value and reports as unset.
 fn execute_request<Host>(
-    chain_id: &ChainId,
+    runtime: &TezosRuntime,
     registry: &impl Registry<Journal = TezosXJournal>,
     rk: &mut RuntimeKeyspaces<'_, Host>,
     journal: &mut TezosXJournal,
@@ -655,7 +659,7 @@ where
 {
     match *request.method() {
         http::Method::POST => {
-            execute_entrypoint_call(chain_id, registry, rk, journal, request)
+            execute_entrypoint_call(runtime, registry, rk, journal, request)
         }
         http::Method::GET => {
             // The view path doesn't mutate storage or push a CRAC
@@ -666,7 +670,7 @@ where
             // too so the view can issue nested cross-runtime reads
             // through the gateway's `staticcall_evm` synthetic view
             // (L2-1259).
-            view::execute_view_call(chain_id, registry, rk, journal, request)
+            view::execute_view_call(runtime, registry, rk, journal, request)
         }
         ref other => Err(TezosXRuntimeError::MethodNotAllowed(format!(
             "HTTP method {other} not allowed (use POST for entrypoint calls or GET for views)"
@@ -681,7 +685,7 @@ where
 /// of the values received from inner outgoing CRACs and the
 /// standalone cost of this frame's own internal operations.
 fn execute_entrypoint_call<Host>(
-    chain_id: &ChainId,
+    runtime: &TezosRuntime,
     registry: &impl Registry<Journal = TezosXJournal>,
     rk: &mut RuntimeKeyspaces<'_, Host>,
     journal: &mut TezosXJournal,
@@ -774,6 +778,7 @@ where
         temporary_big_map_id_allocator: journal
             .michelson
             .temporary_big_map_id_allocator(),
+        stateful_accounts_enabled: runtime.stateful_accounts_enabled,
     };
     // Nothing to set up for the origination nonce: it lives on the
     // Michelson journal, which owns it for the whole manager operation,
@@ -835,7 +840,7 @@ where
         applied_counters: std::collections::BTreeSet::new(),
         level: &hdrs.block_number,
         now: &hdrs.timestamp,
-        chain_id,
+        chain_id: &runtime.chain_id,
         source_public_key: &[],
         crac_chain_depth: hdrs.crac_depth,
         // Retain the inbound CRAC originator so the gateway can forward
@@ -1264,6 +1269,7 @@ impl RuntimeInterface for TezosRuntime {
                 temporary_big_map_id_allocator: journal
                     .michelson
                     .temporary_big_map_id_allocator(),
+                stateful_accounts_enabled: self.stateful_accounts_enabled,
             };
             let parser = mir::parser::Parser::new();
             let typed_storage = typecheck_code_and_storage(&mut tc_ctx, &parser, &script)
@@ -1388,7 +1394,7 @@ impl RuntimeInterface for TezosRuntime {
             .get(X_TEZOS_GAS_LIMIT)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse::<u64>().ok());
-        let result = execute_request(&self.0, registry, rk, journal, request);
+        let result = execute_request(self, registry, rk, journal, request);
         finalize_response(result, op_gas, journal.michelson.take_dispatch_result())
     }
 
@@ -1544,7 +1550,18 @@ impl RuntimeInterface for TezosRuntime {
 
 impl TezosRuntime {
     pub fn new(chain_id: ChainId) -> Self {
-        Self(chain_id)
+        Self {
+            chain_id,
+            stateful_accounts_enabled: false,
+        }
+    }
+
+    /// The runtime, with stateful accounts enabled or not.
+    pub fn with_stateful_accounts(self, stateful_accounts_enabled: bool) -> Self {
+        Self {
+            stateful_accounts_enabled,
+            ..self
+        }
     }
 }
 
@@ -3171,6 +3188,78 @@ mod tests {
             consumed > 0 && consumed < GAS_LIMIT,
             "view failure must report a nonzero count within budget, got {consumed}"
         );
+    }
+
+    // Calls and views from the EVM runtime follow the flag too.
+    #[test]
+    fn serve_accepts_slh_dsa_keys_only_with_stateful_accounts() {
+        use crate::headers::{
+            X_TEZOS_AMOUNT, X_TEZOS_BLOCK_NUMBER, X_TEZOS_GAS_LIMIT, X_TEZOS_SENDER,
+            X_TEZOS_TIMESTAMP,
+        };
+        use tezos_crypto_rs::blake2b::digest_160;
+        use tezos_crypto_rs::hash::ContractKt1Hash;
+
+        let push =
+            r#"PUSH key "SLpk1s8JAG7bvj8qEETpaRk9VnZ4n7F3U6dht9rLaJE73TSUeVbunb"; DROP"#;
+        let source = format!(
+            r#"parameter unit; storage unit;
+               code {{ {push}; CDR; NIL operation; PAIR }};
+               view "v" unit unit {{ {push}; CDR }}"#
+        );
+        let parser = mir::parser::Parser::new();
+        let script = parser.parse_top_level(&source).unwrap();
+        let encode =
+            |m: &mir::ast::Micheline| m.encode(&mut Gas::default()).unwrap().unwrap();
+        let unit = encode(&().into());
+        let kt1 = ContractKt1Hash::from(digest_160(b"slh-dsa"));
+        for stateful_accounts_enabled in [false, true] {
+            for (method, name) in
+                [(http::Method::POST, "default"), (http::Method::GET, "v")]
+            {
+                let mut host = MockKernelHost::default();
+                let mut rk = test_rk(&mut host);
+                TezosOriginatedAccount::from_kt1(&kt1)
+                    .unwrap()
+                    .init(
+                        rk.tez_accounts_mut(),
+                        Some(&encode(&script)),
+                        &unit,
+                        0.into(),
+                    )
+                    .unwrap();
+                let request = http::Request::builder()
+                    .method(method.clone())
+                    .uri(format!("http://tezos/{}/{name}", kt1.to_base58_check()))
+                    .header(X_TEZOS_AMOUNT, "0")
+                    .header(X_TEZOS_GAS_LIMIT, "600000000")
+                    .header(X_TEZOS_TIMESTAMP, "1000000")
+                    .header(X_TEZOS_BLOCK_NUMBER, "1")
+                    .header(X_TEZOS_SENDER, "KT1GRAN26ni19mgd6xpL6tsH52LNnhKSQzP2")
+                    .body(unit.clone())
+                    .unwrap();
+                let resp = test_runtime()
+                    .with_stateful_accounts(stateful_accounts_enabled)
+                    .serve(
+                        &NotWiredRegistry,
+                        &mut rk,
+                        &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                        request,
+                    );
+                let body = String::from_utf8_lossy(resp.body());
+                assert_eq!(
+                    resp.status() == StatusCode::OK,
+                    stateful_accounts_enabled,
+                    "{method}: {} {body}",
+                    resp.status()
+                );
+                assert_eq!(
+                    body.contains("SLH-DSA is not enabled"),
+                    !stateful_accounts_enabled,
+                    "{method}: {body}"
+                );
+            }
+        }
     }
 
     /// A view lookup that runs out of gas while decoding the target's

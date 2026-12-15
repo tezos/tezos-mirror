@@ -24,7 +24,7 @@ use mir::{
         big_map::{BigMapId, LazyStorage, LazyStorageError},
         AddressHash, IntoMicheline, Micheline, PublicKeyHash, Type, TypedValue,
     },
-    context::{AddressRegistryError, CtxTrait, TypecheckingCtx},
+    context::{AddressRegistryError, CtxTrait, StatefulAccounts, TypecheckingCtx},
     gas::{interpret_cost, Gas, OutOfGas},
 };
 use num_bigint::{BigInt, BigUint};
@@ -118,6 +118,9 @@ pub struct TcCtx<'operation, 'host, Host: KeySpaceLoader> {
     /// because [`Ctx`] holds `&mut` on the journal for as long as it
     /// holds this context, so the two cannot both borrow it.
     pub temporary_big_map_id_allocator: TemporaryBigMapIdAllocator,
+    /// Whether implicit accounts may become stateful: without it, scripts
+    /// cannot use SLH-DSA.
+    pub stateful_accounts_enabled: bool,
 }
 
 pub struct OperationCtx<'operation> {
@@ -198,7 +201,7 @@ pub struct BlockCtx<'block> {
     /// Internal operations already recorded in the block, used as the
     /// cumulative base for L1's per-block internal-operation cap.
     pub internal_operations_base: u128,
-    /// Whether implicit accounts may become stateful.
+    /// Whether implicit accounts may become stateful, and scripts use SLH-DSA.
     pub stateful_accounts_enabled: bool,
 }
 
@@ -235,6 +238,14 @@ impl ExecCtx {
 impl<'a, 'host, Host: KeySpaceLoader> TypecheckingCtx<'a> for TcCtx<'a, 'host, Host> {
     fn gas(&mut self) -> &mut mir::gas::Gas {
         &mut self.operation_gas.remaining
+    }
+
+    fn stateful_accounts(&self) -> StatefulAccounts {
+        if self.stateful_accounts_enabled {
+            StatefulAccounts::Enabled
+        } else {
+            StatefulAccounts::Disabled
+        }
     }
 
     fn lookup_entrypoints(
@@ -302,6 +313,10 @@ impl<'a, Host: KeySpaceLoader, R: Registry> TypecheckingCtx<'a>
 {
     fn gas(&mut self) -> &mut mir::gas::Gas {
         self.tc_ctx.gas()
+    }
+
+    fn stateful_accounts(&self) -> StatefulAccounts {
+        self.tc_ctx.stateful_accounts()
     }
 
     fn lookup_entrypoints(
@@ -1624,6 +1639,7 @@ pub mod tests {
                 big_map_diff: BTreeMap::new(),
                 interpret_context: $crate::mir_ctx::InterpretContext::new(),
                 temporary_big_map_id_allocator: $temporary_big_map_id_allocator,
+                stateful_accounts_enabled: true,
             };
         };
     }
@@ -3597,6 +3613,10 @@ pub(crate) mod mock {
     impl<'a, 'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> TypecheckingCtx<'a>
         for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
+        fn stateful_accounts(&self) -> StatefulAccounts {
+            StatefulAccounts::Enabled
+        }
+
         fn gas(&mut self) -> &mut mir::gas::Gas {
             &mut self.operation_gas.remaining
         }

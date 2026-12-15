@@ -423,6 +423,9 @@ impl TezosXChainConfig {
 
     pub fn init_registry(&self) -> RegistryImpl {
         RegistryImpl::new(self.evm_chain_id, self.michelson_chain_id.clone())
+            .with_stateful_accounts(
+                self.experimental_features.is_stateful_accounts_enabled(),
+            )
     }
 
     pub fn constants(
@@ -1359,6 +1362,28 @@ mod tests {
         let base_fee = U256::exp10(18);
         let result = get_fees_data(&op, false, da_fee_per_byte, base_fee, 1, None, true);
         assert!(matches!(result, Ok(FeesOutcome::Unpayable)));
+    }
+
+    // Calls between runtimes know the flag through the registry.
+    #[test]
+    fn the_registry_knows_whether_stateful_accounts_are_enabled() {
+        for enable_stateful_accounts in [false, true] {
+            let config = TezosXChainConfig::create_config(
+                U256::one(),
+                EvmLimits::default(),
+                SpecId::default(),
+                ExperimentalFeatures {
+                    enable_stateful_accounts,
+                    ..ExperimentalFeatures::default()
+                },
+                DebugFeatures::default(),
+                ChainId::from([0; 4]),
+            );
+            assert_eq!(
+                config.init_registry().tezos.stateful_accounts_enabled,
+                enable_stateful_accounts
+            );
+        }
     }
 
     #[test]
