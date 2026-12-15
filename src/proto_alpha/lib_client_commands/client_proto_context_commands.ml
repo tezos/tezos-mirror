@@ -1160,7 +1160,7 @@ let get_pop_material (cctxt : Protocol_client_context.full) pop
   | Some pop -> return_some @@ Either.left pop
   | None -> (
       match public_key with
-      | Bls _ -> (
+      | Bls _ | Bls48 _ -> (
           let pkh = Signature.Public_key.hash public_key in
           let*! res = Client_keys.get_key cctxt pkh in
           match res with
@@ -2798,7 +2798,7 @@ let commands_rw () =
                 | Some pop -> return_some @@ Either.left pop
                 | None -> (
                     match public_key with
-                    | Bls _ ->
+                    | Bls _ | Bls48 _ ->
                         let pkh = Signature.Public_key.hash public_key in
                         let* _, _, secret_key_uri =
                           Client_keys.get_key cctxt pkh
@@ -2822,7 +2822,7 @@ let commands_rw () =
                 | Some pop -> return_some @@ Either.left pop
                 | None -> (
                     match public_key with
-                    | Bls _ ->
+                    | Bls _ | Bls48 _ ->
                         let pkh = Signature.Public_key.hash public_key in
                         let* _, _, secret_key_uri =
                           Client_keys.get_key cctxt pkh
@@ -2890,7 +2890,7 @@ let commands_rw () =
             | Some pop -> return_some @@ Either.left pop
             | None -> (
                 match public_key with
-                | Bls _ ->
+                | Bls _ | Bls48 _ ->
                     let pkh = Signature.Public_key.hash public_key in
                     let* _, _, secret_key_uri = Client_keys.get_key cctxt pkh in
                     return_some @@ Either.right secret_key_uri
@@ -2955,7 +2955,7 @@ let commands_rw () =
           | Some pop -> return_some @@ Either.left pop
           | None -> (
               match public_key with
-              | Bls _ ->
+              | Bls _ | Bls48 _ ->
                   let pkh = Signature.Public_key.hash public_key in
                   let* _, _, secret_key_uri = Client_keys.get_key cctxt pkh in
                   return_some @@ Either.right secret_key_uri
@@ -3010,7 +3010,7 @@ let commands_rw () =
           | Some pop -> return_some @@ Either.left pop
           | None -> (
               match public_key with
-              | Bls _ ->
+              | Bls _ | Bls48 _ ->
                   let pkh = Signature.Public_key.hash public_key in
                   let* _, _, secret_key_uri = Client_keys.get_key cctxt pkh in
                   return_some @@ Either.right secret_key_uri

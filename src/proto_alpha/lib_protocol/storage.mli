@@ -187,7 +187,7 @@ module Contract : sig
   module Companion_key :
     Indexed_data_storage
       with type key = Contract_repr.t
-       and type value = Bls.Public_key.t
+       and type value = Signature.Public_key.t
        and type t := Raw_context.t
 
   (** The delegate of a contract, if any. *)
@@ -522,7 +522,7 @@ module Pending_companion_keys :
   Indexed_data_storage
     with type t := Raw_context.t * Cycle_repr.t
      and type key = Contract_repr.t
-     and type value = Bls.Public_key.t
+     and type value = Signature.Public_key.t
 
 (** All denunciations of the current and previous cycles that will have an effect
     (slashing, reward), i.e. all below 100%, deferred to the end of their

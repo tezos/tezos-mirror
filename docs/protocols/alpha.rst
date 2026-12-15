@@ -77,6 +77,15 @@ RPC Changes
   following the removal of the ``Drain_delegate`` operation. (MR
   :gl:`!349`)
 
+- Companion keys and their hashes, in the RPCs
+  ``/chains/<chain_id>/blocks/<block_id>/context/delegates/<pkh>``,
+  ``.../delegates/<pkh>/companion_key`` and
+  ``/chains/<chain_id>/blocks/<block_id>/helpers/validators``, can be
+  ``tz4`` or ``tz7`` keys. Their JSON is unchanged for ``tz4`` keys, but
+  their binary encoding is now the one of any public key (hash), whose
+  first byte is the tag of its scheme: binary clients of these RPCs must be
+  updated.
+
 Operation receipts
 ------------------
 
@@ -125,11 +134,20 @@ Protocol parameters
   decoding 990 gas (public keys) and 76 gas (signatures in Base58Check;
   0.11 gas in binary), Base58Check encoding of a signature 250 gas, and
   ``CHECK_SIGNATURE`` 110,000 gas plus 0.019 gas per byte of message (a
-  message whose hash is not cached). ``tz7_consensus_key_enable`` gates
-  nothing yet: whatever the flags, a ``tz7`` key cannot be a consensus or
-  companion key (``delegate.consensus_key.tz7``), nor a ``tz7`` account a
-  delegate (``delegate.tz7_cannot_be_a_delegate``), nor the consensus key
-  of a bootstrap account. A ``tz7`` public key is decoded lazily from
+  message whose hash is not cached). ``tz7_consensus_key_enable``, set in
+  the sandbox and test parameters, gates ``tz7`` consensus keys: once it is
+  set, ``Update_consensus_key`` accepts a ``tz7`` key with a proof of
+  possession of its scheme, and the bootstrap parameters a ``tz7``
+  consensus key (without a proof, as a ``tz4`` one). While it is unset,
+  such a key fails with ``delegate.consensus_key.tz7``. A block carries one
+  attestation aggregate and one preattestation aggregate per BLS scheme
+  (``tz4`` and ``tz7``), and bakers with a ``tz7`` consensus key count
+  towards the activation of All Bakers Attest. The flag also gates ``tz7``
+  companion keys, set by ``Update_companion_key`` with a proof of
+  possession: a (pre)attestation with DAL content needs a companion key of
+  the scheme of its consensus key. A ``tz7`` account cannot be a delegate
+  (``delegate.tz7_cannot_be_a_delegate``), whatever the flags. A ``tz7``
+  public key is decoded lazily from
   binary, so that an operation is not charged its check before it is
   validated: a ``Reveal`` checks it (for 990 gas), and fails with
   ``validate.operation.invalid_tz7_public_key`` if it is not a point of the
@@ -146,6 +164,11 @@ Bug Fixes
 
 Minor Changes
 -------------
+
+- A denunciation of a double (pre)attestation refuses an aggregate whose
+  committee holds a slot that is not the first slot of its delegate, as a
+  (pre)attestation aggregate in a block does. This bounds the cost of
+  checking its signature by the number of delegates. (MR :gl:`!534`)
 
 Internal
 --------

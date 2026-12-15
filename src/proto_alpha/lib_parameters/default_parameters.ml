@@ -494,7 +494,7 @@ let constants_sandbox =
     native_contracts_enable = true;
     tz5_account_enable = true;
     tz7_account_enable = false;
-    tz7_consensus_key_enable = false;
+    tz7_consensus_key_enable = true;
     sc_rollup =
       {constants_mainnet.sc_rollup with canonical_rollup_address = None};
   }
@@ -541,7 +541,7 @@ let constants_test =
     native_contracts_enable = true;
     tz5_account_enable = true;
     tz7_account_enable = false;
-    tz7_consensus_key_enable = false;
+    tz7_consensus_key_enable = true;
     sc_rollup =
       {constants_mainnet.sc_rollup with canonical_rollup_address = None};
   }

@@ -410,7 +410,7 @@ and _ manager_operation =
       -> Kind.increase_paid_storage manager_operation
   | Update_consensus_key : {
       public_key : Signature.Public_key.t;
-      proof : Bls.t option;
+      proof : Signature.t option;
       kind : consensus_key_kind;
     }
       -> Kind.update_consensus_key manager_operation
@@ -815,7 +815,11 @@ module Encoding = struct
           encoding =
             obj2
               (req "pk" Signature.Public_key.encoding)
-              (opt "proof" (dynamic_size Bls.encoding));
+              (* The proof of possession of a BLS12-381 (tz4) or BLS48-581
+                 (tz7) key. [Signature.encoding] recognises the scheme by
+                 the length, so the binary and JSON encodings of a tz4
+                 proof are those of [Bls.encoding]. *)
+              (opt "proof" (dynamic_size Signature.encoding));
           select =
             (function
             | Manager
@@ -839,7 +843,11 @@ module Encoding = struct
           encoding =
             obj2
               (req "pk" Signature.Public_key.encoding)
-              (opt "proof" (dynamic_size Bls.encoding));
+              (* The proof of possession of a BLS12-381 (tz4) or BLS48-581
+                 (tz7) key. [Signature.encoding] recognises the scheme by
+                 the length, so the binary and JSON encodings of a tz4
+                 proof are those of [Bls.encoding]. *)
+              (opt "proof" (dynamic_size Signature.encoding));
           select =
             (function
             | Manager

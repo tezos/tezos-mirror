@@ -94,6 +94,7 @@ type algo =
   | Not_Bls_or_Mldsa44
   | Mldsa44
   | Not_Mldsa44
+  | Bls48  (** BLS48-581 (tz7): only for consensus keys. *)
 
 let algo_to_algo ~rng_state = function
   | Ed25519 -> Some Signature.Ed25519
@@ -101,6 +102,7 @@ let algo_to_algo ~rng_state = function
   | P256 -> Some P256
   | Bls -> Some Bls
   | Mldsa44 -> Some Mldsa44
+  | Bls48 -> Some Bls48
   | Any_algo -> None
   | Not_Bls_or_Mldsa44 -> (
       match Random.State.int rng_state 3 with
@@ -277,7 +279,15 @@ let begin_test ?(bootstrap_info_list = ([] : bootstrap_info list))
             in
             let companion_key =
               if not x.companion_key_flag then None
-              else Some (Account.new_account ~algo:Bls ~rng_state ())
+              else
+                (* The companion key has the scheme of the consensus key:
+                   tz7 for a tz7 consensus key, tz4 otherwise. *)
+                let algo : Signature.algo =
+                  match x.consensus_key_algo_opt with
+                  | Some Bls48 -> Bls48
+                  | _ -> Bls
+                in
+                Some (Account.new_account ~algo ~rng_state ())
             in
             {
               name = x.name;
@@ -338,10 +348,8 @@ let begin_test ?(bootstrap_info_list = ([] : bootstrap_info list))
                 (* Add the companion key to the global cks storage *)
                 let*! ctxt = Protocol.Storage.Consensus_keys.add ctxt ck.pkh in
                 (* Set the companion key for the bootstrap *)
-                let ck_pk = match ck.pk with Bls x -> x | _ -> assert false in
-                let ck_pkh =
-                  match ck.pkh with Bls x -> x | _ -> assert false
-                in
+                let ck_pk = ck.pk in
+                let ck_pkh = ck.pkh in
                 let*! ctxt =
                   Protocol.Storage.Contract.Companion_key.add
                     ctxt
@@ -452,9 +460,7 @@ let begin_test ?(bootstrap_info_list = ([] : bootstrap_info list))
             in
             let companion_key =
               Option.map
-                (fun x ->
-                  x.Account.pkh |> function Bls x -> x | _ -> assert false
-                  (* by construction, the companion keys built previously are BLS *))
+                (fun x -> x.Account.pkh)
                 bootstrap_account.companion_key
             in
             let last_seen_activity =

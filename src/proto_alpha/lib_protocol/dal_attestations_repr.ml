@@ -917,6 +917,60 @@ module Dal_dependent_signing = struct
       ~companion_agg:companion_sig
       ~op
       t
+
+  module Bls48 = struct
+    (* The weight of tz7 keys hashes a domain tag first, so that it differs
+       from the one of tz4 keys. *)
+    let domain_tag = Bytes.of_string "tz7 DAL-dependent signing"
+
+    let weight ~consensus_pk ~companion_pk ~op t =
+      let consensus_bytes =
+        Bls48.Public_key.hash consensus_pk |> Bls48.Public_key_hash.to_bytes
+      in
+      let companion_bytes =
+        Bls48.Public_key.hash companion_pk |> Bls48.Public_key_hash.to_bytes
+      in
+      let bitset_bytes = Z.to_bits (to_z t) |> Bytes.of_string in
+      HashModule.(
+        hash_bytes
+          [domain_tag; consensus_bytes; companion_bytes; op; bitset_bytes]
+        |> to_bytes)
+      |> Bytes.to_string |> Z.of_bits
+
+    let aggregate ~subgroup_check ~aggregate_opt ~aggregate_weighted_opt
+        ~consensus_pk ~companion_pk ~consensus_agg ~companion_agg ~op t =
+      let subgroup_check = Some subgroup_check in
+      let z = weight ~consensus_pk ~companion_pk ~op t in
+      Option.bind
+        (aggregate_weighted_opt ?subgroup_check [(z, companion_agg)])
+        (fun weighted_companion ->
+          aggregate_opt ?subgroup_check [weighted_companion; consensus_agg])
+
+    let aggregate_pk ~subgroup_check ~consensus_pk ~companion_pk ~op t =
+      aggregate
+        ~subgroup_check
+        ~aggregate_opt:Bls48.aggregate_public_key_opt
+        ~aggregate_weighted_opt:Bls48.aggregate_public_key_weighted_opt
+        ~consensus_pk
+        ~companion_pk
+        ~consensus_agg:consensus_pk
+        ~companion_agg:companion_pk
+        ~op
+        t
+
+    let aggregate_sig ~subgroup_check ~consensus_pk ~companion_pk ~consensus_sig
+        ~companion_sig ~op t =
+      aggregate
+        ~subgroup_check
+        ~aggregate_opt:Bls48.aggregate_signature_opt
+        ~aggregate_weighted_opt:Bls48.aggregate_signature_weighted_opt
+        ~consensus_pk
+        ~companion_pk
+        ~consensus_agg:consensus_sig
+        ~companion_agg:companion_sig
+        ~op
+        t
+  end
 end
 
 module Internal_for_tests = struct

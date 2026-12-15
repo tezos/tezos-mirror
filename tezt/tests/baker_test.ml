@@ -3036,8 +3036,182 @@ let attestation_backed_by_prequorum_at_its_round ~prequorum_at_reproposal =
       Log.info "The victim injected its backed (%d, %d) attestation" level r1 ;
       unit
 
+(* === BLS48-581 (tz7) consensus keys === *)
+
+(* [check_aggregates ~expected client] checks that the attestations of the
+   head block are aggregated into one aggregate per BLS scheme, whose
+   committees are [expected] (in any order), and that [expected_attestations]
+   are not aggregated. *)
+let check_aggregates_per_scheme ~expected ~expected_attestations client =
+  let* consensus_operations = fetch_consensus_operations client in
+  let kind operation =
+    JSON.(
+      operation |-> "contents" |> as_list |> List.hd |-> "kind" |> as_string)
+  in
+  let committee operation =
+    JSON.(
+      operation |-> "contents" |> as_list |> List.hd |-> "metadata"
+      |-> "committee" |> as_list)
+    |> List.map JSON.(fun json -> json |-> "delegate" |> as_string)
+    |> List.sort String.compare
+  in
+  let found =
+    List.filter
+      (fun op -> String.equal (kind op) "attestations_aggregate")
+      consensus_operations
+    |> List.map committee
+    |> List.sort (List.compare String.compare)
+  in
+  let expected =
+    List.map
+      (fun committee -> public_key_hashes committee |> List.sort String.compare)
+      expected
+    |> List.sort (List.compare String.compare)
+  in
+  Check.((found = expected) (list (list string)) ~__LOC__)
+    ~error_msg:"Expected aggregates of committees %R, got %L" ;
+  check_non_aggregated_consensus_operations
+    Attestation
+    ~expected:(Some expected_attestations)
+    (List.filter
+       (fun op ->
+         match kind op with
+         | "attestation" | "attestation_with_dal" -> true
+         | _ -> false)
+       consensus_operations) ;
+  unit
+
+(* As [simple_attestation_aggregation], with tz7 consensus keys: with
+   [~mixed:false], bootstrap1 to bootstrap3 have tz7 consensus keys, whose
+   attestations are aggregated into one aggregate; with [~mixed:true],
+   bootstrap1 and bootstrap2 have tz4 keys and bootstrap3 and bootstrap4 tz7
+   keys, so that blocks have two aggregates, one per scheme. *)
+let tz7_attestation_aggregation ?(signer = false) ~mixed ~remote_mode protocol =
+  log_step 1 "Initialize a node and a client with tz7 consensus keys allowed" ;
+  let consensus_rights_delay = 1 in
+  let* parameter_file =
+    Protocol.write_parameter_file
+      ~base:(Right (protocol, None))
+      ([
+         (["blocks_per_cycle"], `Int 4);
+         (["nonce_revelation_threshold"], `Int 1);
+         (["tz7_consensus_key_enable"], `Bool true);
+         (* A BLS48-581 signature takes tens of milliseconds and the baker
+            signs one consensus operation at a time: with 1-second blocks,
+            the last tz7 attestations may miss the next block. *)
+         (["minimal_block_delay"], `String "4");
+       ]
+       @ abaab_threshold ~abaab:true ~protocol
+      |> Protocol.parameters_with_custom_consensus_rights_delay
+           ~protocol
+           ~consensus_rights_delay)
+  in
+  let* node, client =
+    Client.init_with_protocol
+      `Client
+      ~protocol
+      ~parameter_file
+      ()
+      ~timestamp:Now
+  in
+  let* _ = Node.wait_for_level node 1 in
+  log_step 2 "Set fresh consensus keys" ;
+  let update algo delegate =
+    Client.update_fresh_consensus_key ~algo delegate client
+  in
+  let* keys, expected, expected_attestations =
+    if mixed then
+      let* b1 = update "bls" bootstrap1 in
+      let* b2 = update "bls" bootstrap2 in
+      let* b3 = update "bls48" bootstrap3 in
+      let* b4 = update "bls48" bootstrap4 in
+      return
+        ( [b1; b2; b3; b4],
+          [[bootstrap1; bootstrap2]; [bootstrap3; bootstrap4]],
+          [bootstrap5] )
+    else
+      let* b1 = update "bls48" bootstrap1 in
+      let* b2 = update "bls48" bootstrap2 in
+      let* b3 = update "bls48" bootstrap3 in
+      return
+        ( [b1; b2; b3],
+          [[bootstrap1; bootstrap2; bootstrap3]],
+          [bootstrap4; bootstrap5] )
+  in
+  let delegates =
+    Account.Bootstrap.keys |> Array.to_list |> List.append keys
+    |> List.map (fun (account : Account.key) -> account.Account.alias)
+  in
+  let* () =
+    if signer then (
+      log_step 3 "Move the consensus keys to a remote signer" ;
+      let* signer = Signer.init ~keys () in
+      Lwt_list.iter_s
+        (fun (key : Account.key) ->
+          Client.import_signer_key
+            ~force:true
+            ~alias:key.alias
+            ~public_key_hash:key.public_key_hash
+            ~signer:(Signer.uri signer)
+            client)
+        keys)
+    else unit
+  in
+  log_step 3 "Bake for until level 10, once the consensus keys are active" ;
+  let* () = Client.bake_for_and_wait ~count:9 ~keys:delegates client in
+  let* () =
+    check_aggregates_per_scheme ~expected ~expected_attestations client
+  in
+  log_step 4 "Start a baker and wait until level 14" ;
+  let* _baker = Agnostic_baker.init ~remote_mode ~delegates node client in
+  let* _ = Node.wait_for_level node 14 in
+  check_aggregates_per_scheme ~expected ~expected_attestations client
+
+let tz7_attestations_aggregation_with_signer =
+  Protocol.register_test
+    ~__FILE__
+    ~title:"tz7 attestations aggregation with a remote signer"
+    ~tags:
+      [team; "baker"; "attestation"; "aggregation"; "bls48"; "tz7"; "signer"]
+    ~supports:Protocol.(From_protocol (number Alpha))
+    ~uses:(fun _protocol ->
+      [Constant.octez_agnostic_baker; Constant.octez_signer])
+  @@ fun protocol ->
+  tz7_attestation_aggregation
+    ~signer:true
+    ~mixed:true
+    ~remote_mode:false
+    protocol
+
+let tz7_attestations_aggregation ~mixed ~remote_mode =
+  Protocol.register_test
+    ~__FILE__
+    ~title:
+      (sf
+         "%s attestations aggregation %s"
+         (if mixed then "tz4 and tz7" else "tz7")
+         (if remote_mode then "remote node" else "local context"))
+    ~tags:
+      [
+        team;
+        "baker";
+        "attestation";
+        "aggregation";
+        "bls48";
+        "tz7";
+        (if remote_mode then "remote" else "local");
+      ]
+    ~supports:Protocol.(From_protocol (number Alpha))
+    ~uses:(fun _protocol -> [Constant.octez_agnostic_baker])
+  @@ fun protocol -> tz7_attestation_aggregation ~mixed ~remote_mode protocol
+
 let register ~protocols =
   attestation_quorum_ignores_wrong_payload protocols ;
+  List.iter
+    (fun (mixed, remote_mode) ->
+      tz7_attestations_aggregation ~mixed ~remote_mode protocols)
+    [(false, false); (false, true); (true, false); (true, true)] ;
+  tz7_attestations_aggregation_with_signer protocols ;
   check_node_version_check_bypass_test protocols ;
   check_node_version_allowed_test protocols ;
   check_node_version_no_commit_allowed_test protocols ;

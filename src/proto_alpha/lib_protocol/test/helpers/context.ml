@@ -141,7 +141,7 @@ let rpc_ctxt =
 type attester = Plugin.RPC.Validators.delegate = {
   delegate : Implicit_account_repr.t;
   consensus_key : Signature.public_key_hash;
-  companion_key : Signature.Bls.Public_key_hash.t option;
+  companion_key : Signature.Public_key_hash.t option;
   rounds : Round.t list;
   attesting_power : int64;
   attestation_slot : Slot.t;
@@ -180,18 +180,22 @@ let get_attester_n ctxt n =
   (* TODO ABAAB: check the rounds are used as rounds, not as attestation slots *)
   (attester.delegate, attester.rounds)
 
-let attester_has_bls_key {consensus_key; _} =
-  Signature.Public_key_hash.is_bls consensus_key
+type bls_scheme = Tz4 | Tz7
 
-let get_attesters_with_bls_key ctxt =
+let attester_has_bls_key ?(scheme = Tz4) {consensus_key; _} =
+  match (scheme, (consensus_key : Signature.Public_key_hash.t)) with
+  | Tz4, Bls _ | Tz7, Bls48 _ -> true
+  | _ -> false
+
+let get_attesters_with_bls_key ?scheme ctxt =
   let open Lwt_result_syntax in
   let* attesters = get_attesters ctxt in
-  return (List.filter attester_has_bls_key attesters)
+  return (List.filter (attester_has_bls_key ?scheme) attesters)
 
-let get_attester_with_bls_key ctxt =
+let get_attester_with_bls_key ?scheme ctxt =
   let open Lwt_result_syntax in
   let* attesters = get_attesters ctxt in
-  List.find_opt attester_has_bls_key attesters
+  List.find_opt (attester_has_bls_key ?scheme) attesters
   |> WithExceptions.Option.get ~loc:__LOC__
   |> return
 
@@ -593,8 +597,8 @@ module Delegate = struct
     voting_info : Alpha_context.Vote.delegate_info;
     active_consensus_key : Signature.Public_key_hash.t;
     pending_consensus_keys : (Cycle.t * Signature.Public_key_hash.t) list;
-    active_companion_key : Signature.Bls.Public_key_hash.t option;
-    pending_companion_keys : (Cycle.t * Signature.Bls.Public_key_hash.t) list;
+    active_companion_key : Signature.Public_key_hash.t option;
+    pending_companion_keys : (Cycle.t * Signature.Public_key_hash.t) list;
   }
 
   type stake = {frozen : Tez.t; weighted_delegated : Tez.t}

@@ -286,8 +286,103 @@ let test_consensus_key_storage () =
   in
   return_unit
 
+(* The companion key of a consensus key is a tz4 or a tz7 key. The
+   encoding of [Raw_context.consensus_pk] (in the delegate sampler states)
+   keeps, for no companion key and for a tz4 one, the binary and JSON
+   encodings of the former [opt "companion_pk" Bls.Public_key.encoding], so
+   that stored sampler states need no migration and RPC outputs do not
+   change. A tz7 companion key has tag 8. *)
+let test_consensus_pk_encoding_compatibility () =
+  let open Lwt_result_syntax in
+  let former_encoding =
+    let open Data_encoding in
+    obj3
+      (req "consensus_pk" Signature.Public_key.encoding)
+      (opt "delegate" Implicit_account_repr.encoding)
+      (opt "companion_pk" Signature.Bls.Public_key.encoding)
+  in
+  let consensus = Account.new_account ~algo:Bls () in
+  let delegate = Account.new_account () in
+  let make companion_pk : Raw_context.consensus_pk =
+    {
+      delegate = Implicit_account_repr.Forbidden.of_pkh delegate.pkh;
+      consensus_pk = consensus.pk;
+      consensus_pkh = consensus.pkh;
+      companion_pk;
+      companion_pkh = Option.map Signature.Public_key.hash companion_pk;
+    }
+  in
+  let check_like_former ~loc companion_pk former_companion =
+    let v = make companion_pk in
+    let former =
+      ( consensus.pk,
+        Some (Implicit_account_repr.Forbidden.of_pkh delegate.pkh),
+        former_companion )
+    in
+    let* () =
+      Assert.equal
+        ~loc
+        Bytes.equal
+        "binary encoding"
+        (fun ppf b -> Hex.pp ppf (Hex.of_bytes b))
+        (Data_encoding.Binary.to_bytes_exn Raw_context.consensus_pk_encoding v)
+        (Data_encoding.Binary.to_bytes_exn former_encoding former)
+    in
+    Assert.equal
+      ~loc
+      String.equal
+      "JSON encoding"
+      Format.pp_print_string
+      (Data_encoding.Json.to_string
+         (Data_encoding.Json.construct Raw_context.consensus_pk_encoding v))
+      (Data_encoding.Json.to_string
+         (Data_encoding.Json.construct former_encoding former))
+  in
+  let* () = check_like_former ~loc:__LOC__ None None in
+  let tz4 = Account.new_account ~algo:Bls () in
+  let tz4_pk = match tz4.pk with Bls pk -> pk | _ -> assert false in
+  let* () = check_like_former ~loc:__LOC__ (Some tz4.pk) (Some tz4_pk) in
+  let tz7 = Account.new_account ~algo:Bls48 () in
+  let bytes =
+    Data_encoding.Binary.to_bytes_exn
+      Raw_context.consensus_pk_encoding
+      (make (Some tz7.pk))
+  in
+  let decoded =
+    Data_encoding.Binary.of_bytes_exn Raw_context.consensus_pk_encoding bytes
+  in
+  let json_decoded =
+    Data_encoding.Json.destruct
+      Raw_context.consensus_pk_encoding
+      (Data_encoding.Json.construct
+         Raw_context.consensus_pk_encoding
+         (make (Some tz7.pk)))
+  in
+  let* () =
+    Assert.equal
+      ~loc:__LOC__
+      (Option.equal Signature.Public_key.equal)
+      "tz7 companion key, binary"
+      (Format.pp_print_option Signature.Public_key.pp)
+      decoded.companion_pk
+      (Some tz7.pk)
+  in
+  Assert.equal
+    ~loc:__LOC__
+    (Option.equal Signature.Public_key.equal)
+    "tz7 companion key, JSON"
+    (Format.pp_print_option Signature.Public_key.pp)
+    json_decoded.companion_pk
+    (Some tz7.pk)
+
 let tests =
-  [Tztest.tztest "consensus_key_storage" `Quick test_consensus_key_storage]
+  [
+    Tztest.tztest "consensus_key_storage" `Quick test_consensus_key_storage;
+    Tztest.tztest
+      "consensus_pk encoding compatibility"
+      `Quick
+      test_consensus_pk_encoding_compatibility;
+  ]
 
 let () =
   Alcotest_lwt.run ~__FILE__ Protocol.name [("Delegate consensus key", tests)]

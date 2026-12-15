@@ -48,7 +48,8 @@ module Public_key_hash = struct
 
   let name = "Signature.Public_key_hash"
 
-  let title = "A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash"
+  let title =
+    "A Ed25519, Secp256k1, P256, BLS, Mldsa44 or BLS48 public key hash"
 
   let is_bls : t -> bool = function
     | Bls _ -> true
@@ -313,7 +314,7 @@ module Public_key = struct
 
   let name = "Signature.Public_key"
 
-  let title = "A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key"
+  let title = "A Ed25519, Secp256k1, P256, BLS, Mldsa44 or BLS48 public key"
 
   let hash pk =
     match pk with
@@ -499,7 +500,7 @@ module Secret_key = struct
 
   let name = "Signature.Secret_key"
 
-  let title = "A Ed25519, Secp256k1, P256, Bls or Mldsa44 secret key"
+  let title = "A Ed25519, Secp256k1, P256, Bls, Mldsa44 or BLS48 secret key"
 
   let to_public_key = function
     | Ed25519 sk -> Public_key.Ed25519 (Ed25519.Secret_key.to_public_key sk)

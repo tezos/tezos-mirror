@@ -389,6 +389,35 @@ module Dal_dependent_signing : sig
     op:Bytes.t ->
     t ->
     Bls.t option
+
+  (** The same combinations for BLS48-581 (tz7) consensus and companion
+      keys. The weight is domain-separated from the BLS12-381 one. *)
+  module Bls48 : sig
+    val weight :
+      consensus_pk:Bls48.Public_key.t ->
+      companion_pk:Bls48.Public_key.t ->
+      op:Bytes.t ->
+      t ->
+      Z.t
+
+    val aggregate_pk :
+      subgroup_check:bool ->
+      consensus_pk:Bls48.Public_key.t ->
+      companion_pk:Bls48.Public_key.t ->
+      op:Bytes.t ->
+      t ->
+      Bls48.Public_key.t option
+
+    val aggregate_sig :
+      subgroup_check:bool ->
+      consensus_pk:Bls48.Public_key.t ->
+      companion_pk:Bls48.Public_key.t ->
+      consensus_sig:Bls48.t ->
+      companion_sig:Bls48.t ->
+      op:Bytes.t ->
+      t ->
+      Bls48.t option
+  end
 end
 
 module Internal_for_tests : sig

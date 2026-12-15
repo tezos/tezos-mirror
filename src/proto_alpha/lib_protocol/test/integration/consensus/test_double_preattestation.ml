@@ -454,7 +454,7 @@ end = struct
     let* blk_a = Block.bake blk_1 in
     let* blk_b = Block.bake blk_2 in
     let* attesting_slot =
-      Op.get_attesting_slot_with_bls_key ~attested_block:blk_a
+      Op.get_attesting_slot_with_bls_key ~attested_block:blk_a ()
     in
     let* op1 = Op.raw_preattestation ~attesting_slot blk_a in
     let* op2 =

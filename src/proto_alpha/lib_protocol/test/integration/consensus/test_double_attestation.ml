@@ -625,7 +625,7 @@ let test_invalid_double_attestation_duplicate_in_committee () =
   let* blk_a = Block.bake blk_1 in
   let* blk_b = Block.bake blk_2 in
   let* attesting_slot =
-    Op.get_attesting_slot_with_bls_key ~attested_block:blk_a
+    Op.get_attesting_slot_with_bls_key ~attested_block:blk_a ()
   in
   let* op1 = Op.raw_attestation ~attesting_slot blk_a in
   let* op2 =
@@ -1053,12 +1053,155 @@ let test_double_attestation_before_first_level () =
   let*! res = Block.bake ~operation b in
   Assert.proto_error_with_info ~loc:__LOC__ res "Level not in Alpha family"
 
+(* Denunciations of tz7 attestations, standalone or aggregated.
+   [op1] and [op2] are made by [make_op1] and [make_op2] for the same tz7
+   attesting slot, on two blocks of the same level. *)
+let check_valid_tz7_double_attestation ~loc make_op1 make_op2 =
+  let open Lwt_result_syntax in
+  let* _genesis, block =
+    Test_aggregate.init_genesis_with_some_bls_accounts ~scheme:Tz7 ()
+  in
+  let* b = Block.bake_until_cycle_end block in
+  let* blk_1, blk_2 = block_fork b in
+  let* blk_a = Block.bake blk_1 in
+  let* blk_b = Block.bake blk_2 in
+  let* attesting_slot =
+    Op.get_attesting_slot_with_bls_key ~scheme:Tz7 ~attested_block:blk_a ()
+  in
+  let* op1 = make_op1 ~attesting_slot blk_a in
+  let* op2 = make_op2 ~attesting_slot blk_b in
+  let slot = attesting_slot.slot in
+  let operation =
+    let contents =
+      if Operation_hash.(Operation.hash op1 < Operation.hash op2) then
+        Single (Double_consensus_operation_evidence {slot; op1; op2})
+      else
+        Single
+          (Double_consensus_operation_evidence {slot; op1 = op2; op2 = op1})
+    in
+    let branch = Context.branch (B blk_a) in
+    Operation.pack
+      {shell = {branch}; protocol_data = {contents; signature = None}}
+  in
+  let* {Context.delegate; _} =
+    Context.get_attester_with_bls_key ~scheme:Tz7 (B blk_a)
+  in
+  let* () = check_empty_denunciations blk_a in
+  let* blk_final = Block.bake ~operation blk_a in
+  check_denunciations ~loc blk_final delegate op1
+
+let standalone ~attesting_slot blk = Op.raw_attestation ~attesting_slot blk
+
+let aggregated ~attesting_slot blk =
+  Op.raw_attestations_aggregate ~scheme:Tz7 ~committee:[attesting_slot] blk
+
+let test_valid_double_attestation_tz7_standalone () =
+  check_valid_tz7_double_attestation ~loc:__LOC__ standalone standalone
+
+let test_valid_double_attestation_tz7_aggregates () =
+  check_valid_tz7_double_attestation ~loc:__LOC__ aggregated aggregated
+
+let test_valid_double_attestation_tz7_standalone_and_aggregate () =
+  check_valid_tz7_double_attestation ~loc:__LOC__ standalone aggregated
+
+(* A denounced aggregate must hold canonical slots only, as an aggregate in
+   a block does. [op2] is a well-signed aggregate of the canonical slot of
+   an attester and of one of its other slots: the denunciation is refused
+   before its signatures are checked.
+
+   Under All Bakers Attest, each delegate has a single slot, so there is
+   no other slot: 2 BLS bakers out of 8 keep it off (its threshold is
+   half of the bakers). *)
+let test_double_attestation_non_canonical_slot_in_aggregate ~scheme () =
+  let open Lwt_result_syntax in
+  let* block =
+    let*? random_accounts = Account.generate_accounts 6 in
+    let*? bls_delegates = Test_aggregate.bls_delegates scheme 2 in
+    let bootstrap_accounts =
+      Account.make_bootstrap_accounts
+        ~bootstrap_consensus_keys:
+          (List.map (fun _ -> None) random_accounts @ List.map snd bls_delegates)
+        (random_accounts @ List.map fst bls_delegates)
+    in
+    let* genesis =
+      Block.genesis ~consensus_threshold_size:0 bootstrap_accounts
+    in
+    Block.bake genesis
+  in
+  let* blk_1, blk_2 = block_fork block in
+  let* blk_a = Block.bake blk_1 in
+  let* blk_b = Block.bake blk_2 in
+  let* attester =
+    let* attesters = Context.get_attesters_with_bls_key ~scheme (B blk_a) in
+    match
+      List.find
+        (fun ({rounds; _} : Context.attester) ->
+          match rounds with _ :: _ :: _ -> true | _ -> false)
+        attesters
+    with
+    | Some attester -> return attester
+    | None -> Test.fail ~__LOC__ "Expected a BLS attester with two slots"
+  in
+  let attesting_slot = Op.attesting_slot_of_attester attester in
+  let* non_canonical_slot =
+    Op.non_canonical_attesting_slot_of_attester attester
+  in
+  let* op1 =
+    Op.raw_attestations_aggregate ~scheme ~committee:[attesting_slot] blk_a
+  in
+  let* op2 =
+    Op.raw_attestations_aggregate
+      ~scheme
+      ~committee:[attesting_slot; non_canonical_slot]
+      blk_b
+  in
+  let slot = attesting_slot.slot in
+  let operation =
+    let contents =
+      if Operation_hash.(Operation.hash op1 < Operation.hash op2) then
+        Single (Double_consensus_operation_evidence {slot; op1; op2})
+      else
+        Single
+          (Double_consensus_operation_evidence {slot; op1 = op2; op2 = op1})
+    in
+    let branch = Context.branch (B blk_a) in
+    {
+      shell = {branch};
+      protocol_data = Operation_data {contents; signature = None};
+    }
+  in
+  Op.check_validation_and_application_all_modes
+    ~loc:__LOC__
+    ~error:(invalid_denunciation Double_attesting)
+    ~predecessor:blk_a
+    operation
+
 let tests =
   [
+    Tztest.tztest
+      "KO non-canonical slot in a denounced aggregate (tz4)"
+      `Quick
+      (test_double_attestation_non_canonical_slot_in_aggregate ~scheme:Tz4);
+    Tztest.tztest
+      "KO non-canonical slot in a denounced aggregate (tz7)"
+      `Quick
+      (test_double_attestation_non_canonical_slot_in_aggregate ~scheme:Tz7);
     Tztest.tztest
       "double attestation before the first level"
       `Quick
       test_double_attestation_before_first_level;
+    Tztest.tztest
+      "valid double attestation evidence (tz7, standalone)"
+      `Quick
+      test_valid_double_attestation_tz7_standalone;
+    Tztest.tztest
+      "valid double attestation evidence (tz7, aggregates)"
+      `Quick
+      test_valid_double_attestation_tz7_aggregates;
+    Tztest.tztest
+      "valid double attestation evidence (tz7, standalone and aggregate)"
+      `Quick
+      test_valid_double_attestation_tz7_standalone_and_aggregate;
     Tztest.tztest
       "valid double attestation evidence"
       `Quick

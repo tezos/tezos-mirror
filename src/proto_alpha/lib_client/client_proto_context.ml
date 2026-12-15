@@ -480,10 +480,13 @@ let build_update_consensus_key cctxt ?fee ?gas_limit ?storage_limit
   let open Lwt_result_syntax in
   let* proof =
     match ((public_key : Signature.public_key), pop_material) with
-    | Bls _, Some (Either.Left pop) -> return_some pop
+    | (Bls _ | Bls48 _), Some (Either.Left pop) -> return_some pop
     | Bls _, Some (Either.Right secret_key_uri) ->
         let* proof = Client_keys.bls_prove_possession cctxt secret_key_uri in
-        return_some proof
+        return_some (Bls proof : Signature.t)
+    | Bls48 _, Some (Either.Right secret_key_uri) ->
+        let* proof = Client_keys.bls48_prove_possession cctxt secret_key_uri in
+        return_some (Bls48 proof : Signature.t)
     | _ -> return_none
   in
   let operation = Update_consensus_key {public_key; proof; kind} in

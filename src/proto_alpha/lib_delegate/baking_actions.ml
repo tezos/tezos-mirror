@@ -923,9 +923,22 @@ let forge_and_sign_consensus_vote (automaton_state : automaton_state)
                       Raw_level.to_int32 vote_consensus_content.level ))
               in
               return (None, None)
-          | Some companion_key ->
+          | Some companion_key
+            when Key.same_bls_scheme delegate.consensus_key companion_key ->
               (* We have everything we need to issue a BLS attestation with DAL. *)
-              return (dal_content, Some companion_key))
+              return (dal_content, Some companion_key)
+          | Some _ ->
+              (* The companion key is not of the scheme of the consensus
+                 key (a tz4 and a tz7 key): the protocol refuses their
+                 DAL-dependent signature. *)
+              let*! () =
+                Events.(
+                  emit
+                    missing_companion_key_for_dal_with_bls
+                    ( Delegate.delegate_id delegate,
+                      Raw_level.to_int32 vote_consensus_content.level ))
+              in
+              return (None, None))
   in
   let (Contents_list contents as packed_contents_list) =
     match vote_kind with
@@ -1030,6 +1043,28 @@ let forge_and_sign_consensus_vote (automaton_state : automaton_state)
             | None -> tzfail Baking_errors.Signature_aggregation_failure
             | Some dal_dependent_bls_sig ->
                 return (Signature.Bls dal_dependent_bls_sig : Signature.t))
+        | ( Signature.Bls48 consensus_sig,
+            Signature.Bls48 companion_sig,
+            Signature.Bls48 consensus_pk,
+            Signature.Bls48 companion_pk ) -> (
+            match
+              Alpha_context.Dal.Attestations.Dal_dependent_signing.Bls48
+              .aggregate_sig
+                ~subgroup_check:false
+                ~consensus_pk
+                ~companion_pk
+                ~consensus_sig
+                ~companion_sig
+                ~op:unsigned_operation_bytes
+                dal_attestation
+            with
+            | None -> tzfail Baking_errors.Signature_aggregation_failure
+            | Some dal_dependent_sig ->
+                return (Signature.Bls48 dal_dependent_sig : Signature.t))
+        | _, Signature.Bls48 _, Signature.Bls48 _, Signature.Bls48 _ ->
+            tzfail (Baking_errors.Unexpected_signature_type consensus_sig)
+        | _, _, Signature.Bls48 _, Signature.Bls48 _ ->
+            tzfail (Baking_errors.Unexpected_signature_type companion_sig)
         | _, Signature.Bls _, Signature.Bls _, Signature.Bls _ ->
             tzfail (Baking_errors.Unexpected_signature_type consensus_sig)
         | _, _, Signature.Bls _, Signature.Bls _ ->

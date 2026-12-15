@@ -262,20 +262,11 @@ let get_companion_keys (type ctxt pkh)
        and type Signature.public_key_hash = pkh) (ctxt : ctxt) (pkh : pkh) =
   let open Lwt_result_syntax in
   let* cpk, pending_cpks = P.Delegate.companion_keys ctxt pkh in
-  let pending_cpks =
-    List.map
-      (fun pending_pk ->
-        let pending_pkh =
-          Tezos_crypto.Signature.Bls.Public_key.hash pending_pk
-        in
-        (pending_pkh, pending_pk))
-      pending_cpks
+  let with_hash pk =
+    let pk = P.Signature.To_latest.public_key pk in
+    (Tezos_crypto.Signature.Public_key.hash pk, pk)
   in
-  match cpk with
-  | Some cpk ->
-      let cpkh = Tezos_crypto.Signature.Bls.Public_key.hash cpk in
-      return (Some (cpkh, cpk), pending_cpks)
-  | None -> return (None, pending_cpks)
+  return (Option.map with_hash cpk, List.map with_hash pending_cpks)
 
 let get_delegates_and_accounts (module P : Sigs.PROTOCOL) context
     (header : Block_header.shell_header) active_bakers_only staking_share_opt
@@ -332,10 +323,8 @@ let get_delegates_and_accounts (module P : Sigs.PROTOCOL) context
             * Signature.public_key
             * ((Signature.public_key_hash * Signature.public_key) option
               * (Signature.public_key_hash * Signature.public_key) list)
-            * ((Signature.Bls.Public_key_hash.t * Bls12_381_signature.MinPk.pk)
-               option
-              * (Signature.Bls.Public_key_hash.t * Bls12_381_signature.MinPk.pk)
-                list)
+            * ((Signature.public_key_hash * Signature.public_key) option
+              * (Signature.public_key_hash * Signature.public_key) list)
             * P.Tez.t
             * P.Tez.t
             * P.Tez.t =
@@ -812,10 +801,8 @@ let load_bakers_public_keys ?staking_share_opt ?(network_opt = "mainnet") ?level
            * Signature.public_key
            * ((Signature.public_key_hash * Signature.public_key) option
              * (Signature.public_key_hash * Signature.public_key) list)
-           * ((Signature.Bls.Public_key_hash.t * Bls12_381_signature.MinPk.pk)
-              option
-             * (Signature.Bls.Public_key_hash.t * Bls12_381_signature.MinPk.pk)
-               list)
+           * ((Signature.public_key_hash * Signature.public_key) option
+             * (Signature.public_key_hash * Signature.public_key) list)
            * int64
            * int64
            * int64)
@@ -882,8 +869,8 @@ let load_bakers_public_keys ?staking_share_opt ?(network_opt = "mainnet") ?level
         in
         let companion_keys_alias =
           let to_b58check (pkh, pk) =
-            ( Tezos_crypto.Signature.Bls.Public_key_hash.to_b58check pkh,
-              Tezos_crypto.Signature.Bls.Public_key.to_b58check pk )
+            ( Tezos_crypto.Signature.Public_key_hash.to_b58check pkh,
+              Tezos_crypto.Signature.Public_key.to_b58check pk )
           in
           let companion_keys =
             let pendings = List.map to_b58check pending_companion_keys in

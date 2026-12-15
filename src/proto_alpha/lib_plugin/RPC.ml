@@ -4503,7 +4503,7 @@ module Validators = struct
   type delegate = {
     delegate : Implicit_account_repr.t;
     consensus_key : Signature.public_key_hash;
-    companion_key : Bls.Public_key_hash.t option;
+    companion_key : Signature.Public_key_hash.t option;
     rounds : Round.t list;
     attesting_power : int64;
     attestation_slot : Slot.t;
@@ -4554,7 +4554,7 @@ module Validators = struct
          (req "delegate" Implicit_account_repr.encoding)
          (req "rounds" (list Round.encoding))
          (req "consensus_key" Signature.Public_key_hash.encoding)
-         (opt "companion_key" Bls.Public_key_hash.encoding)
+         (opt "companion_key" Signature.Public_key_hash.encoding)
          (req "attesting_power" int64)
          (req "attestation_slot" Slot.encoding))
 
@@ -4651,8 +4651,12 @@ module Validators = struct
                }
                acc
              ->
+            (* A companion key is used along a BLS consensus key: tz4, or
+               tz7. *)
             let companion_key =
-              match consensus_key with Bls _ -> companion_key | _ -> None
+              match consensus_key with
+              | Bls _ | Bls48 _ -> companion_key
+              | _ -> None
             in
             {
               delegate;
@@ -4864,7 +4868,9 @@ module S = struct
 
   let tz4_baker_number_ratio =
     RPC_service.get_service
-      ~description:"Returns the ratio of active bakers using a tz4."
+      ~description:
+        "Returns the ratio of active bakers using a BLS consensus key (tz4 or \
+         tz7), which activates All Bakers Attest."
       ~query:cycle_query
       ~output:Data_encoding.(string Plain)
       RPC_path.(path / "tz4_baker_number_ratio")
@@ -4987,8 +4993,8 @@ let register () =
         List.fold_left
           (fun acc Stake_distribution.{consensus_pk; _} ->
             match consensus_pk.Consensus_key.consensus_pk with
-            | Bls _ -> acc + 1
-            | _ -> acc)
+            | Bls _ | Bls48 _ -> acc + 1
+            | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ -> acc)
           0
           stake_info_list
       in

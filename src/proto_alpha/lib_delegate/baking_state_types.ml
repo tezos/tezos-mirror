@@ -56,7 +56,17 @@ module Key = struct
   let pp fmt {alias; id; _} =
     Format.fprintf fmt "'%s' (%a)" alias Signature.Public_key_hash.pp id
 
-  let is_bls t = Signature.Public_key_hash.is_bls (Key_id.to_pkh t.id)
+  (* BLS mode: a BLS12-381 (tz4) or a BLS48-581 (tz7) key. *)
+  let is_bls t =
+    match Key_id.to_pkh t.id with
+    | Bls _ | Bls48 _ -> true
+    | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ -> false
+
+  (* Whether two keys are of the same BLS scheme. *)
+  let same_bls_scheme t t' =
+    match (Key_id.to_pkh t.id, Key_id.to_pkh t'.id) with
+    | Bls _, Bls _ | Bls48 _, Bls48 _ -> true
+    | _ -> false
 
   module Set = struct
     include Set.Make (struct
@@ -177,8 +187,8 @@ module Delegate = struct
          provided to the baker. The baker will only be able to issue \
          attestations without DAL content for this delegate, and the delegate \
          will lose DAL rewards."
-      ("companion_key", Signature.Bls.Public_key_hash.encoding)
-      ~pp1:Signature.Bls.Public_key_hash.pp
+      ("companion_key", Signature.Public_key_hash.encoding)
+      ~pp1:Signature.Public_key_hash.pp
       ("delegate", encoding_for_logging__cannot_decode)
       ~pp2:pp
 
@@ -205,13 +215,10 @@ module Delegate = struct
           | None -> return_none
           | Some companion_bls_pkh ->
               let companion_key =
-                Key.Set.find_pkh (Bls companion_bls_pkh) known_keys
+                Key.Set.find_pkh companion_bls_pkh known_keys
               in
               let* () =
-                if
-                  Option.is_none companion_key
-                  && Signature.Public_key_hash.is_bls consensus_pkh
-                then
+                if Option.is_none companion_key && Key.is_bls consensus_key then
                   Events.(
                     emit
                       companion_key_not_provided_to_the_baker

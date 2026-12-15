@@ -10,6 +10,7 @@
 
 (** [may_update_all_bakers_attest_first_level ctxt cycle ~total_number_bakers ~tz4_number_bakers]
     checks whether the [tz4_number_bakers] is greater than a portion of the [total_number_bakers],
+    where [tz4_number_bakers] counts the bakers whose consensus key is a BLS key: tz4 or tz7,
     the portion being defined in the constant [all_bakers_attest_activation_threshold].
     If it is the case, then the first level of the given [cycle] becomes the activation level
     for the "All bakers attest" feature, and is stored in {!Storage.All_bakers_attest_activation}. *)

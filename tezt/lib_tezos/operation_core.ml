@@ -1010,6 +1010,12 @@ module Manager = struct
         let proof = Tezos_crypto.Signature.Bls.pop_prove sk in
         Tezos_crypto.Signature.of_bytes_exn proof
         |> Tezos_crypto.Signature.to_b58check |> Option.some
+    | Bls48 sk ->
+        (* A BLS48-581 proof has the size of a signature, which
+           [of_bytes_exn] recognises. *)
+        let proof = Tezos_crypto.Signature.Bls48.pop_prove sk in
+        Tezos_crypto.Signature.of_bytes_exn proof
+        |> Tezos_crypto.Signature.to_b58check |> Option.some
     | _ -> None
 
   let update_consensus_key ~public_key ?proof () =

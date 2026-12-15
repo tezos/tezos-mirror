@@ -351,6 +351,18 @@ let tz4_account : Account.key =
       Unencrypted "BLsk1hKAHyGqY9qRbgoSVnjiSmDWpKGjFF3WNQ7BaiaMUA6RMA6Pfq";
   }
 
+(* A BLS48-581 (tz7) account. *)
+let tz7_account : Account.key =
+  {
+    alias = "bls48_test_account";
+    public_key_hash = "tz7j7nXrt7GmBbhmC2LWTT14ccdR6TAUZ5eC";
+    public_key =
+      "B8pk3MnjefXJuYyGKZVU89TmT3YmzVM5hmD7xGxyAxtw7PLdR1NBkEqjMGApDHKgTX9BapHPxgvpRhaASiwLF499tTCmqoDN2gtkaiiN7nTWvr";
+    secret_key =
+      Unencrypted
+        "B8sk36hMHDvdPfrnKATUFu8S7DuU8JCjQypA5gATEaWe5cbGeiZEtuZYHB9f5bvaY3CiCiyjWNUQRhECP4viakK4fw69sbLQLqi";
+  }
+
 (** The `echo` kernel that is listed in the “Smart Optimistic Rollups”
     section of the reference manual. *)
 let wasm_echo_kernel_boot_sector =

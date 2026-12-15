@@ -139,14 +139,14 @@ let () =
 
 type 'a typed_kind =
   | Consensus : Signature.public_key typed_kind
-  | Companion : Bls.Public_key.t option typed_kind
+  | Companion : Signature.Public_key.t option typed_kind
 
 type pk = Raw_context.consensus_pk = {
   delegate : Implicit_account_repr.t;
   consensus_pk : Signature.Public_key.t;
   consensus_pkh : Signature.Public_key_hash.t;
-  companion_pk : Bls.Public_key.t option;
-  companion_pkh : Bls.Public_key_hash.t option;
+  companion_pk : Signature.Public_key.t option;
+  companion_pkh : Signature.Public_key_hash.t option;
 }
 
 type power = Raw_context.consensus_power = {
@@ -221,16 +221,14 @@ let check_not_tz5 kind : Signature.Public_key.t -> unit tzresult =
   | Mldsa44 pk -> tzfail (Invalid_consensus_key_update_tz5 (pk, kind))
   | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Bls48 _ -> return_unit
 
-(* TODO: !534
-   A BLS48-581 consensus or companion key needs a proof of possession, as a
-   BLS12-381 one does, and [Update_consensus_key] cannot carry it yet: these
-   keys are refused whatever [tz7_consensus_key_enable], until it can.
-*)
-let check_not_tz7 kind : Signature.Public_key.t -> unit tzresult =
+let check_not_tz7 ~tz7_consensus_key_enable kind :
+    Signature.Public_key.t -> unit tzresult =
   let open Result_syntax in
   function
-  | Bls48 pk -> tzfail (Invalid_consensus_key_update_tz7 (pk, kind))
-  | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ -> return_unit
+  | Bls48 pk when not tz7_consensus_key_enable ->
+      tzfail (Invalid_consensus_key_update_tz7 (pk, kind))
+  | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Bls48 _ | Mldsa44 _ ->
+      return_unit
 
 let check_is_not_another_delegate ctxt kind pkh delegate =
   let open Lwt_result_syntax in
@@ -262,9 +260,15 @@ let init ctxt delegate pk =
 
 let init_bootstrap ctxt delegate pk =
   let open Lwt_result_syntax in
-  (* As for [Update_consensus_key]: the parameters cannot carry a proof of
-     possession either. *)
-  let*? () = check_not_tz7 Consensus pk in
+  (* As for [Update_consensus_key]. The parameters carry no proof of
+     possession, of a tz4 key as of a tz7 one: their author is trusted. *)
+  let*? () =
+    check_not_tz7
+      ~tz7_consensus_key_enable:
+        (Constants_storage.tz7_consensus_key_enable ctxt)
+      Consensus
+      pk
+  in
   (* bootstrap account should be self delegate *)
   (* FIXME-PA *)
   let*! ctxt =
@@ -291,7 +295,7 @@ let active_pubkey ctxt delegate =
   let* consensus_pk = active_pubkey_kind ctxt ~kind:Consensus delegate in
   let consensus_pkh = Signature.Public_key.hash consensus_pk in
   let* companion_pk = active_pubkey_kind ctxt ~kind:Companion delegate in
-  let companion_pkh = Option.map Bls.Public_key.hash companion_pk in
+  let companion_pkh = Option.map Signature.Public_key.hash companion_pk in
   return {consensus_pk; consensus_pkh; companion_pk; companion_pkh; delegate}
 
 let active_key ctxt delegate =
@@ -343,7 +347,7 @@ let pending_companion_updates ctxt delegate =
   return
     (List.filter_map
        (fun (c, pk) ->
-         Option.map (fun pk -> (c, Bls.Public_key.hash pk, pk)) pk)
+         Option.map (fun pk -> (c, Signature.Public_key.hash pk, pk)) pk)
        updates)
 
 let raw_active_pubkey_for_cycle ctxt ~kind delegate cycle =
@@ -368,7 +372,7 @@ let active_pubkey_for_cycle ctxt delegate cycle =
       consensus_pk;
       consensus_pkh = Signature.Public_key.hash consensus_pk;
       companion_pk;
-      companion_pkh = Option.map Bls.Public_key.hash companion_pk;
+      companion_pkh = Option.map Signature.Public_key.hash companion_pk;
       delegate;
     }
 
@@ -418,12 +422,10 @@ let register_update_companion ctxt delegate pk =
     | None -> return_unit
     | Some active_pubkey ->
         fail_when
-          Bls.Public_key.(pk = active_pubkey)
+          Signature.Public_key.(pk = active_pubkey)
           (Invalid_consensus_key_update_noop (first_active_cycle, Companion))
   in
-  let pkh : Signature.public_key_hash =
-    Signature.Bls (Bls.Public_key.hash pk)
-  in
+  let pkh = Signature.Public_key.hash pk in
   let* () = check_unused ctxt Companion pkh in
   let* () = check_is_not_another_delegate ctxt Companion pkh delegate in
   let*! ctxt = set_used ctxt pkh in
@@ -433,7 +435,7 @@ let register_update_companion ctxt delegate pk =
   let*! ctxt =
     match old_pkh with
     | None -> Lwt.return ctxt
-    | Some old_pkh -> set_unused ctxt (Signature.Bls old_pkh)
+    | Some old_pkh -> set_unused ctxt old_pkh
   in
   let*! ctxt =
     Storage.Pending_companion_keys.add

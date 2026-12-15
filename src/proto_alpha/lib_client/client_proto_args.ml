@@ -1126,14 +1126,14 @@ let bls_key_pop_arg ~long =
     ~long
     ~placeholder:"proof-of-possession"
     ~doc:
-      "Proof of possession (PoP) for a BLS key (tz4 address), encoded in \
-       Base58. This is a BLS signature over the public key, proving control of \
-       the corresponding private key. If no proof is provided, the client can \
-       generate one, assuming the associated private key is available in your \
-       wallet."
+      "Proof of possession (PoP) for a BLS key (tz4 or tz7 address), encoded \
+       in Base58. This is a BLS signature over the public key, proving control \
+       of the corresponding private key. If no proof is provided, the client \
+       can generate one, assuming the associated private key is available in \
+       your wallet."
     (Tezos_clic.parameter (fun (cctxt : #Client_context.full) s ->
          match Signature.of_b58check_opt s with
-         | Some (Bls s) -> return s
+         | Some ((Bls _ | Bls48 _) as s) -> return s
          | Some _ | None ->
              cctxt#error "The provided proof is not a BLS signature"))
 

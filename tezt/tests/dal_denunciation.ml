@@ -643,15 +643,44 @@ let round_robin n l =
   in
   bis (Array.init n (fun _ -> [])) 0 l
 
-let create_tz4_accounts_stake_and_wait ~funders ~client ~node nb_to_create =
-  Log.info "Generate tz4 keys" ;
+(* With [~scheme:`Tz7], the accounts are tz1 delegates with tz7
+   consensus and companion keys, which needs
+   [tz7_consensus_key_enable]: a tz7 key cannot be a manager key.
+   [delegate_key] is then the tz1 key, and the tz7 consensus keys are in the
+   wallet of [client]. *)
+(* Bake until the mempool has no validated manager operation left: a block
+   does not always include a batch of operations with large proofs of
+   possession, and the next manager operations of the same sources would
+   conflict with them. *)
+let rec bake_until_manager_operations_included ?(max = 5) ~node client =
+  let* mempool =
+    Node.RPC.call node
+    @@ RPC.get_chain_mempool_pending_operations ~validation_passes:[3] ()
+  in
+  if JSON.(mempool |-> "validated" |> as_list) = [] then unit
+  else if max = 0 then Test.fail "Manager operations are not being included"
+  else
+    let* () = bake_for client in
+    bake_until_manager_operations_included ~max:(max - 1) ~node client
+
+let create_tz4_accounts_stake_and_wait ?(scheme = `Tz4) ~funders ~client ~node
+    nb_to_create =
+  Log.info
+    "Generate %s keys"
+    (match scheme with `Tz4 -> "tz4" | `Tz7 -> "delegate") ;
   let* new_tz4_accounts =
     Lwt_list.map_s
       (fun index ->
-        Client.gen_and_show_keys
-          ~sig_alg:"bls"
-          ~alias:("bls_account_" ^ string_of_int (1 + index))
-          client)
+        match scheme with
+        | `Tz4 ->
+            Client.gen_and_show_keys
+              ~sig_alg:"bls"
+              ~alias:("bls_account_" ^ string_of_int (1 + index))
+              client
+        | `Tz7 ->
+            Client.gen_and_show_keys
+              ~alias:("tz7_delegate_" ^ string_of_int (1 + index))
+              client)
       (List.init nb_to_create Fun.id)
   in
   let* () = bake_for client in
@@ -687,14 +716,33 @@ let create_tz4_accounts_stake_and_wait ~funders ~client ~node nb_to_create =
       new_tz4_accounts
   in
   let* () = bake_for client in
+  let* () =
+    match scheme with
+    | `Tz4 -> unit
+    | `Tz7 ->
+        Log.info "All keys are delegate, let's give them tz7 consensus keys" ;
+        let* () =
+          Lwt_list.iter_s
+            (fun account ->
+              let* _consensus_key =
+                Client.update_fresh_consensus_key ~algo:"bls48" account client
+              in
+              unit)
+            new_tz4_accounts
+        in
+        bake_until_manager_operations_included ~node client
+  in
   Log.info "All keys are delegate, let's attach a companion key to them" ;
   let* companions =
     Lwt_list.map_s
       (fun account ->
-        Client.update_fresh_companion_key ~algo:"bls" account client)
+        Client.update_fresh_companion_key
+          ~algo:(match scheme with `Tz4 -> "bls" | `Tz7 -> "bls48")
+          account
+          client)
       new_tz4_accounts
   in
-  let* () = bake_for client in
+  let* () = bake_until_manager_operations_included ~node client in
   Log.info "All keys have a companion, let's stake" ;
   let* () =
     Lwt_list.iter_s
@@ -702,6 +750,8 @@ let create_tz4_accounts_stake_and_wait ~funders ~client ~node nb_to_create =
         Client.stake ~staker:source.Account.alias Tez.(of_int 100_000) client)
       new_tz4_accounts
   in
+  (* The rights follow the cycle in which the stakes are included. *)
+  let* () = bake_until_manager_operations_included ~node client in
   let* RPC.{cycle; _} =
     Node.RPC.call node @@ RPC.get_chain_block_helper_current_level ()
   in
@@ -723,14 +773,15 @@ let create_tz4_accounts_stake_and_wait ~funders ~client ~node nb_to_create =
        new_tz4_accounts
        companions
 
-let test_aggregation_required_to_pass_quorum protocol dal_parameters _cryptobox
-    node client dal_node =
+let test_aggregation_required_to_pass_quorum ?scheme protocol dal_parameters
+    _cryptobox node client dal_node =
   let slot_index = 0 in
   let* () = Dal_RPC.(call dal_node (patch_profiles [Operator slot_index])) in
   let slot_size = dal_parameters.Dal.Parameters.cryptobox.slot_size in
   let lag = dal_parameters.attestation_lag in
   let* _tz4_accounts =
     create_tz4_accounts_stake_and_wait
+      ?scheme
       ~funders:(Account.Bootstrap.keys |> Array.to_list)
       ~node
       ~client
@@ -1715,6 +1766,16 @@ let register ~__FILE__ ~protocols =
     "slot is protocol attested even if attestations are aggregated"
     test_aggregation_required_to_pass_quorum
     (List.filter (fun p -> Protocol.number p >= 023) protocols) ;
+  (* The same with tz7 consensus and companion keys. The baker
+     signs DAL content with DAL-dependent BLS48-581 signatures. *)
+  scenario_with_layer1_and_dal_nodes
+    ~__FILE__
+    ~tags:["bls48"; "tz7"]
+    ~operator_profiles:[0]
+    ~parameters:[(["tz7_consensus_key_enable"], `Bool true)]
+    "slot is protocol attested even if tz7 attestations are aggregated"
+    (test_aggregation_required_to_pass_quorum ~scheme:`Tz7)
+    (List.filter (fun p -> p = Protocol.Alpha) protocols) ;
   scenario_with_layer1_node
     ~__FILE__
     ~traps_fraction:Q.one

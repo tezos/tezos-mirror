@@ -444,7 +444,7 @@ and _ manager_operation =
      [proof] is a signature over the public key itself. *)
   | Update_consensus_key : {
       public_key : Signature.Public_key.t;
-      proof : Bls.t option;
+      proof : Signature.t option;
       kind : consensus_key_kind;
     }
       -> Kind.update_consensus_key manager_operation

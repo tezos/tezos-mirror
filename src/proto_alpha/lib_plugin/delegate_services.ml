@@ -104,8 +104,8 @@ let consensus_key_info_encoding =
           []))
 
 type companion_key = {
-  companion_key_pkh : Bls.Public_key_hash.t;
-  companion_key_pk : Bls.Public_key.t;
+  companion_key_pkh : Signature.Public_key_hash.t;
+  companion_key_pk : Signature.Public_key.t;
 }
 
 let companion_key_encoding =
@@ -116,8 +116,8 @@ let companion_key_encoding =
     (fun (companion_key_pkh, companion_key_pk) ->
       {companion_key_pkh; companion_key_pk})
     (obj2
-       (req "pkh" Bls.Public_key_hash.encoding)
-       (req "pk" Bls.Public_key.encoding))
+       (req "pkh" Signature.Public_key_hash.encoding)
+       (req "pk" Signature.Public_key.encoding))
 
 type companion_keys_info = {
   active_companion_key : companion_key option;
@@ -283,8 +283,8 @@ type info = {
   voting_info : Vote.delegate_info;
   active_consensus_key : Signature.Public_key_hash.t;
   pending_consensus_keys : (Cycle.t * Signature.Public_key_hash.t) list;
-  active_companion_key : Bls.Public_key_hash.t option;
-  pending_companion_keys : (Cycle.t * Bls.Public_key_hash.t) list;
+  active_companion_key : Signature.Public_key_hash.t option;
+  pending_companion_keys : (Cycle.t * Signature.Public_key_hash.t) list;
 }
 
 type new_info = {

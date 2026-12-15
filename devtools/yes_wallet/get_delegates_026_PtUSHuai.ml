@@ -147,9 +147,12 @@ module Get_delegates = struct
       let* pending_updates =
         Alpha_context.Delegate.Consensus_key.pending_companion_updates ctxt pkh
         |> Lwt.map Environment.wrap_tzresult
-        |> Lwt_result.map (List.map (fun (_, _, pk) -> pk))
+        |> Lwt_result.map
+             (List.map (fun (_, _, pk) -> (Bls pk : Signature.public_key)))
       in
-      return (companion_pk, pending_updates)
+      return
+        ( Option.map (fun pk -> (Bls pk : Signature.public_key)) companion_pk,
+          pending_updates )
   end
 
   let prepare_context ctxt ~level ~predecessor_timestamp ~timestamp =

@@ -229,8 +229,7 @@ val update_consensus_key :
   ?verbose_signing:bool ->
   ?simulation:bool ->
   ?fee:Tez.t ->
-  ?pop_material:
-    (Bls12_381_signature.MinPk.signature, Client_keys.sk_uri) Either.t ->
+  ?pop_material:(Signature.t, Client_keys.sk_uri) Either.t ->
   public_key:Signature.public_key ->
   manager_sk:Client_keys.sk_uri ->
   fee_parameter:Injection.fee_parameter ->
@@ -246,8 +245,7 @@ val update_companion_key :
   ?verbose_signing:bool ->
   ?simulation:bool ->
   ?fee:Tez.t ->
-  ?pop_material:
-    (Bls12_381_signature.MinPk.signature, Client_keys.sk_uri) Either.t ->
+  ?pop_material:(Signature.t, Client_keys.sk_uri) Either.t ->
   public_key:Signature.public_key ->
   manager_sk:Client_keys.sk_uri ->
   fee_parameter:Injection.fee_parameter ->
@@ -307,12 +305,8 @@ val register_as_delegate :
   ?fee:Tez.t ->
   manager_sk:Client_keys.sk_uri ->
   fee_parameter:Injection.fee_parameter ->
-  ?consensus_keys:
-    public_key
-    * (Bls12_381_signature.MinPk.signature, Client_keys.sk_uri) Either.t option ->
-  ?companion_keys:
-    public_key
-    * (Bls12_381_signature.MinPk.signature, Client_keys.sk_uri) Either.t option ->
+  ?consensus_keys:public_key * (Signature.t, Client_keys.sk_uri) Either.t option ->
+  ?companion_keys:public_key * (Signature.t, Client_keys.sk_uri) Either.t option ->
   ?amount:Tez.t ->
   public_key ->
   (Operation_hash.t

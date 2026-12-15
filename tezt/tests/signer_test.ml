@@ -904,6 +904,122 @@ let signer_bls_pop_authentication_test =
           expected
           response
 
+(* === BLS48-581 (tz7) keys === *)
+
+(* A parameter file of [protocol] that allows tz7 consensus keys. *)
+let tz7_parameter_file protocol =
+  Protocol.write_parameter_file
+    ~base:(Right (protocol, None))
+    [(["tz7_consensus_key_enable"], `Bool true)]
+
+let signer_tz7_sign_test =
+  register_signer_test
+    ~__FILE__
+    ~title:"signer tz7 keys test"
+    ~tags:[team; "signer"; "bls48"; "tz7"]
+    ~uses:(fun _ -> [Constant.octez_signer])
+    ~supports:Protocol.(From_protocol (number Alpha))
+  @@ fun launch_mode protocol ->
+  let* _node, client = Client.init_with_protocol ~protocol `Client () in
+  let* signer =
+    Signer.init ~launch_mode ~keys:[Constant.tz7_account] ~magic_byte:"0x03" ()
+  in
+  let Account.{alias; public_key_hash; public_key; _} = Constant.tz7_account in
+  let* () =
+    Client.import_signer_key
+      client
+      ~alias
+      ~public_key_hash
+      ~signer:(Signer.uri signer)
+  in
+  let payload = "03" ^ String.make 64 'a' in
+  let* signature =
+    Client.sign_bytes ~signer:alias ~data:("0x" ^ payload) client
+  in
+  (* The signature of the signer verifies against the tz7 public key. *)
+  let signature = Tezos_crypto.Signature.of_b58check_exn signature in
+  let pk = Tezos_crypto.Signature.Public_key.of_b58check_exn public_key in
+  let bytes = Hex.to_bytes (`Hex payload) in
+  Check.is_true
+    (Tezos_crypto.Signature.check pk signature bytes)
+    ~__LOC__
+    ~error_msg:"The tz7 signature of the signer does not verify" ;
+  Client.spawn_sign_bytes ~signer:alias ~data:"0x04" client
+  |> Process.check_error ~msg:(rex "magic byte 0x04 not allowed\n")
+
+let signer_prove_possession_tz7_test =
+  register_signer_test
+    ~__FILE__
+    ~title:"Prove possession of tz7 test"
+    ~tags:[team; "signer"; "prove"; "possession"; "keys"; "bls48"; "tz7"]
+    ~uses:(fun _ -> [Constant.octez_signer])
+    ~supports:Protocol.(From_protocol (number Alpha))
+  @@ fun launch_mode protocol ->
+  let* parameter_file = tz7_parameter_file protocol in
+  let* _node, client =
+    Client.init_with_protocol `Client ~protocol ~parameter_file ()
+  in
+  let keys = [Constant.tz7_account] in
+  let alias = "alias_ko" in
+  let* signer = Signer.init ~launch_mode ~keys () in
+  let* () =
+    Client.import_signer_key
+      ~alias
+      client
+      ~signer:(Signer.uri signer)
+      ~public_key_hash:Constant.tz7_account.public_key_hash
+  in
+  let* () =
+    Client.spawn_set_consensus_key
+      client
+      ~account:Constant.bootstrap1.alias
+      ~key:alias
+    |> Process.check_error
+         ~msg:(rex "Request to prove possession is not allowed")
+  in
+  let alias = "alias_ok" in
+  let* signer =
+    Signer.init ~launch_mode ~keys ~allow_to_prove_possession:true ()
+  in
+  let* () =
+    Client.import_signer_key
+      ~force:true
+      ~alias
+      client
+      ~signer:(Signer.uri signer)
+      ~public_key_hash:Constant.tz7_account.public_key_hash
+  in
+  Client.spawn_set_consensus_key
+    client
+    ~account:Constant.bootstrap2.alias
+    ~key:alias
+  |> Process.check
+
+let signer_bls48_proof_command_test () =
+  Test.register
+    ~__FILE__
+    ~title:"Signer: create bls proof command (tz7)"
+    ~tags:[team; "signer"; "bls"; "proof"; "command"; "bls48"; "tz7"]
+    ~uses:[Constant.octez_signer]
+  @@ fun () ->
+  let* signer = Signer.create ~keys:[Constant.tz7_account] () in
+  let sk_uri =
+    match Constant.tz7_account.secret_key with
+    | Unencrypted sk -> "unencrypted:" ^ sk
+    | _ -> Test.fail "Expected an unencrypted BLS48 secret key"
+  in
+  let* proof = Signer.bls_prove_possession ~sk_uri signer in
+  let expected =
+    match
+      Operation.Manager.create_proof_of_possession ~signer:Constant.tz7_account
+    with
+    | Some proof -> proof
+    | None -> Test.fail "Expected a BLS48 proof of possession"
+  in
+  Check.((proof = expected) ~__LOC__ string)
+    ~error_msg:"Expected BLS48 proof %R, got %L" ;
+  unit
+
 let register ~protocols =
   signer_simple_test protocols ;
   signer_magic_bytes_test protocols ;
@@ -915,4 +1031,7 @@ let register ~protocols =
     (List.filter (fun p -> Protocol.number p > 022) protocols) ;
   signer_highwatermark_test protocols ;
   signer_bls_pop_authentication_test protocols ;
-  signer_bls_proof_command_test ()
+  signer_bls_proof_command_test () ;
+  signer_tz7_sign_test protocols ;
+  signer_prove_possession_tz7_test protocols ;
+  signer_bls48_proof_command_test ()

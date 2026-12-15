@@ -141,6 +141,7 @@ module Consensus = struct
     | Aggregate_in_mempool
     | Aggregate_not_implemented
     | Non_bls_key_in_aggregate
+    | Non_bls_signature_in_aggregate
     | Public_key_aggregation_failure
     | Unaggregated_eligible_operation of {
         kind : consensus_operation_kind;
@@ -415,6 +416,19 @@ module Consensus = struct
       Data_encoding.empty
       (function Non_bls_key_in_aggregate -> Some () | _ -> None)
       (fun () -> Non_bls_key_in_aggregate) ;
+    register_error_kind
+      `Permanent
+      ~id:"validate.non_bls_signature_in_aggregate"
+      ~title:"Non BLS signature in aggregate"
+      ~description:
+        "A consensus aggregate operation has no signature, or a non-BLS one"
+      ~pp:(fun ppf () ->
+        Format.fprintf
+          ppf
+          "Ill-formed aggregation: the signature is missing or not a BLS one")
+      Data_encoding.empty
+      (function Non_bls_signature_in_aggregate -> Some () | _ -> None)
+      (fun () -> Non_bls_signature_in_aggregate) ;
     register_error_kind
       `Permanent
       ~id:"validate.public_key_aggregation_failure"
@@ -1661,7 +1675,7 @@ module Manager = struct
     | Incorrect_bls_proof of {
         kind : Operation_repr.public_key_kind;
         public_key : public_key;
-        proof : Bls.t;
+        proof : Signature.t;
       }
     | Unused_bls_proof of {
         kind : Operation_repr.public_key_kind;
@@ -1818,13 +1832,13 @@ module Manager = struct
           kind
           Signature.Public_key.pp
           pk
-          Bls.pp
+          Signature.pp
           proof)
       Data_encoding.(
         obj3
           (req "kind" Operation_repr.public_key_kind_encoding)
           (req "public_key" Signature.Public_key.encoding)
-          (req "proof" Bls.encoding))
+          (req "proof" Signature.encoding))
       (function
         | Incorrect_bls_proof {kind; public_key; proof} ->
             Some (kind, public_key, proof)

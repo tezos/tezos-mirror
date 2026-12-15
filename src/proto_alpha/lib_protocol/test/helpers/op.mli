@@ -102,15 +102,22 @@ val get_non_canonical_attesting_slot :
 
 (** Default committee for a (pre)attestations aggregate, that is, the
     canonical attesting slots of all delegates with attesting rights
-    on [attested_block] whose consensus keys are BLS keys. *)
+    on [attested_block] whose consensus keys are BLS keys of [scheme]
+    (default: tz4). *)
 val default_committee :
-  attested_block:Block.t -> attesting_slot list tzresult Lwt.t
+  ?scheme:Context.bls_scheme ->
+  attested_block:Block.t ->
+  unit ->
+  attesting_slot list tzresult Lwt.t
 
 (** Returns the canonical {!attesting_slot} of the first attester
     returned by {!Plugin.RPC.Validators.S.validators} whose consensus
     key is a BLS key. *)
 val get_attesting_slot_with_bls_key :
-  attested_block:Block.t -> attesting_slot tzresult Lwt.t
+  ?scheme:Context.bls_scheme ->
+  attested_block:Block.t ->
+  unit ->
+  attesting_slot tzresult Lwt.t
 
 (** Returns the canonical {!attesting_slot} of the first attester
     returned by {!Plugin.RPC.Validators.S.validators} whose consensus
@@ -188,6 +195,7 @@ val attestation :
 
     Other parameters are the same as in {!raw_attestation}. *)
 val raw_attestations_aggregate :
+  ?scheme:Context.bls_scheme ->
   ?committee:attesting_slot list ->
   ?committee_with_dal:(attesting_slot * dal_content option) list ->
   ?level:Raw_level.t ->
@@ -200,6 +208,7 @@ val raw_attestations_aggregate :
 (** Same as {!raw_preattestations_aggregate} but returns the packed
     operation. *)
 val attestations_aggregate :
+  ?scheme:Context.bls_scheme ->
   ?committee:attesting_slot list ->
   ?committee_with_dal:(attesting_slot * dal_content option) list ->
   ?level:Raw_level.t ->
@@ -230,6 +239,7 @@ val preattestation :
 
     Other parameters are the same as in {!raw_attestation}. *)
 val raw_preattestations_aggregate :
+  ?scheme:Context.bls_scheme ->
   ?committee:attesting_slot list ->
   ?level:Raw_level.t ->
   ?round:Round.t ->
@@ -241,6 +251,7 @@ val raw_preattestations_aggregate :
 (** Same as {!raw_preattestations_aggregate} but returns the packed
     operation. *)
 val preattestations_aggregate :
+  ?scheme:Context.bls_scheme ->
   ?committee:attesting_slot list ->
   ?level:Raw_level.t ->
   ?round:Round.t ->
@@ -790,7 +801,7 @@ val update_consensus_key :
   ?gas_limit:gas_limit ->
   ?storage_limit:Z.t ->
   ?proof_signer:Contract.t ->
-  ?forge_proof:Signature.Bls.t option ->
+  ?forge_proof:Signature.t option ->
   Context.t ->
   Contract.t ->
   public_key ->
@@ -803,7 +814,7 @@ val update_companion_key :
   ?gas_limit:gas_limit ->
   ?storage_limit:Z.t ->
   ?proof_signer:Contract.t ->
-  ?forge_proof:Signature.Bls.t option ->
+  ?forge_proof:Signature.t option ->
   Context.t ->
   Contract.t ->
   public_key ->

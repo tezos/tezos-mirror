@@ -42,7 +42,7 @@ let raw_sign (type kind) _ctxt ?(watermark = Signature.Generic_operation)
     (* Operations signed with BLS keys use a dedicated serialization encoding,
        which differs only for attestations and preattestations. *)
     match sk with
-    | Bls _ -> Operation.bls_mode_unsigned_encoding
+    | Bls _ | Bls48 _ -> Operation.bls_mode_unsigned_encoding
     | _ -> Operation.unsigned_encoding
   in
   let bytes =
@@ -50,11 +50,9 @@ let raw_sign (type kind) _ctxt ?(watermark = Signature.Generic_operation)
   in
   match (contents, sk, companion_key) with
   | ( Single (Attestation {dal_content = Some {attestations = dal_content}; _}),
-      (Bls _ : Signature.secret_key),
+      (Bls _ | Bls48 _ : Signature.secret_key),
       Some companion_key ) -> (
-      let* companion_signer =
-        Account.find (Bls companion_key.companion_key_pkh)
-      in
+      let* companion_signer = Account.find companion_key.companion_key_pkh in
       let consensus_sig = Signature.sign ~watermark sk bytes in
       let companion_sig = Signature.sign ~watermark companion_signer.sk bytes in
       match
@@ -78,7 +76,27 @@ let raw_sign (type kind) _ctxt ?(watermark = Signature.Generic_operation)
           match dal_dependent_bls_sig_opt with
           | Some sign -> return (Bls sign : Signature.signature)
           | _ -> assert false)
-      | _ -> assert false)
+      | ( Bls48 consensus_pk,
+          Bls48 companion_pk,
+          Bls48 consensus_sig,
+          Bls48 companion_sig ) -> (
+          match
+            Alpha_context.Dal.Attestations.Dal_dependent_signing.Bls48
+            .aggregate_sig
+              ~subgroup_check:false
+              ~consensus_pk
+              ~companion_pk
+              ~consensus_sig
+              ~companion_sig
+              ~op:bytes
+              dal_content
+          with
+          | Some sign -> return (Bls48 sign : Signature.signature)
+          | None -> assert false)
+      | _ ->
+          (* A companion key of the other scheme: sign with the consensus
+             key alone, which the protocol refuses. *)
+          return consensus_sig)
   | _ -> return (Signature.sign ~watermark sk bytes)
 
 let sign ctxt ?(companion_key : Delegate_services.companion_key option)
@@ -175,16 +193,18 @@ let get_non_canonical_attesting_slot ~attested_block =
   let* attester = Context.get_attester (B attested_block) in
   non_canonical_attesting_slot_of_attester attester
 
-let default_committee ~attested_block =
+let default_committee ?scheme ~attested_block () =
   let open Lwt_result_syntax in
   let* attesters_with_bls_key =
-    Context.get_attesters_with_bls_key (B attested_block)
+    Context.get_attesters_with_bls_key ?scheme (B attested_block)
   in
   return (List.map attesting_slot_of_attester attesters_with_bls_key)
 
-let get_attesting_slot_with_bls_key ~attested_block =
+let get_attesting_slot_with_bls_key ?scheme ~attested_block () =
   let open Lwt_result_syntax in
-  let* attester = Context.get_attester_with_bls_key (B attested_block) in
+  let* attester =
+    Context.get_attester_with_bls_key ?scheme (B attested_block)
+  in
   return (attesting_slot_of_attester attester)
 
 let get_attesting_slot_with_non_bls_key ~attested_block =
@@ -192,7 +212,10 @@ let get_attesting_slot_with_non_bls_key ~attested_block =
   let* attesters = Context.get_attesters (B attested_block) in
   let attester =
     List.find_opt
-      (fun attester -> not (Context.attester_has_bls_key attester))
+      (fun attester ->
+        not
+          (Context.attester_has_bls_key ~scheme:Tz4 attester
+          || Context.attester_has_bls_key ~scheme:Tz7 attester))
       attesters
     |> WithExceptions.Option.get ~loc:__LOC__
   in
@@ -277,6 +300,33 @@ let raw_attestation ?attesting_slot ?manager_pkh ?level ?round
     branch
     contents
 
+(* An aggregate gathers the signatures of the scheme of the first BLS
+   signature: BLS12-381 (tz4) or BLS48-581 (tz7). *)
+let same_bls_scheme (s1 : Signature.t) (s2 : Signature.t) =
+  match (s1, s2) with Bls _, Bls _ | Bls48 _, Bls48 _ -> true | _ -> false
+
+let aggregate_bls_signatures (signatures : Signature.t list) :
+    Signature.t option =
+  let open Option_syntax in
+  match signatures with
+  | Bls _ :: _ ->
+      let+ signature =
+        Bls12_381_signature.MinPk.aggregate_signature_opt
+          (List.filter_map
+             (function (Bls s : Signature.t) -> Some s | _ -> None)
+             signatures)
+      in
+      (Bls signature : Signature.t)
+  | Bls48 _ :: _ ->
+      let+ signature =
+        Signature.Bls48.aggregate_signature_opt
+          (List.filter_map
+             (function (Bls48 s : Signature.t) -> Some s | _ -> None)
+             signatures)
+      in
+      (Bls48 signature : Signature.t)
+  | _ -> None
+
 let raw_aggregate attestations =
   let aggregate_content =
     List.fold_left
@@ -285,16 +335,18 @@ let raw_aggregate attestations =
          ->
         match (contents, signature) with
         | ( Single (Attestation {consensus_content; dal_content}),
-            Some (Bls bls_sig) ) -> (
+            Some ((Bls _ | Bls48 _) as bls_sig) ) -> (
             let ({slot; _} : consensus_content) = consensus_content in
             match acc with
-            | Some (shell, proposal, slots, signatures) ->
-                Some
-                  ( shell,
-                    proposal,
-                    (slot, dal_content) :: slots,
-                    bls_sig :: signatures )
-            | None ->
+            | Some (shell, proposal, slots, (first_sig :: _ as signatures)) ->
+                if same_bls_scheme first_sig bls_sig then
+                  Some
+                    ( shell,
+                      proposal,
+                      (slot, dal_content) :: slots,
+                      bls_sig :: signatures )
+                else acc
+            | Some (_, _, _, []) | None ->
                 let {level; round; block_payload_hash; _} = consensus_content in
                 let proposal = {level; round; block_payload_hash} in
                 Some (shell, proposal, [(slot, dal_content)], [bls_sig]))
@@ -304,16 +356,14 @@ let raw_aggregate attestations =
   in
   let open Option_syntax in
   let* shell, consensus_content, committee, signatures = aggregate_content in
-  let+ signature =
-    Bls12_381_signature.MinPk.aggregate_signature_opt signatures
-  in
+  let+ signature = aggregate_bls_signatures signatures in
   let contents =
     Single
       (Attestations_aggregate
          (* Reverse committee to preserve [attestations] order *)
          {consensus_content; committee = List.rev committee})
   in
-  let protocol_data = {contents; signature = Some (Bls signature)} in
+  let protocol_data = {contents; signature = Some signature} in
   ({shell; protocol_data} : Kind.attestations_aggregate operation)
 
 let raw_aggregate_preattestations preattestations =
@@ -323,12 +373,15 @@ let raw_aggregate_preattestations preattestations =
            ({shell; protocol_data = {contents; signature}} : _ Operation.t)
          ->
         match (contents, signature) with
-        | Single (Preattestation consensus_content), Some (Bls bls_sig) -> (
+        | ( Single (Preattestation consensus_content),
+            Some ((Bls _ | Bls48 _) as bls_sig) ) -> (
             let ({slot; _} : consensus_content) = consensus_content in
             match acc with
-            | Some (shell, proposal, slots, signatures) ->
-                Some (shell, proposal, slot :: slots, bls_sig :: signatures)
-            | None ->
+            | Some (shell, proposal, slots, (first_sig :: _ as signatures)) ->
+                if same_bls_scheme first_sig bls_sig then
+                  Some (shell, proposal, slot :: slots, bls_sig :: signatures)
+                else acc
+            | Some (_, _, _, []) | None ->
                 let {level; round; block_payload_hash; _} = consensus_content in
                 let proposal = {level; round; block_payload_hash} in
                 Some (shell, proposal, [slot], [bls_sig]))
@@ -338,16 +391,14 @@ let raw_aggregate_preattestations preattestations =
   in
   let open Option_syntax in
   let* shell, consensus_content, committee, signatures = aggregate_content in
-  let+ signature =
-    Bls12_381_signature.MinPk.aggregate_signature_opt signatures
-  in
+  let+ signature = aggregate_bls_signatures signatures in
   let contents =
     Single
       (Preattestations_aggregate
          (* Reverse committee to preserve [preattestations] order *)
          {consensus_content; committee = List.rev committee})
   in
-  let protocol_data = {contents; signature = Some (Bls signature)} in
+  let protocol_data = {contents; signature = Some signature} in
   ({shell; protocol_data} : Kind.preattestations_aggregate operation)
 
 let attestation ?attesting_slot ?manager_pkh ?level ?round ?block_payload_hash
@@ -366,8 +417,8 @@ let attestation ?attesting_slot ?manager_pkh ?level ?round ?block_payload_hash
   in
   return (Operation.pack op)
 
-let raw_attestations_aggregate ?committee ?committee_with_dal ?level ?round
-    ?block_payload_hash ?branch attested_block =
+let raw_attestations_aggregate ?scheme ?committee ?committee_with_dal ?level
+    ?round ?block_payload_hash ?branch attested_block =
   let open Lwt_result_syntax in
   let* committee =
     match (committee, committee_with_dal) with
@@ -376,7 +427,7 @@ let raw_attestations_aggregate ?committee ?committee_with_dal ?level ?round
     | Some committee, Some committee_with_dal ->
         return @@ committee_with_dal @ List.map (fun x -> (x, None)) committee
     | None, None ->
-        let* attesting_slots = default_committee ~attested_block in
+        let* attesting_slots = default_committee ?scheme ~attested_block () in
         return
           (List.map
              (fun attesting_slot -> (attesting_slot, None))
@@ -399,11 +450,12 @@ let raw_attestations_aggregate ?committee ?committee_with_dal ?level ?round
   | Some aggregate_attestation -> return aggregate_attestation
   | None -> failwith "no Bls delegate found"
 
-let attestations_aggregate ?committee ?committee_with_dal ?level ?round
+let attestations_aggregate ?scheme ?committee ?committee_with_dal ?level ?round
     ?block_payload_hash ?branch attested_block =
   let open Lwt_result_syntax in
   let* op =
     raw_attestations_aggregate
+      ?scheme
       ?committee
       ?committee_with_dal
       ?level
@@ -450,13 +502,13 @@ let preattestation ?attesting_slot ?manager_pkh ?level ?round
   in
   return (Operation.pack op)
 
-let raw_preattestations_aggregate ?committee ?level ?round ?block_payload_hash
-    ?branch attested_block =
+let raw_preattestations_aggregate ?scheme ?committee ?level ?round
+    ?block_payload_hash ?branch attested_block =
   let open Lwt_result_syntax in
   let* committee =
     match committee with
     | Some committee -> return committee
-    | None -> default_committee ~attested_block
+    | None -> default_committee ?scheme ~attested_block ()
   in
   let* preattestations =
     List.map_es
@@ -474,11 +526,12 @@ let raw_preattestations_aggregate ?committee ?level ?round ?block_payload_hash
   | Some preattestations_aggregate -> return preattestations_aggregate
   | None -> failwith "no Bls delegate found"
 
-let preattestations_aggregate ?committee ?level ?round ?block_payload_hash
-    ?branch attested_block =
+let preattestations_aggregate ?scheme ?committee ?level ?round
+    ?block_payload_hash ?branch attested_block =
   let open Lwt_result_syntax in
   let* op =
     raw_preattestations_aggregate
+      ?scheme
       ?committee
       ?level
       ?round
@@ -1424,13 +1477,42 @@ let update_consensus_or_companion ~kind ?force_reveal ?counter ?fee ?gas_limit
         match account.sk with
         | Bls sk ->
             return_some
-            @@ Signature.Bls.of_bytes_exn (Signature.Bls.pop_prove sk)
+            @@ Signature.of_bls
+                 (Signature.Bls.of_bytes_exn (Signature.Bls.pop_prove sk))
+        | Bls48 sk ->
+            return_some
+            @@ Signature.of_bls48
+                 (Signature.Bls48.of_bytes_exn (Signature.Bls48.pop_prove sk))
         | _ ->
             failwith
               "Can't forge an Update_consensus_key with a non-BLS proof of \
                possession.")
   in
   let proof = match forge_proof with Some proof -> proof | None -> proof in
+  (* The check of a tz7 proof of possession costs more than the default
+     ([High]) limit: by default, add its cost, as reserved at validation.
+     ([Max] would leave room for one such operation per block.) *)
+  let gas_limit =
+    match (gas_limit, (public_key : Signature.Public_key.t)) with
+    | None, Bls48 pk ->
+        let size = Signature.Bls48.Public_key.size pk in
+        let proof_check_milligas =
+          Saturation_repr.to_int
+            Saturation_repr.(
+              add
+                (Operation_costs.serialization_cost size)
+                (Michelson_v1_gas.Cost_of.Interpreter.check_signature_on_algo
+                   Bls48
+                   size))
+        in
+        Some
+          (Custom_gas
+             (Gas.Arith.integral_of_int_exn
+                (Gas.Arith.integral_to_z default_high_gas_limit
+                |> Z.to_int
+                |> ( + ) ((proof_check_milligas + 999) / 1000))))
+    | _ -> gas_limit
+  in
   let* to_sign_op =
     manager_operation
       ?force_reveal

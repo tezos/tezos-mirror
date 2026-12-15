@@ -45,7 +45,7 @@ val get_level : t -> Raw_level.t tzresult
 type attester = Plugin.RPC.Validators.delegate = {
   delegate : Implicit_account_repr.t;
   consensus_key : Signature.public_key_hash;
-  companion_key : Signature.Bls.Public_key_hash.t option;
+  companion_key : Signature.Public_key_hash.t option;
   rounds : Round.t list;
   attesting_power : int64;
   attestation_slot : Slot.t;
@@ -71,16 +71,21 @@ val get_first_different_attesters : t -> (attester * attester) tzresult Lwt.t
 val get_attester_n :
   t -> int -> (Implicit_account_repr.t * Round.t list) tzresult Lwt.t
 
+(** The BLS scheme of a consensus key: BLS12-381 (tz4) or BLS48-581 (tz7). *)
+type bls_scheme = Tz4 | Tz7
+
 (** Whether the {!type-attester}'s **consensus key** is a BLS key. *)
-val attester_has_bls_key : attester -> bool
+val attester_has_bls_key : ?scheme:bls_scheme -> attester -> bool
 
 (** Same as {!get_attesters} but returns only attesters with a BLS
     consensus key. *)
-val get_attesters_with_bls_key : t -> attester list tzresult Lwt.t
+val get_attesters_with_bls_key :
+  ?scheme:bls_scheme -> t -> attester list tzresult Lwt.t
 
 (** Returns an attester with a BLS consensus key (the first eligible
     attester returned by {!get_attesters}). *)
-val get_attester_with_bls_key : t -> attester tzresult Lwt.t
+val get_attester_with_bls_key :
+  ?scheme:bls_scheme -> t -> attester tzresult Lwt.t
 
 (** Counts the number of attesting slots that the given delegate has
     in the requested level. If ommited, [level] defaults to the next
@@ -306,8 +311,8 @@ module Delegate : sig
     voting_info : Vote.delegate_info;
     active_consensus_key : Signature.Public_key_hash.t;
     pending_consensus_keys : (Cycle.t * Signature.Public_key_hash.t) list;
-    active_companion_key : Signature.Bls.Public_key_hash.t option;
-    pending_companion_keys : (Cycle.t * Signature.Bls.Public_key_hash.t) list;
+    active_companion_key : Signature.Public_key_hash.t option;
+    pending_companion_keys : (Cycle.t * Signature.Public_key_hash.t) list;
   }
 
   type stake = {frozen : Tez.t; weighted_delegated : Tez.t}

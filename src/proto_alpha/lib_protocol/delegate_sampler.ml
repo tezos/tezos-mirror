@@ -400,10 +400,12 @@ let select_distribution_for_cycle ctxt cycle =
           Delegate_consensus_key.active_pubkey_for_cycle ctxt pkh cycle
         in
         let stake_weight = Stake_repr.staking_weight stake in
+        (* tz7 consensus keys count too: their attestations are aggregated
+           like those of tz4 keys. *)
         let tz4_count =
           match pk.consensus_pk with
-          | Bls _ -> tz4_count_acc + 1
-          | _ -> tz4_count_acc
+          | Bls _ | Bls48 _ -> tz4_count_acc + 1
+          | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ -> tz4_count_acc
         in
         return
           ( (pk, stake_weight) :: list_acc,
