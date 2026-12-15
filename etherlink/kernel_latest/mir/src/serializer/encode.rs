@@ -108,7 +108,7 @@ fn put_bytes(bs: &[u8], out: &mut Vec<u8>) {
 }
 
 /// Put a Michelson string.
-fn put_string(s: &str, out: &mut Vec<u8>) {
+pub(crate) fn put_string(s: &str, out: &mut Vec<u8>) {
     out.push(STRING_TAG);
     put_len(s.len() as Len, out);
     out.extend_from_slice(s.as_bytes())

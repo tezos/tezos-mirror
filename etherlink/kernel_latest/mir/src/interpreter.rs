@@ -239,6 +239,16 @@ impl InterpretError {
             _ => false,
         }
     }
+
+    /// Returns the error of a `FAILWITH` of the string `s`.
+    pub fn failed_with_string(s: &str) -> Self {
+        let mut with = Vec::new();
+        crate::serializer::put_string(s, &mut with);
+        InterpretError::FailedWith {
+            ty: MichelineBytes(FAILWITH_PLACEHOLDER_TYPE_BYTES.to_vec()),
+            with: MichelineBytes(with),
+        }
+    }
 }
 
 impl ContractInterpretError {
@@ -6490,6 +6500,20 @@ mod interpreter_tests {
                 ty: MichelineBytes(FAILWITH_PLACEHOLDER_TYPE_BYTES.to_vec()),
                 with: MichelineBytes(FAILWITH_PLACEHOLDER_BYTES.to_vec()),
             }
+        );
+    }
+
+    #[test]
+    fn failed_with_string_is_the_failwith_of_the_string() {
+        let s = "authenticator: last_key";
+        assert_eq!(
+            interpret_one(
+                &Failwith(Type::String),
+                &mut Ctx::default(),
+                &mut stk![V::String(s.to_string())],
+            )
+            .unwrap_err(),
+            InterpretError::failed_with_string(s)
         );
     }
 

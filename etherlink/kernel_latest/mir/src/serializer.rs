@@ -15,6 +15,7 @@ mod encode;
 mod integration_tests;
 
 pub use decode::*;
+pub(crate) use encode::put_string;
 
 use crate::ast::Micheline;
 use crate::gas::{Gas, OutOfGas};
