@@ -870,7 +870,14 @@ let octez_bls48_581_signature =
 
 let _octez_bls48_581_signature_tests =
   tezt
-    ["test_bls48_581_signature"; "test_api"; "test_group_laws"]
+    [
+      "test_bls48_581_signature";
+      "test_api";
+      "test_vectors";
+      "test_group_laws";
+      "reference_vectors";
+      "rfc9380_vectors";
+    ]
     ~path:"src/lib_bls48_581_signature/test"
     ~opam:"octez-libs"
     ~modes:[Native]

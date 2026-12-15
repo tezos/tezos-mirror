@@ -127,11 +127,26 @@ the previous value, so the mask stays even.
 
 - `test_api.ml`: the cases of the BLS12-381 signature tests, for `MinPk`,
   ported and run on random inputs.
+- `test_vectors.ml`: RFC 9380 `expand_message_xmd(SHA-512)` vectors, and
+  vectors from the independent reference implementation below.
 - `test_group_laws.ml`: group laws of G1 and G2 and bilinearity, on random
   elements.
 - `test_bls48_581_signature.ml`: curve parameters and generators against the
   IETF draft, strict decoding, MIRACL's fast subgroup tests against
   r * P = 0, pinned known answers.
+
+`test/reference/bls48_581_reference.py` is an independent implementation of
+this ciphersuite in plain Python, written from the specifications only (the
+draft's curve, tower and twist, RFC 9380, the BLS draft, Budroni-Pintore
+cofactor clearing with psi rebuilt from the Frobenius). It checks itself
+against the RFC 9380 vectors and checks one signature with a reduced Tate
+pairing of its own, then writes `test/reference_vectors.ml`:
+
+    python3 -I src/lib_bls48_581_signature/test/reference/bls48_581_reference.py \
+      src/lib_bls48_581_signature/test/reference_vectors.ml
+
+It takes about two minutes. MIRACL Core and the reference agree on hash to
+G2, KeyGen, public keys, all signature schemes and proofs of possession.
 
 ## Vendored MIRACL Core
 
