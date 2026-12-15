@@ -1540,6 +1540,9 @@ where
                 );
             };
 
+            if !mir::ast::implicit_account_allowed(pkh) {
+                return Err(TransferError::ForbiddenImplicitAccount(pkh.clone()).into());
+            }
             let dest_account = context::implicit_from_public_key_hash(pkh)?;
             let already_allocated =
                 dest_account.allocate(tc_ctx.rk.tez_accounts_mut())?;
@@ -4402,6 +4405,95 @@ mod tests {
         );
 
         assert_eq!(result, Err(expected_error));
+    }
+
+    // The hash of an SLH-DSA key: no account can have it, as on L1.
+    fn tz6() -> PublicKeyHash {
+        use tezos_crypto_rs::PublicKeyWithHash;
+        PublicKey::from_b58check("SLpk1s8JAG7bvj8qEETpaRk9VnZ4n7F3U6dht9rLaJE73TSUeVbunb")
+            .unwrap()
+            .pk_hash()
+    }
+
+    // A tz6 source is refused before its signature is checked, even with
+    // a balance.
+    #[test]
+    fn a_tz6_source_is_refused() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let source = Bootstrap {
+            pkh: tz6(),
+            ..bootstrap1()
+        };
+        init_account(rk.tez_accounts_mut(), &source.pkh, 1000);
+        let operation = make_transfer_operation(
+            15,
+            1,
+            21000,
+            5,
+            source,
+            10.into(),
+            Contract::Implicit(bootstrap2().pkh),
+            Parameters::default(),
+        );
+        let result = validate_and_apply_operation(
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
+            operation,
+            &block_ctx!(),
+            false,
+            None,
+            None,
+        );
+        assert_eq!(
+            result,
+            Err(OperationError::Validation(
+                ValidityError::ForbiddenImplicitAccount(tz6())
+            ))
+        );
+    }
+
+    // A transfer to a tz6 address is invalid: its source pays nothing.
+    #[test]
+    fn a_transfer_to_tz6_is_refused() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let src = bootstrap1();
+        let src_account = init_account(rk.tez_accounts_mut(), &src.pkh, 1000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+        let operation = make_transfer_operation(
+            15,
+            1,
+            21000,
+            5,
+            src,
+            10.into(),
+            Contract::Implicit(tz6()),
+            Parameters::default(),
+        );
+        let result = validate_and_apply_operation(
+            &mut rk,
+            &NotWiredRegistry,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
+            operation,
+            &block_ctx!(),
+            false,
+            None,
+            None,
+        );
+        assert_eq!(
+            result,
+            Err(OperationError::Validation(
+                ValidityError::ForbiddenImplicitAccount(tz6())
+            ))
+        );
+        assert_eq!(
+            src_account.balance(rk.tez_accounts()).unwrap(),
+            Mutez::try_from(1000u64).unwrap()
+        );
+        let tz6_account = context::implicit_from_public_key_hash(&tz6()).unwrap();
+        assert!(!tz6_account.allocated(rk.tez_accounts()).unwrap());
     }
 
     // Test that increasing the fees makes the operation fails
@@ -12985,6 +13077,25 @@ mod tests {
             &parser,
             &mut nonce_counter,
         )
+    }
+
+    // A crossing skips the validation of its destination: the transfer
+    // itself refuses a tz6 address.
+    #[test]
+    fn a_crossing_to_tz6_fails() {
+        let result = run_cross_runtime_transfer(
+            &crate::test_utils::MockRegistry::new("KT1_mock_alias".to_string()),
+            &Contract::Implicit(tz6()),
+            &Parameters::default(),
+        );
+        let Err(CracTransferError {
+            error: CracError::Operation(error),
+            ..
+        }) = result
+        else {
+            panic!("The crossing must fail with an operation error")
+        };
+        assert_eq!(error, TransferError::ForbiddenImplicitAccount(tz6()));
     }
 
     /// A crossing that targets the gateway itself, whose EVM leg catches the

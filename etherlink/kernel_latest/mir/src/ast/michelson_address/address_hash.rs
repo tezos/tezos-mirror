@@ -84,6 +84,29 @@ impl From<ContractTz4Hash> for AddressHash {
     }
 }
 
+/// Whether `pkh` can be the address of an implicit account. SLH-DSA keys are
+/// only rescue keys of keyrings: as on L1, there is no tz6 account.
+pub fn implicit_account_allowed(pkh: &PublicKeyHash) -> bool {
+    match pkh {
+        PublicKeyHash::Ed25519(_)
+        | PublicKeyHash::Secp256k1(_)
+        | PublicKeyHash::P256(_)
+        | PublicKeyHash::Bls(_) => true,
+        PublicKeyHash::SlhDsa(_) => false,
+    }
+}
+
+/// The implicit address `pkh`, refused when no account can have it.
+fn implicit(pkh: PublicKeyHash) -> Result<AddressHash, ByteReprError> {
+    if implicit_account_allowed(&pkh) {
+        Ok(AddressHash::Implicit(pkh))
+    } else {
+        Err(ByteReprError::WrongFormat(format!(
+            "{pkh} cannot be the address of an account"
+        )))
+    }
+}
+
 impl TryFrom<&[u8]> for AddressHash {
     type Error = ByteReprError;
     fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
@@ -140,7 +163,7 @@ impl ByteReprTrait for AddressHash {
             "KT1" => Kt1(HashTrait::from_b58check(data)?),
             "sr1" => Sr1(HashTrait::from_b58check(data)?),
             // tz1..tz4 are delegated to KeyHash
-            _ => Implicit(PublicKeyHash::from_b58check(data)?),
+            _ => implicit(PublicKeyHash::from_b58check(data)?)?,
         })
     }
 
@@ -170,9 +193,9 @@ impl ByteReprTrait for AddressHash {
         Ok(match bytes[0] {
             // implicit addresses
             TAG_IMPLICIT => {
-                Implicit(PublicKeyHash::nom_read_exact(&bytes[1..]).map_err(|err| {
+                implicit(PublicKeyHash::nom_read_exact(&bytes[1..]).map_err(|err| {
                     ByteReprError::WrongFormat(format!("public key hash : {err}"))
-                })?)
+                })?)?
             }
             TAG_KT1 => {
                 validate_padding_byte()?;

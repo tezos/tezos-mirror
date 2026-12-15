@@ -105,6 +105,9 @@ pub enum InterpretError {
     /// operations (matching L1's `Too_many_internal_operations`).
     #[error("too many internal operations")]
     TooManyInternalOperations,
+    /// No account can have this address (tz6).
+    #[error("{0} cannot be the address of an account")]
+    ForbiddenImplicitAccount(PublicKeyHash),
     /// Internal invariant violation reachable only on a typechecker bug or
     /// malformed input — analogous to [`TcError::InternalError`] but raised
     /// from the interpreter side, so the value lands directly in
@@ -3505,6 +3508,9 @@ fn interpret_one<'a>(
         I::ImplicitAccount => {
             ctx.gas().consume(interpret_cost::IMPLICIT_ACCOUNT)?;
             let keyhash = pop!(V::KeyHash);
+            if !implicit_account_allowed(&keyhash) {
+                return Err(InterpretError::ForbiddenImplicitAccount(keyhash));
+            }
             stack.push(TypedValue::Contract(Address {
                 hash: AddressHash::Implicit(keyhash),
                 entrypoint: Entrypoint::default(),
@@ -9912,6 +9918,18 @@ mod interpreter_tests {
         assert_eq!(
             start_milligas - ctx.gas().milligas().unwrap(),
             interpret_cost::IMPLICIT_ACCOUNT + interpret_cost::INTERPRET_RET
+        );
+    }
+
+    #[test]
+    fn implicit_account_refuses_tz6() {
+        use tezos_crypto_rs::PublicKeyWithHash;
+        let mut ctx = Ctx::default();
+        let key_hash = crate::slh_dsa_vector::key().pk_hash();
+        let mut stack = stk![V::KeyHash(key_hash.clone())];
+        assert_eq!(
+            interpret(&[ImplicitAccount], &mut ctx, &mut stack),
+            Err(InterpretError::ForbiddenImplicitAccount(key_hash))
         );
     }
 
