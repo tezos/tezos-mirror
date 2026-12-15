@@ -135,23 +135,26 @@ pub fn tez_accounts_state_hash<Host: BigMapsTreeHost>(
 mod tests {
     use super::*;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_evm_runtime::runtime_keyspaces::{
-        BigMapKeyspaceId, MockRuntimeKeyspaces, RuntimeKeyspaces,
-    };
-    use tezos_smart_rollup_host::path::RefPath;
-    use tezos_smart_rollup_host::storage::StorageV1;
-    use tezos_smart_rollup_keyspace::Key;
+    use tezos_evm_runtime::runtime_keyspaces::MockRuntimeKeyspaces;
+    #[cfg(feature = "irmin-compat")]
+    use tezos_evm_runtime::runtime_keyspaces::{BigMapKeyspaceId, RuntimeKeyspaces};
+    #[cfg(feature = "irmin-compat")]
+    use tezos_smart_rollup_host::{path::RefPath, storage::StorageV1};
+    use tezos_smart_rollup_keyspace::{Key, KeySpaceLoader};
 
     /// Durable root of the EVM accounts keyspace, spelled out and not derived
     /// from the keyspace name. The tests below compare the keyspace hash with
     /// the host hash of this exact path. With one builder for both sides, a
     /// change to the builder moves both sides, and no test fails.
+    #[cfg(feature = "irmin-compat")]
     const EVM_ACCOUNTS_PATH: RefPath = RefPath::assert_from(b"/evm/eth_accounts");
     /// Durable root of the Tez accounts keyspace, spelled out for the same
     /// reason as [`EVM_ACCOUNTS_PATH`].
+    #[cfg(feature = "irmin-compat")]
     const TEZ_ACCOUNTS_PATH: RefPath = RefPath::assert_from(b"/tez/tez_accounts");
     /// Durable root of the big-map keyspaces, spelled out for the same reason
     /// as [`EVM_ACCOUNTS_PATH`].
+    #[cfg(feature = "irmin-compat")]
     const BIG_MAPS_PATH: RefPath = RefPath::assert_from(b"/tez/big_maps");
     /// A key that gives a keyspace a value, and so a hash of its own.
     const PROBE: Key = Key::from_static(b"/probe");
@@ -231,6 +234,7 @@ mod tests {
     /// Makes sure that the EVM keyspace hash equals the raw host hash of
     /// `/evm/eth_accounts`. A difference changes the `state_root` of every
     /// block.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn evm_hash_matches_the_durable_subtree_hash() {
         let (valid, delayed, michelson, ts) = fixture_inputs();
@@ -251,30 +255,49 @@ mod tests {
         assert_eq!(through_keyspace, through_host);
     }
 
+    /// Makes sure that, without `irmin-compat`, the EVM state hash is the one
+    /// of the `/evm/eth_accounts` keyspace.
+    #[cfg(not(feature = "irmin-compat"))]
+    #[test]
+    fn evm_hash_uses_the_eth_accounts_keyspace() {
+        let (valid, delayed, michelson, ts) = fixture_inputs();
+        let bh = blueprint_hash(&valid, &delayed, &michelson, ts);
+        let mut host = MockKernelHost::default();
+        let mut accounts = host
+            .load_or_create("/evm/eth_accounts".parse().unwrap())
+            .unwrap();
+        accounts.set(&PROBE, b"evm").unwrap();
+        let expected = runtime_state_hash(&accounts.hash(), &bh);
+        drop(accounts);
+        let rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        assert_eq!(evm_state_hash(rk.eth_accounts(), &bh), expected);
+    }
+
     /// Makes sure that the Tez hash computed in a safe copy equals the hash
     /// of the live roots once the copy is promoted, big maps the copy did not
     /// load included.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn tez_hash_in_the_block_copy_matches_the_durable_roots_once_promoted() {
         let (valid, delayed, michelson, ts) = fixture_inputs();
         let bh = blueprint_hash(&valid, &delayed, &michelson, ts);
         let mut host = MockKernelHost::default();
-        host.store_write_all(&TEZ_ACCOUNTS_PATH, b"tez").unwrap();
-        // A big map the copy does not load.
-        host.store_write_all(&RefPath::assert_from(b"/tez/big_maps/1/key"), b"one")
+        let key = Key::from_static(b"/key");
+        let mut unloaded = host
+            .load_or_create("/tez/big_maps/1".parse().unwrap())
             .unwrap();
+        unloaded.set(&key, b"one").unwrap();
+        drop(unloaded);
 
         let in_the_copy = {
             let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            rk.tez_accounts_mut().set(&PROBE, b"tez").unwrap();
             let mut copy = rk.start_safe().unwrap();
             copy.tez_accounts_mut()
                 .set(&Key::from_static(b"/contracts/index/kt1"), b"contract")
                 .unwrap();
             let id = BigMapKeyspaceId(0);
-            copy.big_map_mut(&id)
-                .unwrap()
-                .set(&Key::from_static(b"/key"), b"value")
-                .unwrap();
+            copy.big_map_mut(&id).unwrap().set(&key, b"value").unwrap();
             let in_the_copy = tez_accounts_state_hash(&copy, &bh).unwrap();
             let keyspaces = copy.into_keyspaces().unwrap();
             rk.promote_from(keyspaces).unwrap();
@@ -289,6 +312,7 @@ mod tests {
 
     /// Makes sure that a change in a big map changes the state hash, and that
     /// the hash of an absent `/tez/big_maps` is the zero one.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn tez_hash_covers_the_big_maps() {
         let (valid, delayed, michelson, ts) = fixture_inputs();
@@ -312,5 +336,20 @@ mod tests {
         assert_ne!(one, two);
         // The accounts did not change: only the big map moved the hash.
         assert_eq!(rk.tez_accounts().hash(), accounts);
+    }
+
+    /// Makes sure that, without `irmin-compat`, the Tez state hash covers the
+    /// Tez accounts only: no durable tree holds the big maps.
+    #[cfg(not(feature = "irmin-compat"))]
+    #[test]
+    fn tez_hash_uses_only_the_accounts_without_a_big_map_tree() {
+        let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        rk.tez_accounts_mut().set(&PROBE, b"tez").unwrap();
+        let blueprint = [42; 32];
+        assert_eq!(
+            tez_accounts_state_hash(&rk, &blueprint).unwrap(),
+            runtime_state_hash(&rk.tez_accounts().hash(), &blueprint)
+        );
     }
 }
