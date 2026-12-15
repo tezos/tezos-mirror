@@ -188,19 +188,25 @@ fn set_meta(ks: &mut impl KeySpace, start: u32, len: u32) -> Result<(), KeySpace
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    #[cfg(feature = "irmin-compat")]
     use proptest::collection::vec;
+    #[cfg(feature = "irmin-compat")]
     use proptest::prelude::*;
+    #[cfg(feature = "irmin-compat")]
     use std::collections::BTreeSet;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_smart_rollup::michelson::MichelsonBytes;
-    use tezos_smart_rollup::outbox::{
-        OutboxMessage, OutboxMessageTransaction, OutboxQueue as SdkOutboxQueue,
-    };
+    #[cfg(feature = "irmin-compat")]
+    use tezos_smart_rollup::outbox::OutboxQueue as SdkOutboxQueue;
+    use tezos_smart_rollup::outbox::{OutboxMessage, OutboxMessageTransaction};
     use tezos_smart_rollup::types::{Contract, Entrypoint};
+    #[cfg(feature = "irmin-compat")]
     use tezos_smart_rollup_host::path::{OwnedPath, RefPath};
+    #[cfg(feature = "irmin-compat")]
     use tezos_smart_rollup_host::storage::StorageV1;
 
     /// Durable path of the queue.
+    #[cfg(feature = "irmin-compat")]
     const DURABLE_ROOT: RefPath =
         RefPath::assert_from(b"/common_world_state/__outbox_queue");
 
@@ -228,6 +234,7 @@ pub(crate) mod tests {
     }
 
     /// Returns the durable path of the queue followed by `suffix`.
+    #[cfg(feature = "irmin-compat")]
     fn durable_path(suffix: &str) -> OwnedPath {
         OwnedPath::try_from(format!("/common_world_state/__outbox_queue/{suffix}"))
             .unwrap()
@@ -299,6 +306,7 @@ pub(crate) mod tests {
 
     /// Returns the durable values of the queue: the metadata, then the
     /// message at each of `indices`. `None` stands for an absent value.
+    #[cfg(feature = "irmin-compat")]
     fn durable_queue(
         host: &impl StorageV1,
         indices: &BTreeSet<u32>,
@@ -315,6 +323,7 @@ pub(crate) mod tests {
 
     /// Returns the index of the next queued message, from the durable
     /// metadata of the queue.
+    #[cfg(feature = "irmin-compat")]
     fn next_index(host: &impl StorageV1) -> u32 {
         let Ok(meta) = host.store_read_all(&durable_path("meta")) else {
             return 0;
@@ -326,6 +335,7 @@ pub(crate) mod tests {
 
     /// Makes sure that the queue reads and extends a queue that the SDK
     /// queue wrote at the same durable path.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn extends_the_queue_of_the_sdk() {
         let mut host = MockKernelHost::default();
@@ -352,6 +362,7 @@ pub(crate) mod tests {
 
     /// Makes sure that the SDK queue reads and extends a queue that the queue
     /// wrote at the same durable path.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn the_sdk_extends_the_queue() {
         let mut host = MockKernelHost::default();
@@ -377,6 +388,7 @@ pub(crate) mod tests {
     }
 
     /// One step of `behaves_as_the_sdk`.
+    #[cfg(feature = "irmin-compat")]
     #[derive(Clone, Debug)]
     enum Step {
         /// Queues one message for each payload.
@@ -389,6 +401,7 @@ pub(crate) mod tests {
 
     /// Returns any step. A step queues up to 149 messages, so that a flush
     /// can meet the limit of 100 outputs per level.
+    #[cfg(feature = "irmin-compat")]
     fn step() -> impl Strategy<Value = Step> {
         prop_oneof![
             vec(vec(any::<u8>(), 0..4), 0..150).prop_map(Step::Queue),
@@ -397,6 +410,7 @@ pub(crate) mod tests {
         ]
     }
 
+    #[cfg(feature = "irmin-compat")]
     proptest! {
         // Each case queues up to a few thousand messages on two hosts.
         #![proptest_config(ProptestConfig::with_cases(64))]
