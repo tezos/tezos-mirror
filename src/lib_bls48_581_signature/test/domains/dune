@@ -1,0 +1,20 @@
+; This file was automatically generated, do not edit.
+; Edit file manifest/main.ml instead.
+
+(executable
+ (name test_domains)
+ (modes native)
+ (libraries
+  octez-libs.bls48-581-signature
+  octez-alcotezt
+  tezt)
+ (flags
+  (:standard)
+  -open Octez_alcotezt
+  -open Tezt
+  -open Tezt.Base))
+
+(rule
+ (alias runtest)
+ (package octez-libs)
+ (action (run %{dep:./test_domains.exe})))

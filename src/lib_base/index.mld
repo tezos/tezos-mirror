@@ -8,6 +8,7 @@ It contains the following libraries:
 - {{!module-Aplonk}Aplonk}
 - {{!module-Bls12_381_hash}Bls12_381_hash}
 - {{!module-Bls12_381_signature}Bls12_381_signature}
+- {{!module-Bls48_581_signature}Bls48_581_signature}
 - {{!module-Brassaia}Brassaia}
 - {{!module-Brassaia_eio}Brassaia_eio}
 - {{!module-Brassaia_eio_pack}Brassaia_eio_pack}
