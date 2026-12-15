@@ -38,6 +38,11 @@ RUN \
     # [pin-depends] of the lock file, which the opam repository does not contain
     # (see create_opam_repo.sh).
     opam install --yes --assume-depexts --deps-only ./octez-deps.opam.locked \
+    # Record which lock file the switch was installed from. Jobs compare it
+    # with the lock file of their commit to know whether the switch is up to
+    # date (see scripts/ci/update_opam_switch.sh).
+    && sha256sum octez-deps.opam.locked | cut -d ' ' -f 1 \
+        > /home/tezos/octez-deps.opam.locked.sha256 \
     && rm octez-deps.opam.locked \
     # Install the other packages of the opam repository.
     && opam install --yes --assume-depexts \
