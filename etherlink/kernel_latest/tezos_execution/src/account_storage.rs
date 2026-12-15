@@ -1353,7 +1353,9 @@ impl TezosImplicitAccount {
         operation_gas: &mut TezlinkOperationGas,
         keyring: &Keyring,
     ) -> Result<StorageSpace, MeteredWriteError> {
-        self.write_keyring(tez_accounts, operation_gas, keyring, 0)
+        Ok(self
+            .write_keyring(tez_accounts, operation_gas, keyring, 0)?
+            .0)
     }
 
     /// Writes `keyring` in place of `previous`, the record of the account
@@ -1363,6 +1365,8 @@ impl TezosImplicitAccount {
     /// bytes to pay: the bytes beyond the paid bytes of `previous`, or 0. The
     /// paid bytes then become the larger of the two.
     ///
+    /// Also returns the Micheline of `keyring`, which a receipt shows.
+    ///
     /// Charged and fails as [`Self::install_keyring`] does.
     pub fn update_keyring(
         &self,
@@ -1370,25 +1374,27 @@ impl TezosImplicitAccount {
         operation_gas: &mut TezlinkOperationGas,
         previous: &KeyringRecord,
         keyring: &Keyring,
-    ) -> Result<StorageSpace, MeteredWriteError> {
+    ) -> Result<(StorageSpace, Vec<u8>), MeteredWriteError> {
         self.write_keyring(tez_accounts, operation_gas, keyring, previous.paid_bytes)
     }
 
     /// Writes the record of `keyring`, whose paid bytes are `paid_bytes` or
-    /// the bytes it uses when larger, in a single write.
+    /// the bytes it uses when larger, in a single write. Also returns the
+    /// Micheline of `keyring`.
     fn write_keyring(
         &self,
         tez_accounts: &mut impl KeySpace,
         operation_gas: &mut TezlinkOperationGas,
         keyring: &Keyring,
         paid_bytes: u32,
-    ) -> Result<StorageSpace, MeteredWriteError> {
+    ) -> Result<(StorageSpace, Vec<u8>), MeteredWriteError> {
         let storage = keyring
             .encode(&mut operation_gas.remaining)?
             .map_err(|e| self.keyring_encode_error(tez_accounts, e))?;
         let record_size = KEYRING_RECORD_PREFIX_SIZE.saturating_add(storage.len());
         consume_storage_write_milligas(operation_gas, 1, record_size as u64)?;
-        Ok(self.write_record(tez_accounts, &storage, paid_bytes)?)
+        let space = self.write_record(tez_accounts, &storage, paid_bytes)?;
+        Ok((space, storage))
     }
 
     fn keyring_encode_error(
@@ -1678,7 +1684,8 @@ mod test {
                         &previous,
                         keyring
                     )
-                    .unwrap(),
+                    .unwrap()
+                    .0,
                 space(&used(keyring), u64::from(to_pay))
             );
             assert_eq!(

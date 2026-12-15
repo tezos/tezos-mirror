@@ -9,6 +9,7 @@ use enshrined_contracts::charge_internal_receipt_bodies;
 use enshrined_contracts::charge_persisted_error;
 use enshrined_contracts::get_enshrined_contract_entrypoint;
 use enshrined_contracts::CracError;
+use keyring_entrypoints::{KeyringCall, KeyringEntrypoint};
 use mir::ast::big_map::LazyStorageError;
 use mir::ast::BinWriter;
 use mir::ast::BorrowedUnparseError;
@@ -62,7 +63,8 @@ use tezos_tezlink::{
     operation_result::{
         ApplyOperationError, Balance, BalanceOverflow, BalanceTooLow, BalanceUpdate,
         EventContent, EventSuccess, OperationError, OperationResultSum, OriginationError,
-        RevealError, RevealSuccess, TransferError, TransferSuccess, UpdateOrigin,
+        RevealError, RevealSuccess, StatefulAccountError, TransferError, TransferSuccess,
+        UpdateOrigin,
     },
 };
 use tezosx_interfaces::Milligas;
@@ -204,6 +206,7 @@ pub mod context;
 pub(crate) mod counting_host;
 pub mod enshrined_contracts;
 mod gas;
+pub mod keyring_entrypoints;
 pub mod ledger;
 pub mod mir_ctx;
 pub mod proof_of_possession;
@@ -1485,6 +1488,96 @@ where
     })
 }
 
+/// The transfer of `amount` from `source` to the entrypoint `entrypoint` of the
+/// keyring of `pkh`, as L1 applies it, or `None` when `entrypoint` is not one of
+/// a keyring.
+fn call_keyring<'a, Host>(
+    tc_ctx: &mut TcCtx<'a, '_, Host>,
+    source: &TezosImplicitAccount,
+    amount: Mutez,
+    pkh: &PublicKeyHash,
+    entrypoint: &Entrypoint,
+    param: &Micheline<'a>,
+) -> Result<Option<TransferSuccess>, CracError>
+where
+    Host: KeySpaceLoader,
+{
+    // Resolved once, before any write.
+    let Some(keyring_entrypoint) =
+        entrypoint.as_str().and_then(KeyringEntrypoint::from_name)
+    else {
+        return Ok(None);
+    };
+    tc_ctx
+        .operation_gas
+        .consume(Cost::transaction())
+        .map_err(TransferError::OutOfGas)?;
+    let no_such_entrypoint = || TransferError::NoSuchEntrypoint(entrypoint.clone());
+    let account = context::implicit_from_public_key_hash(pkh)?;
+    // Only the presence of the keyring is read before the sender check, as
+    // on L1: another account pays no read of the keyring.
+    if !account
+        .has_keyring(tc_ctx.rk.tez_accounts(), tc_ctx.operation_gas)
+        .map_err(TransferError::OutOfGas)?
+    {
+        return Err(no_such_entrypoint().into());
+    }
+    // Only the account itself calls its keyring, checked before the tez
+    // move and the typing of the parameter, as on L1.
+    if source.pkh() != pkh {
+        return Err(TransferError::from(StatefulAccountError::NotSelfCall {
+            sender: source.pkh().clone(),
+            account: pkh.clone(),
+        })
+        .into());
+    }
+    let Some(record) = account
+        .keyring_metered(tc_ctx.rk.tez_accounts(), tc_ctx.operation_gas)
+        .map_err(TransferError::from)?
+    else {
+        // Not reached: the keyring is present.
+        return Err(no_such_entrypoint().into());
+    };
+    let balance_updates = transfer_tez(
+        tc_ctx.rk.tez_accounts_mut(),
+        source.contract(),
+        amount,
+        account.contract(),
+    )?
+    .balance_updates;
+    let call = KeyringCall::typecheck(keyring_entrypoint, param, tc_ctx)?;
+    let keyring = call
+        .apply(record.keyring.clone())
+        .map_err(TransferError::from)?;
+    // The encoding and the write of the keyring are charged before the write.
+    let (space, storage) = account
+        .update_keyring(
+            tc_ctx.rk.tez_accounts_mut(),
+            tc_ctx.operation_gas,
+            &record,
+            &keyring,
+        )
+        .map_err(TransferError::from)?;
+    Ok(Some(TransferSuccess {
+        // As L1: the new storage of the keyring, the bytes it uses, and the
+        // bytes it uses beyond what the account paid.
+        storage: Some(mir::serializer::MichelineExpr(storage)),
+        lazy_storage_diff: None,
+        balance_updates,
+        ticket_receipt: vec![],
+        originated_contracts: vec![],
+        consumed_milligas: tc_ctx
+            .operation_gas
+            .get_and_reset_milligas_consumed()
+            .map_err(TransferError::OutOfGas)?,
+        storage_size: space.used_bytes,
+        paid_storage_size_diff: space.allocated_bytes,
+        // The call targets its own source, which it never allocates.
+        allocated_destination_contract: false,
+        address_registry_diff: vec![],
+    }))
+}
+
 /// Executes a transfer up to — but not including — the internal operations the
 /// callee emitted, which are returned in [`TransferStep::emitted`] instead.
 ///
@@ -2326,6 +2419,23 @@ where
     let value = Micheline::decode_raw(&parser.arena, &parameters.value, tc_ctx.gas())
         .map_err(|oog: OutOfGas| CracError::Operation(oog.into()))?
         .map_err(|e| CracError::Operation(TransferError::from(e)))?;
+
+    // Only the manager operation of a stateful account reaches its keyring,
+    // as on L1.
+    if let Contract::Implicit(pkh) = dest {
+        if tc_ctx.stateful_accounts_enabled {
+            if let Some(success) = call_keyring(
+                tc_ctx,
+                operation_ctx.source,
+                amount,
+                pkh,
+                entrypoint,
+                &value,
+            )? {
+                return Ok((success.into(), Mutez::ZERO, SubtreeStatus::AllApplied));
+            }
+        }
+    }
 
     transfer(
         tc_ctx,
@@ -6623,6 +6733,533 @@ mod tests {
         }];
 
         assert_eq!(receipt, expected_receipt);
+    }
+
+    mod keyring_entrypoints {
+        use super::*;
+        use crate::stateful_account::Keyring;
+        use pretty_assertions::assert_eq;
+        use tezos_tezlink::operation_result::{keyring_failwith, StatefulAccountError};
+
+        const FEE: u64 = 100;
+
+        /// An SLH-DSA key.
+        fn rescue_key() -> PublicKey {
+            PublicKey::from_b58check(
+                "SLpk1s8JAG7bvj8qEETpaRk9VnZ4n7F3U6dht9rLaJE73TSUeVbunb",
+            )
+            .unwrap()
+        }
+
+        /// `{default: bootstrap1, rescue_key: <an SLH-DSA key>}`.
+        fn base() -> Keyring {
+            Keyring::new(vec![
+                ("default".into(), bootstrap1().pk),
+                ("rescue_key".into(), rescue_key()),
+            ])
+            .unwrap()
+        }
+
+        fn two_keys() -> Keyring {
+            Keyring::new(vec![
+                ("key2".into(), bootstrap2().pk),
+                ("default".into(), bootstrap1().pk),
+                ("rescue_key".into(), rescue_key()),
+            ])
+            .unwrap()
+        }
+
+        /// Bootstrap1, funded and revealed, stateful with `keyring`.
+        fn stateful_bootstrap1(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            keyring: &Keyring,
+        ) -> Bootstrap {
+            let src = bootstrap1();
+            let account = init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+            reveal_account(rk.tez_accounts_mut(), &src);
+            account
+                .install_keyring(
+                    rk.tez_accounts_mut(),
+                    &mut TezlinkOperationGas::default(),
+                    keyring,
+                )
+                .unwrap();
+            src
+        }
+
+        fn keyring(
+            rk: &RuntimeKeyspaces<'_, MockKernelHost>,
+            pkh: &PublicKeyHash,
+        ) -> Keyring {
+            #[allow(clippy::disallowed_methods)]
+            context::implicit_from_public_key_hash(pkh)
+                .unwrap()
+                .keyring(rk.tez_accounts())
+                .unwrap()
+                .unwrap()
+        }
+
+        /// The result of the transfer of `amount` from `src` to the
+        /// `entrypoint` of `destination`, with `param` in Michelson.
+        fn call(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            enabled: bool,
+            src: &Bootstrap,
+            destination: &PublicKeyHash,
+            entrypoint: &str,
+            param: &str,
+            amount: u64,
+        ) -> ContentResult<TransferContent> {
+            call_with_gas(
+                rk,
+                enabled,
+                src,
+                destination,
+                entrypoint,
+                param,
+                amount,
+                100_000,
+            )
+        }
+
+        /// [`call`] with the gas limit `gas_limit`.
+        #[allow(clippy::too_many_arguments)]
+        fn call_with_gas(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            enabled: bool,
+            src: &Bootstrap,
+            destination: &PublicKeyHash,
+            entrypoint: &str,
+            param: &str,
+            amount: u64,
+            gas_limit: u64,
+        ) -> ContentResult<TransferContent> {
+            call_to(
+                rk,
+                enabled,
+                src,
+                Contract::Implicit(destination.clone()),
+                entrypoint,
+                param,
+                amount,
+                gas_limit,
+            )
+        }
+
+        /// [`call_with_gas`] to any contract.
+        #[allow(clippy::too_many_arguments)]
+        fn call_to(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            enabled: bool,
+            src: &Bootstrap,
+            destination: Contract,
+            entrypoint: &str,
+            param: &str,
+            amount: u64,
+            gas_limit: u64,
+        ) -> ContentResult<TransferContent> {
+            let parser = Parser::new();
+            let value = parser
+                .parse(param)
+                .unwrap()
+                .encode(&mut Gas::default())
+                .unwrap()
+                .unwrap();
+            // The next counter of `src`.
+            let counter = context::implicit_from_public_key_hash(&src.pkh)
+                .unwrap()
+                .counter(rk.tez_accounts())
+                .unwrap()
+                .0
+                + 1u64;
+            let operation = make_transfer_operation(
+                FEE,
+                counter.try_into().unwrap(),
+                gas_limit,
+                1_000,
+                src.clone(),
+                amount.into(),
+                destination,
+                Parameters {
+                    entrypoint: mir::ast::Entrypoint::try_from(entrypoint).unwrap(),
+                    value,
+                },
+            );
+            let processed = validate_and_apply_operation(
+                rk,
+                &NotWiredRegistry,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                operation,
+                &BlockCtx {
+                    stateful_accounts_enabled: enabled,
+                    ..block_ctx!()
+                },
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+            match ProcessedOperation::into_receipts(processed)
+                .remove(0)
+                .receipt
+            {
+                OperationResultSum::Transfer(OperationResult { result, .. }) => result,
+                other => panic!("not a transfer: {other:?}"),
+            }
+        }
+
+        fn applied(result: ContentResult<TransferContent>) -> TransferSuccess {
+            match result {
+                ContentResult::Applied(TransferTarget::ToContract(success)) => success,
+                other => panic!("not applied: {other:?}"),
+            }
+        }
+
+        fn failed(result: ContentResult<TransferContent>) -> TransferError {
+            match result {
+                ContentResult::Failed(errors) => match errors.errors.into_iter().next() {
+                    Some(ApplyOperationError::Transfer(e)) => e,
+                    other => panic!("not a transfer error: {other:?}"),
+                },
+                other => panic!("not failed: {other:?}"),
+            }
+        }
+
+        fn rejected(reason: &str) -> TransferError {
+            TransferError::MichelsonContractInterpretError(
+                keyring_failwith(reason).into(),
+            )
+        }
+
+        fn no_such_entrypoint(name: &str) -> TransferError {
+            TransferError::NoSuchEntrypoint(mir::ast::Entrypoint::try_from(name).unwrap())
+        }
+
+        // Until stateful accounts are enabled, an implicit account only
+        // has `default`.
+        #[test]
+        fn the_keyring_is_not_reached_while_disabled() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let src = stateful_bootstrap1(&mut rk, &two_keys());
+            let result =
+                call(&mut rk, false, &src, &src.pkh, "remove_key", "\"key2\"", 0);
+            assert_eq!(failed(result), no_such_entrypoint("remove_key"));
+            assert_eq!(keyring(&rk, &src.pkh), two_keys());
+        }
+
+        #[test]
+        fn an_account_without_keyring_has_no_keyring_entrypoint() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let src = bootstrap1();
+            init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+            reveal_account(rk.tez_accounts_mut(), &src);
+            let result = call(&mut rk, true, &src, &src.pkh, "remove_key", "\"key2\"", 0);
+            assert_eq!(failed(result), no_such_entrypoint("remove_key"));
+        }
+
+        // The account gets the tez of the call back, and pays nothing: it
+        // already paid for more bytes.
+        #[test]
+        fn remove_key_removes_the_key_and_pays_nothing() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let src = stateful_bootstrap1(&mut rk, &two_keys());
+            let success = applied(call(
+                &mut rk,
+                true,
+                &src,
+                &src.pkh,
+                "remove_key",
+                "\"key2\"",
+                7,
+            ));
+            let expected = base();
+            assert_eq!(keyring(&rk, &src.pkh), expected);
+            let storage = expected.to_bytes().unwrap();
+            assert_eq!(
+                success.storage,
+                Some(mir::serializer::MichelineExpr(storage.clone()))
+            );
+            assert_eq!(success.storage_size, (storage.len() as u64 + 4).into());
+            assert_eq!(success.paid_storage_size_diff, 0u64.into());
+            assert!(!success.allocated_destination_contract);
+            let account = Balance::Account(Contract::Implicit(src.pkh.clone()));
+            assert_eq!(
+                success.balance_updates,
+                vec![
+                    BalanceUpdate {
+                        balance: account.clone(),
+                        changes: -7,
+                        update_origin: UpdateOrigin::BlockApplication,
+                    },
+                    BalanceUpdate {
+                        balance: account,
+                        changes: 7,
+                        update_origin: UpdateOrigin::BlockApplication,
+                    },
+                ]
+            );
+            let balance = context::implicit_from_public_key_hash(&src.pkh)
+                .unwrap()
+                .balance(rk.tez_accounts())
+                .unwrap();
+            assert_eq!(balance, Mutez::try_from(1_000_000 - FEE).unwrap());
+        }
+
+        // The receipt reports all the gas of the call: a gas limit one unit
+        // below fails, and leaves the keyring as it was.
+        #[test]
+        fn the_gas_limit_bounds_a_keyring_call() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let src = stateful_bootstrap1(&mut rk, &two_keys());
+            let success = applied(call(
+                &mut rk,
+                true,
+                &src,
+                &src.pkh,
+                "remove_key",
+                "\"key2\"",
+                0,
+            ));
+            let consumed = u64::try_from(&success.consumed_milligas.0).unwrap();
+            let needed = consumed.div_ceil(1000);
+            for (gas_limit, removed) in [(needed - 1, false), (needed, true)] {
+                let mut host = MockKernelHost::default();
+                let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+                let src = stateful_bootstrap1(&mut rk, &two_keys());
+                let result = call_with_gas(
+                    &mut rk,
+                    true,
+                    &src,
+                    &src.pkh,
+                    "remove_key",
+                    "\"key2\"",
+                    0,
+                    gas_limit,
+                );
+                if removed {
+                    applied(result);
+                } else {
+                    assert_eq!(
+                        failed(result),
+                        TransferError::OutOfGas(mir::gas::OutOfGas),
+                        "{gas_limit}"
+                    );
+                }
+                let expected = if removed { base() } else { two_keys() };
+                assert_eq!(keyring(&rk, &src.pkh), expected, "{gas_limit}");
+            }
+        }
+
+        // The failures of L1's keyring are its `FAILWITH`, the rules on the
+        // set of keys errors of the protocol. The keyring is unchanged. A
+        // keyring has two keys at least: `last_key` is not reached.
+        #[test]
+        fn remove_key_fails_as_on_l1() {
+            let cases = [
+                (&base(), "\"nope\"", rejected("unknown_key_name")),
+                (&base(), "\"no.pe\"", rejected("invalid_key_name")),
+                (
+                    &two_keys(),
+                    "\"default\"",
+                    TransferError::StatefulAccount(
+                        StatefulAccountError::MissingDefaultKey,
+                    ),
+                ),
+                (
+                    &two_keys(),
+                    "\"rescue_key\"",
+                    TransferError::StatefulAccount(
+                        StatefulAccountError::MissingRescueKey,
+                    ),
+                ),
+            ];
+            for (before, param, expected) in cases {
+                let mut host = MockKernelHost::default();
+                let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+                let src = stateful_bootstrap1(&mut rk, before);
+                let result = call(&mut rk, true, &src, &src.pkh, "remove_key", param, 0);
+                assert_eq!(failed(result), expected, "%remove_key {param}");
+                assert_eq!(&keyring(&rk, &src.pkh), before);
+            }
+        }
+
+        #[test]
+        fn an_ill_typed_parameter_fails() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let src = stateful_bootstrap1(&mut rk, &two_keys());
+            let result = call(&mut rk, true, &src, &src.pkh, "remove_key", "42", 0);
+            assert!(matches!(
+                failed(result),
+                TransferError::MirTypecheckingError(_)
+            ));
+        }
+
+        // Only the account changes its keys.
+        #[test]
+        fn another_account_cannot_change_the_keys() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let owner = stateful_bootstrap1(&mut rk, &two_keys());
+            let other = bootstrap2();
+            init_account(rk.tez_accounts_mut(), &other.pkh, 1_000_000);
+            reveal_account(rk.tez_accounts_mut(), &other);
+            let result = call(
+                &mut rk,
+                true,
+                &other,
+                &owner.pkh,
+                "remove_key",
+                "\"key2\"",
+                0,
+            );
+            assert_eq!(
+                failed(result),
+                TransferError::StatefulAccount(StatefulAccountError::NotSelfCall {
+                    sender: other.pkh.clone(),
+                    account: owner.pkh.clone(),
+                })
+            );
+            assert_eq!(keyring(&rk, &owner.pkh), two_keys());
+        }
+
+        // The sender is checked before the keyring is read: the gas another
+        // account needs to be refused does not grow with the keyring.
+        #[test]
+        fn another_account_is_refused_before_the_keyring_is_read() {
+            let big = Keyring::new(
+                (0..8)
+                    .map(|i| (format!("key{i}"), rescue_key()))
+                    .chain([
+                        ("default".into(), bootstrap1().pk),
+                        ("rescue_key".into(), rescue_key()),
+                    ])
+                    .collect(),
+            )
+            .unwrap();
+            // Whether `other` is refused as not the owner under `gas_limit`.
+            let refused = |keyring: &Keyring, gas_limit: u64| {
+                let mut host = MockKernelHost::default();
+                let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+                let owner = stateful_bootstrap1(&mut rk, keyring);
+                let other = bootstrap2();
+                init_account(rk.tez_accounts_mut(), &other.pkh, 1_000_000);
+                reveal_account(rk.tez_accounts_mut(), &other);
+                let error = failed(call_with_gas(
+                    &mut rk,
+                    true,
+                    &other,
+                    &owner.pkh,
+                    "remove_key",
+                    "\"key2\"",
+                    0,
+                    gas_limit,
+                ));
+                match error {
+                    TransferError::StatefulAccount(
+                        StatefulAccountError::NotSelfCall { .. },
+                    ) => true,
+                    TransferError::OutOfGas(_) => false,
+                    other => panic!("unexpected error: {other:?}"),
+                }
+            };
+            // The smallest gas limit under which `other` is refused.
+            let threshold = |keyring: &Keyring| {
+                let (mut lo, mut hi) = (1_000, 100_000);
+                assert!(!refused(keyring, lo) && refused(keyring, hi));
+                while hi - lo > 1 {
+                    let mid = (lo + hi) / 2;
+                    if refused(keyring, mid) {
+                        hi = mid
+                    } else {
+                        lo = mid
+                    }
+                }
+                hi
+            };
+            assert_eq!(threshold(&big), threshold(&two_keys()));
+        }
+
+        // An internal transfer to an implicit account only reaches `default`:
+        // a contract does not find the keyring of its caller.
+        #[test]
+        fn a_contract_cannot_change_the_keys_of_its_caller() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let src = stateful_bootstrap1(&mut rk, &two_keys());
+            let proxy = ContractKt1Hash::from_base58_check(
+                "KT1RJ6PbjHpwc3M5rw5s2Nbmefwbuwbdxton",
+            )
+            .unwrap();
+            let code = format!(
+                r#"
+                parameter unit;
+                storage unit;
+                code {{ DROP;
+                       PUSH address "{}%remove_key";
+                       CONTRACT string;
+                       IF_NONE {{ UNIT; FAILWITH }} {{}};
+                       PUSH mutez 0; PUSH string "key2"; TRANSFER_TOKENS;
+                       NIL operation; SWAP; CONS; UNIT; SWAP; PAIR }}
+                "#,
+                src.pkh.to_b58check()
+            );
+            init_contract(&mut rk, &proxy, &code, &Micheline::from(()), &0.into());
+            let result = call_to(
+                &mut rk,
+                true,
+                &src,
+                Contract::Originated(proxy),
+                "default",
+                "Unit",
+                0,
+                100_000,
+            );
+            // The proxy fails with `Unit`: `CONTRACT` gave `None`.
+            assert!(matches!(
+                failed(result),
+                TransferError::MichelsonContractInterpretError(
+                    mir::interpreter::ContractInterpretError::InterpretError(
+                        mir::interpreter::InterpretError::FailedWith { .. }
+                    )
+                )
+            ));
+            assert_eq!(keyring(&rk, &src.pkh), two_keys());
+        }
+
+        // A cross-runtime call to an implicit account only reaches `default`.
+        #[test]
+        fn a_cross_runtime_call_cannot_change_the_keys() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let src = stateful_bootstrap1(&mut rk, &two_keys());
+            let parameters = Parameters {
+                entrypoint: mir::ast::Entrypoint::try_from("remove_key").unwrap(),
+                value: Micheline::from("key2".to_string())
+                    .encode(&mut Gas::default())
+                    .unwrap()
+                    .unwrap(),
+            };
+            let result = run_cross_runtime_transfer_in(
+                &mut rk,
+                &crate::test_utils::MockRegistry::new("KT1_mock_alias".to_string()),
+                &Contract::Implicit(src.pkh.clone()),
+                &parameters,
+            );
+            let Err(CracTransferError {
+                error: CracError::Operation(error),
+                ..
+            }) = result
+            else {
+                panic!("The crossing must fail with an operation error")
+            };
+            assert_eq!(error, no_such_entrypoint("remove_key"));
+            assert_eq!(keyring(&rk, &src.pkh), two_keys());
+        }
     }
 
     #[test]
@@ -13932,14 +14569,26 @@ mod tests {
     ) -> Result<crate::CrossRuntimeTransferResult, CracTransferError> {
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let src = bootstrap1();
-        let sender_account = init_account(rk.tez_accounts_mut(), &src.pkh, 100_000);
+        init_account(rk.tez_accounts_mut(), &bootstrap1().pkh, 100_000);
+        run_cross_runtime_transfer_in(&mut rk, registry, dest, parameters)
+    }
+
+    /// [`run_cross_runtime_transfer`] in `rk`, from bootstrap1.
+    fn run_cross_runtime_transfer_in(
+        rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+        registry: &crate::test_utils::MockRegistry,
+        dest: &Contract,
+        parameters: &Parameters,
+    ) -> Result<crate::CrossRuntimeTransferResult, CracTransferError> {
+        #[allow(clippy::disallowed_methods)]
+        let sender_account =
+            context::implicit_from_public_key_hash(&bootstrap1().pkh).unwrap();
 
         let parser = Parser::new();
         let mut operation_gas = TezlinkOperationGas::start_milligas(10_000_000)
             .expect("milligas within limit");
         let mut tc_ctx = TcCtx {
-            rk: &mut rk,
+            rk,
             operation_gas: &mut operation_gas,
             big_map_diff: std::collections::BTreeMap::new(),
             interpret_context: crate::mir_ctx::InterpretContext::new(),
