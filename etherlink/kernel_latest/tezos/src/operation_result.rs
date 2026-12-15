@@ -222,6 +222,82 @@ pub enum StatefulAccountError {
     LastKey,
 }
 
+/// How L1 reports a [`StatefulAccountError`].
+enum KeyringErrorReport {
+    /// The `FAILWITH "authenticator: <reason>"` of L1's keyring.
+    Failwith(&'static str),
+    /// An error of the protocol.
+    Protocol(L1Error),
+}
+
+impl StatefulAccountError {
+    fn report(&self) -> KeyringErrorReport {
+        use ErrorKind::Permanent;
+        use KeyringErrorReport::*;
+        match self {
+            StatefulAccountError::InvalidKeyName { .. } => Failwith("invalid_key_name"),
+            StatefulAccountError::EmptyKeyList => Failwith("empty_key_list"),
+            StatefulAccountError::TooManyKeys => Failwith("too_many_keys"),
+            StatefulAccountError::UnknownKeyName { .. } => Failwith("unknown_key_name"),
+            StatefulAccountError::LastKey => Failwith("last_key"),
+            StatefulAccountError::DuplicateKeyName(name) => Protocol(L1Error::new(
+                Permanent,
+                "contract.manager.duplicate_key_name",
+                vec![("key_name", name.clone())],
+            )),
+            StatefulAccountError::MissingDefaultKey => Protocol(L1Error::new(
+                Permanent,
+                "contract.manager.missing_default_key",
+                vec![],
+            )),
+            StatefulAccountError::MissingRescueKey => Protocol(L1Error::new(
+                Permanent,
+                "contract.manager.missing_rescue_key",
+                vec![],
+            )),
+            // L1 names no error for a rescue key of another scheme.
+            StatefulAccountError::RescueKeyNotSlhDsa => {
+                Protocol(L1Error::tezosx_internal(
+                    Permanent,
+                    "authenticator.rescue_key_not_slh_dsa",
+                    self,
+                ))
+            }
+        }
+    }
+
+    /// The reason of the `FAILWITH "authenticator: <reason>"` with which L1's
+    /// keyring fails, or `None` for the errors that L1 reports as errors of
+    /// the protocol.
+    pub fn keyring_failure(&self) -> Option<&'static str> {
+        match self.report() {
+            KeyringErrorReport::Failwith(reason) => Some(reason),
+            KeyringErrorReport::Protocol(_) => None,
+        }
+    }
+
+    /// Returns `self` as an error of the protocol. The failures of
+    /// [`Self::keyring_failure`], which have no id on L1, get an internal one.
+    pub fn to_l1_error(&self) -> L1Error {
+        match self.report() {
+            KeyringErrorReport::Failwith(reason) => L1Error::tezosx_internal(
+                ErrorKind::Permanent,
+                format!("authenticator.{reason}"),
+                self,
+            ),
+            KeyringErrorReport::Protocol(error) => error,
+        }
+    }
+}
+
+/// Returns the error of the `FAILWITH "authenticator: <reason>"` with which
+/// L1's keyring fails.
+pub fn keyring_failwith(reason: &str) -> mir::interpreter::InterpretError {
+    mir::interpreter::InterpretError::failed_with_string(&format!(
+        "authenticator: {reason}"
+    ))
+}
+
 #[derive(Error, PartialEq, Eq)]
 pub enum TransferError {
     #[error(transparent)]
@@ -306,6 +382,23 @@ pub enum TransferError {
     /// storage I/O fault like `FailedToUpdateDestinationBalance`.
     #[error(transparent)]
     BalanceOverflow(BalanceOverflow),
+    /// A call to the keyring of a stateful account failed with an error of
+    /// the protocol.
+    #[error(transparent)]
+    StatefulAccount(StatefulAccountError),
+}
+
+/// A failure of a call to the keyring of a stateful account: the `FAILWITH`
+/// of L1's keyring, or an error of the protocol.
+impl From<StatefulAccountError> for TransferError {
+    fn from(e: StatefulAccountError) -> Self {
+        match e.keyring_failure() {
+            Some(reason) => {
+                Self::MichelsonContractInterpretError(keyring_failwith(reason).into())
+            }
+            None => Self::StatefulAccount(e),
+        }
+    }
 }
 
 /// The Debug of a [TransferError] is its Display. The derived Debug would
@@ -877,6 +970,7 @@ impl TransferError {
             TransferError::UnexpectedTokenFailure(_) => {
                 fallback(ErrorKind::Temporary, "transfer.unexpected_token_failure")
             }
+            TransferError::StatefulAccount(error) => error.to_l1_error(),
         }
     }
 
@@ -1770,6 +1864,36 @@ mod tests {
             )
             .to_l1_error(),
             expected
+        );
+    }
+
+    // A failure of L1's keyring is its `FAILWITH`, the rules on the set of
+    // keys errors of the protocol.
+    #[test]
+    fn keyring_errors_are_reported_as_on_l1() {
+        assert_eq!(
+            TransferError::from(StatefulAccountError::LastKey),
+            TransferError::MichelsonContractInterpretError(
+                mir::interpreter::InterpretError::failed_with_string(
+                    "authenticator: last_key"
+                )
+                .into()
+            )
+        );
+        let missing = TransferError::from(StatefulAccountError::MissingDefaultKey);
+        assert_eq!(
+            missing,
+            TransferError::StatefulAccount(StatefulAccountError::MissingDefaultKey)
+        );
+        assert_eq!(
+            missing.to_l1_error().id,
+            ErrorId::L1("contract.manager.missing_default_key")
+        );
+        assert_eq!(
+            TransferError::from(StatefulAccountError::MissingRescueKey)
+                .to_l1_error()
+                .id,
+            ErrorId::L1("contract.manager.missing_rescue_key")
         );
     }
 
