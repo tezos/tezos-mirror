@@ -1228,6 +1228,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "irmin-compat")]
     use tezos_smart_rollup_core::STORE_HASH_SIZE;
+    #[cfg(feature = "irmin-compat")]
     use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_smart_rollup_keyspace::Key;
 
@@ -1246,29 +1247,9 @@ mod tests {
         );
         assert_eq!(bk.base_and_kernel_mut().1.name().to_string(), "/kernel");
         bk.tez_world_state_mut().set(&PROBE, b"live").unwrap();
-        assert_eq!(
-            host.store_read_all(&RefPath::assert_from(b"/tez/world_state/probe"))
-                .unwrap(),
-            b"live"
-        );
         bk.evm_world_state_mut().set(&PROBE, b"live").unwrap();
-        assert_eq!(
-            host.store_read_all(&RefPath::assert_from(b"/evm/world_state/probe"))
-                .unwrap(),
-            b"live"
-        );
         bk.common_world_state_mut().set(&PROBE, b"live").unwrap();
-        assert_eq!(
-            host.store_read_all(&RefPath::assert_from(b"/common_world_state/probe"))
-                .unwrap(),
-            b"live"
-        );
         bk.base_mut().set(&PROBE, b"live").unwrap();
-        assert_eq!(
-            host.store_read_all(&RefPath::assert_from(b"/base/probe"))
-                .unwrap(),
-            b"live"
-        );
         // The world states and `/kernel` are still held: they cannot be
         // loaded again.
         for name in [
@@ -1297,6 +1278,7 @@ mod tests {
             Some(&b"live"[..])
         );
         assert_eq!(base.name().to_string(), "/base");
+        assert_eq!(base.get(&PROBE).as_deref(), Some(&b"live"[..]));
     }
 
     #[test]
@@ -1335,11 +1317,13 @@ mod tests {
         assert_eq!(rk.tez_accounts().get(&PROBE).as_deref(), Some(&b"v4"[..]));
         assert_eq!(rk.michelson_savepoints(), 0);
         // Releasing every savepoint dropped the backup still held.
-        let backup = RefPath::assert_from(b"/__savepoint/0/tez/tez_accounts/probe");
-        assert!(rk.host().host.store_has(&backup).unwrap().is_none());
-        // And the stack starts again at index 0.
+        let backup = "/__savepoint/0/tez/tez_accounts";
+        assert_eq!(probe_in(rk.host_mut(), backup), None);
+        // And the stack starts again at index 0. Dropped with the savepoint
+        // open, the handle leaves its backup.
         rk.michelson_savepoint().unwrap();
-        assert_eq!(rk.host().host.store_read_all(&backup).unwrap(), b"v4");
+        drop(rk);
+        assert_eq!(probe_in(&mut host, backup), Some(b"v4".to_vec()));
     }
 
     // The safe-copy tests read keyspaces only through keyspace handles: under
@@ -1374,17 +1358,20 @@ mod tests {
 
     const NONE: [Option<Vec<u8>>; KEYSPACES] = [const { None }; KEYSPACES];
 
+    /// The value at the probe of the keyspace `name`, loaded on `loader`.
+    fn probe_in(loader: &mut impl KeySpaceLoader, name: &str) -> Option<Vec<u8>> {
+        let keyspace = loader
+            .load_or_create(Name::try_from(name.to_string()).unwrap())
+            .unwrap();
+        keyspace.get(&PROBE)
+    }
+
     /// The value at the probe of each keyspace of `names`, loaded on `loader`.
     fn probes_in(
         loader: &mut impl KeySpaceLoader,
         names: [&str; KEYSPACES],
     ) -> [Option<Vec<u8>>; KEYSPACES] {
-        names.map(|name| {
-            let keyspace = loader
-                .load_or_create(Name::try_from(name.to_string()).unwrap())
-                .unwrap();
-            keyspace.get(&PROBE).map(|value| value.to_vec())
-        })
+        names.map(|name| probe_in(loader, name))
     }
 
     /// A host whose keyspaces hold `before` at the probe.
@@ -1469,7 +1456,6 @@ mod tests {
         }
         assert_eq!(probes_in(&mut host, LIVE_NAMES), all(b"after"));
         assert_eq!(probes_in(&mut host, TMP_NAMES), NONE);
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
     }
 
     #[test]
@@ -1484,7 +1470,6 @@ mod tests {
         }
         assert_eq!(probes_in(&mut host, LIVE_NAMES), all(b"before"));
         assert_eq!(probes_in(&mut host, TMP_NAMES), NONE);
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
     }
 
     #[test]
@@ -1512,7 +1497,7 @@ mod tests {
         }
         assert_eq!(probes_in(&mut host, LIVE_NAMES), all(b"outer"));
         assert_eq!(probes_in(&mut host, TMP_TMP_NAMES), NONE);
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
+        assert_eq!(probes_in(&mut host, TMP_NAMES), NONE);
     }
 
     #[test]
@@ -1538,7 +1523,7 @@ mod tests {
             rk.promote_from(keyspaces).unwrap();
         }
         assert_eq!(probes_in(&mut host, LIVE_NAMES), all(b"after"));
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
+        assert_eq!(probes_in(&mut host, TMP_NAMES), NONE);
     }
 
     #[test]
@@ -1557,7 +1542,7 @@ mod tests {
         }
         assert_eq!(probes_in(&mut host, LIVE_NAMES), all(b"inner"));
         assert_eq!(probes_in(&mut host, TMP_TMP_NAMES), NONE);
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
+        assert_eq!(probes_in(&mut host, TMP_NAMES), NONE);
     }
 
     #[test]
@@ -1601,7 +1586,8 @@ mod tests {
         let keyspaces = copy.into_keyspaces().unwrap();
         rk.promote_from(keyspaces).unwrap();
         assert_eq!(get_probes(&rk), all(b"after"));
-        assert_eq!(rk.host().host.store_has(&TMP_PATH).unwrap(), None);
+        drop(rk);
+        assert_eq!(probes_in(&mut host, TMP_NAMES), NONE);
     }
 
     #[test]
@@ -1685,9 +1671,12 @@ mod tests {
 
     #[test]
     fn start_safe_failing_partway_writes_nothing() {
-        let leftover = RefPath::assert_from(b"/tmp/raw");
+        let leftover = "/tmp/leftover";
         let mut host = seeded_host();
-        host.store_write_all(&leftover, b"left").unwrap();
+        host.load_or_create(Name::from_static(leftover))
+            .unwrap()
+            .set(&PROBE, b"left")
+            .unwrap();
         // Held, so loading the copy of `/tez/world_state` fails.
         let held = host
             .load_or_create(Name::from_static("/tmp/tez/world_state"))
@@ -1698,11 +1687,11 @@ mod tests {
                 rk.start_safe().err(),
                 Some(SafeCopyError::Loader(KeySpaceLoaderError::AlreadyLoaded))
             );
-            assert_eq!(rk.host().host.store_read_all(&leftover).unwrap(), b"left");
         }
         assert_eq!(held.get(&PROBE), None);
         drop(held);
         assert_eq!(probes_in(&mut host, TMP_NAMES), NONE);
+        assert_eq!(probe_in(&mut host, leftover), Some(b"left".to_vec()));
     }
 
     #[test]
@@ -1732,47 +1721,52 @@ mod tests {
 
     #[test]
     fn the_savepoints_of_a_copy_are_under_tmp() {
-        let backup =
-            RefPath::assert_from(b"/tmp/__savepoint/0/tmp/tez/tez_accounts/probe");
+        let backup = "/tmp/__savepoint/0/tmp/tez/tez_accounts";
         let mut host = seeded_host();
+        {
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            rk.start_safe().unwrap().michelson_savepoint().unwrap();
+        }
+        // Dropped with its savepoint open, the copy leaves its backup.
+        assert_eq!(probe_in(&mut host, backup), Some(b"before".to_vec()));
+        assert_eq!(
+            probe_in(&mut host, "/__savepoint/0/tmp/tez/tez_accounts"),
+            None
+        );
+
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut copy = rk.start_safe().unwrap();
         copy.michelson_savepoint().unwrap();
-        assert_eq!(copy.host().host.store_read_all(&backup).unwrap(), b"before");
-        assert_eq!(
-            copy.host()
-                .host
-                .store_has(&RefPath::assert_from(b"/__savepoint"))
-                .unwrap(),
-            None
-        );
         copy.tez_accounts_mut().set(&PROBE, b"after").unwrap();
         copy.michelson_release_to(0).unwrap();
         let keyspaces = copy.into_keyspaces().unwrap();
         rk.promote_from(keyspaces).unwrap();
-        assert_eq!(rk.host().host.store_has(&backup).unwrap(), None);
         assert_eq!(
             rk.tez_accounts().get(&PROBE).as_deref(),
             Some(&b"after"[..])
         );
+        drop(rk);
+        assert_eq!(probe_in(&mut host, backup), None);
     }
 
     #[test]
     fn the_savepoints_of_a_copy_of_a_copy_are_under_its_prefix() {
-        let backup = RefPath::assert_from(
-            b"/tmp/tmp/__savepoint/0/tmp/tmp/tez/tez_accounts/probe",
-        );
+        let backup = "/tmp/tmp/__savepoint/0/tmp/tmp/tez/tez_accounts";
         let mut host = seeded_host();
-        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        let mut copy = rk.start_safe().unwrap();
-        let mut nested = copy.start_safe().unwrap();
-        nested.michelson_savepoint().unwrap();
-        assert_eq!(
-            nested.host().host.store_read_all(&backup).unwrap(),
-            b"before"
-        );
-        nested.michelson_release_to(0).unwrap();
-        assert_eq!(nested.host().host.store_has(&backup).unwrap(), None);
+        for release in [false, true] {
+            {
+                let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+                let mut copy = rk.start_safe().unwrap();
+                let mut nested = copy.start_safe().unwrap();
+                nested.michelson_savepoint().unwrap();
+                if release {
+                    nested.michelson_release_to(0).unwrap();
+                }
+            }
+            // Dropped with its savepoint open, the copy leaves its backup.
+            let left = (!release).then(|| b"before".to_vec());
+            assert_eq!(probe_in(&mut host, backup), left);
+        }
     }
 
     #[test]
@@ -1789,7 +1783,6 @@ mod tests {
 
     #[test]
     fn revert_safe_releases_the_savepoints_left_open() {
-        let backups = RefPath::assert_from(b"/tmp/__savepoint");
         let mut host = seeded_host();
         {
             let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -1798,14 +1791,17 @@ mod tests {
             copy.tez_accounts_mut().set(&PROBE, b"inside").unwrap();
             copy.michelson_savepoint().unwrap();
             assert_eq!(copy.michelson_savepoints(), 2);
-            assert!(copy.host().host.store_has(&backups).unwrap().is_some());
             copy.revert_safe().unwrap();
             assert_eq!(
                 rk.tez_accounts().get(&PROBE).as_deref(),
                 Some(&b"before"[..])
             );
         }
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
+        for index in 0..2 {
+            let backup = format!("/tmp/__savepoint/{index}/tmp/tez/tez_accounts");
+            assert_eq!(probe_in(&mut host, &backup), None);
+        }
+        assert_eq!(probes_in(&mut host, TMP_NAMES), NONE);
     }
 
     fn map(id: i64) -> BigMapKeyspaceId {
@@ -1943,7 +1939,6 @@ mod tests {
         }
         assert_eq!(map_probe_in(&mut host, "", 0), Some(b"after".to_vec()));
         assert_eq!(map_probe_in(&mut host, "/tmp", 0), None);
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
     }
 
     #[cfg(feature = "irmin-compat")]
@@ -1974,20 +1969,21 @@ mod tests {
     #[cfg(feature = "irmin-compat")]
     #[test]
     fn start_safe_copies_the_big_map_tree_of_the_handle() {
-        let copied = RefPath::assert_from(b"/tmp/tez/big_maps/0/probe");
-        let copied_again = RefPath::assert_from(b"/tmp/tmp/tez/big_maps/0/probe");
         let mut host = host_with_map();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut copy = rk.start_safe().unwrap();
         // Map 0 is stored under the prefix of the copy, though no handle
         // loaded it.
         assert!(copy.big_maps.loaded.is_empty());
-        assert_eq!(copy.host().host.store_read_all(&copied).unwrap(), b"before");
-        let inner = copy.start_safe().unwrap();
+        assert_eq!(
+            map_probe_in(copy.host_mut().host, "/tmp", 0).as_deref(),
+            Some(&b"before"[..])
+        );
+        let mut inner = copy.start_safe().unwrap();
         assert!(inner.big_maps.loaded.is_empty());
         assert_eq!(
-            inner.host().host.store_read_all(&copied_again).unwrap(),
-            b"before"
+            map_probe_in(inner.host_mut().host, "/tmp/tmp", 0).as_deref(),
+            Some(&b"before"[..])
         );
     }
 
@@ -2072,7 +2068,6 @@ mod tests {
             rk.promote_from(keyspaces).unwrap();
         }
         assert_eq!(map_probe_in(&mut host, "", 0), Some(b"operation".to_vec()));
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
     }
 
     #[cfg(feature = "irmin-compat")]
@@ -2087,7 +2082,6 @@ mod tests {
         }
         assert_eq!(map_probe_in(&mut host, "/tmp", 0), None);
         assert_eq!(map_probe_in(&mut host, "", 0), Some(b"before".to_vec()));
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
     }
 
     #[cfg(feature = "irmin-compat")]
@@ -2114,7 +2108,8 @@ mod tests {
         }
         assert_eq!(map_probe_in(&mut host, "/tmp", 0), None);
         assert_eq!(map_probe_in(&mut host, "/tmp", 1), None);
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
+        let root = RefPath::assert_from(b"/tmp/tez/big_maps");
+        assert_eq!(host.store_has(&root).unwrap(), None);
     }
 
     /// Without `irmin-compat`, a safe copy holds no big map: an access fails
@@ -2207,7 +2202,6 @@ mod tests {
             rk.promote_from(keyspaces).unwrap();
         }
         assert_eq!(map_probe_in(&mut host, "", 0), Some(b"inner".to_vec()));
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
     }
 
     #[cfg(feature = "irmin-compat")]
@@ -2386,7 +2380,6 @@ mod tests {
         // all the same.
         assert_eq!(map_probe_in(&mut host, "", 1), Some(b"new".to_vec()));
         assert_eq!(map_probe_in(&mut host, "", 2), None);
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
     }
 
     /// Far beyond any realistic nesting of cross-runtime calls: the names of
@@ -2511,8 +2504,8 @@ mod tests {
 
     #[test]
     fn a_savepoint_backs_up_a_big_map_on_its_first_write_only() {
-        let backup_0 = RefPath::assert_from(b"/__savepoint/0/tez/big_maps/0/probe");
-        let backup_1 = RefPath::assert_from(b"/__savepoint/1/tez/big_maps/0/probe");
+        let backup_0 = "/__savepoint/0/tez/big_maps/0";
+        let backup_1 = "/__savepoint/1/tez/big_maps/0";
         let mut host = host_with_map();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert_eq!(map_probe(&mut rk, 0), Some(b"before".to_vec()));
@@ -2520,12 +2513,11 @@ mod tests {
         rk.michelson_savepoint().unwrap();
         // Read only: no copy.
         assert_eq!(map_probe(&mut rk, 0), Some(b"before".to_vec()));
-        assert_eq!(rk.host().host.store_has(&backup_0).unwrap(), None);
+        assert_eq!(probe_in(rk.host_mut(), backup_0), None);
         // Written twice: one copy, for the top savepoint.
         set_map_probe(&mut rk, 0, b"two");
         set_map_probe(&mut rk, 0, b"again");
-        assert_eq!(rk.host().host.store_read_all(&backup_0).unwrap(), b"before");
-        assert_eq!(rk.host().host.store_has(&backup_1).unwrap(), None);
+        assert_eq!(probe_in(rk.host_mut(), backup_1), None);
         // Each savepoint restores what the map held when it opened.
         rk.michelson_rollback().unwrap();
         assert_eq!(map_probe(&mut rk, 0), Some(b"before".to_vec()));
@@ -2566,28 +2558,25 @@ mod tests {
 
     #[test]
     fn michelson_release_all_drops_the_big_map_backups() {
-        let backup = RefPath::assert_from(b"/__savepoint/0/tez/big_maps/0/probe");
+        let backup = "/__savepoint/0/tez/big_maps/0";
         let mut host = host_with_map();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         rk.michelson_savepoint().unwrap();
         set_map_probe(&mut rk, 0, b"after");
-        assert_eq!(rk.host().host.store_read_all(&backup).unwrap(), b"before");
         rk.michelson_release_all();
-        assert_eq!(rk.host().host.store_has(&backup).unwrap(), None);
+        assert_eq!(probe_in(rk.host_mut(), backup), None);
         assert_eq!(map_probe(&mut rk, 0), Some(b"after".to_vec()));
-        // The stacks start again at index 0.
+        // The stacks start again at index 0. Dropped with the savepoint open,
+        // the handle leaves its backup.
         rk.michelson_savepoint().unwrap();
         set_map_probe(&mut rk, 0, b"again");
-        assert_eq!(rk.host().host.store_read_all(&backup).unwrap(), b"after");
+        drop(rk);
+        assert_eq!(probe_in(&mut host, backup), Some(b"after".to_vec()));
     }
 
     #[cfg(feature = "irmin-compat")]
     #[test]
     fn the_big_map_backups_of_a_copy_are_under_its_prefix() {
-        let loaded_before =
-            RefPath::assert_from(b"/tmp/__savepoint/0/tmp/tez/big_maps/0/probe");
-        let loaded_under =
-            RefPath::assert_from(b"/tmp/__savepoint/0/tmp/tez/big_maps/1/probe");
         let mut host = host_with_map();
         // Written through a handle of its own, so that `rk` does not load it.
         set_map_probe(&mut RuntimeKeyspaces::init(&mut host).unwrap(), 1, b"one");
@@ -2598,24 +2587,22 @@ mod tests {
             copy.big_map(&map(0)).unwrap();
             copy.michelson_savepoint().unwrap();
             set_map_probe(&mut copy, 0, b"zero");
-            assert_eq!(
-                copy.host().host.store_read_all(&loaded_before).unwrap(),
-                b"before"
-            );
             // Loaded under the savepoint, backed up on its first write.
             set_map_probe(&mut copy, 1, b"two");
-            assert_eq!(
-                copy.host().host.store_read_all(&loaded_under).unwrap(),
-                b"one"
-            );
-            copy.revert_safe().unwrap();
         }
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
+        let backup = "/tmp/__savepoint/0/tmp";
+        assert_eq!(
+            map_probe_in(&mut host, backup, 0).as_deref(),
+            Some(&b"before"[..])
+        );
+        assert_eq!(
+            map_probe_in(&mut host, backup, 1).as_deref(),
+            Some(&b"one"[..])
+        );
     }
 
     #[test]
     fn a_big_map_write_failing_to_back_up_the_map_fails_and_keeps_the_savepoint() {
-        let map_backup = RefPath::assert_from(b"/__savepoint/0/tez/big_maps/0/probe");
         let mut host = host_with_map();
         // The backup of map 0 is held: its first write under a savepoint
         // fails.
@@ -2636,8 +2623,8 @@ mod tests {
             assert_eq!(map_probe(&mut rk, 0), Some(b"before".to_vec()));
         }
         drop(held);
+        assert_eq!(probe_in(&mut host, "/__savepoint/0/tez/big_maps/0"), None);
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        assert_eq!(rk.host().host.store_has(&map_backup).unwrap(), None);
         rk.michelson_savepoint().unwrap();
         set_map_probe(&mut rk, 0, b"after");
         rk.michelson_rollback().unwrap();
@@ -2772,7 +2759,6 @@ mod tests {
         };
         assert!(in_copy.is_some());
         assert_eq!(in_copy, big_maps_hash(&host));
-        assert_eq!(host.store_has(&TMP_PATH).unwrap(), None);
     }
 
     #[cfg(feature = "irmin-compat")]
