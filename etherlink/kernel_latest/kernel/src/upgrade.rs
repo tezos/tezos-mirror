@@ -354,9 +354,12 @@ mod tests {
     };
     use tezos_smart_rollup_encoding::dac::pages::{RevealLoopError, SlicePageError};
     use tezos_smart_rollup_encoding::dac::prepare_preimages;
-    use tezos_smart_rollup_host::{path::RefPath, storage::StorageV1};
     use tezos_smart_rollup_keyspace::extensions::DataRevealError;
     use tezos_smart_rollup_keyspace::KeySpaceLoader;
+
+    /// The key of the kernel in the `/kernel` keyspace, spelled out: the PVM
+    /// boots from `/kernel/boot.wasm`.
+    const BOOT: Key = Key::from_static(b"/boot.wasm");
 
     fn test_public_key() -> PublicKey {
         PublicKey::from_b58check("edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2")
@@ -388,12 +391,9 @@ mod tests {
             &CommonConfig::default(),
         )
         .unwrap();
-        assert!(host
-            .store_has(&RefPath::assert_from(
-                b"/common_world_state/sequencer_upgrade"
-            ))
-            .unwrap()
-            .is_some());
+        assert!(bk
+            .common_world_state()
+            .contains(&GOVERNANCE_SEQUENCER_UPGRADE_KEY));
         store_sequencer_key_change(
             bk.common_world_state_mut(),
             EVMBasedSequencerKeyChange::new(test_public_key(), Timestamp::from(200i64)),
@@ -583,10 +583,10 @@ mod tests {
         assert!(rlp::decode::<SequencerUpgrade>(&encoded).is_err());
     }
 
-    const KERNEL_BOOT_PATH: RefPath = RefPath::assert_from(b"/kernel/boot.wasm");
-
+    /// Makes sure that an upgrade writes the revealed kernel in the `/kernel`
+    /// keyspace, over a longer kernel, and records its root hash.
     #[test]
-    fn upgrade_writes_the_revealed_kernel_at_its_absolute_path() {
+    fn upgrade_writes_the_revealed_kernel_in_its_keyspace() {
         let mut host = MockKernelHost::default();
         // Several content pages, under a hash page.
         let kernel = vec![1u8; 10_000];
@@ -596,14 +596,14 @@ mod tests {
         .unwrap();
         let root_hash = *root_hash.as_ref();
         let mut bk = crate::load_keyspaces(&mut host).unwrap();
-        // Longer than the new kernel: none of its bytes must stay.
-        host.store_write_all(&KERNEL_BOOT_PATH, &[2; 20_000])
-            .unwrap();
-
         let (base, kernel_ks) = bk.base_and_kernel_mut();
+        // Longer than the new kernel: none of its bytes must stay.
+        assert_eq!(kernel_ks.name().as_ref(), "/kernel");
+        kernel_ks.set(&BOOT, [2; 20_000]).unwrap();
+
         upgrade(&mut host, base, kernel_ks, root_hash).unwrap();
 
-        assert_eq!(host.store_read_all(&KERNEL_BOOT_PATH).unwrap(), kernel);
+        assert_eq!(kernel_ks.get(&BOOT).unwrap(), kernel);
         assert_eq!(
             bk.base().get(&KERNEL_ROOT_HASH_KEY),
             Some(root_hash.to_vec())
@@ -631,10 +631,9 @@ mod tests {
         let mut host = MockKernelHost::default();
         let root_hash = tree_that_fails_after_a_page(&mut host);
         let mut bk = crate::load_keyspaces(&mut host).unwrap();
-        host.store_write_all(&KERNEL_BOOT_PATH, b"current kernel")
-            .unwrap();
-
         let (base, kernel_ks) = bk.base_and_kernel_mut();
+        kernel_ks.set(&BOOT, b"current kernel").unwrap();
+
         assert!(matches!(
             upgrade(&mut host, base, kernel_ks, root_hash),
             Err(KernelUpgradeError::Reveal(DataRevealError::Reveal(
@@ -644,10 +643,7 @@ mod tests {
                 }
             )))
         ));
-        assert_eq!(
-            host.store_read_all(&KERNEL_BOOT_PATH).unwrap(),
-            b"current kernel"
-        );
+        assert_eq!(kernel_ks.get(&BOOT).unwrap(), b"current kernel");
         assert_eq!(bk.base().get(&KERNEL_ROOT_HASH_KEY), None);
     }
 
@@ -665,6 +661,6 @@ mod tests {
         let (base, kernel_ks) = bk.base_and_kernel_mut();
         upgrade(&mut host, base, kernel_ks, root_hash).unwrap();
 
-        assert_eq!(host.store_read_all(&KERNEL_BOOT_PATH).unwrap(), kernel);
+        assert_eq!(kernel_ks.get(&BOOT).unwrap(), kernel);
     }
 }
