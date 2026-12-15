@@ -17,7 +17,7 @@
   -open Tezt_core
   -open Tezt_core.Base
   -open Octez_alcotezt)
- (modules test_bls48_581_signature))
+ (modules test_bls48_581_signature test_api test_group_laws))
 
 (executable
  (name main)

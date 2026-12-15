@@ -125,6 +125,10 @@ the previous value, so the mask stays even.
 
 `dune exec src/lib_bls48_581_signature/test/main.exe`:
 
+- `test_api.ml`: the cases of the BLS12-381 signature tests, for `MinPk`,
+  ported and run on random inputs.
+- `test_group_laws.ml`: group laws of G1 and G2 and bilinearity, on random
+  elements.
 - `test_bls48_581_signature.ml`: curve parameters and generators against the
   IETF draft, strict decoding, MIRACL's fast subgroup tests against
   r * P = 0, pinned known answers.
