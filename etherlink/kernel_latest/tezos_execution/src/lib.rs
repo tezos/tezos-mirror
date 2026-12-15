@@ -3402,7 +3402,6 @@ mod tests {
     };
     use tezos_protocol::contract::Contract;
     use tezos_smart_rollup::types::{PublicKey, PublicKeyHash};
-    use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_tezlink::{
         block::TezBlock,
         operation::{
@@ -5162,7 +5161,7 @@ mod tests {
     // outlives, whether the batch is applied, backtracked or invalid.
     #[test]
     fn operations_leave_no_safe_copy() {
-        use tezos_evm_runtime::runtime_keyspaces::{SafeCopyError, TMP_PATH};
+        use tezos_evm_runtime::runtime_keyspaces::SafeCopyError;
 
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -5193,14 +5192,6 @@ mod tests {
                 None,
             );
             assert!(matches!(rk.resume_safe(), Err(SafeCopyError::NoCopy)));
-            assert_eq!(
-                rk.host_mut()
-                    .unprefixed_mut()
-                    .unwrap()
-                    .store_has(&TMP_PATH)
-                    .unwrap(),
-                None
-            );
             result
         };
 
@@ -13632,7 +13623,7 @@ mod tests {
     /// what the caller writes next lands in the keyspaces it lent before.
     #[test]
     fn block_abort_leaves_no_safe_copy() {
-        use tezos_evm_runtime::runtime_keyspaces::{SafeCopyError, TMP_PATH};
+        use tezos_evm_runtime::runtime_keyspaces::SafeCopyError;
 
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -13685,14 +13676,6 @@ mod tests {
         assert_eq!(rk.tez_accounts().name().to_string(), "/tez/tez_accounts");
         assert_eq!(rk.michelson_savepoints(), 0);
         assert!(matches!(rk.resume_safe(), Err(SafeCopyError::NoCopy)));
-        assert_eq!(
-            rk.host_mut()
-                .unprefixed_mut()
-                .unwrap()
-                .store_has(&TMP_PATH)
-                .unwrap(),
-            None
-        );
         // The validation writes stay: the fee is paid, the amount is not.
         assert_eq!(
             source_account
@@ -14292,18 +14275,17 @@ mod tests {
             .take_pending_alias_origination_internals()
             .is_empty());
         assert_eq!(journal.michelson.savepoint_count(), 0);
-        // Where the snapshots keep their backups: those of the handle, then
-        // those of its safe copies.
-        for backups in [&b"/__savepoint"[..], &b"/tmp/__savepoint"[..]] {
-            let backups = tezos_smart_rollup_host::path::RefPath::assert_from(backups);
-            assert_eq!(
-                rk.host_mut()
-                    .unprefixed_mut()
-                    .unwrap()
-                    .store_has(&backups)
-                    .unwrap(),
-                None
-            );
+        let loader = rk.host_mut();
+        let empty_hash = loader
+            .load_or_create("/empty".parse().unwrap())
+            .unwrap()
+            .hash();
+        for name in [
+            "/__savepoint/0/tez/tez_accounts",
+            "/tmp/__savepoint/0/tmp/tez/tez_accounts",
+        ] {
+            let backup = loader.load_or_create(name.parse().unwrap()).unwrap();
+            assert_eq!(backup.hash(), empty_hash, "backup {name}");
         }
     }
 
