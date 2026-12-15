@@ -15,7 +15,7 @@
 
 use crate::mir_ctx::TcCtx;
 use tezos_evm_runtime::runtime_keyspaces::{
-    BigMapError, BigMapsTreeHost, RuntimeKeyspaces, SafeCopyError,
+    BigMapsTreeHost, RuntimeKeyspaces, SafeCopyError,
 };
 use tezos_evm_runtime::snapshot::SnapshotError;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
@@ -230,19 +230,9 @@ pub struct OperationScope<'s, 'j, Host: KeySpaceLoader> {
 
 /// The error of a safe copy that cannot be opened or closed.
 fn safe_copy_error(err: SafeCopyError) -> OperationError {
-    match err {
-        SafeCopyError::Loader(err) | SafeCopyError::BigMap(BigMapError::Loader(err)) => {
-            OperationError::KeySpace(err)
-        }
-        #[cfg(feature = "irmin-compat")]
-        SafeCopyError::Storage(_) => OperationError::BlockAbort(err.to_string()),
-        SafeCopyError::BigMap(BigMapError::UnsupportedInSafeCopy)
-        | SafeCopyError::Path(_)
-        | SafeCopyError::KeySpace(_)
-        | SafeCopyError::SavepointsOpen(_)
-        | SafeCopyError::ResumedUnderSavepoints(_)
-        | SafeCopyError::NotACopy
-        | SafeCopyError::NoCopy => OperationError::BlockAbort(err.to_string()),
+    match err.into_loader_error() {
+        Ok(err) => OperationError::KeySpace(err),
+        Err(err) => OperationError::BlockAbort(err.to_string()),
     }
 }
 

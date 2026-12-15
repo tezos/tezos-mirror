@@ -10,10 +10,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use tezos_evm_runtime::runtime::MockKernelHost;
-use tezos_smart_rollup::core_unsafe::STORE_HASH_SIZE;
-use tezos_smart_rollup::host::{RuntimeError, ValueType};
-use tezos_smart_rollup_host::path::Path;
-use tezos_smart_rollup_host::storage::StorageV1;
+#[cfg(feature = "irmin-compat")]
+use tezos_smart_rollup::{
+    core_unsafe::STORE_HASH_SIZE,
+    host::{RuntimeError, ValueType},
+};
+#[cfg(feature = "irmin-compat")]
+use tezos_smart_rollup_host::{path::Path, storage::StorageV1};
 use tezos_smart_rollup_keyspace::{
     Key, KeySpace, KeySpaceError, KeySpaceLoader, KeySpaceLoaderError, Name,
 };
@@ -40,11 +43,13 @@ impl CountingHost {
         Rc::clone(&self.bytes_read)
     }
 
+    #[cfg(feature = "irmin-compat")]
     fn record(&self, bytes: usize) {
         self.bytes_read.set(self.bytes_read.get() + bytes as u64);
     }
 }
 
+#[cfg(feature = "irmin-compat")]
 impl StorageV1 for CountingHost {
     fn store_has<T: Path>(&self, path: &T) -> Result<Option<ValueType>, RuntimeError> {
         self.inner.store_has(path)

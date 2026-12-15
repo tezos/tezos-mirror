@@ -39,6 +39,7 @@ use revm_etherlink::storage::block_scope::{BlockScope, Close, Opening};
 use tezos_ethereum::transaction::TransactionHash;
 use tezos_evm_logging::{__trace_kernel, log, Level::*};
 use tezos_evm_runtime::extensions::WithGas;
+use tezos_evm_runtime::runtime::IrminCompatStorage;
 #[cfg(not(feature = "irmin-compat"))]
 use tezos_evm_runtime::runtime_keyspaces::close_left_copy;
 #[cfg(feature = "irmin-compat")]
@@ -47,7 +48,6 @@ use tezos_evm_runtime::runtime_keyspaces::{
     BigMapsTreeHost, BlueprintKeyspaces, RuntimeKeyspaces, SafeCopyError,
 };
 use tezos_smart_rollup_host::reveal::HostReveal;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_host::wasm::WasmHost;
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezos_tracing::trace_kernel;
@@ -405,7 +405,7 @@ pub fn health_check<Host>(
     config: &mut Configuration,
 ) -> Result<(), anyhow::Error>
 where
-    Host: StorageV1 + WasmHost + KeySpaceLoader,
+    Host: IrminCompatStorage + WasmHost + KeySpaceLoader,
 {
     if host.last_run_aborted()? {
         log!(Error, "Something went wrong during previous kernel_run");
@@ -816,7 +816,9 @@ mod tests {
         ExperimentalFeatures, TezlinkBlockConstants, TezosXBlockConstants,
         TezosXChainConfig, TezosXTransaction,
     };
-    use crate::configuration::{fetch_configuration, CommonConfig, EVM_CHAIN_ID};
+    #[cfg(feature = "irmin-compat")]
+    use crate::configuration::fetch_configuration;
+    use crate::configuration::{CommonConfig, EVM_CHAIN_ID};
     use crate::fees::MINIMUM_BASE_FEE_PER_GAS;
     use crate::fees::{DA_FEE_PER_BYTE, DEFAULT_MICHELSON_TO_EVM_GAS_MULTIPLIER};
     use crate::migration::{storage_migration, MigrationStatus};
@@ -844,9 +846,10 @@ mod tests {
     use primitive_types::{H160, U256};
     use revm::primitives::{eip3860::MAX_INITCODE_SIZE, hardfork::SpecId};
     use revm_etherlink::helpers::legacy::{alloy_to_u256, h160_to_alloy, u256_to_alloy};
+    #[cfg(feature = "irmin-compat")]
+    use revm_etherlink::storage::sequencer_key_change::read_sequencer_change_counter;
     use revm_etherlink::storage::sequencer_key_change::{
-        read_sequencer_change_counter, store_sequencer_key_change,
-        SEQUENCER_KEY_CHANGE_KEY,
+        store_sequencer_key_change, SEQUENCER_KEY_CHANGE_KEY,
     };
     use revm_etherlink::storage::world_state_handler::StorageAccount;
     use sha3::{Digest, Keccak256};
@@ -1782,6 +1785,7 @@ mod tests {
 
     /// A gas backlog stored by a V72 kernel gives the next block the same base
     /// fee per gas once the V73 migration moves it.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn v73_migration_keeps_the_base_fee_per_gas() {
         let mut host = MockKernelHost::default();
@@ -2036,6 +2040,7 @@ mod tests {
     }
 
     /// Runs the storage migration from `version` to its end; returns the steps.
+    /// From a version before V80, the steps to V79 and V80 need `irmin-compat`.
     fn migrate_from(host: &mut MockKernelHost, version: StorageVersion) -> usize {
         let mut bk = load_keyspaces(host).unwrap();
         store_storage_version(bk.base_mut(), version).unwrap();
@@ -2048,6 +2053,7 @@ mod tests {
     }
 
     /// A migration drops the pending block of a V72 kernel, then it is rebuilt.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn migration_drops_the_pending_block_and_the_block_is_rebuilt() {
         let (mut host, chain_config, mut configuration) = host_with_pending_block();
@@ -2173,6 +2179,7 @@ mod tests {
     }
 
     /// The five keys of the sequencer state, with the bytes a V74 kernel keeps.
+    #[cfg(feature = "irmin-compat")]
     fn sequencer_state_values() -> [(Key, Vec<u8>); 5] {
         let far = Timestamp::from(1_000_000_000i64);
         let upgrade = SequencerUpgrade {
@@ -2212,6 +2219,7 @@ mod tests {
 
     /// The V75 migration under a pending block moves the sequencer state, and
     /// the rebuilt block keeps it.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn v75_migration_under_a_pending_block_keeps_the_sequencer_state() {
         let (mut host, chain_config, mut configuration) = host_with_pending_block();
@@ -2337,6 +2345,7 @@ mod tests {
     }
 
     /// The V76 migration under a pending block moves the pool address, and the rebuilt block keeps it.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn v76_migration_under_a_pending_block_keeps_the_pool_address() {
         let (mut host, chain_config, mut configuration) = host_with_pending_block();
@@ -2383,6 +2392,7 @@ mod tests {
     }
 
     /// The V77 migration under a pending block moves the ticketer, and the rebuilt block keeps it.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn v77_migration_under_a_pending_block_keeps_the_ticketer() {
         let (mut host, chain_config, mut configuration) = host_with_pending_block();

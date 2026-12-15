@@ -62,7 +62,7 @@ use tezos_smart_rollup_keyspace::{
 };
 
 use crate::prefixed_host::{prefixed_name, PrefixedHost};
-use crate::runtime::MockKernelHost;
+use crate::runtime::{IrminCompatStorage, MockKernelHost};
 use crate::snapshot::{LazySnapshot, Snapshot, SnapshotError};
 
 /// The prefix a safe copy adds to the prefix of the handle it copies.
@@ -850,24 +850,12 @@ impl<'host, Host: KeySpaceLoader> RuntimeKeyspaces<'host, Host> {
 ///
 /// With the feature, a safe copy copies this tree when it starts, moves it
 /// back when it is promoted and deletes it when it is reverted, and
-/// [`RuntimeKeyspaces::big_maps_hash`] reads its hash: the host is a
-/// [`KeySpaceLoader`] and a [`StorageV1`]. Without the feature, no durable
-/// tree holds the big maps: the host is any [`KeySpaceLoader`].
-#[cfg(feature = "irmin-compat")]
-pub trait BigMapsTreeHost: KeySpaceLoader + StorageV1 {}
+/// [`RuntimeKeyspaces::big_maps_hash`] reads its hash. Without the feature,
+/// no durable tree holds the big maps: the host is any [`KeySpaceLoader`],
+/// see [`IrminCompatStorage`].
+pub trait BigMapsTreeHost: KeySpaceLoader + IrminCompatStorage {}
 
-#[cfg(feature = "irmin-compat")]
-impl<Host: KeySpaceLoader + StorageV1> BigMapsTreeHost for Host {}
-
-/// The host of a [`RuntimeKeyspaces`] that reaches the tree of its big maps,
-/// `/tez/big_maps`, in the durable storage, with the `irmin-compat` feature.
-/// Without the feature, no durable tree holds the big maps: the host is any
-/// [`KeySpaceLoader`].
-#[cfg(not(feature = "irmin-compat"))]
-pub trait BigMapsTreeHost: KeySpaceLoader {}
-
-#[cfg(not(feature = "irmin-compat"))]
-impl<Host: KeySpaceLoader> BigMapsTreeHost for Host {}
+impl<Host: KeySpaceLoader + IrminCompatStorage> BigMapsTreeHost for Host {}
 
 impl<Host: BigMapsTreeHost> RuntimeKeyspaces<'_, Host> {
     /// A safe copy of `self`, with no side effect on what it holds: loads the
@@ -1047,6 +1035,25 @@ pub enum SafeCopyError {
     NotACopy,
     #[error("no safe copy to resume")]
     NoCopy,
+}
+
+impl SafeCopyError {
+    /// The error of the keyspace loader when a keyspace of the copy, or one
+    /// of its big maps, failed to load, else `Err(self)`.
+    pub fn into_loader_error(self) -> Result<KeySpaceLoaderError, Self> {
+        match self {
+            Self::Loader(err) | Self::BigMap(BigMapError::Loader(err)) => Ok(err),
+            #[cfg(feature = "irmin-compat")]
+            err @ Self::Storage(_) => Err(err),
+            err @ (Self::BigMap(BigMapError::UnsupportedInSafeCopy)
+            | Self::Path(_)
+            | Self::KeySpace(_)
+            | Self::SavepointsOpen(_)
+            | Self::ResumedUnderSavepoints(_)
+            | Self::NotACopy
+            | Self::NoCopy) => Err(err),
+        }
+    }
 }
 
 /// Deletes `path` from `host`, if present.

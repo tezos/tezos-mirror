@@ -40,7 +40,8 @@ workspace = true
 features = ["capture-logs"]
 
 [features]
-default = ["debug"]
+default = ["debug", "irmin-compat"]
+irmin-compat = ["kernel/irmin-compat"]
 disable-file-logs = []
 debug = ["tezos-evm-logging/debug"]
 serde = []

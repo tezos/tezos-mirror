@@ -136,7 +136,7 @@ pub extern "C" fn single_tx_execution() {
 #[allow(dead_code)]
 pub fn single_tx_execution_fn<Host>(host: &mut Host)
 where
-    Host: BigMapsTreeHost + CoreStorage + WithGas,
+    Host: BigMapsTreeHost + WithGas,
 {
     let Some(mut bk) = load_keyspaces_or_log(host) else {
         return;
@@ -183,7 +183,7 @@ pub extern "C" fn assemble_block() {
 #[allow(dead_code)]
 pub fn assemble_block_fn<Host>(host: &mut Host)
 where
-    Host: CoreStorage + WasmHost + BigMapsTreeHost,
+    Host: WasmHost + BigMapsTreeHost,
 {
     let Some(mut bk) = load_keyspaces_or_log(host) else {
         return;

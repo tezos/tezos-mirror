@@ -13,10 +13,12 @@ use anyhow::Context;
 use rlp::{DecoderError, Rlp};
 use tezos_ethereum::rlp_helpers::{check_list, decode_field};
 use tezos_evm_logging::{log, Level::*};
+use tezos_evm_runtime::runtime::IrminCompatStorage;
 use tezos_evm_runtime::runtime_keyspaces::BlueprintKeyspaces;
+#[cfg(feature = "irmin-compat")]
 use tezos_smart_rollup::storage::path::RefPath;
+#[cfg(feature = "irmin-compat")]
 use tezos_smart_rollup_host::runtime::RuntimeError;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{
     Key, KeySpace, KeySpaceError, KeySpaceLoader, ReadKind,
 };
@@ -44,7 +46,7 @@ fn is_etherlink_network(evm_world_state: &impl KeySpace, expected_chain_id: u64)
     matches!(read_evm_chain_id(evm_world_state), Ok(id) if id == expected_chain_id.into())
 }
 
-#[allow(dead_code)]
+#[cfg(feature = "irmin-compat")]
 pub fn allow_path_not_found(res: Result<(), RuntimeError>) -> Result<(), RuntimeError> {
     match res {
         Ok(()) => Ok(()),
@@ -57,6 +59,7 @@ mod legacy {
     use super::*;
 
     // Every kernel so far keeps the copy of its block under this path.
+    #[cfg(feature = "irmin-compat")]
     pub const SAFE_COPY_PATH: RefPath = RefPath::assert_from(b"/tmp");
 
     // Every kernel so far that marks its safe copy as open writes this key in
@@ -89,9 +92,11 @@ mod legacy {
 
     pub const DELAYED_INBOX_META_KEY: Key = Key::from_static(b"/delayed-inbox/meta");
 
+    #[cfg(feature = "irmin-compat")]
     pub const EVM_OUTBOX_QUEUE_PATH: RefPath =
         RefPath::assert_from(b"/evm/world_state/__outbox_queue");
 
+    #[cfg(feature = "irmin-compat")]
     pub const COMMON_OUTBOX_QUEUE_PATH: RefPath =
         RefPath::assert_from(b"/common_world_state/__outbox_queue");
 
@@ -124,9 +129,11 @@ fn migrate_to<Host, KS>(
     version: StorageVersion,
 ) -> anyhow::Result<MigrationStatus>
 where
-    Host: StorageV1,
+    Host: IrminCompatStorage,
     KS: KeySpace,
 {
+    #[cfg(not(feature = "irmin-compat"))]
+    let _ = host;
     log!(Info, "Migrating to {:?}", version);
     match version {
         StorageVersion::V70 => Ok(MigrationStatus::Done),
@@ -190,6 +197,7 @@ where
             }
             Ok(MigrationStatus::Done)
         }
+        #[cfg(feature = "irmin-compat")]
         StorageVersion::V79 => {
             // Both runtimes write the withdrawal outbox queue, which moves to `/common_world_state`.
             // A keyspace cannot move a subtree, so the raw host moves the queue.
@@ -199,6 +207,7 @@ where
             ))?;
             Ok(MigrationStatus::Done)
         }
+        #[cfg(feature = "irmin-compat")]
         StorageVersion::V80 => {
             // Move the big maps to `/tez/big_maps`, one keyspace per map. The
             // next-ID counter is set aside during the move, so that it stays
@@ -215,12 +224,21 @@ where
             allow_path_not_found(host.store_move(&NEXT_ID_ASIDE_V80, &NEXT_ID_V79))?;
             Ok(MigrationStatus::Done)
         }
+        #[cfg(not(feature = "irmin-compat"))]
+        StorageVersion::V79 | StorageVersion::V80 => Err(legacy_migration_error(version)),
     }
+}
+
+/// The error of a migration that reaches `version`, V79 or V80, without
+/// `irmin-compat`: no raw host access moves the legacy tree of that step.
+#[cfg(not(feature = "irmin-compat"))]
+fn legacy_migration_error(version: StorageVersion) -> anyhow::Error {
+    anyhow::anyhow!("Migrating to {version:?} requires the irmin-compat feature to move legacy storage trees")
 }
 
 /// Closes the safe copy left open under `/tmp`: drops the mark of an open
 /// copy from the `/common_world_state` of the copy, which it loads from
-/// `host`. Without `irmin-compat`, deleting `/tmp` does not reach this mark.
+/// `host`.
 ///
 /// Errors with the loader's error.
 #[cfg(not(feature = "irmin-compat"))]
@@ -256,7 +274,7 @@ fn migration<Host>(
     bk: &mut BlueprintKeyspaces<impl KeySpace>,
 ) -> anyhow::Result<MigrationStatus>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: IrminCompatStorage + KeySpaceLoader,
 {
     let base = bk.base();
     let storage_version = read_storage_version(base)?.ok_or_else(|| {
@@ -268,10 +286,19 @@ where
     })?;
     match storage_version.next() {
         Some(next_version) => {
-            // No safe copy of the previous kernel outlives a storage version step.
+            #[cfg(feature = "irmin-compat")]
             allow_path_not_found(host.store_delete(&legacy::SAFE_COPY_PATH))?;
             #[cfg(not(feature = "irmin-compat"))]
-            unmark_left_copy(host)?;
+            {
+                // Refuse before the first step: a refusal at V79 or V80
+                // would leave the storage migrated halfway.
+                if storage_version < StorageVersion::V80 {
+                    return Err(legacy_migration_error(
+                        next_version.max(StorageVersion::V79),
+                    ));
+                }
+                unmark_left_copy(host)?;
+            }
             let status = migrate_to(host, bk, next_version)?;
 
             // Record the migration was applied. Even if the migration for `next_version` returns
@@ -294,7 +321,7 @@ pub fn storage_migration<Host>(
     bk: &mut BlueprintKeyspaces<impl KeySpace>,
 ) -> Result<MigrationStatus, Error>
 where
-    Host: StorageV1 + KeySpaceLoader,
+    Host: IrminCompatStorage + KeySpaceLoader,
 {
     let migration_result = migration(host, bk);
     migration_result.map_err(Error::MigrationFailed)
@@ -433,7 +460,9 @@ mod tests {
     }
 
     /// The migration reads the storage version at `/base/storage_version`
-    /// and writes the next one there.
+    /// and writes the next one there. Without `irmin-compat`, no version
+    /// before V80 migrates.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn migration_steps_the_storage_version_at_its_durable_path() {
         const VERSION: Key = Key::from_static(b"/storage_version");
@@ -597,6 +626,46 @@ mod tests {
                     .unwrap(),
                 b"copy"
             );
+        }
+    }
+
+    /// Makes sure that, without `irmin-compat`, a migration from any version
+    /// before V80 fails before its first step: the storage version, the gas
+    /// backlog that V73 moves and the outbox queue that V79 moves stay, and the
+    /// safe copy stays open.
+    #[cfg(not(feature = "irmin-compat"))]
+    #[test]
+    fn legacy_tree_migration_requires_irmin_before_changing_state() {
+        for version in [
+            StorageVersion::V70,
+            StorageVersion::V72,
+            StorageVersion::V78,
+            StorageVersion::V79,
+        ] {
+            let mut host = MockKernelHost::default();
+            MockRuntimeKeyspaces::init(&mut host)
+                .unwrap()
+                .start_safe()
+                .unwrap();
+            let mut bk = crate::load_keyspaces(&mut host).unwrap();
+            store_storage_version(bk.base_mut(), version).unwrap();
+            let queue = Key::from_static(b"/__outbox_queue/meta");
+            bk.evm_world_state_mut().set(&queue, b"legacy").unwrap();
+            let backlog = Key::from_static(b"/fees/backlog");
+            bk.evm_world_state_mut().set(&backlog, b"backlog").unwrap();
+
+            assert!(
+                matches!(storage_migration(&mut host, &mut bk), Err(Error::MigrationFailed(err)) if err.to_string().contains("irmin-compat"))
+            );
+            assert_eq!(read_storage_version(bk.base()).unwrap(), Some(version));
+            assert_eq!(bk.evm_world_state().get(&queue).unwrap(), b"legacy");
+            assert_eq!(bk.evm_world_state().get(&backlog).unwrap(), b"backlog");
+            assert!(!bk.common_world_state().contains(&backlog));
+            drop(bk);
+            assert!(MockRuntimeKeyspaces::init(&mut host)
+                .unwrap()
+                .resume_safe()
+                .is_ok());
         }
     }
 

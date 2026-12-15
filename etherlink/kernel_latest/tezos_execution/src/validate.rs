@@ -9,7 +9,6 @@ use tezos_evm_logging::{log, Level::*};
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_protocol::contract::Contract;
 use tezos_smart_rollup::types::PublicKey;
-use tezos_smart_rollup_host::storage::StorageV1;
 use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezos_tezlink::{
     operation::{
@@ -439,7 +438,7 @@ fn check_batch(
 /// come after every check, under a scope of its own: a failed write leaves
 /// the accounts as they were. Fails with another [`OperationError`] when that
 /// scope cannot be opened or closed.
-pub fn execute_validation<Host: StorageV1 + KeySpaceLoader>(
+pub fn execute_validation<Host: KeySpaceLoader>(
     rk: &mut RuntimeKeyspaces<'_, Host>,
     journal: &mut TezosXJournal,
     operation: tezos_tezlink::operation::Operation,
