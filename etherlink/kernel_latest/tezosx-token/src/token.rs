@@ -50,6 +50,12 @@ pub enum Sink {
     FailedDeposit,
     /// The fee paid for the storage that a Michelson operation allocates.
     StorageFees,
+    // TODO: https://linear.app/tezos/issue/ENG-20
+    //   Hold the fees in a container until their settlement: this sink
+    //   stands in for that internal leg.
+    /// The fee of a Michelson operation, taken from its source at
+    /// validation.
+    BlockFees,
 }
 
 /// The `from` of a move: a holder that is debited, or a source that

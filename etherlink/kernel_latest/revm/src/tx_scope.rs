@@ -110,9 +110,11 @@ where
     fn record_burn(&mut self, sink: &Sink, _amount: Wei) -> Result<(), TokenError<Wei>> {
         match sink {
             Sink::FailedDeposit => Ok(()),
-            Sink::UnclaimedDaFee | Sink::StorageFees => Err(TokenError::Backend(
-                format!("{sink:?} is not recorded in a transaction's scope"),
-            )),
+            Sink::UnclaimedDaFee | Sink::StorageFees | Sink::BlockFees => {
+                Err(TokenError::Backend(format!(
+                    "{sink:?} is not recorded in a transaction's scope"
+                )))
+            }
         }
     }
 }

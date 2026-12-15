@@ -140,7 +140,7 @@ impl<K: KeySpace> TezosLedger for AccountsLedger<'_, K> {
 
     fn record_burn(&mut self, sink: &Sink, _amount: Mutez) -> Result<()> {
         match sink {
-            Sink::StorageFees => Ok(()),
+            Sink::StorageFees | Sink::BlockFees => Ok(()),
             Sink::UnclaimedDaFee | Sink::FailedDeposit => Err(TokenError::Backend(
                 AccountsLedgerError::UnsupportedSink(*sink),
             )),
@@ -149,9 +149,9 @@ impl<K: KeySpace> TezosLedger for AccountsLedger<'_, K> {
 }
 
 /// The balance a receipt shows for `account`: the account itself,
-/// [`depositor`] for tez minted from an XTZ deposit, or the storage fees
-/// for tez burned as storage fees. Fails with `account` when it has no
-/// Tezos balance to show.
+/// [`depositor`] for tez minted from an XTZ deposit, the storage fees for
+/// tez burned as storage fees, or the block fees for [`Sink::BlockFees`].
+/// Fails with `account` when it has no Tezos balance to show.
 fn tezos_balance(account: AccountRef) -> core::result::Result<Balance, AccountRef> {
     match account {
         AccountRef::Tezos(TezosHolder::Account(contract)) => {
@@ -161,6 +161,7 @@ fn tezos_balance(account: AccountRef) -> core::result::Result<Balance, AccountRe
             Ok(Balance::Account(Contract::Implicit(depositor())))
         }
         AccountRef::Sink(Sink::StorageFees) => Ok(Balance::StorageFees),
+        AccountRef::Sink(Sink::BlockFees) => Ok(Balance::BlockFees),
         AccountRef::Evm(_)
         | AccountRef::Sink(Sink::UnclaimedDaFee | Sink::FailedDeposit) => Err(account),
     }
@@ -170,7 +171,7 @@ fn tezos_balance(account: AccountRef) -> core::result::Result<Balance, AccountRe
 /// move of zero tez has none.
 ///
 /// Fails with the end of the move that has no Tezos balance to show: an
-/// EVM account, or a sink other than the storage fees.
+/// EVM account, or a sink other than the storage fees and the block fees.
 pub fn tezos_receipt(
     updates: Option<TransferUpdates<Mutez>>,
 ) -> core::result::Result<Vec<BalanceUpdate>, AccountRef> {
@@ -403,6 +404,38 @@ mod tests {
                 contract,
                 amount,
             ))
+        );
+    }
+
+    #[test]
+    fn a_fee_burned_into_the_block_fees_shows_in_the_receipt() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let (alice, alice_account) = funded_implicit(rk.tez_accounts_mut(), 5);
+
+        let updates = Token::transfer_mutez(
+            &mut AccountsLedger::new(rk.tez_accounts_mut()),
+            Giver::Holder(alice),
+            Receiver::Burn(Sink::BlockFees),
+            mutez(2),
+        )
+        .unwrap();
+
+        assert_eq!(alice_account.balance(rk.tez_accounts()).unwrap(), mutez(3));
+        assert_eq!(
+            tezos_receipt(updates),
+            Ok(vec![
+                BalanceUpdate {
+                    balance: Balance::Account(Contract::from_b58check(ALICE).unwrap()),
+                    changes: -2,
+                    update_origin: UpdateOrigin::BlockApplication,
+                },
+                BalanceUpdate {
+                    balance: Balance::BlockFees,
+                    changes: 2,
+                    update_origin: UpdateOrigin::BlockApplication,
+                },
+            ])
         );
     }
 
