@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `HashType::b58check_to_sized_hash` method has been added to `HashType`. Conversion chains like `.as_ref().try_into().unwrap()` can be replaced by `.into()`.
 - Derive `PartialEq` and `Eq` for `FromBase58CheckError`.
 - Add the `ContractTzaHash` hash, and `AccountHash`, the identifier of an implicit account: a public key hash or a `tza` hash, with its infallible binary form `AccountHash::to_binary`.
+- Add `base58::to_multipart_base58check` and `base58::from_multipart_base58check`, the Base58Check encoding of Octez for values too long for one string.
 
 ### Changed
 
@@ -47,6 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `nom::error::NomReadExactError` implements `std::error::Error`.
 - `crypto`: the `Bls` variants of `PublicKey` and `Signature` exist only with the `bls` feature.
   Without it, BLS keys and signatures fail to decode, and `CryptoError::Unsupported` is removed.
+- **Breaking** `crypto`: `FromBase58CheckError` has the variant `MismatchedPartCount`, for multipart strings. An exhaustive `match` on it must handle it.
 
 ### Fixed
 
