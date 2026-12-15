@@ -16,8 +16,6 @@
 //! sequence of `Pair <name> <key bytes>`. The account stores it after the
 //! bytes it paid for (see [`crate::account_storage::KeyringRecord`]).
 
-use std::collections::VecDeque;
-
 use mir::ast::annotations::NO_ANNS;
 use mir::ast::Micheline;
 use mir::gas::{Gas, OutOfGas};
@@ -42,9 +40,7 @@ pub const MAX_KEYS: usize = 10;
 /// storage of an `Init_account`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keyring {
-    // A deque: L1 adds keys first, which `push_front` does without moving
-    // the other keys.
-    keys: VecDeque<(KeyName, PublicKey)>,
+    keys: Vec<(KeyName, PublicKey)>,
 }
 
 impl Keyring {
@@ -64,29 +60,63 @@ impl Keyring {
     /// 6. [`StatefulAccountError::MissingRescueKey`]
     /// 7. [`StatefulAccountError::RescueKeyNotSlhDsa`]
     pub fn new(keys: Vec<(String, PublicKey)>) -> Result<Self, StatefulAccountError> {
-        let keyring = Self {
-            keys: keys
-                .into_iter()
-                .map(|(name, key)| (KeyName::new_unchecked(name), key))
-                .collect(),
-        };
-        keyring.validate()?;
+        Self::set_keys(keys, Ok)
+    }
+
+    /// `%set_keys`: the keyring of `entries`, in their order.
+    ///
+    /// `verify` turns the payload of an entry into its key, e.g. checks the
+    /// proof of possession that comes with it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::new`], and those of `verify` after the names (3) and
+    /// before the rules on the set (4).
+    pub fn set_keys<T, E: From<StatefulAccountError>>(
+        entries: Vec<(String, T)>,
+        verify: impl FnMut(T) -> Result<PublicKey, E>,
+    ) -> Result<Self, E> {
+        Self::build(entries, vec![], verify)
+    }
+
+    /// The keyring of `entries` followed by `kept`, checked in the order of
+    /// L1:
+    ///
+    /// ```text
+    /// number of keys -> names of `entries` -> `verify` -> rules on the set
+    /// ```
+    fn build<T, E: From<StatefulAccountError>>(
+        entries: Vec<(String, T)>,
+        kept: Vec<(KeyName, PublicKey)>,
+        mut verify: impl FnMut(T) -> Result<PublicKey, E>,
+    ) -> Result<Self, E> {
+        if entries.is_empty() {
+            return Err(StatefulAccountError::EmptyKeyList.into());
+        }
+        if entries.len() + kept.len() > MAX_KEYS {
+            return Err(StatefulAccountError::TooManyKeys.into());
+        }
+
+        // Every name before the first `verify`, which may be costly.
+        for (name, _) in &entries {
+            KeyName::validate(name)?;
+        }
+        let mut keys = entries
+            .into_iter()
+            .map(|(name, payload)| Ok((KeyName::new_unchecked(name), verify(payload)?)))
+            .collect::<Result<Vec<_>, E>>()?;
+
+        // The new keys come first, as on L1.
+        keys.extend(kept);
+        let keyring = Self { keys };
+        keyring.validate_set()?;
         Ok(keyring)
     }
 
-    /// Checks the keyring in the order of [`Self::new`].
-    fn validate(&self) -> Result<(), StatefulAccountError> {
-        if self.keys.is_empty() {
-            return Err(StatefulAccountError::EmptyKeyList);
-        }
-        if self.keys.len() > MAX_KEYS {
-            return Err(StatefulAccountError::TooManyKeys);
-        }
-        for (name, _) in &self.keys {
-            KeyName::validate(name.as_str())?;
-        }
+    /// Checks the rules on the set of [`Self::new`] (4 to 7).
+    fn validate_set(&self) -> Result<(), StatefulAccountError> {
         for (i, (name, _)) in self.keys.iter().enumerate() {
-            if self.keys.range(i + 1..).any(|(other, _)| other == name) {
+            if self.keys[i + 1..].iter().any(|(other, _)| other == name) {
                 return Err(StatefulAccountError::DuplicateKeyName(name.to_string()));
             }
         }
@@ -116,25 +146,23 @@ impl Keyring {
         self.find(DEFAULT_KEY_NAME)
     }
 
-    /// `%add_key`: adds `key`, named `name`, first, as L1. The other keys
-    /// are not moved, and the keyring reallocates only when out of room.
+    /// `%add_key`: adds the key named `name` first, as L1. `verify` turns
+    /// `payload` into the key, as in [`Self::set_keys`].
     ///
     /// # Errors
     ///
     /// In the order of L1: [`StatefulAccountError::TooManyKeys`] when the
-    /// keyring is full, [`StatefulAccountError::InvalidKeyName`], then the
-    /// rules on the set of [`Self::new`]
+    /// keyring is full, [`StatefulAccountError::InvalidKeyName`], those of
+    /// `verify`, then the rules on the set of [`Self::new`]
     /// ([`StatefulAccountError::DuplicateKeyName`] when the keyring has a key
     /// named `name`).
-    pub fn add_key(
-        mut self,
+    pub fn add_key<T, E: From<StatefulAccountError>>(
+        self,
         name: &str,
-        key: PublicKey,
-    ) -> Result<Self, StatefulAccountError> {
-        self.keys
-            .push_front((KeyName::new_unchecked(name.into()), key));
-        self.validate()?;
-        Ok(self)
+        payload: T,
+        verify: impl FnMut(T) -> Result<PublicKey, E>,
+    ) -> Result<Self, E> {
+        Self::build(vec![(name.to_string(), payload)], self.keys, verify)
     }
 
     /// `%remove_key`: removes the key named `name`, keeping the order of the
@@ -162,7 +190,7 @@ impl Keyring {
             return Err(StatefulAccountError::LastKey);
         }
         self.keys.remove(index);
-        self.validate()?;
+        self.validate_set()?;
         Ok(self)
     }
 }
@@ -215,7 +243,7 @@ impl NomReader<'_> for Keyring {
         let keys = items
             .iter()
             .map(stored_entry)
-            .collect::<Option<VecDeque<_>>>()
+            .collect::<Option<Vec<_>>>()
             .ok_or_else(fail)?;
         Ok((&input[read..], Keyring { keys }))
     }
@@ -312,6 +340,15 @@ mod tests {
             named(RESCUE_KEY_NAME, rescue()),
         ])
         .unwrap()
+    }
+
+    /// `%add_key` of `key` to `keyring`, without a proof.
+    fn add(
+        keyring: Keyring,
+        name: &str,
+        key: PublicKey,
+    ) -> Result<Keyring, StatefulAccountError> {
+        keyring.add_key(name, key, Ok)
     }
 
     /// The keyring of `entries`, without its rules: for the checks that a
@@ -469,7 +506,7 @@ mod tests {
 
     #[test]
     fn add_key_puts_the_key_first() {
-        let keyring = base().add_key("k2", key2()).unwrap();
+        let keyring = add(base(), "k2", key2()).unwrap();
         assert_eq!(
             entries(&keyring),
             vec![
@@ -478,7 +515,7 @@ mod tests {
                 ("rescue_key", &rescue())
             ]
         );
-        let keyring = keyring.add_key("k3", key3()).unwrap();
+        let keyring = add(keyring, "k3", key3()).unwrap();
         assert_eq!(
             entries(&keyring),
             vec![
@@ -494,7 +531,7 @@ mod tests {
     fn add_key_keeps_the_rules_of_keyrings() {
         let full = Keyring::new(keys_of_len(MAX_KEYS)).unwrap();
         assert_eq!(
-            full.add_key("k10", key2()),
+            add(full, "k10", key2()),
             Err(StatefulAccountError::TooManyKeys)
         );
         for (name, key, error) in [
@@ -517,14 +554,14 @@ mod tests {
                 StatefulAccountError::DuplicateKeyName("rescue_key".into()),
             ),
         ] {
-            assert_eq!(base().add_key(name, key), Err(error));
+            assert_eq!(add(base(), name, key), Err(error));
         }
     }
 
     #[cfg(feature = "bls")]
     #[test]
     fn add_key_adds_bls_keys_with_the_bls_feature() {
-        let keyring = base().add_key("k2", bls_key()).unwrap();
+        let keyring = add(base(), "k2", bls_key()).unwrap();
         assert_eq!(keyring.find("k2"), Some(&bls_key()));
     }
 
@@ -533,11 +570,11 @@ mod tests {
     fn add_key_checks_in_the_order_of_l1() {
         let full = Keyring::new(keys_of_len(MAX_KEYS)).unwrap();
         assert_eq!(
-            full.add_key("a.b", key2()),
+            add(full, "a.b", key2()),
             Err(StatefulAccountError::TooManyKeys)
         );
         assert_eq!(
-            base().add_key("default", key2()),
+            add(base(), "default", key2()),
             Err(StatefulAccountError::DuplicateKeyName("default".into()))
         );
     }
@@ -550,7 +587,7 @@ mod tests {
             ("extra", key3()),
         ]);
         assert_eq!(
-            keys.clone().add_key("another", key1()),
+            add(keys.clone(), "another", key1()),
             Err(StatefulAccountError::RescueKeyNotSlhDsa)
         );
         assert_eq!(
@@ -561,8 +598,8 @@ mod tests {
 
     #[test]
     fn remove_key_removes_the_key_named() {
-        let keyring = base().add_key("k2", key2()).unwrap();
-        let keyring = keyring.add_key("k3", key3()).unwrap();
+        let keyring = add(base(), "k2", key2()).unwrap();
+        let keyring = add(keyring, "k3", key3()).unwrap();
         let keyring = keyring.remove_key("k2").unwrap();
         assert_eq!(
             entries(&keyring),

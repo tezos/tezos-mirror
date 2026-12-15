@@ -6737,6 +6737,10 @@ mod tests {
     }
 
     mod keyring_entrypoints {
+        use super::upgrader::{
+            account as l1_account, chain_id as l1_chain_id, RESCUE_KEY as L1_RESCUE_KEY,
+            RESCUE_KEY_PROOF as L1_RESCUE_KEY_PROOF,
+        };
         use super::*;
         use crate::stateful_account::{Keyring, MAX_KEYS};
         use pretty_assertions::assert_eq;
@@ -6775,7 +6779,15 @@ mod tests {
             rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
             keyring: &Keyring,
         ) -> Bootstrap {
-            let src = bootstrap1();
+            stateful(rk, bootstrap1(), keyring)
+        }
+
+        /// `src`, funded and revealed, stateful with `keyring`.
+        fn stateful(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            src: Bootstrap,
+            keyring: &Keyring,
+        ) -> Bootstrap {
             let account = init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
             reveal_account(rk.tez_accounts_mut(), &src);
             account
@@ -6844,10 +6856,16 @@ mod tests {
                 param,
                 amount,
                 gas_limit,
+                &zero_chain_id(),
             )
         }
 
-        /// [`call_with_gas`] to any contract.
+        /// The chain of the tests.
+        fn zero_chain_id() -> tezos_crypto_rs::hash::ChainId {
+            tezos_crypto_rs::hash::ChainId::from([0u8; 4])
+        }
+
+        /// [`call_with_gas`] to any contract, on `chain_id`.
         #[allow(clippy::too_many_arguments)]
         fn call_to(
             rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
@@ -6858,6 +6876,7 @@ mod tests {
             param: &str,
             amount: u64,
             gas_limit: u64,
+            chain_id: &tezos_crypto_rs::hash::ChainId,
         ) -> ContentResult<TransferContent> {
             let parser = Parser::new();
             let value = parser
@@ -6892,6 +6911,7 @@ mod tests {
                 &mut TezosXJournal::mock(RuntimeId::Ethereum),
                 operation,
                 &BlockCtx {
+                    chain_id,
                     stateful_accounts_enabled: enabled,
                     ..block_ctx!()
                 },
@@ -7091,9 +7111,17 @@ mod tests {
         /// The proof of possession of the key of `signer` for `account`, in
         /// Michelson.
         fn proof(signer: &Bootstrap, account: &PublicKeyHash) -> String {
-            let chain_id = tezos_crypto_rs::hash::ChainId::from([0u8; 4]);
+            proof_on(&zero_chain_id(), signer, account)
+        }
+
+        /// [`proof`] on `chain_id`.
+        fn proof_on(
+            chain_id: &tezos_crypto_rs::hash::ChainId,
+            signer: &Bootstrap,
+            account: &PublicKeyHash,
+        ) -> String {
             let signed = tezos_tezlink::proof_of_possession::proof_of_possession_bytes(
-                &chain_id, account, &signer.pk,
+                chain_id, account, &signer.pk,
             )
             .unwrap();
             let proof = tezos_crypto_rs::signature::Signature::from(
@@ -7112,10 +7140,7 @@ mod tests {
 
         /// `name` for the key of bootstrap2, with `proof`.
         fn named_key2(name: &str, proof: &str) -> String {
-            format!(
-                "Pair \"{name}\" (Pair \"{}\" {proof})",
-                bootstrap2().pk.to_b58check()
-            )
+            entry(name, &bootstrap2().pk.to_b58check(), proof)
         }
 
         fn add_key2() -> String {
@@ -7252,6 +7277,182 @@ mod tests {
             }
         }
 
+        /// A key of a `%set_keys` in Michelson: `name` for `key`, with `proof`.
+        fn entry(name: &str, key: &str, proof: &str) -> String {
+            format!("Pair \"{name}\" (Pair \"{key}\" {proof})")
+        }
+
+        /// The keyring of the account of the test vector of L1, whose rescue
+        /// key comes with a proof of possession.
+        fn l1_base() -> Keyring {
+            Keyring::new(vec![
+                ("default".into(), l1_account().pk),
+                (
+                    "rescue_key".into(),
+                    PublicKey::from_b58check(L1_RESCUE_KEY).unwrap(),
+                ),
+            ])
+            .unwrap()
+        }
+
+        /// The keys of `%set_keys` with a valid proof, for the account of the
+        /// test vector of L1: `key2`, `default` and `rescue_key`.
+        fn l1_entries() -> [String; 3] {
+            let (account, chain_id) = (l1_account(), l1_chain_id());
+            [
+                named_key2("key2", &proof_on(&chain_id, &bootstrap2(), &account.pkh)),
+                entry(
+                    "default",
+                    &account.pk.to_b58check(),
+                    &proof_on(&chain_id, &account, &account.pkh),
+                ),
+                entry(
+                    "rescue_key",
+                    L1_RESCUE_KEY,
+                    &format!("\"{}\"", L1_RESCUE_KEY_PROOF.trim()),
+                ),
+            ]
+        }
+
+        /// `%set_keys` of `param` by the account of the test vector of L1, on
+        /// its chain, whose keyring is `before`.
+        fn set_keys(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            before: &Keyring,
+            param: &str,
+        ) -> ContentResult<TransferContent> {
+            let src = stateful(rk, l1_account(), before);
+            call_to(
+                rk,
+                true,
+                &src,
+                Contract::Implicit(src.pkh.clone()),
+                "set_keys",
+                param,
+                0,
+                100_000,
+                &l1_chain_id(),
+            )
+        }
+
+        // The keys replace those of the keyring, in their order: another
+        // order, and another key for `default`.
+        #[test]
+        fn set_keys_replaces_the_keys() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let before = l1_base();
+            let (account, chain_id) = (l1_account(), l1_chain_id());
+            let [key2, _, rescue] = l1_entries();
+            let default = entry(
+                "default",
+                &bootstrap1().pk.to_b58check(),
+                &proof_on(&chain_id, &bootstrap1(), &account.pkh),
+            );
+            let set = format!("{{ {rescue} ; {key2} ; {default} }}");
+            let success = applied(set_keys(&mut rk, &before, &set));
+            let after = keyring(&rk, &account.pkh);
+            let entries: Vec<_> = after
+                .keys()
+                .map(|(name, key)| (name.as_str(), key))
+                .collect();
+            assert_eq!(
+                entries,
+                [
+                    (
+                        "rescue_key",
+                        &PublicKey::from_b58check(L1_RESCUE_KEY).unwrap()
+                    ),
+                    ("key2", &bootstrap2().pk),
+                    ("default", &bootstrap1().pk),
+                ]
+            );
+            let storage = after.to_bytes().unwrap();
+            let growth = (storage.len() - before.to_bytes().unwrap().len()) as u64;
+            assert_eq!(success.paid_storage_size_diff, growth.into());
+        }
+
+        #[test]
+        fn set_keys_fails_as_on_l1() {
+            let (account, chain_id) = (l1_account(), l1_chain_id());
+            let [key2, default, rescue] = l1_entries();
+            let pk2 = bootstrap2().pk.to_b58check();
+            let valid2 = proof_on(&chain_id, &bootstrap2(), &account.pkh);
+            let eleven = (0..=MAX_KEYS)
+                .map(|i| entry(&format!("k{i}"), &pk2, &valid2))
+                .collect::<Vec<_>>()
+                .join(" ; ");
+            let set = |entries: &[&String]| {
+                format!(
+                    "{{ {} }}",
+                    entries
+                        .iter()
+                        .map(|e| e.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ; ")
+                )
+            };
+            let wrong = |name: &str| entry(name, &pk2, &wrong_proof());
+            let cases = [
+                ("{}".to_string(), rejected("empty_key_list")),
+                (format!("{{ {eleven} }}"), rejected("too_many_keys")),
+                (
+                    set(&[&default, &entry("no.pe", &pk2, &valid2)]),
+                    rejected("invalid_key_name"),
+                ),
+                (
+                    set(&[&wrong("key2"), &default, &rescue]),
+                    rejected("invalid_keyring_proof"),
+                ),
+                (
+                    set(&[&default, &entry("default", &pk2, &valid2)]),
+                    TransferError::StatefulAccount(
+                        StatefulAccountError::DuplicateKeyName("default".into()),
+                    ),
+                ),
+                (
+                    set(&[&key2, &rescue]),
+                    TransferError::StatefulAccount(
+                        StatefulAccountError::MissingDefaultKey,
+                    ),
+                ),
+                (
+                    set(&[&default]),
+                    TransferError::StatefulAccount(
+                        StatefulAccountError::MissingRescueKey,
+                    ),
+                ),
+                (
+                    set(&[&default, &entry("rescue_key", &pk2, &valid2)]),
+                    TransferError::StatefulAccount(
+                        StatefulAccountError::RescueKeyNotSlhDsa,
+                    ),
+                ),
+                // These cases break two rules each: the error is the one of
+                // the first check, in the order of L1.
+                (
+                    format!("{{ {eleven} ; {} }}", entry("no.pe", &pk2, &valid2)),
+                    rejected("too_many_keys"),
+                ),
+                (
+                    set(&[&wrong("default"), &wrong("no.pe")]),
+                    rejected("invalid_key_name"),
+                ),
+                (
+                    set(&[&default, &wrong("default")]),
+                    rejected("invalid_keyring_proof"),
+                ),
+            ];
+            let before = l1_base();
+            for (param, expected) in cases {
+                let mut host = MockKernelHost::default();
+                let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+                let result = set_keys(&mut rk, &before, &param);
+                assert_eq!(failed(result), expected, "%set_keys {param}");
+                assert_eq!(keyring(&rk, &account.pkh), before);
+            }
+        }
+
         #[test]
         fn an_ill_typed_parameter_fails() {
             let mut host = MockKernelHost::default();
@@ -7383,6 +7584,7 @@ mod tests {
                 "Unit",
                 0,
                 100_000,
+                &zero_chain_id(),
             );
             // The proxy fails with `Unit`: `CONTRACT` gave `None`.
             assert!(matches!(
@@ -11748,19 +11950,20 @@ mod tests {
 
         // The account, the chain, the rescue key and its proof of possession
         // of the test vector of L1.
-        const RESCUE_KEY: &str = "SLpk1yg5nCRm73NpN4FZY2QzB2m2o3Z6TZwCgbquKLxsvrAGYkkAMA";
-        const RESCUE_KEY_PROOF: &str =
+        pub(super) const RESCUE_KEY: &str =
+            "SLpk1yg5nCRm73NpN4FZY2QzB2m2o3Z6TZwCgbquKLxsvrAGYkkAMA";
+        pub(super) const RESCUE_KEY_PROOF: &str =
             include_str!("../tests/data/l1_rescue_key_proof.txt");
 
         // `{default, rescue_key}` in binary Micheline, after its length: the
         // sequence (5), then each entry with its name and its key.
         const KEYRING_BYTES: u64 = 4 + 5 + (45 + 7) + (45 + 10);
 
-        fn chain_id() -> ChainId {
+        pub(super) fn chain_id() -> ChainId {
             ChainId::from_base58_check("NetXdQprcVkpaWU").unwrap()
         }
 
-        fn account() -> Bootstrap {
+        pub(super) fn account() -> Bootstrap {
             Bootstrap {
                 pkh: PublicKeyHash::from_b58check("tz1fGgYB55McofrgxCafc4jgZXiGAEoAAhHQ")
                     .unwrap(),

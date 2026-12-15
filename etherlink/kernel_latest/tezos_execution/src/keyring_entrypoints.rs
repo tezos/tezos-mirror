@@ -3,7 +3,8 @@
 //
 // SPDX-License-Identifier: MIT
 
-//! The entrypoints of the keyring of a stateful account, as on L1.
+//! The entrypoints of the keyring of a stateful account, as on L1:
+//! `%set_keys`, `%add_key` and `%remove_key`.
 
 use mir::ast::{Micheline, Type, TypedValue};
 use mir::context::TypecheckingCtx;
@@ -12,16 +13,16 @@ use tezos_crypto_rs::hash::ChainId;
 use tezos_crypto_rs::public_key::PublicKey;
 use tezos_crypto_rs::public_key_hash::PublicKeyHash;
 use tezos_crypto_rs::signature::Signature;
-use tezos_tezlink::key_name::KeyName;
 use tezos_tezlink::operation_result::{StatefulAccountError, TransferError};
 
 use crate::gas::TezlinkOperationGas;
 use crate::proof_of_possession::{check_proof_of_possession, ProofOfPossessionError};
-use crate::stateful_account::{Keyring, MAX_KEYS};
+use crate::stateful_account::Keyring;
 
 /// An entrypoint of a keyring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyringEntrypoint {
+    SetKeys,
     AddKey,
     RemoveKey,
 }
@@ -30,6 +31,7 @@ impl KeyringEntrypoint {
     /// The entrypoint of a keyring named `name`, if any.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
+            "set_keys" => Some(Self::SetKeys),
             "add_key" => Some(Self::AddKey),
             "remove_key" => Some(Self::RemoveKey),
             _ => None,
@@ -38,6 +40,7 @@ impl KeyringEntrypoint {
 
     fn name(self) -> &'static str {
         match self {
+            Self::SetKeys => "set_keys",
             Self::AddKey => "add_key",
             Self::RemoveKey => "remove_key",
         }
@@ -45,6 +48,7 @@ impl KeyringEntrypoint {
 
     fn parameter_type(self) -> Type {
         match self {
+            Self::SetKeys => Type::new_list(NamedKey::michelson_type()),
             Self::AddKey => NamedKey::michelson_type(),
             Self::RemoveKey => Type::String,
         }
@@ -90,6 +94,7 @@ impl NamedKey {
 /// A call to an entrypoint of a keyring, with its parameter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyringCall {
+    SetKeys(Vec<NamedKey>),
     AddKey(NamedKey),
     RemoveKey(String),
 }
@@ -120,6 +125,13 @@ impl KeyringCall {
             ))
         };
         match (entrypoint, &typed) {
+            (KeyringEntrypoint::SetKeys, TypedValue::List(keys)) => keys
+                .iter()
+                .map(|key| NamedKey::from_typed(key))
+                .collect::<Option<_>>()
+                .map(KeyringCall::SetKeys)
+                .ok_or_else(unexpected),
+            (KeyringEntrypoint::SetKeys, _) => Err(unexpected()),
             (KeyringEntrypoint::AddKey, value) => NamedKey::from_typed(value)
                 .map(KeyringCall::AddKey)
                 .ok_or_else(unexpected),
@@ -140,19 +152,17 @@ impl KeyringCall {
         chain_id: &ChainId,
         account: &PublicKeyHash,
     ) -> Result<Keyring, TransferError> {
+        let verify = |key: NamedKey| {
+            check_proof(operation_gas, &key, chain_id, account)?;
+            Ok(key.key)
+        };
+
         match self {
-            KeyringCall::AddKey(key) => {
-                // Room for the key, its name, its proof, then the rules on
-                // the set.
-                if keyring.keys().len() >= MAX_KEYS {
-                    return Err(StatefulAccountError::TooManyKeys.into());
-                }
-                KeyName::validate(key.name.as_str()).map_err(TransferError::from)?;
-                check_proof(operation_gas, &key, chain_id, account)?;
-                keyring
-                    .add_key(&key.name, key.key)
-                    .map_err(TransferError::from)
+            KeyringCall::SetKeys(keys) => {
+                let entries = keys.into_iter().map(|key| (key.name.clone(), key));
+                Keyring::set_keys(entries.collect(), verify)
             }
+            KeyringCall::AddKey(key) => keyring.add_key(&key.name.clone(), key, verify),
             KeyringCall::RemoveKey(name) => {
                 keyring.remove_key(&name).map_err(TransferError::from)
             }
