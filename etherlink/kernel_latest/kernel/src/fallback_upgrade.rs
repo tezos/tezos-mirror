@@ -134,39 +134,34 @@ mod tests {
     use super::*;
     use crate::load_keyspaces;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_smart_rollup_host::path::RefPath;
-    use tezos_smart_rollup_host::storage::StorageV1;
 
-    const KERNEL_BOOT_PATH: RefPath = RefPath::assert_from(b"/kernel/boot.wasm");
+    /// The key of the kernel in the `/kernel` keyspace, spelled out: the PVM
+    /// boots from `/kernel/boot.wasm`.
+    const BOOT: Key = Key::from_static(b"/boot.wasm");
 
+    /// Makes sure that a fallback restores the backup kernel in the `/kernel`
+    /// keyspace, over a longer upgraded kernel, with its root hash.
     #[test]
-    fn fallback_restores_the_kernel_at_its_absolute_path() {
+    fn fallback_restores_the_kernel_in_its_keyspace() {
         let mut host = MockKernelHost::default();
         let mut bk = load_keyspaces(&mut host).unwrap();
+        let (base, kernel) = bk.base_and_kernel_mut();
         // Several chunks, and an upgraded kernel longer than the backup.
         let current_kernel = vec![1; 2 * MAX_FILE_CHUNK_SIZE + 10];
-        host.store_write_all(&KERNEL_BOOT_PATH, &current_kernel)
+        assert_eq!(kernel.name().as_ref(), "/kernel");
+        kernel.set(&BOOT, &current_kernel).unwrap();
+        base.set(&KERNEL_ROOT_HASH_KEY, [1; PREIMAGE_HASH_SIZE])
             .unwrap();
-        bk.base_mut()
-            .set(&KERNEL_ROOT_HASH_KEY, [1; PREIMAGE_HASH_SIZE])
-            .unwrap();
-        let (base, kernel) = bk.base_and_kernel_mut();
         backup_current_kernel(base, kernel).unwrap();
 
-        host.store_write_all(&KERNEL_BOOT_PATH, &[2; 3 * MAX_FILE_CHUNK_SIZE])
+        kernel.set(&BOOT, [2; 3 * MAX_FILE_CHUNK_SIZE]).unwrap();
+        base.set(&KERNEL_ROOT_HASH_KEY, [2; PREIMAGE_HASH_SIZE])
             .unwrap();
-        bk.base_mut()
-            .set(&KERNEL_ROOT_HASH_KEY, [2; PREIMAGE_HASH_SIZE])
-            .unwrap();
-        let (base, kernel) = bk.base_and_kernel_mut();
         fallback_backup_kernel(base, kernel).unwrap();
 
+        assert_eq!(kernel.get(&BOOT).unwrap(), current_kernel);
         assert_eq!(
-            host.store_read_all(&KERNEL_BOOT_PATH).unwrap(),
-            current_kernel
-        );
-        assert_eq!(
-            bk.base().get(&KERNEL_ROOT_HASH_KEY),
+            base.get(&KERNEL_ROOT_HASH_KEY),
             Some(vec![1; PREIMAGE_HASH_SIZE])
         );
     }
@@ -175,32 +170,26 @@ mod tests {
     fn fallback_without_a_kernel_backup_restores_only_the_root_hash() {
         let mut host = MockKernelHost::default();
         let mut bk = load_keyspaces(&mut host).unwrap();
+        let (base, kernel) = bk.base_and_kernel_mut();
         // A root hash backup, but no kernel backup.
-        bk.base_mut()
-            .set(&BACKUP_KERNEL_ROOT_HASH_KEY, [0; PREIMAGE_HASH_SIZE])
+        base.set(&BACKUP_KERNEL_ROOT_HASH_KEY, [0; PREIMAGE_HASH_SIZE])
             .unwrap();
 
-        host.store_write_all(&KERNEL_BOOT_PATH, b"upgraded kernel")
+        kernel.set(&BOOT, b"upgraded kernel").unwrap();
+        base.set(&KERNEL_ROOT_HASH_KEY, [2; PREIMAGE_HASH_SIZE])
             .unwrap();
-        bk.base_mut()
-            .set(&KERNEL_ROOT_HASH_KEY, [2; PREIMAGE_HASH_SIZE])
-            .unwrap();
-        let (base, kernel) = bk.base_and_kernel_mut();
         assert_eq!(
             fallback_backup_kernel(base, kernel),
             Err(KeySpaceError::read(
-                bk.base().name(),
+                base.name(),
                 &BACKUP_KERNEL_BOOT_PATH_KEY,
                 ReadKind::Ext(StorageReadErrorKind::NotFound),
             ))
         );
 
+        assert_eq!(kernel.get(&BOOT).unwrap(), b"upgraded kernel");
         assert_eq!(
-            host.store_read_all(&KERNEL_BOOT_PATH).unwrap(),
-            b"upgraded kernel"
-        );
-        assert_eq!(
-            bk.base().get(&KERNEL_ROOT_HASH_KEY),
+            base.get(&KERNEL_ROOT_HASH_KEY),
             Some(vec![0; PREIMAGE_HASH_SIZE])
         );
     }
