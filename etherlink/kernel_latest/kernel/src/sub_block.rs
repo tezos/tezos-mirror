@@ -179,6 +179,9 @@ fn block_constants(
         level: number.try_into()?,
         da_fee_per_byte_mutez,
         michelson_to_evm_gas_multiplier,
+        stateful_accounts_enabled: config
+            .experimental_features
+            .is_stateful_accounts_enabled(),
     };
     Ok(TezosXBlockConstants {
         evm_runtime_block_constants: BlockConstants {

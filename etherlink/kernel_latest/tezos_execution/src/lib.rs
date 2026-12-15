@@ -3609,6 +3609,7 @@ mod tests {
                 now: &0i64.into(),
                 chain_id: &HashTrait::try_from_bytes(&[0, 0, 0, 0]).unwrap(),
                 internal_operations_base: 0,
+                stateful_accounts_enabled: false,
             }
         };
     }
@@ -8622,6 +8623,7 @@ mod tests {
                     now: &0i64.into(),
                     chain_id: &HashTrait::try_from_bytes(&[0, 0, 0, 0]).unwrap(),
                     internal_operations_base: base,
+                    stateful_accounts_enabled: false,
                 },
                 false,
                 None,
@@ -8836,6 +8838,7 @@ mod tests {
                     now: &0i64.into(),
                     chain_id: &HashTrait::try_from_bytes(&[0, 0, 0, 0]).unwrap(),
                     internal_operations_base: base,
+                    stateful_accounts_enabled: false,
                 },
                 false,
                 None,
@@ -9491,6 +9494,7 @@ mod tests {
                     now: &0i64.into(),
                     chain_id: &HashTrait::try_from_bytes(&[0, 0, 0, 0]).unwrap(),
                     internal_operations_base: base,
+                    stateful_accounts_enabled: false,
                 },
                 false,
                 None,

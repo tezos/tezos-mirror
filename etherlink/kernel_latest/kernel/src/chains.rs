@@ -105,6 +105,7 @@ pub struct ExperimentalFeatures {
     /// If `Some(level)`, the Michelson runtime is enabled and activates at the
     /// given EVM block number. `None` means the feature flag is not set.
     enabled_michelson_target_sunrise_level: Option<U256>,
+    enable_stateful_accounts: bool,
 }
 
 impl ExperimentalFeatures {
@@ -129,6 +130,7 @@ impl ExperimentalFeatures {
         ExperimentalFeatures {
             enable_michelson_gas_refund,
             enabled_michelson_target_sunrise_level,
+            enable_stateful_accounts: crate::storage::enable_stateful_accounts(base),
         }
     }
 
@@ -143,6 +145,10 @@ impl ExperimentalFeatures {
 
     pub(crate) fn is_michelson_gas_refund_enabled(&self) -> bool {
         self.enable_michelson_gas_refund
+    }
+
+    pub(crate) fn is_stateful_accounts_enabled(&self) -> bool {
+        self.enable_stateful_accounts
     }
 }
 
@@ -447,6 +453,9 @@ impl TezosXChainConfig {
                 level,
                 da_fee_per_byte_mutez,
                 michelson_to_evm_gas_multiplier,
+                stateful_accounts_enabled: self
+                    .experimental_features
+                    .is_stateful_accounts_enabled(),
             },
         })
     }
@@ -846,6 +855,9 @@ pub struct TezlinkBlockConstants {
     /// Conversion factor from Michelson gas to EVM gas, read once at block
     /// start from durable storage (falls back to the compile-time constant).
     pub michelson_to_evm_gas_multiplier: u64,
+    /// Whether implicit accounts may become stateful, read once at block
+    /// start from durable storage.
+    pub stateful_accounts_enabled: bool,
 }
 
 enum CreditDaFees {
@@ -1051,6 +1063,7 @@ where
         internal_operations_base: crate::apply::count_internal_operations(
             &block_in_progress.cumulative_tezos_operation_receipts.list,
         ),
+        stateful_accounts_enabled: block_constants.stateful_accounts_enabled,
     };
 
     match operation.content {
@@ -1346,5 +1359,24 @@ mod tests {
         let base_fee = U256::exp10(18);
         let result = get_fees_data(&op, false, da_fee_per_byte, base_fee, 1, None, true);
         assert!(matches!(result, Ok(FeesOutcome::Unpayable)));
+    }
+
+    #[test]
+    fn stateful_accounts_are_enabled_only_by_their_feature_flag() {
+        let mut host = tezos_evm_runtime::runtime::MockKernelHost::default();
+        let mut base = crate::load_base(&mut host).unwrap();
+        assert!(!ExperimentalFeatures::read_from_storage(&base)
+            .is_stateful_accounts_enabled());
+
+        base.set(
+            &tezos_smart_rollup_keyspace::Key::from_static(
+                b"/feature_flags/enable_stateful_accounts",
+            ),
+            [],
+        )
+        .unwrap();
+        assert!(
+            ExperimentalFeatures::read_from_storage(&base).is_stateful_accounts_enabled()
+        );
     }
 }
