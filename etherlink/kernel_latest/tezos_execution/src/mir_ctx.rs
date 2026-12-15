@@ -198,6 +198,8 @@ pub struct BlockCtx<'block> {
     /// Internal operations already recorded in the block, used as the
     /// cumulative base for L1's per-block internal-operation cap.
     pub internal_operations_base: u128,
+    /// Whether implicit accounts may become stateful.
+    pub stateful_accounts_enabled: bool,
 }
 
 pub fn address_from_contract(contract: Contract) -> AddressHash {
