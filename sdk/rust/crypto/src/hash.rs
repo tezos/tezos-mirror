@@ -46,10 +46,12 @@ mod prefix_bytes {
     pub const CONTRACT_TZ3_HASH: [u8; 3] = [6, 161, 164];
     pub const CONTRACT_TZ4_HASH: [u8; 3] = [6, 161, 166];
     pub const CONTRACT_TZA_HASH: [u8; 3] = [6, 161, 241];
+    pub const CONTRACT_TZ6_HASH: [u8; 3] = [6, 161, 171];
     pub const PUBLIC_KEY_ED25519: [u8; 4] = [13, 15, 37, 217];
     pub const PUBLIC_KEY_SECP256K1: [u8; 4] = [3, 254, 226, 86];
     pub const PUBLIC_KEY_P256: [u8; 4] = [3, 178, 139, 127];
     pub const PUBLIC_KEY_BLS: [u8; 4] = [6, 149, 135, 204];
+    pub const PUBLIC_KEY_SLH_DSA: [u8; 4] = [8, 203, 35, 64];
     pub const SEED_ED25519: [u8; 4] = [13, 15, 58, 7];
     // SecretKeyEd25519 uses identical b58 encoding as SeedEd25519 in
     // non-legacy format.
@@ -66,6 +68,7 @@ mod prefix_bytes {
     pub const SECP256K1_SIGNATURE_HASH: [u8; 5] = [13, 115, 101, 19, 63];
     pub const P256_SIGNATURE_HASH: [u8; 4] = [54, 240, 44, 52];
     pub const BLS_SIGNATURE_HASH: [u8; 4] = [40, 171, 64, 207];
+    pub const SLH_DSA_SIGNATURE: [u8; 5] = [2, 239, 24, 75, 137];
     pub const NONCE_HASH: [u8; 3] = [69, 220, 169];
     pub const OPERATION_LIST_HASH: [u8; 2] = [133, 233];
     pub const SMART_ROLLUP_HASH: [u8; 3] = [6, 124, 117];
@@ -321,11 +324,13 @@ define_hash!(ContractTz2Hash);
 define_hash!(ContractTz3Hash);
 define_hash!(ContractTz4Hash);
 define_hash!(ContractTzaHash);
+define_hash!(ContractTz6Hash);
 define_hash!(CryptoboxPublicKeyHash);
 define_hash!(PublicKeyEd25519);
 define_hash!(PublicKeySecp256k1);
 define_hash!(PublicKeyP256);
 define_hash!(PublicKeyBls);
+define_hash!(PublicKeySlhDsa);
 define_hash!(SeedEd25519);
 define_hash!(SecretKeyEd25519);
 define_hash!(SecretKeySecp256k1);
@@ -405,6 +410,8 @@ pub enum HashType {
     ContractTz4Hash,
     // "\006\161\241" (* tza(36) *)
     ContractTzaHash,
+    // "\006\161\171" (* tz6(36) *)
+    ContractTz6Hash,
     // "\013\015\037\217" (* edpk(54) *)
     PublicKeyEd25519,
     // "\003\254\226\086" (* sppk(55) *)
@@ -413,6 +420,8 @@ pub enum HashType {
     PublicKeyP256,
     // "\006\149\135\204" (* BLpk(76) *)
     PublicKeyBls,
+    // "\008\203\035\064" (* SLpk(54) *), SLH-DSA-SHA2-128s
+    PublicKeySlhDsa,
     // "\013\015\058\007" (* edsk(54) *)
     SeedEd25519,
     // "\013\015\058\007" (* edsk(54) *)
@@ -441,6 +450,10 @@ pub enum HashType {
     P256Signature,
     // "\040\171\064\207" (* BLsig(142) *)
     BlsSignature,
+    // "\002\239\024\075\137" (* SLsig *), SLH-DSA-SHA2-128s: only for its
+    // prefix and size. Its single-part base58check functions do not apply:
+    // use `SlhDsaSignature::{to,from}_b58check`.
+    SlhDsaSignature,
     // "\069\220\169" (* nce(53) *)
     NonceHash,
     // "\133\233" (* Lo(52) *)
@@ -477,10 +490,12 @@ impl HashType {
             HashType::ContractTz3Hash => &CONTRACT_TZ3_HASH,
             HashType::ContractTz4Hash => &CONTRACT_TZ4_HASH,
             HashType::ContractTzaHash => &CONTRACT_TZA_HASH,
+            HashType::ContractTz6Hash => &CONTRACT_TZ6_HASH,
             HashType::PublicKeyEd25519 => &PUBLIC_KEY_ED25519,
             HashType::PublicKeySecp256k1 => &PUBLIC_KEY_SECP256K1,
             HashType::PublicKeyP256 => &PUBLIC_KEY_P256,
             HashType::PublicKeyBls => &PUBLIC_KEY_BLS,
+            HashType::PublicKeySlhDsa => &PUBLIC_KEY_SLH_DSA,
             HashType::SeedEd25519 => &SEED_ED25519,
             HashType::SecretKeyEd25519 => &SECRET_KEY_ED25519,
             HashType::SecretKeySecp256k1 => &SECRET_KEY_SECP256K1,
@@ -495,6 +510,7 @@ impl HashType {
             HashType::Secp256k1Signature => &SECP256K1_SIGNATURE_HASH,
             HashType::P256Signature => &P256_SIGNATURE_HASH,
             HashType::BlsSignature => &BLS_SIGNATURE_HASH,
+            HashType::SlhDsaSignature => &SLH_DSA_SIGNATURE,
             HashType::NonceHash => &NONCE_HASH,
             HashType::OperationListHash => &OPERATION_LIST_HASH,
             HashType::SmartRollupHash => &SMART_ROLLUP_HASH,
@@ -518,6 +534,7 @@ impl HashType {
             | HashType::OperationMetadataHash
             | HashType::OperationMetadataListListHash
             | HashType::PublicKeyEd25519
+            | HashType::PublicKeySlhDsa
             | HashType::NonceHash
             | HashType::SmartRollupCommitmentHash
             | HashType::SmartRollupStateHash
@@ -529,6 +546,7 @@ impl HashType {
             | HashType::ContractTz3Hash
             | HashType::ContractTz4Hash
             | HashType::ContractTzaHash
+            | HashType::ContractTz6Hash
             | HashType::SmartRollupHash => 20,
             HashType::PublicKeySecp256k1 | HashType::PublicKeyP256 => 33,
             HashType::SecretKeyEd25519
@@ -547,6 +565,7 @@ impl HashType {
             | HashType::P256Signature
             | HashType::UnknownSignature => 64,
             HashType::BlsSignature => 96,
+            HashType::SlhDsaSignature => 7856,
         }
     }
 
@@ -619,6 +638,7 @@ pk_with_hash!(PublicKeyEd25519, ContractTz1Hash);
 pk_with_hash!(PublicKeySecp256k1, ContractTz2Hash);
 pk_with_hash!(PublicKeyP256, ContractTz3Hash);
 pk_with_hash!(PublicKeyBls, ContractTz4Hash);
+pk_with_hash!(PublicKeySlhDsa, ContractTz6Hash);
 
 impl TryFrom<&PublicKeyEd25519> for ed25519_dalek::VerifyingKey {
     type Error = FromBytesError;

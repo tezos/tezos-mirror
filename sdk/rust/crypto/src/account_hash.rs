@@ -4,7 +4,7 @@
 
 //! Identifiers of implicit accounts, as `Account_hash` in Octez
 //! (`src/lib_crypto/account_hash.ml`): the public key hash of an account
-//! whose address is the hash of its key (`tz1`..`tz4`), or the hash of a
+//! whose address is the hash of its key (`tz1`..`tz4`, `tz6`), or the hash of a
 //! `tza` account, a stateful account created counterfactually, whose address
 //! commits to its initial keyring.
 //!
@@ -153,6 +153,8 @@ impl AccountHash {
             Self::Pkh(PublicKeyHash::Secp256k1(h)) => (1, h.as_ref()),
             Self::Pkh(PublicKeyHash::P256(h)) => (2, h.as_ref()),
             Self::Pkh(PublicKeyHash::Bls(h)) => (3, h.as_ref()),
+            #[cfg(feature = "slh-dsa")]
+            Self::Pkh(PublicKeyHash::SlhDsa(h)) => (5, h.as_ref()),
             Self::Tza(h) => (TZA_TAG, h.as_ref()),
         };
         let mut bytes = [0u8; Self::BINARY_SIZE];

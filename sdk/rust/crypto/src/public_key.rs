@@ -8,6 +8,8 @@
 use crate::base58::{FromBase58Check, FromBase58CheckError};
 #[cfg(feature = "bls")]
 use crate::hash::PublicKeyBls;
+#[cfg(feature = "slh-dsa")]
+use crate::hash::PublicKeySlhDsa;
 use crate::hash::{HashTrait, HashType};
 use crate::hash::{PublicKeyEd25519, PublicKeyP256, PublicKeySecp256k1};
 use crate::signature::Signature;
@@ -29,6 +31,10 @@ pub enum PublicKey {
     #[cfg(feature = "bls")]
     /// Tz4 - public key
     Bls(PublicKeyBls),
+    #[cfg(feature = "slh-dsa")]
+    /// Tz6 - SLH-DSA-SHA2-128s public key, with the tag of Octez
+    #[encoding(tag = 5)]
+    SlhDsa(PublicKeySlhDsa),
 }
 
 impl Display for PublicKey {
@@ -39,6 +45,8 @@ impl Display for PublicKey {
             Self::P256(tz3) => write!(f, "{tz3}"),
             #[cfg(feature = "bls")]
             Self::Bls(tz4) => write!(f, "{tz4}"),
+            #[cfg(feature = "slh-dsa")]
+            Self::SlhDsa(tz6) => write!(f, "{tz6}"),
         }
     }
 }
@@ -50,6 +58,10 @@ impl PublicKey {
         #[cfg(feature = "bls")]
         if bytes.starts_with(HashType::PublicKeyBls.base58check_prefix()) {
             return Ok(PublicKey::Bls(PublicKeyBls::from_b58check(data)?));
+        }
+        #[cfg(feature = "slh-dsa")]
+        if bytes.starts_with(HashType::PublicKeySlhDsa.base58check_prefix()) {
+            return Ok(PublicKey::SlhDsa(PublicKeySlhDsa::from_b58check(data)?));
         }
         let public_key = if bytes.starts_with(HashType::PublicKeyEd25519.base58check_prefix()) {
             PublicKey::Ed25519(PublicKeyEd25519::from_b58check(data)?)
@@ -71,6 +83,8 @@ impl PublicKey {
             Self::P256(tz3) => tz3.to_b58check(),
             #[cfg(feature = "bls")]
             Self::Bls(tz4) => tz4.to_b58check(),
+            #[cfg(feature = "slh-dsa")]
+            Self::SlhDsa(tz6) => tz6.to_b58check(),
         }
     }
 
@@ -98,6 +112,9 @@ impl PublicKey {
             PublicKey::Bls(pk) => blst::min_pk::PublicKey::key_validate(&pk.0)
                 .map(|_| ())
                 .map_err(|_| CryptoError::InvalidPublicKey),
+            // As Octez: any 32 bytes are an SLH-DSA public key.
+            #[cfg(feature = "slh-dsa")]
+            PublicKey::SlhDsa(_) => Ok(()),
         }
     }
 }
@@ -110,6 +127,8 @@ impl From<PublicKey> for Vec<u8> {
             PublicKey::P256(tz3) => tz3.into(),
             #[cfg(feature = "bls")]
             PublicKey::Bls(tz4) => tz4.into(),
+            #[cfg(feature = "slh-dsa")]
+            PublicKey::SlhDsa(tz6) => tz6.into(),
         }
     }
 }
@@ -142,6 +161,8 @@ impl PublicKeySignatureVerifier for PublicKey {
             PublicKey::P256(p256) => p256.verify_signature(&signature.try_into()?, msg),
             #[cfg(feature = "bls")]
             PublicKey::Bls(bls) => bls.verify_signature(&signature.try_into()?, msg),
+            #[cfg(feature = "slh-dsa")]
+            PublicKey::SlhDsa(pk) => pk.verify_signature(&signature.try_into()?, msg),
         }
     }
 }
@@ -156,6 +177,8 @@ impl crate::PublicKeyWithHash for PublicKey {
             Self::P256(pk) => Self::Hash::P256(pk.pk_hash()),
             #[cfg(feature = "bls")]
             Self::Bls(pk) => Self::Hash::Bls(pk.pk_hash()),
+            #[cfg(feature = "slh-dsa")]
+            Self::SlhDsa(pk) => Self::Hash::SlhDsa(pk.pk_hash()),
         }
     }
 }

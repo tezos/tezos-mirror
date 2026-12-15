@@ -24,7 +24,7 @@ check-native:
 
 .PHONY: check-wasm
 check-wasm:
-	cargo clippy --target wasm32-unknown-unknown --no-default-features --features bls -- --deny warnings
+	cargo clippy --target wasm32-unknown-unknown --no-default-features --features bls,slh-dsa -- --deny warnings
 
 .PHONY: check-riscv
 check-riscv:
