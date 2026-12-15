@@ -864,7 +864,10 @@ mod tests {
     use tezos_evm_runtime::extensions::WithGas;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::SafeCopyError;
-    use tezos_evm_runtime::runtime_keyspaces::{EVM_WORLD_STATE_KEYSPACE_NAME, TMP_PATH};
+    use tezos_evm_runtime::runtime_keyspaces::EVM_WORLD_STATE_KEYSPACE_NAME;
+    #[cfg(feature = "irmin-compat")]
+    use tezos_evm_runtime::runtime_keyspaces::TMP_PATH;
+    use tezos_execution::account_storage::read_alias_implementation;
     use tezos_execution::context;
     use tezos_smart_rollup_keyspace::Key;
     use tezos_smart_rollup_keyspace::KeySpaceLoader;
@@ -875,13 +878,11 @@ mod tests {
     use tezos_smart_rollup::types::PublicKey;
     use tezos_smart_rollup::types::PublicKeyHash;
     use tezos_smart_rollup_encoding::timestamp::Timestamp;
-    use tezos_smart_rollup_host::path::{OwnedPath, RefPath};
+    #[cfg(feature = "irmin-compat")]
+    use tezos_smart_rollup_host::path::RefPath;
     use tezos_tezlink::operation::sign_operation;
     use tezos_tezlink::operation::Parameters;
     use tezos_tezlink::protocol::{Protocol, INITIAL_PROTOCOL, TARGET_TEZOS_PROTOCOL};
-
-    const CURRENT_BLOCK_HEADER_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/current_block_header");
 
     fn read_current_number(
         common_world_state: &impl KeySpace,
@@ -897,6 +898,7 @@ mod tests {
             })
     }
 
+    #[cfg(feature = "irmin-compat")]
     use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_smart_rollup_host::wasm::WasmHost;
     use tezos_tezlink::block::TezBlock;
@@ -1136,6 +1138,24 @@ mod tests {
     /// no promoted block leaves behind.
     const PROMOTED_BLOCK_IN_PROGRESS: Key = Key::from_static(b"/block_in_progress");
 
+    // The keyspace names and the keys below are spelled out, not taken from
+    // the kernel: the EVM node reads these paths, so a test fails when one of
+    // them moves.
+    const COMMON_WORLD_STATE: &str = "/common_world_state";
+    const EVM_WORLD_STATE: &str = "/evm/world_state";
+    const SEQUENCER: Key = Key::from_static(b"/sequencer");
+    const SEQUENCER_KEY_CHANGE: Key = Key::from_static(b"/sequencer_key_change");
+    const SEQUENCER_UPGRADE: Key = Key::from_static(b"/sequencer_upgrade");
+    const SEQUENCER_POOL_ADDRESS: Key = Key::from_static(b"/sequencer_pool_address");
+    const BACKLOG: Key = Key::from_static(b"/fees/backlog");
+    const BACKLOG_TIMESTAMP: Key = Key::from_static(b"/fees/last_timestamp");
+    const CURRENT_BLOCK_HEADER: Key = Key::from_static(b"/current_block_header");
+
+    /// The key of the HTTP traces of `tx_hash` in `/common_world_state`.
+    fn http_traces_key(tx_hash: &TransactionHash) -> Key {
+        Key::try_from(format!("/__http_trace/traces/{}", hex::encode(tx_hash))).unwrap()
+    }
+
     /// Returns whether a run left its safe copy open. A run leaves it open only
     /// after it stores its block in progress there.
     fn safe_copy_is_open(rk: &mut RuntimeKeyspaces<'_, MockKernelHost>) -> bool {
@@ -1225,7 +1245,6 @@ mod tests {
             error.downcast_ref::<SubBlockError>(),
             Some(&SubBlockError::RebootNeeded)
         );
-        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert!(!safe_copy_is_open(&mut rk));
     }
@@ -1313,7 +1332,6 @@ mod tests {
             error.downcast_ref::<SafeCopyError>(),
             Some(&SafeCopyError::Loader(KeySpaceLoaderError::AlreadyLoaded))
         );
-        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert!(!safe_copy_is_open(&mut rk));
     }
@@ -1339,7 +1357,6 @@ mod tests {
 
         assemble_block(&mut host, bk, input).expect_err("the block is not assembled");
 
-        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert!(!safe_copy_is_open(&mut rk));
     }
@@ -1362,7 +1379,9 @@ mod tests {
         let produced = produce(&mut host, bk, &chain_config, &mut config, None, None);
 
         assert!(matches!(produced, Ok(ComputationResult::RebootNeeded)));
-        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
+        assert!(!safe_copy_is_open(
+            &mut RuntimeKeyspaces::init(&mut host).unwrap()
+        ));
     }
 
     /// A failed block drops the safe copy it ran in, even with a savepoint
@@ -1397,8 +1416,6 @@ mod tests {
 
         assert!(live.tez_accounts().get(&probe).is_none());
         assert!(!safe_copy_is_open(&mut live));
-        drop(live);
-        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
         assert!(!blueprint_exists(&base, U256::zero()).unwrap());
     }
 
@@ -1471,8 +1488,6 @@ mod tests {
 
         assemble_block(&mut host, bk, input).expect("the block assembles");
 
-        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
-
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let block = block_storage::read_current_etherlink_block(rk.evm_world_state())
             .unwrap()
@@ -1488,19 +1503,17 @@ mod tests {
             .common_world_state()
             .contains(&PROMOTED_BLOCK_IN_PROGRESS));
         drop(rk);
-        assert!(host
-            .store_has(&BASE_CURRENT_BLOCK_HEADER_PATH)
+        assert!(!load_base(&mut host)
             .unwrap()
-            .is_none());
+            .contains(&CURRENT_BLOCK_HEADER));
     }
 
-    /// Returns the miner and the pool balance of an assembled block with `pool` at `pool_path`.
-    fn assembled_block_with_pool_address_at(
-        pool_path: &[u8],
-        pool: H160,
-    ) -> (H160, U256) {
+    /// Returns the miner and the pool balance of an assembled block with `pool` in the keyspace `name`.
+    fn assembled_block_with_pool_address_at(name: &str, pool: H160) -> (H160, U256) {
         let mut host = sub_block_host();
-        host.store_write_all(&RefPath::assert_from(pool_path), pool.as_bytes())
+        host.load_or_create(name.parse().unwrap())
+            .unwrap()
+            .set(&SEQUENCER_POOL_ADDRESS, pool.as_bytes())
             .unwrap();
         let bk = load_keyspaces(&mut host).unwrap();
         handle_run_transaction(
@@ -1528,33 +1541,25 @@ mod tests {
     #[test]
     fn assembled_block_pays_the_pool_address_of_the_common_world_state() {
         let pool = H160::from_low_u64_be(0x9001);
-        let (miner, balance) = assembled_block_with_pool_address_at(
-            b"/common_world_state/sequencer_pool_address",
-            pool,
-        );
+        let (miner, balance) =
+            assembled_block_with_pool_address_at(COMMON_WORLD_STATE, pool);
         assert_eq!(miner, pool);
         assert!(balance > U256::zero());
 
-        let (miner, balance) = assembled_block_with_pool_address_at(
-            b"/evm/world_state/sequencer_pool_address",
-            pool,
-        );
+        let (miner, balance) =
+            assembled_block_with_pool_address_at(EVM_WORLD_STATE, pool);
         assert_eq!(miner, H160::zero());
         assert_eq!(balance, U256::zero());
     }
 
     const OLD_SEQUENCER: &str = "edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2";
     const NEW_SEQUENCER: &str = "edpkv4NmL2YPe8eiVGXUDXmPQybD725ofKirTzGRxs1X9UmaG3voKw";
-    const COMMON_SEQUENCER_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/sequencer");
-    const COMMON_SEQUENCER_KEY_CHANGE_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/sequencer_key_change");
-
     /// Seeds the live sequencer key and a key change active from timestamp 0.
     fn seed_active_sequencer_key_change(host: &mut MockKernelHost) {
-        host.store_write_all(&COMMON_SEQUENCER_PATH, OLD_SEQUENCER.as_bytes())
-            .unwrap();
         let mut bk = load_keyspaces(host).unwrap();
+        bk.common_world_state_mut()
+            .set(&SEQUENCER, OLD_SEQUENCER.as_bytes())
+            .unwrap();
         store_sequencer_key_change(
             bk.common_world_state_mut(),
             EVMBasedSequencerKeyChange::new(
@@ -1567,23 +1572,14 @@ mod tests {
 
     /// The key change was applied in `/common_world_state` and nothing is in
     /// `/evm/world_state`.
-    fn assert_sequencer_key_change_applied(host: &MockKernelHost) {
+    fn assert_sequencer_key_change_applied(rk: &RuntimeKeyspaces<'_, MockKernelHost>) {
         assert_eq!(
-            host.store_read_all(&COMMON_SEQUENCER_PATH).unwrap(),
+            rk.common_world_state().get(&SEQUENCER).unwrap(),
             NEW_SEQUENCER.as_bytes()
         );
-        assert!(host
-            .store_has(&COMMON_SEQUENCER_KEY_CHANGE_PATH)
-            .unwrap()
-            .is_none());
-        for old in [
-            &b"/evm/world_state/sequencer"[..],
-            b"/evm/world_state/sequencer_key_change",
-        ] {
-            assert!(host
-                .store_has(&RefPath::assert_from(old))
-                .unwrap()
-                .is_none());
+        assert!(!rk.common_world_state().contains(&SEQUENCER_KEY_CHANGE));
+        for key in [&SEQUENCER, &SEQUENCER_KEY_CHANGE] {
+            assert!(!rk.evm_world_state().contains(key));
         }
     }
 
@@ -1620,8 +1616,7 @@ mod tests {
             read_current_number(rk.common_world_state()).unwrap(),
             U256::zero()
         );
-        drop(rk);
-        assert_sequencer_key_change_applied(&host);
+        assert_sequencer_key_change_applied(&rk);
     }
 
     /// An assembled block applies the pending key change it reaches.
@@ -1649,18 +1644,15 @@ mod tests {
             read_current_number(rk.common_world_state()).unwrap(),
             U256::one()
         );
-        drop(rk);
-        assert_sequencer_key_change_applied(&host);
+        assert_sequencer_key_change_applied(&rk);
     }
 
-    const EVM_BACKLOG_PATH: RefPath =
-        RefPath::assert_from(b"/evm/world_state/fees/backlog");
-    const EVM_BACKLOG_TIMESTAMP_PATH: RefPath =
-        RefPath::assert_from(b"/evm/world_state/fees/last_timestamp");
-    const COMMON_BACKLOG_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/fees/backlog");
-    const COMMON_BACKLOG_TIMESTAMP_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/fees/last_timestamp");
+    /// Writes `backlog` as the gas backlog of `ks`, with a last timestamp of 0.
+    fn seed_backlog(ks: &mut impl KeySpace, backlog: u64) {
+        ks.set(&BACKLOG, backlog.to_le_bytes()).unwrap();
+        ks.set(&BACKLOG_TIMESTAMP, 0u64.to_le_bytes()).unwrap();
+    }
+
     /// A gas backlog high enough to raise the base fee above its minimum.
     const HIGH_BACKLOG: u64 = 1_000_000_000;
     /// The gas the backlog loses per second, `TARGET` of `gas_price`.
@@ -1672,10 +1664,10 @@ mod tests {
     #[test]
     fn finished_block_registers_the_gas_backlog_in_common_world_state() {
         let mut host = MockKernelHost::default();
-        host.store_write_all(&COMMON_BACKLOG_PATH, &HIGH_BACKLOG.to_le_bytes())
-            .unwrap();
-        host.store_write_all(&COMMON_BACKLOG_TIMESTAMP_PATH, &0u64.to_le_bytes())
-            .unwrap();
+        seed_backlog(
+            load_keyspaces(&mut host).unwrap().common_world_state_mut(),
+            HIGH_BACKLOG,
+        );
         let mut base = load_base(&mut host).unwrap();
         let rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let mut blueprint = almost_empty_blueprint();
@@ -1707,17 +1699,20 @@ mod tests {
         assert!(
             block.base_fee_per_gas > chain_config.get_limits().minimum_base_fee_per_gas
         );
+        let bk = load_keyspaces(&mut host).unwrap();
         assert_eq!(
-            host.store_read_all(&COMMON_BACKLOG_PATH).unwrap(),
-            (HIGH_BACKLOG - GAS_TARGET_PER_SECOND).to_le_bytes()
+            crate::storage::read_backlog(bk.common_world_state()),
+            Some(HIGH_BACKLOG - GAS_TARGET_PER_SECOND)
         );
         assert_eq!(
-            host.store_read_all(&COMMON_BACKLOG_TIMESTAMP_PATH).unwrap(),
-            1u64.to_le_bytes()
+            crate::storage::read_backlog_timestamp(bk.common_world_state()),
+            Some(1)
         );
-        for old in [&EVM_BACKLOG_PATH, &EVM_BACKLOG_TIMESTAMP_PATH] {
-            assert!(host.store_has(old).unwrap().is_none());
-        }
+        assert_eq!(crate::storage::read_backlog(bk.evm_world_state()), None);
+        assert_eq!(
+            crate::storage::read_backlog_timestamp(bk.evm_world_state()),
+            None
+        );
     }
 
     /// A sub-block run prices its block with the gas backlog of
@@ -1725,10 +1720,10 @@ mod tests {
     #[test]
     fn sub_block_run_reads_the_gas_backlog_in_common_world_state() {
         let mut host = sub_block_host();
-        host.store_write_all(&COMMON_BACKLOG_PATH, &HIGH_BACKLOG.to_le_bytes())
-            .unwrap();
-        host.store_write_all(&COMMON_BACKLOG_TIMESTAMP_PATH, &0u64.to_le_bytes())
-            .unwrap();
+        seed_backlog(
+            load_keyspaces(&mut host).unwrap().common_world_state_mut(),
+            HIGH_BACKLOG,
+        );
 
         let bk = load_keyspaces(&mut host).unwrap();
         handle_run_transaction(
@@ -1749,10 +1744,10 @@ mod tests {
     fn reverted_block_leaves_the_gas_backlog_unchanged() {
         let mut host = MockKernelHost::default();
         let live_backlog = 10 * GAS_TARGET_PER_SECOND + 1_000;
-        host.store_write_all(&COMMON_BACKLOG_PATH, &live_backlog.to_le_bytes())
-            .unwrap();
-        host.store_write_all(&COMMON_BACKLOG_TIMESTAMP_PATH, &0u64.to_le_bytes())
-            .unwrap();
+        seed_backlog(
+            load_keyspaces(&mut host).unwrap().common_world_state_mut(),
+            live_backlog,
+        );
         {
             let mut live = RuntimeKeyspaces::init(&mut host).unwrap();
             let mut rk = live.start_safe().unwrap();
@@ -1774,13 +1769,14 @@ mod tests {
             rk.revert_safe().unwrap();
         }
 
+        let bk = load_keyspaces(&mut host).unwrap();
         assert_eq!(
-            host.store_read_all(&COMMON_BACKLOG_PATH).unwrap(),
-            live_backlog.to_le_bytes()
+            crate::storage::read_backlog(bk.common_world_state()),
+            Some(live_backlog)
         );
         assert_eq!(
-            host.store_read_all(&COMMON_BACKLOG_TIMESTAMP_PATH).unwrap(),
-            0u64.to_le_bytes()
+            crate::storage::read_backlog_timestamp(bk.common_world_state()),
+            Some(0)
         );
     }
 
@@ -1789,10 +1785,10 @@ mod tests {
     #[test]
     fn v73_migration_keeps_the_base_fee_per_gas() {
         let mut host = MockKernelHost::default();
-        host.store_write_all(&EVM_BACKLOG_PATH, &HIGH_BACKLOG.to_le_bytes())
-            .unwrap();
-        host.store_write_all(&EVM_BACKLOG_TIMESTAMP_PATH, &0u64.to_le_bytes())
-            .unwrap();
+        seed_backlog(
+            load_keyspaces(&mut host).unwrap().evm_world_state_mut(),
+            HIGH_BACKLOG,
+        );
         let chain_config = dummy_tezosx_config(SpecId::default());
         // A V72 kernel reads the backlog from `/evm/world_state`.
         let v72_base_fee_per_gas = {
@@ -1843,9 +1839,6 @@ mod tests {
         assert_eq!(bip.base_fee_per_gas, v72_base_fee_per_gas);
     }
 
-    const BASE_CURRENT_BLOCK_HEADER_PATH: RefPath =
-        RefPath::assert_from(b"/base/current_block_header");
-
     /// A block header for block `number`, with the genesis chain header.
     fn block_header(number: u64) -> BlockHeader<ChainHeader> {
         BlockHeader {
@@ -1870,6 +1863,7 @@ mod tests {
         )
         .unwrap();
         store_block_fees(rk.evm_world_state_mut(), &dummy_block_fees()).unwrap();
+        assert!(!safe_copy_is_open(&mut rk));
         drop(rk);
         drop(base);
         let chain_config = dummy_tezosx_config(SpecId::default());
@@ -1885,21 +1879,20 @@ mod tests {
         )
         .expect("the block is produced");
 
-        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let header = read_current_block_header::<EVMBlockHeader>(rk.common_world_state())
             .unwrap()
             .unwrap();
         let block = block_storage::read_current_etherlink_block(rk.evm_world_state())
             .unwrap()
             .expect("a current block");
+        assert!(!safe_copy_is_open(&mut rk));
         drop(rk);
         assert_eq!(header.blueprint_header.number, U256::zero());
         assert_eq!(header.chain_header.hash, block.hash);
-        assert!(host
-            .store_has(&BASE_CURRENT_BLOCK_HEADER_PATH)
+        assert!(!load_base(&mut host)
             .unwrap()
-            .is_none());
-        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
+            .contains(&CURRENT_BLOCK_HEADER));
     }
 
     /// A failed block keeps the live header and drops its own blueprint only.
@@ -1928,9 +1921,9 @@ mod tests {
         let zero_base_fee =
             BlockFees::new(U256::zero(), U256::zero(), U256::from(DUMMY_DA_FEE));
         store_block_fees(rk.evm_world_state_mut(), &zero_base_fee).unwrap();
+        let header_bytes = rk.common_world_state().get(&CURRENT_BLOCK_HEADER).unwrap();
         drop(rk);
         drop(base);
-        let header_bytes = host.store_read_all(&CURRENT_BLOCK_HEADER_PATH).unwrap();
         let chain_config = TezosXChainConfig::create_config(
             DUMMY_CHAIN_ID,
             EvmLimits {
@@ -1956,7 +1949,11 @@ mod tests {
 
         assert_eq!(ComputationResult::RebootNeeded, computation);
         assert_eq!(
-            host.store_read_all(&CURRENT_BLOCK_HEADER_PATH).unwrap(),
+            load_keyspaces(&mut host)
+                .unwrap()
+                .common_world_state()
+                .get(&CURRENT_BLOCK_HEADER)
+                .unwrap(),
             header_bytes
         );
         let base = load_base(&mut host).unwrap();
@@ -2056,30 +2053,29 @@ mod tests {
         let (mut host, chain_config, mut configuration) = host_with_pending_block();
 
         // Lay out the header and gas backlog the way a V72 kernel left them.
-        let header_bytes = host.store_read_all(&CURRENT_BLOCK_HEADER_PATH).unwrap();
-        host.store_move(&CURRENT_BLOCK_HEADER_PATH, &BASE_CURRENT_BLOCK_HEADER_PATH)
-            .unwrap();
-        host.store_delete(&RefPath::assert_from(
-            b"/tmp/common_world_state/current_block_header",
-        ))
-        .unwrap();
-        let backlog_bytes = host.store_read_all(&COMMON_BACKLOG_PATH).unwrap();
-        let timestamp_bytes =
-            host.store_read_all(&COMMON_BACKLOG_TIMESTAMP_PATH).unwrap();
-        host.store_move(&COMMON_BACKLOG_PATH, &EVM_BACKLOG_PATH)
-            .unwrap();
-        host.store_move(&COMMON_BACKLOG_TIMESTAMP_PATH, &EVM_BACKLOG_TIMESTAMP_PATH)
-            .unwrap();
-        host.store_move(
-            &RefPath::assert_from(b"/tmp/common_world_state/fees/backlog"),
-            &RefPath::assert_from(b"/tmp/evm/world_state/fees/backlog"),
-        )
-        .unwrap();
-        host.store_move(
-            &RefPath::assert_from(b"/tmp/common_world_state/fees/last_timestamp"),
-            &RefPath::assert_from(b"/tmp/evm/world_state/fees/last_timestamp"),
-        )
-        .unwrap();
+        let mut bk = load_keyspaces(&mut host).unwrap();
+        let (base, common) = bk.base_and_common_world_state_mut();
+        let header_bytes = common.get(&CURRENT_BLOCK_HEADER).unwrap();
+        base.move_from_key(common, &CURRENT_BLOCK_HEADER).unwrap();
+        let (evm, common) = bk.evm_and_common_world_state_mut();
+        let backlog = Key::from_static(b"/fees/backlog");
+        let timestamp = Key::from_static(b"/fees/last_timestamp");
+        let backlog_bytes = common.get(&backlog).unwrap();
+        let timestamp_bytes = common.get(&timestamp).unwrap();
+        for key in [&backlog, &timestamp] {
+            evm.move_from_key(common, key).unwrap();
+        }
+        drop(bk);
+        {
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let mut copy = rk.resume_safe().unwrap();
+            copy.common_world_state_mut().delete(&CURRENT_BLOCK_HEADER);
+            for key in [&backlog, &timestamp] {
+                let bytes = copy.common_world_state().get(key).unwrap();
+                copy.evm_world_state_mut().set(key, bytes).unwrap();
+                copy.common_world_state_mut().delete(key);
+            }
+        }
 
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let bip = block_in_progress_in_safe_copy(&mut rk);
@@ -2088,19 +2084,21 @@ mod tests {
         assert!(blueprint_exists(&load_base(&mut host).unwrap(), U256::one()).unwrap());
 
         assert!(migrate_from(&mut host, StorageVersion::V72) >= 2);
-        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert!(!safe_copy_is_open(&mut rk));
         assert_eq!(
-            host.store_read_all(&CURRENT_BLOCK_HEADER_PATH).unwrap(),
+            rk.common_world_state().get(&CURRENT_BLOCK_HEADER).unwrap(),
             header_bytes
         );
         assert_eq!(
-            host.store_read_all(&COMMON_BACKLOG_PATH).unwrap(),
+            rk.common_world_state().get(&backlog).unwrap(),
             backlog_bytes
         );
         assert_eq!(
-            host.store_read_all(&COMMON_BACKLOG_TIMESTAMP_PATH).unwrap(),
+            rk.common_world_state().get(&timestamp).unwrap(),
             timestamp_bytes
         );
+        drop(rk);
         assert!(blueprint_exists(&load_base(&mut host).unwrap(), U256::one()).unwrap());
         let rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert_eq!(
@@ -2126,30 +2124,37 @@ mod tests {
             .unwrap();
         assert_eq!(header.blueprint_header.number, U256::one());
         assert_eq!(header.chain_header.hash, block.hash);
+        assert!(!rk.evm_world_state().contains(&backlog));
+        assert!(!rk.evm_world_state().contains(&timestamp));
         drop(rk);
-        for old in [
-            &BASE_CURRENT_BLOCK_HEADER_PATH,
-            &EVM_BACKLOG_PATH,
-            &EVM_BACKLOG_TIMESTAMP_PATH,
-        ] {
-            assert!(host.store_has(old).unwrap().is_none());
-        }
+        assert!(!load_base(&mut host)
+            .unwrap()
+            .contains(&CURRENT_BLOCK_HEADER));
     }
 
     /// A migration that applies no step keeps the pending block, which then resumes.
     #[test]
     fn migration_without_step_keeps_the_pending_block() {
         let (mut host, chain_config, mut configuration) = host_with_pending_block();
-        let in_progress =
-            RefPath::assert_from(b"/tmp/common_world_state/block_in_progress");
-        let bip_bytes = host.store_read_all(&in_progress).unwrap();
-        let probe = RefPath::assert_from(b"/tmp/evm/world_state/probe");
-        host.store_write_all(&probe, b"probe").unwrap();
-
+        let probe = Key::from_static(b"/probe");
+        let bip_bytes = {
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let mut copy = rk.resume_safe().unwrap();
+            copy.evm_world_state_mut().set(&probe, b"probe").unwrap();
+            copy.common_world_state()
+                .get(&PROMOTED_BLOCK_IN_PROGRESS)
+                .unwrap()
+        };
         assert_eq!(migrate_from(&mut host, crate::storage::STORAGE_VERSION), 0);
-        assert_eq!(host.store_read_all(&in_progress).unwrap(), bip_bytes);
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
-        assert!(safe_copy_is_open(&mut rk));
+        assert_eq!(
+            rk.resume_safe()
+                .unwrap()
+                .common_world_state()
+                .get(&PROMOTED_BLOCK_IN_PROGRESS)
+                .unwrap(),
+            bip_bytes
+        );
         drop(rk);
 
         produce_until_finished(&mut host, &chain_config, &mut configuration);
@@ -2164,12 +2169,11 @@ mod tests {
         assert!(!rk
             .common_world_state()
             .contains(&PROMOTED_BLOCK_IN_PROGRESS));
-        let promoted_probe = Key::from_static(b"/probe");
-        assert_eq!(rk.evm_world_state().get(&promoted_probe).unwrap(), b"probe");
+        assert_eq!(rk.evm_world_state().get(&probe).unwrap(), b"probe");
     }
 
     /// The five keys of the sequencer state, with the bytes a V74 kernel keeps.
-    fn sequencer_state_values() -> [(&'static str, Vec<u8>); 5] {
+    fn sequencer_state_values() -> [(Key, Vec<u8>); 5] {
         let far = Timestamp::from(1_000_000_000i64);
         let upgrade = SequencerUpgrade {
             sequencer: PublicKey::from_b58check(NEW_SEQUENCER).unwrap(),
@@ -2183,19 +2187,27 @@ mod tests {
         let mut counter = [0u8; 32];
         counter[0] = 5;
         [
-            ("sequencer", OLD_SEQUENCER.as_bytes().to_vec()),
-            ("sequencer_upgrade", rlp::encode(&upgrade).to_vec()),
-            ("sequencer_key_change", rlp::encode(&key_change).to_vec()),
-            ("sequencer_change_counter", counter.to_vec()),
             (
-                "sequencer_governance",
+                Key::from_static(b"/sequencer"),
+                OLD_SEQUENCER.as_bytes().to_vec(),
+            ),
+            (
+                Key::from_static(b"/sequencer_upgrade"),
+                rlp::encode(&upgrade).to_vec(),
+            ),
+            (
+                Key::from_static(b"/sequencer_key_change"),
+                rlp::encode(&key_change).to_vec(),
+            ),
+            (
+                Key::from_static(b"/sequencer_change_counter"),
+                counter.to_vec(),
+            ),
+            (
+                Key::from_static(b"/sequencer_governance"),
                 b"KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT".to_vec(),
             ),
         ]
-    }
-
-    fn path_of(root: &str, key: &str) -> OwnedPath {
-        OwnedPath::try_from(format!("{root}/{key}")).unwrap()
     }
 
     /// The V75 migration under a pending block moves the sequencer state, and
@@ -2205,7 +2217,10 @@ mod tests {
         let (mut host, chain_config, mut configuration) = host_with_pending_block();
         for (key, bytes) in sequencer_state_values() {
             for root in ["/evm/world_state", "/tmp/evm/world_state"] {
-                host.store_write_all(&path_of(root, key), &bytes).unwrap();
+                host.load_or_create(root.parse().unwrap())
+                    .unwrap()
+                    .set(&key, &bytes)
+                    .unwrap();
             }
         }
         // A waiting upgrade compares its activation with the L1 timestamp.
@@ -2215,17 +2230,15 @@ mod tests {
 
         migrate_from(&mut host, StorageVersion::V74);
 
-        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
-        for (key, bytes) in sequencer_state_values() {
-            assert_eq!(
-                host.store_read_all(&path_of("/common_world_state", key))
-                    .unwrap(),
-                bytes
-            );
-            assert!(host
-                .store_has(&path_of("/evm/world_state", key))
-                .unwrap()
-                .is_none());
+        assert!(!safe_copy_is_open(
+            &mut RuntimeKeyspaces::init(&mut host).unwrap()
+        ));
+        {
+            let bk = load_keyspaces(&mut host).unwrap();
+            for (key, bytes) in sequencer_state_values() {
+                assert_eq!(bk.common_world_state().get(&key).unwrap(), bytes);
+                assert!(!bk.evm_world_state().contains(&key));
+            }
         }
 
         produce_until_finished(&mut host, &chain_config, &mut configuration);
@@ -2236,17 +2249,15 @@ mod tests {
             U256::one()
         );
         drop(rk);
-        for (key, bytes) in sequencer_state_values() {
-            assert_eq!(
-                host.store_read_all(&path_of("/common_world_state", key))
-                    .unwrap(),
-                bytes
-            );
-            for root in ["/evm/world_state", "/tmp/evm/world_state"] {
-                assert!(host.store_has(&path_of(root, key)).unwrap().is_none());
-            }
-        }
         let bk = load_keyspaces(&mut host).unwrap();
+        let copy = host
+            .load_or_create("/tmp/evm/world_state".parse().unwrap())
+            .unwrap();
+        for (key, bytes) in sequencer_state_values() {
+            assert_eq!(bk.common_world_state().get(&key).unwrap(), bytes);
+            assert!(!bk.evm_world_state().contains(&key));
+            assert!(!copy.contains(&key));
+        }
         let conf = fetch_configuration(&bk);
         match conf.mode {
             ConfigurationMode::Sequencer(config) => {
@@ -2260,11 +2271,6 @@ mod tests {
         );
     }
 
-    const EVM_POOL_ADDRESS_PATH: RefPath =
-        RefPath::assert_from(b"/evm/world_state/sequencer_pool_address");
-    const COMMON_POOL_ADDRESS_PATH: RefPath =
-        RefPath::assert_from(b"/common_world_state/sequencer_pool_address");
-
     /// An upgrade due under a pending block writes its pool address after the block is promoted.
     #[test]
     fn pool_address_of_an_upgrade_due_under_a_pending_block_is_written_after_it() {
@@ -2275,12 +2281,9 @@ mod tests {
             pool_address: pool,
             activation_timestamp: Timestamp::from(10),
         };
-        let upgrade_path = RefPath::assert_from(b"/common_world_state/sequencer_upgrade");
-        for path in [
-            &upgrade_path,
-            &RefPath::assert_from(b"/tmp/common_world_state/sequencer_upgrade"),
-        ] {
-            host.store_write_all(path, &rlp::encode(&upgrade)).unwrap();
+        for name in ["/common_world_state", "/tmp/common_world_state"] {
+            let mut ks = host.load_or_create(name.parse().unwrap()).unwrap();
+            ks.set(&SEQUENCER_UPGRADE, rlp::encode(&upgrade)).unwrap();
         }
         let mut base = load_base(&mut host).unwrap();
         store_last_info_per_level_timestamp(&mut base, Timestamp::from(20)).unwrap();
@@ -2304,8 +2307,12 @@ mod tests {
             let bk = load_keyspaces(&mut host).unwrap();
             produce(&mut host, bk, &chain_config, &mut configuration, None, None)
                 .expect("Should have produced");
-            assert!(host.store_has(&COMMON_POOL_ADDRESS_PATH).unwrap().is_none());
-            assert!(host.store_has(&upgrade_path).unwrap().is_some());
+            let bk = load_keyspaces(&mut host).unwrap();
+            assert_eq!(
+                crate::storage::read_sequencer_pool_address(bk.common_world_state()),
+                None
+            );
+            assert!(bk.common_world_state().contains(&SEQUENCER_UPGRADE));
         }
 
         host.execution_gas_used = 0;
@@ -2318,9 +2325,15 @@ mod tests {
             crate::storage::read_sequencer_pool_address(bk.common_world_state()),
             Some(pool)
         );
-        assert!(host.store_has(&upgrade_path).unwrap().is_none());
-        assert!(host.store_has(&EVM_POOL_ADDRESS_PATH).unwrap().is_none());
-        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
+        assert!(!bk.common_world_state().contains(&SEQUENCER_UPGRADE));
+        assert_eq!(
+            crate::storage::read_sequencer_pool_address(bk.evm_world_state()),
+            None
+        );
+        drop(bk);
+        assert!(!safe_copy_is_open(
+            &mut RuntimeKeyspaces::init(&mut host).unwrap()
+        ));
     }
 
     /// The V76 migration under a pending block moves the pool address, and the rebuilt block keeps it.
@@ -2328,21 +2341,27 @@ mod tests {
     fn v76_migration_under_a_pending_block_keeps_the_pool_address() {
         let (mut host, chain_config, mut configuration) = host_with_pending_block();
         let pool = H160::from_low_u64_be(0x9001);
-        for path in [
-            &EVM_POOL_ADDRESS_PATH,
-            &RefPath::assert_from(b"/tmp/evm/world_state/sequencer_pool_address"),
-        ] {
-            host.store_write_all(path, pool.as_bytes()).unwrap();
+        for name in ["/evm/world_state", "/tmp/evm/world_state"] {
+            let mut ks = host.load_or_create(name.parse().unwrap()).unwrap();
+            ks.set(&SEQUENCER_POOL_ADDRESS, pool.as_bytes()).unwrap();
         }
 
         migrate_from(&mut host, StorageVersion::V75);
 
-        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
-        assert_eq!(
-            host.store_read_all(&COMMON_POOL_ADDRESS_PATH).unwrap(),
-            pool.as_bytes()
-        );
-        assert!(host.store_has(&EVM_POOL_ADDRESS_PATH).unwrap().is_none());
+        assert!(!safe_copy_is_open(
+            &mut RuntimeKeyspaces::init(&mut host).unwrap()
+        ));
+        {
+            let bk = load_keyspaces(&mut host).unwrap();
+            assert_eq!(
+                crate::storage::read_sequencer_pool_address(bk.common_world_state()),
+                Some(pool)
+            );
+            assert_eq!(
+                crate::storage::read_sequencer_pool_address(bk.evm_world_state()),
+                None
+            );
+        }
 
         produce_until_finished(&mut host, &chain_config, &mut configuration);
 
@@ -2357,8 +2376,10 @@ mod tests {
             crate::storage::read_sequencer_pool_address(bk.common_world_state()),
             Some(pool)
         );
-        drop(bk);
-        assert!(host.store_has(&EVM_POOL_ADDRESS_PATH).unwrap().is_none());
+        assert_eq!(
+            crate::storage::read_sequencer_pool_address(bk.evm_world_state()),
+            None
+        );
     }
 
     /// The V77 migration under a pending block moves the ticketer, and the rebuilt block keeps it.
@@ -2366,23 +2387,25 @@ mod tests {
     fn v77_migration_under_a_pending_block_keeps_the_ticketer() {
         let (mut host, chain_config, mut configuration) = host_with_pending_block();
         let ticketer = "KT1DWVsu4Jtu2ficZ1qtNheGPunm5YVniegT";
-        let evm_ticketer_path = RefPath::assert_from(b"/evm/world_state/ticketer");
-        let common_ticketer_path = RefPath::assert_from(b"/common_world_state/ticketer");
-        for path in [
-            &evm_ticketer_path,
-            &RefPath::assert_from(b"/tmp/evm/world_state/ticketer"),
-        ] {
-            host.store_write_all(path, ticketer.as_bytes()).unwrap();
+        let key = Key::from_static(b"/ticketer");
+        for name in ["/evm/world_state", "/tmp/evm/world_state"] {
+            let mut ks = host.load_or_create(name.parse().unwrap()).unwrap();
+            ks.set(&key, ticketer).unwrap();
         }
 
         migrate_from(&mut host, StorageVersion::V76);
 
-        assert!(host.store_has(&TMP_PATH).unwrap().is_none());
-        assert_eq!(
-            host.store_read_all(&common_ticketer_path).unwrap(),
-            ticketer.as_bytes()
-        );
-        assert!(host.store_has(&evm_ticketer_path).unwrap().is_none());
+        assert!(!safe_copy_is_open(
+            &mut RuntimeKeyspaces::init(&mut host).unwrap()
+        ));
+        {
+            let bk = load_keyspaces(&mut host).unwrap();
+            assert_eq!(
+                bk.common_world_state().get(&key).unwrap(),
+                ticketer.as_bytes()
+            );
+            assert!(!bk.evm_world_state().contains(&key));
+        }
 
         produce_until_finished(&mut host, &chain_config, &mut configuration);
 
@@ -2891,9 +2914,11 @@ mod tests {
     fn failed_activation_write_commits_nothing() {
         let mut host = MockKernelHost::default();
         // A counter already in place makes `init_address_registry` fail.
-        let registry_counter =
-            RefPath::assert_from(b"/tez/tez_accounts/address_registry/counter");
-        host.store_write_all(&registry_counter, &[1]).unwrap();
+        RuntimeKeyspaces::init(&mut host)
+            .unwrap()
+            .tez_accounts_mut()
+            .set(&context::address_registry::COUNTER_KEY, [1])
+            .unwrap();
         let mut bk = load_keyspaces(&mut host).unwrap();
         let chain_config = dummy_tezosx_config_with_tezos_runtime(bk.base_mut());
         let mut config = dummy_configuration();
@@ -2903,18 +2928,13 @@ mod tests {
         let produced = produce(&mut host, bk, &chain_config, &mut config, None, None);
 
         assert!(produced.is_err());
-        {
-            let rk = RuntimeKeyspaces::init(&mut host).unwrap();
-            assert!(crate::storage::read_michelson_runtime_sunrise_level(
-                rk.tez_world_state()
-            )
-            .is_none());
-            assert!(block_storage::read_current_number(rk.tez_world_state()).is_none());
-        }
-        let alias_implementation = RefPath::assert_from(
-            b"/tez/tez_accounts/tezosx/__system__/alias_implementation",
-        );
-        assert!(host.store_has(&alias_implementation).unwrap().is_none());
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        assert!(crate::storage::read_michelson_runtime_sunrise_level(
+            rk.tez_world_state()
+        )
+        .is_none());
+        assert!(block_storage::read_current_number(rk.tez_world_state()).is_none());
+        assert!(read_alias_implementation(rk.tez_accounts()).is_none());
     }
 
     /// Build a blueprint carrying Tezos operations wrapped as
@@ -3703,12 +3723,14 @@ mod tests {
             Some(Mutez::try_from(500_000 - 1 - storage_cost).unwrap())
         );
 
-        // No backup of the accounts is left behind, in the safe copy or once
-        // promoted.
-        drop(rk);
-        for backups in [&b"/tmp/__savepoint"[..], &b"/__savepoint"[..]] {
-            let backups = tezos_smart_rollup_host::path::RefPath::assert_from(backups);
-            assert_eq!(host.store_has(&backups).unwrap(), None);
+        let loader = rk.host_mut();
+        let empty = loader.load_or_create("/empty".parse().unwrap()).unwrap();
+        for name in [
+            "/__savepoint/0/tez/tez_accounts",
+            "/tmp/__savepoint/0/tmp/tez/tez_accounts",
+        ] {
+            let backup = loader.load_or_create(name.parse().unwrap()).unwrap();
+            assert_eq!(backup.hash(), empty.hash(), "backup {name}");
         }
     }
 
@@ -4067,19 +4089,9 @@ mod tests {
             )
         })
         .unwrap();
-        drop(rk);
-        drop(base_ks);
-        assert!(has_value(
-            &host,
-            &format!(
-                "/common_world_state/__http_trace/traces/{}",
-                hex::encode(tx_hash)
-            )
-        ));
-        assert!(host
-            .store_has(&RefPath::assert_from(b"/evm/world_state/__http_trace"))
-            .unwrap()
-            .is_none());
+        let key = http_traces_key(&tx_hash);
+        assert!(rk.common_world_state().contains(&key));
+        assert!(!rk.evm_world_state().contains(&key));
     }
 
     /// A Tezos operation's HTTP trace is in `/common_world_state/__http_trace/traces`.
@@ -4157,19 +4169,9 @@ mod tests {
             )
         })
         .unwrap();
-        drop(rk);
-        drop(base_ks);
-        assert!(has_value(
-            &host,
-            &format!(
-                "/common_world_state/__http_trace/traces/{}",
-                hex::encode(tx_hash)
-            )
-        ));
-        assert!(host
-            .store_has(&RefPath::assert_from(b"/evm/world_state/__http_trace"))
-            .unwrap()
-            .is_none());
+        let key = http_traces_key(&tx_hash);
+        assert!(rk.common_world_state().contains(&key));
+        assert!(!rk.evm_world_state().contains(&key));
     }
 
     /// Runs, under Amsterdam, a Michelson batch whose first operation calls
@@ -4810,18 +4812,27 @@ mod tests {
         host
     }
 
-    /// Whether the durable storage of `host` has a value at `path`.
-    fn has_value(host: &MockKernelHost, path: &str) -> bool {
-        let path =
-            tezos_smart_rollup_host::path::OwnedPath::try_from(path.to_string()).unwrap();
-        host.store_has(&path).unwrap().is_some()
+    /// Asserts that the trace of `hash` holds each of `suffixes` in
+    /// `/common_world_state`, and none of them in `/evm/world_state`.
+    fn assert_trace_keys(
+        host: &mut MockKernelHost,
+        hash: TransactionHash,
+        suffixes: &[&str],
+    ) {
+        let rk = RuntimeKeyspaces::init(host).unwrap();
+        for suffix in suffixes {
+            let key =
+                Key::try_from(format!("/trace/{}/{suffix}", hex::encode(hash))).unwrap();
+            assert!(rk.common_world_state().contains(&key), "missing {key}");
+            assert!(!rk.evm_world_state().contains(&key), "misplaced {key}");
+        }
     }
 
     /// A call-traced block transaction leaves its trace in `/common_world_state/trace`.
     #[test]
     fn call_trace_of_a_block_transaction_is_in_common_world_state() {
         let tx_hash = hash_from_nonce(1);
-        let host = produce_traced_deployment(
+        let mut host = produce_traced_deployment(
             tx_hash,
             TracerInput::CallTracer(evm_inspectors::call_tracer::CallTracerInput {
                 config: evm_inspectors::call_tracer::CallTracerConfig {
@@ -4831,20 +4842,14 @@ mod tests {
                 transaction_hash: Some(tx_hash.into()),
             }),
         );
-        let trace = format!("/common_world_state/trace/{}", hex::encode(tx_hash));
-        assert!(has_value(&host, &format!("{trace}/call_trace/length")));
-        assert!(has_value(&host, &format!("{trace}/call_trace/0")));
-        assert!(host
-            .store_has(&RefPath::assert_from(b"/evm/world_state/trace"))
-            .unwrap()
-            .is_none());
+        assert_trace_keys(&mut host, tx_hash, &["call_trace/length", "call_trace/0"]);
     }
 
     /// A struct-logged block transaction leaves its logs in `/common_world_state/trace`.
     #[test]
     fn struct_logs_of_a_block_transaction_are_in_common_world_state() {
         let tx_hash = hash_from_nonce(1);
-        let host = produce_traced_deployment(
+        let mut host = produce_traced_deployment(
             tx_hash,
             TracerInput::StructLogger(evm_inspectors::struct_logger::StructLoggerInput {
                 config: evm_inspectors::struct_logger::StructLoggerConfig {
@@ -4856,15 +4861,11 @@ mod tests {
                 transaction_hash: Some(tx_hash.into()),
             }),
         );
-        let trace = format!("/common_world_state/trace/{}", hex::encode(tx_hash));
-        assert!(has_value(&host, &format!("{trace}/struct_logs/length")));
-        assert!(has_value(&host, &format!("{trace}/struct_logs/0")));
-        assert!(has_value(&host, &format!("{trace}/gas")));
-        assert!(has_value(&host, &format!("{trace}/failed")));
-        assert!(host
-            .store_has(&RefPath::assert_from(b"/evm/world_state/trace"))
-            .unwrap()
-            .is_none());
+        assert_trace_keys(
+            &mut host,
+            tx_hash,
+            &["struct_logs/length", "struct_logs/0", "gas", "failed"],
+        );
     }
 
     #[test]
@@ -5872,6 +5873,7 @@ mod tests {
     }
 
     /// A migration drops the safe copy of a V70 kernel, then the block is rebuilt.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn migrated_block_in_progress_is_rebuilt() {
         let mut host = MockKernelHost::default();
@@ -5911,26 +5913,31 @@ mod tests {
 
         // Lay the block in progress out the way a V70 kernel left it, then run
         // the migration the way stage zero does.
-        let legacy = RefPath::assert_from(b"/tmp/evm/world_state/blocks/in_progress");
-        let current = RefPath::assert_from(b"/tmp/common_world_state/block_in_progress");
-        host.store_move(&current, &legacy).unwrap();
-        // A V70 kernel did not mark its safe copy as open.
-        host.store_delete(&RefPath::assert_from(
-            b"/tmp/common_world_state/__safe_copy",
-        ))
-        .unwrap();
-        // As under a V70 kernel, the safe copy holds no `/common_world_state`.
+        let mut copy_common = host
+            .load_or_create("/tmp/common_world_state".parse().unwrap())
+            .unwrap();
+        let mut copy_evm = host
+            .load_or_create("/tmp/evm/world_state".parse().unwrap())
+            .unwrap();
+        let legacy = Key::from_static(b"/blocks/in_progress");
+        let current = Key::from_static(b"/block_in_progress");
+        copy_evm
+            .set(&legacy, copy_common.get(&current).unwrap())
+            .unwrap();
+        // A V70 copy had no common world state, including the open-copy marker.
+        copy_common.clear();
         assert!(host
             .store_has(&RefPath::assert_from(b"/tmp/common_world_state"))
             .unwrap()
             .is_none());
         migrate_from(&mut host, StorageVersion::V70);
-        assert!(host.store_has(&legacy).unwrap().is_none());
         assert!(host.store_has(&TMP_PATH).unwrap().is_none());
 
         // A rebuilt block starts a new safe copy, so the probe is not promoted.
-        let probe = RefPath::assert_from(b"/tmp/evm/world_state/probe");
-        host.store_write_all(&probe, b"probe").unwrap();
+        let probe = Key::from_static(b"/probe");
+        copy_evm.set(&probe, b"probe").unwrap();
+        drop(copy_common);
+        drop(copy_evm);
         produce_until_finished(&mut host, &chain_config, &mut configuration);
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         assert_eq!(
@@ -5945,8 +5952,7 @@ mod tests {
             .unwrap()
             .expect("a current block");
         assert_eq!(block.transactions.len(), 3);
-        let promoted_probe = Key::from_static(b"/probe");
-        assert!(!rk.evm_world_state().contains(&promoted_probe));
+        assert!(!rk.evm_world_state().contains(&probe));
     }
 
     /// Runs `produce` until the block in progress finishes, a few reboots at
