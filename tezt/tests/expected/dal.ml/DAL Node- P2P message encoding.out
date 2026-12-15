@@ -318,7 +318,7 @@ $DAL_commitment:
   /* Commitment representation for the DAL (Base58Check-encoded) */
   $unistring
 $Signature.Public_key_hash:
-  /* A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash
+  /* A Ed25519, Secp256k1, P256, BLS, Mldsa44 or BLS48 public key hash
      (Base58Check-encoded) */
   $unistring
 $p2p_point.id:
