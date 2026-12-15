@@ -883,6 +883,20 @@ let _octez_bls48_581_signature_tests =
     ~modes:[Native]
     ~deps:[octez_bls48_581_signature; alcotezt; zarith; hex]
 
+(* These tests spawn domains, after which a process cannot fork. They must not
+   be linked in the main Tezt executable, whose workers run tests that fork:
+   they are a separate executable, run by [runtest]. *)
+let _octez_bls48_581_signature_domain_tests =
+  test
+    "test_domains"
+    ~path:"src/lib_bls48_581_signature/test/domains"
+    ~opam:"octez-libs"
+    ~modes:[Native]
+    ~deps:
+      [
+        octez_bls48_581_signature; alcotezt; tezt_lib |> open_ |> open_ ~m:"Base";
+      ]
+
 let octez_event_logging =
   octez_lib
     "event-logging"

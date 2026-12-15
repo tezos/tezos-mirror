@@ -160,6 +160,11 @@ the previous value, so the mask stays even.
   IETF draft, strict decoding, MIRACL's fast subgroup tests against
   r * P = 0, pinned known answers.
 
+`dune exec src/lib_bls48_581_signature/test/domains/test_domains.exe`: the
+hash cache shared by domains, the runtime lock released, and the outputs of
+the stubs while another domain allocates. These tests spawn domains, after
+which a process cannot fork: they are not in the main Tezt executable.
+
 `test/reference/bls48_581_reference.py` is an independent implementation of
 this ciphersuite in plain Python, written from the specifications only (the
 draft's curve, tower and twist, RFC 9380, the BLS draft, Budroni-Pintore
