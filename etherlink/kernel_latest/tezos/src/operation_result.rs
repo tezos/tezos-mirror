@@ -230,6 +230,10 @@ pub enum StatefulAccountError {
         sender: PublicKeyHash,
         account: PublicKeyHash,
     },
+    // TODO: https://linear.app/tezos/issue/ENG-809
+    // Check the proofs of possession of BLS keys and accept them.
+    #[error("The key {0:?} is a BLS key, which keyrings do not accept yet.")]
+    UnsupportedBlsKey(String),
 }
 
 /// How L1 reports a [`StatefulAccountError`].
@@ -274,6 +278,13 @@ impl StatefulAccountError {
                         ("source", sender.to_b58check()),
                         ("destination", account.to_b58check()),
                     ],
+                ))
+            }
+            StatefulAccountError::UnsupportedBlsKey(_) => {
+                Protocol(L1Error::tezosx_internal(
+                    Permanent,
+                    "authenticator.unsupported_bls_key",
+                    self,
                 ))
             }
         }

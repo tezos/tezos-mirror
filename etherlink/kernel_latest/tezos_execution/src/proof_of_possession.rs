@@ -9,6 +9,7 @@ use tezos_crypto_rs::public_key::PublicKey;
 use tezos_crypto_rs::public_key_hash::PublicKeyHash;
 use tezos_crypto_rs::signature::Signature;
 use tezos_crypto_rs::PublicKeySignatureVerifier;
+use tezos_tezlink::operation_result::{keyring_failwith, TransferError};
 use tezos_tezlink::proof_of_possession::proof_of_possession_bytes;
 use tezosx_interfaces::Milligas;
 use thiserror::Error;
@@ -27,6 +28,21 @@ pub enum ProofOfPossessionError {
     /// The gas ran out before the check of the signature.
     #[error(transparent)]
     OutOfGas(#[from] mir::gas::OutOfGas),
+}
+
+impl From<ProofOfPossessionError> for TransferError {
+    /// As L1, a refused proof is the error of a keyring given an invalid proof.
+    fn from(error: ProofOfPossessionError) -> Self {
+        match error {
+            ProofOfPossessionError::OutOfGas(e) => TransferError::OutOfGas(e),
+            ProofOfPossessionError::UnsupportedKeyScheme
+            | ProofOfPossessionError::InvalidProof => {
+                TransferError::MichelsonContractInterpretError(
+                    keyring_failwith("invalid_keyring_proof").into(),
+                )
+            }
+        }
+    }
 }
 
 /// Checks that `proof` is the proof of possession of `key` for `account` on
