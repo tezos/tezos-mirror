@@ -165,5 +165,10 @@ Bug Fixes
 Minor Changes
 -------------
 
+- A denunciation of a double (pre)attestation refuses an aggregate whose
+  committee holds a slot that is not the first slot of its delegate, as a
+  (pre)attestation aggregate in a block does. This bounds the cost of
+  checking its signature by the number of delegates. (MR :gl:`!534`)
+
 Internal
 --------

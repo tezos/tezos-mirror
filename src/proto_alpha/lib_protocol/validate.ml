@@ -2259,6 +2259,34 @@ module Anonymous = struct
     in
     return_unit
 
+  (* The slots of the committee of [op], or [] for a standalone
+     (pre)attestation. *)
+  let committee_slots (type a) (op : a Kind.consensus Operation.t) =
+    match op.protocol_data.contents with
+    | Single (Preattestation _ | Attestation _) -> []
+    | Single (Preattestations_aggregate {committee; _}) -> committee
+    | Single (Attestations_aggregate {committee; _}) -> List.map fst committee
+
+  (* A denounced aggregate must hold canonical slots only, as an aggregate
+     in a block does: at most one slot per delegate. Checking the signature
+     of an aggregate costs one key aggregation per slot of its committee,
+     and a denunciation pays no fee, so this bounds that cost by the number
+     of delegates, rather than by the committee size. *)
+  let check_canonical_committee_slots ctxt ~attested_level kind op1 op2 =
+    let open Lwt_result_syntax in
+    match committee_slots op1 @ committee_slots op2 with
+    | [] -> return_unit
+    | slots ->
+        let* _ctxt, canonical_slots =
+          Baking.attesting_rights_by_first_slot ctxt ~attested_level
+        in
+        List.iter_es
+          (fun slot ->
+            fail_unless
+              (Slot.Map.mem slot canonical_slots)
+              (Invalid_denunciation kind))
+          slots
+
   let check_double_consensus_operation_evidence vi
       (operation : Kind.double_consensus_operation_evidence operation) =
     let open Lwt_result_syntax in
@@ -2361,6 +2389,9 @@ module Anonymous = struct
       error_unless
         (not already_slashed)
         (Already_denounced {kind; delegate; level})
+    in
+    let* () =
+      check_canonical_committee_slots ctxt ~attested_level:level kind op1 op2
     in
     let* () = check_consensus_operation_signature vi consensus_key op1 in
     let* () = check_consensus_operation_signature vi consensus_key op2 in
