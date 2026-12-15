@@ -27,6 +27,7 @@ use tezos_smart_rollup_keyspace::{KeyError, KeySpace, KeySpaceError, KeySpaceLoa
 use tezos_tezlink::block::AppliedOperation;
 use tezos_tezlink::operation_result::{
     ApplyOperationError, ContentResult, InternalOperationSum, TransferError,
+    UpgraderError,
 };
 use tezosx_interfaces::TezosXRuntimeError;
 use tezosx_interfaces::{
@@ -137,13 +138,19 @@ impl From<KeyError> for CracError {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EnshrinedContracts {
     TezosXGateway,
+    /// Upgrades the implicit account which calls it to a stateful account.
+    Upgrader,
 }
 
-/// prefix used to do a first quick check to eliminate most non enshrined contracts
-const ENSHRINED_PREFIX: [u8; 6] = [2, 90, 121, 0, 0, 0];
 // KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw
 const GATEWAY_ADDRESS: [u8; 20] = [
     2, 90, 121, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+];
+
+// KT1UpgradeToStatefuLAccountNow2YZN5k, as on L1.
+const UPGRADER_ADDRESS: [u8; 20] = [
+    222, 4, 104, 72, 233, 21, 138, 239, 166, 128, 115, 205, 50, 174, 129, 139, 29, 196,
+    224, 69,
 ];
 
 // Should be as transparent/cheap as possible for none-native contract (the
@@ -154,6 +161,7 @@ impl EnshrinedContracts {
     pub fn address_hash_bytes(&self) -> [u8; 22] {
         let raw: &[u8; 20] = match self {
             Self::TezosXGateway => &GATEWAY_ADDRESS,
+            Self::Upgrader => &UPGRADER_ADDRESS,
         };
         let mut bytes = [0u8; 22];
         bytes[0] = 0x01;
@@ -165,12 +173,10 @@ impl EnshrinedContracts {
 
 pub fn from_kt1(kt1: &ContractKt1Hash) -> Option<EnshrinedContracts> {
     let bytes = kt1.to_bytes().ok()?;
-    // let's escape early if possible
-    if !bytes.starts_with(&ENSHRINED_PREFIX) {
-        return None;
-    }
     if bytes.as_slice() == GATEWAY_ADDRESS {
         Some(EnshrinedContracts::TezosXGateway)
+    } else if bytes.as_slice() == UPGRADER_ADDRESS {
+        Some(EnshrinedContracts::Upgrader)
     } else {
         None
     }
@@ -178,6 +184,18 @@ pub fn from_kt1(kt1: &ContractKt1Hash) -> Option<EnshrinedContracts> {
 
 pub fn is_enshrined(kt1: &ContractKt1Hash) -> bool {
     from_kt1(kt1).is_some()
+}
+
+/// Whether `kt1` is an enshrined contract behind a disabled feature flag:
+/// it does not exist then.
+pub(crate) fn is_disabled(
+    kt1: &ContractKt1Hash,
+    stateful_accounts_enabled: bool,
+) -> bool {
+    match from_kt1(kt1) {
+        Some(EnshrinedContracts::Upgrader) => !stateful_accounts_enabled,
+        Some(EnshrinedContracts::TezosXGateway) | None => false,
+    }
 }
 
 /// Destructure an owned [`TypedValue`] by moving its payload(s) out.
@@ -208,13 +226,33 @@ fn typecheck_entrypoint_value<'a>(
     let entrypoints = get_enshrined_contract_entrypoint(contract).ok_or_else(|| {
         TransferError::GatewayError("Failed to build entrypoint map".into())
     })?;
-    let ty = entrypoints.get(entrypoint).ok_or_else(|| {
-        TransferError::GatewayError(format!("Unknown entrypoint: {entrypoint}"))
-    })?;
+    let Some(ty) = entrypoints.get(entrypoint) else {
+        return Err(match contract {
+            EnshrinedContracts::TezosXGateway => {
+                TransferError::GatewayError(format!("Unknown entrypoint: {entrypoint}"))
+            }
+            EnshrinedContracts::Upgrader => TransferError::Upgrader(
+                UpgraderError::NoSuchEntrypoint(entrypoint.clone()),
+            ),
+        });
+    };
     // Enshrined-contract parameters are externally supplied, so forged
     // lazy-storage ids must be rejected.
-    typecheck_value(value, ctx, ty, AllowForgedLazyStorageId::No)
-        .map_err(|e| TransferError::GatewayError(format!("Invalid parameters: {e}")))
+    typecheck_value(value, ctx, ty, AllowForgedLazyStorageId::No).map_err(|e| {
+        match contract {
+            EnshrinedContracts::TezosXGateway => {
+                TransferError::GatewayError(format!("Invalid parameters: {e}"))
+            }
+            EnshrinedContracts::Upgrader if e.is_out_of_gas() => {
+                TransferError::OutOfGas(OutOfGas)
+            }
+            EnshrinedContracts::Upgrader => {
+                TransferError::Upgrader(UpgraderError::BadContractParameter(
+                    Contract::Originated(ContractKt1Hash::from(UPGRADER_ADDRESS)),
+                ))
+            }
+        }
+    })
 }
 
 pub(crate) fn execute_enshrined_contract<'a, 'host, Host>(
@@ -348,7 +386,32 @@ where
                 .into())
             }
         }
+        // `%upgrade` is its only entrypoint: the typecheck refused the others.
+        EnshrinedContracts::Upgrader => {
+            upgrade(ctx).map_err(|e| TransferError::Upgrader(e).into())
+        }
     }
+}
+
+/// `%upgrade`: checks that the implicit account which calls the upgrader
+/// calls it directly, without tez.
+fn upgrade<'a>(
+    ctx: &mut impl CtxTrait<'a>,
+) -> Result<Vec<OperationInfo<'a>>, UpgraderError> {
+    let amount = ctx.amount();
+    if amount != 0 {
+        return Err(UpgraderError::NonZeroAmount { amount });
+    }
+    let source = ctx.source();
+    let sender = ctx.sender();
+    // This refuses every NAC too: its source is the null account, never its
+    // sender.
+    if sender != AddressHash::Implicit(source.clone()) {
+        return Err(UpgraderError::NotDirectCall { sender, source });
+    }
+    // TODO: https://linear.app/tezos/issue/ENG-790
+    // Install the keyring of the account and its rescue key.
+    Err(UpgraderError::NotImplemented)
 }
 
 // ── Gateway gas constants (milligas) ─────────────────────────────────
@@ -2434,6 +2497,12 @@ pub(crate) fn get_enshrined_contract_entrypoint(
             );
             Some(entrypoints)
         }
+        // %upgrade: pair key (pair signature signature)
+        //   (rescue key, (proof of possession, acknowledgment))
+        EnshrinedContracts::Upgrader => Some(HashMap::from([(
+            Entrypoint::try_from("upgrade").ok()?,
+            Type::new_pair(Type::Key, Type::new_pair(Type::Signature, Type::Signature)),
+        )])),
     }
 }
 
@@ -4089,16 +4158,6 @@ pub(crate) mod tests {
         let non_enshrined = ContractKt1Hash::try_from_bytes(&[0x01; 20]).unwrap();
         assert!(!is_enshrined(&non_enshrined));
         assert_eq!(from_kt1(&non_enshrined), None);
-    }
-
-    #[test]
-    fn test_enshrined_prefix_mismatch() {
-        // Starts with ENSHRINED_PREFIX but doesn't match either contract
-        let mut bytes = ENSHRINED_PREFIX.to_vec();
-        bytes.extend_from_slice(&[0x99; 14]);
-        let contract = ContractKt1Hash::try_from_bytes(&bytes).unwrap();
-        assert!(!is_enshrined(&contract));
-        assert_eq!(from_kt1(&contract), None);
     }
 
     // --- Gateway entrypoint edge cases ---

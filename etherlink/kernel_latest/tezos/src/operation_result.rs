@@ -11,7 +11,7 @@ use crate::operation::{
     OperationContent, OriginationContent, RevealContent, TransferContent,
 };
 use crate::protocol::TARGET_TEZOS_PROTOCOL;
-use mir::ast::Entrypoint;
+use mir::ast::{ByteReprTrait, Entrypoint};
 use mir::gas;
 /// The whole module is inspired of `src/proto_alpha/lib_protocol/apply_result.ml` to represent the result of an operation
 /// In Tezlink, operation is equivalent to manager operation because there is no other type of operation that interests us.
@@ -298,6 +298,83 @@ pub fn keyring_failwith(reason: &str) -> mir::interpreter::InterpretError {
     ))
 }
 
+/// Why a call to the upgrader fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpgraderError {
+    NoSuchEntrypoint(Entrypoint),
+    /// The parameter does not have the type of the entrypoint.
+    BadContractParameter(Contract),
+    NonZeroAmount {
+        amount: i64,
+    },
+    NotDirectCall {
+        sender: mir::ast::AddressHash,
+        source: PublicKeyHash,
+    },
+    NotImplemented,
+}
+
+// Written by hand: `thiserror` takes a field named `source` for the cause.
+impl std::fmt::Display for UpgraderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UpgraderError::NoSuchEntrypoint(entrypoint) => {
+                write!(f, "The upgrader has no entrypoint {entrypoint}.")
+            }
+            UpgraderError::BadContractParameter(contract) => {
+                write!(f, "The parameter given to the upgrader {contract} is ill-typed.")
+            }
+            UpgraderError::NonZeroAmount { amount } => {
+                write!(f, "The upgrader was called with {amount} mutez instead of 0.")
+            }
+            UpgraderError::NotDirectCall { sender, source } => write!(
+                f,
+                "The upgrader was called by {} in an operation of {source}: it only upgrades an implicit account which calls it directly.",
+                sender.to_base58_check()
+            ),
+            UpgraderError::NotImplemented => {
+                write!(f, "The upgrade of accounts is not implemented yet.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for UpgraderError {}
+
+impl UpgraderError {
+    fn to_l1_error(&self) -> L1Error {
+        use ErrorKind::*;
+        match self {
+            UpgraderError::NoSuchEntrypoint(entrypoint) => L1Error::new(
+                Permanent,
+                "michelson_v1.no_such_entrypoint",
+                vec![("entrypoint", entrypoint.to_string())],
+            ),
+            UpgraderError::BadContractParameter(contract) => L1Error::new(
+                Permanent,
+                "michelson_v1.bad_contract_parameter",
+                vec![("contract", contract.to_string())],
+            ),
+            UpgraderError::NonZeroAmount { amount } => L1Error::new(
+                Permanent,
+                "upgrader.non_zero_amount",
+                vec![("amount", amount.to_string())],
+            ),
+            UpgraderError::NotDirectCall { sender, source } => L1Error::new(
+                Permanent,
+                "upgrader.not_direct_call",
+                vec![
+                    ("sender", sender.to_base58_check()),
+                    ("source", source.to_string()),
+                ],
+            ),
+            UpgraderError::NotImplemented => {
+                L1Error::tezosx_internal(Permanent, "upgrader.not_implemented", self)
+            }
+        }
+    }
+}
+
 #[derive(Error, PartialEq, Eq)]
 pub enum TransferError {
     #[error(transparent)]
@@ -357,6 +434,8 @@ pub enum TransferError {
     /// No account can have this address (tz6).
     #[error("{0} cannot be the address of an account")]
     ForbiddenImplicitAccount(PublicKeyHash),
+    #[error(transparent)]
+    Upgrader(UpgraderError),
     /// MIR's `VIEW` opcode reached a synthetic enshrined-view dispatch
     /// (today: the gateway's `staticcall_evm`) and the peer runtime
     /// returned a 5xx or could not be reached. Distinct from the
@@ -914,6 +993,7 @@ impl TransferError {
                     mir::interpreter::InterpretError::ForbiddenImplicitAccount(pkh),
                 ),
             ) => L1Error::forbidden_implicit_account(pkh),
+            TransferError::Upgrader(error) => error.to_l1_error(),
             TransferError::OutOfGas(_) => L1Error::gas_exhausted(),
             TransferError::MichelineSerializationError(_) => fallback(
                 ErrorKind::Permanent,
@@ -2436,6 +2516,64 @@ mod tests {
             )
         );
         assert_eq!(error.persisted_len(), encoded.len());
+    }
+
+    #[test]
+    fn the_errors_of_the_upgrader_are_encoded_as_on_l1() {
+        let error = ApplyOperationError::Transfer(TransferError::Upgrader(
+            UpgraderError::NonZeroAmount { amount: 1 },
+        ));
+        assert_eq!(
+            encode_error(&error),
+            expected_object("permanent", "upgrader.non_zero_amount", &[("amount", "1")])
+        );
+        let error = ApplyOperationError::Transfer(TransferError::Upgrader(
+            UpgraderError::NotDirectCall {
+                sender: mir::ast::AddressHash::from_base58_check(
+                    "KT1RJ6PbjHpwc3M5rw5s2Nbmefwbuwbdxton",
+                )
+                .unwrap(),
+                source: PublicKeyHash::from_b58check(
+                    "tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx",
+                )
+                .unwrap(),
+            },
+        ));
+        assert_eq!(
+            encode_error(&error),
+            expected_object(
+                "permanent",
+                "upgrader.not_direct_call",
+                &[
+                    ("sender", "KT1RJ6PbjHpwc3M5rw5s2Nbmefwbuwbdxton"),
+                    ("source", "tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx"),
+                ],
+            )
+        );
+        let error = ApplyOperationError::Transfer(TransferError::Upgrader(
+            UpgraderError::NoSuchEntrypoint(Entrypoint::default()),
+        ));
+        assert_eq!(
+            encode_error(&error),
+            expected_object(
+                "permanent",
+                "michelson_v1.no_such_entrypoint",
+                &[("entrypoint", "default")],
+            )
+        );
+        let error = ApplyOperationError::Transfer(TransferError::Upgrader(
+            UpgraderError::BadContractParameter(
+                Contract::from_b58check("KT1UpgradeToStatefuLAccountNow2YZN5k").unwrap(),
+            ),
+        ));
+        assert_eq!(
+            encode_error(&error),
+            expected_object(
+                "permanent",
+                "michelson_v1.bad_contract_parameter",
+                &[("contract", "KT1UpgradeToStatefuLAccountNow2YZN5k")],
+            )
+        );
     }
 
     #[test]

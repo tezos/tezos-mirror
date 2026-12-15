@@ -220,6 +220,7 @@ mod tests {
         let entrypoints = get_contract_entrypoint(
             rk.tez_accounts(),
             &AddressHash::Kt1(kt1),
+            false,
             &mut Gas::default(),
         )
         .expect("alias entrypoints resolve to the shared forwarder");

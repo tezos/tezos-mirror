@@ -925,6 +925,7 @@ fn handle_query_entrypoints_to(
     let entrypoints = tezos_execution::get_contract_entrypoint(
         tez_accounts,
         &address,
+        crate::storage::enable_stateful_accounts(base),
         &mut Gas::unmetered(),
     );
     let views = tezos_execution::get_enshrined_contract_views(tez_accounts, &address)
@@ -1786,6 +1787,45 @@ mod tests {
         tezosx_michelson_entrypoints_fn(rk.tez_accounts(), &mut base);
         base.get(&TEZOSX_ENTRYPOINTS_RESULT_KEY)
             .expect("entrypoints result should have been written")
+    }
+
+    // The upgrader, queried with stateful accounts enabled or not.
+    fn query_upgrader(stateful_accounts_enabled: bool) -> Option<Vec<u8>> {
+        let mut host = MockKernelHost::default();
+        let mut base = load_base(&mut host).unwrap();
+        base.set(
+            &TEZOSX_ENTRYPOINTS_INPUT_KEY,
+            EnshrinedContracts::Upgrader.address_hash_bytes(),
+        )
+        .expect("write input");
+        if stateful_accounts_enabled {
+            base.set(
+                &crate::evm_node_entrypoint::Key::from_static(
+                    b"/feature_flags/enable_stateful_accounts",
+                ),
+                [],
+            )
+            .expect("write flag");
+        }
+        let rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        tezosx_michelson_entrypoints_fn(rk.tez_accounts(), &mut base);
+        base.get(&TEZOSX_ENTRYPOINTS_RESULT_KEY)
+    }
+
+    #[test]
+    fn test_entrypoints_query_upgrader() {
+        let result = query_upgrader(true).expect("the upgrader is described");
+        let (entries, views) =
+            decode_result(&result).expect("the upgrader has entrypoints");
+        assert_eq!(entries.len(), 1);
+        assert!(entries.contains_key("upgrade"));
+        assert!(views.is_empty());
+    }
+
+    #[test]
+    fn the_upgrader_is_not_described_without_stateful_accounts() {
+        // RLP empty list: 0xc0, as for an unknown contract.
+        assert_eq!(query_upgrader(false), Some(vec![0xc0]));
     }
 
     #[test]

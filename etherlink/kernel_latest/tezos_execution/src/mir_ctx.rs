@@ -120,7 +120,7 @@ pub struct TcCtx<'operation, 'host, Host: KeySpaceLoader> {
     /// holds this context, so the two cannot both borrow it.
     pub temporary_big_map_id_allocator: TemporaryBigMapIdAllocator,
     /// Whether implicit accounts may become stateful: without it, scripts
-    /// cannot use SLH-DSA.
+    /// cannot use SLH-DSA and the upgrader does not exist.
     pub stateful_accounts_enabled: bool,
 }
 
@@ -260,6 +260,7 @@ impl<'a, 'host, Host: KeySpaceLoader> TypecheckingCtx<'a> for TcCtx<'a, 'host, H
         get_contract_entrypoint_metered(
             self.rk.tez_accounts(),
             address,
+            self.stateful_accounts_enabled,
             self.operation_gas,
         )
     }
@@ -732,6 +733,7 @@ pub fn enshrined_synthetic_views(
                 Type::new_option(Type::new_pair(Type::Nat, Type::String)),
             ),
         ],
+        crate::enshrined_contracts::EnshrinedContracts::Upgrader => vec![],
     }
 }
 
@@ -3191,7 +3193,10 @@ pub mod tests {
         // Recover each enshrined contract's KT1 from its 22-byte
         // address-hash encoding (`[0x01][20-byte hash][0x00]`).
         let arena = Arena::new();
-        for contract in [EnshrinedContracts::TezosXGateway] {
+        for contract in [
+            EnshrinedContracts::TezosXGateway,
+            EnshrinedContracts::Upgrader,
+        ] {
             let bytes = contract.address_hash_bytes();
             let kt1 = ContractKt1Hash::try_from_bytes(&bytes[1..21]).unwrap();
             for (name, _, _) in enshrined_synthetic_views(contract) {
