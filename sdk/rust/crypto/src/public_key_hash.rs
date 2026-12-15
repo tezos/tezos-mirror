@@ -10,6 +10,8 @@ use tezos_data_encoding::encoding::HasEncoding;
 use tezos_data_encoding::nom::NomReader;
 
 use crate::base58::{FromBase58Check, FromBase58CheckError};
+#[cfg(feature = "slh-dsa")]
+use crate::hash::ContractTz6Hash;
 use crate::hash::{
     ContractTz1Hash, ContractTz2Hash, ContractTz3Hash, ContractTz4Hash, HashTrait, HashType,
 };
@@ -25,6 +27,10 @@ pub enum PublicKeyHash {
     P256(ContractTz3Hash),
     /// Tz4-contract
     Bls(ContractTz4Hash),
+    #[cfg(feature = "slh-dsa")]
+    /// Tz6-contract, with the tag of Octez
+    #[encoding(tag = 5)]
+    SlhDsa(ContractTz6Hash),
 }
 
 impl Display for PublicKeyHash {
@@ -34,6 +40,8 @@ impl Display for PublicKeyHash {
             Self::Secp256k1(tz2) => write!(f, "{tz2}"),
             Self::P256(tz3) => write!(f, "{tz3}"),
             Self::Bls(tz4) => write!(f, "{tz4}"),
+            #[cfg(feature = "slh-dsa")]
+            Self::SlhDsa(tz6) => write!(f, "{tz6}"),
         }
     }
 }
@@ -57,6 +65,10 @@ impl PublicKeyHash {
             _ if bytes.starts_with(HashType::ContractTz4Hash.base58check_prefix()) => {
                 Ok(PublicKeyHash::Bls(ContractTz4Hash::from_b58check(data)?))
             }
+            #[cfg(feature = "slh-dsa")]
+            _ if bytes.starts_with(HashType::ContractTz6Hash.base58check_prefix()) => {
+                Ok(PublicKeyHash::SlhDsa(ContractTz6Hash::from_b58check(data)?))
+            }
             _ => Err(FromBase58CheckError::InvalidBase58),
         }
     }
@@ -68,6 +80,8 @@ impl PublicKeyHash {
             Self::Secp256k1(tz2) => tz2.to_b58check(),
             Self::P256(tz3) => tz3.to_b58check(),
             Self::Bls(tz4) => tz4.to_b58check(),
+            #[cfg(feature = "slh-dsa")]
+            Self::SlhDsa(tz6) => tz6.to_b58check(),
         }
     }
 }
@@ -79,6 +93,8 @@ impl From<PublicKeyHash> for [u8; PublicKeyHash::SIZE] {
             PublicKeyHash::Secp256k1(tz2) => tz2.into(),
             PublicKeyHash::P256(tz3) => tz3.into(),
             PublicKeyHash::Bls(tz4) => tz4.into(),
+            #[cfg(feature = "slh-dsa")]
+            PublicKeyHash::SlhDsa(tz6) => tz6.into(),
         }
     }
 }
@@ -90,6 +106,8 @@ impl From<PublicKeyHash> for Vec<u8> {
             PublicKeyHash::Secp256k1(tz2) => tz2.into(),
             PublicKeyHash::P256(tz3) => tz3.into(),
             PublicKeyHash::Bls(tz4) => tz4.into(),
+            #[cfg(feature = "slh-dsa")]
+            PublicKeyHash::SlhDsa(tz6) => tz6.into(),
         }
     }
 }

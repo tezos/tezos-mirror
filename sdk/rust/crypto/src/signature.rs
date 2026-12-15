@@ -16,6 +16,8 @@ use crate::hash::{
     Ed25519Signature, FromBytesError, HashTrait, HashType, P256Signature, Secp256k1Signature,
     UnknownSignature,
 };
+#[cfg(feature = "slh-dsa")]
+use crate::slh_dsa::SlhDsaSignature;
 use nom::Err;
 use serde::{Deserialize, Serialize};
 use tezos_data_encoding::enc::{BinResult, BinWriter};
@@ -33,6 +35,8 @@ pub enum Signature {
     P256(P256Signature),
     #[cfg(feature = "bls")]
     Bls(BlsSignature),
+    #[cfg(feature = "slh-dsa")]
+    SlhDsa(SlhDsaSignature),
     Unknown(UnknownSignature),
 }
 
@@ -66,6 +70,10 @@ impl Signature {
         if data.starts_with("BLsig") {
             return Ok(Signature::Bls(BlsSignature::from_b58check(data)?));
         }
+        #[cfg(feature = "slh-dsa")]
+        if data.starts_with("SLsig") {
+            return Ok(Signature::SlhDsa(SlhDsaSignature::from_b58check(data)?));
+        }
         if data.starts_with("edsig") {
             Ok(Signature::Ed25519(Ed25519Signature::from_b58check(data)?))
         } else if data.starts_with("spsig1") {
@@ -86,6 +94,8 @@ impl Signature {
             Self::P256(s) => s.to_b58check(),
             #[cfg(feature = "bls")]
             Self::Bls(s) => s.to_b58check(),
+            #[cfg(feature = "slh-dsa")]
+            Self::SlhDsa(s) => s.to_b58check(),
             Self::Unknown(s) => s.to_b58check(),
         }
     }
@@ -105,6 +115,8 @@ impl Signature {
             Self::P256(_) => HashType::P256Signature,
             #[cfg(feature = "bls")]
             Self::Bls(_) => HashType::BlsSignature,
+            #[cfg(feature = "slh-dsa")]
+            Self::SlhDsa(_) => HashType::SlhDsaSignature,
             Self::Unknown(_) => HashType::UnknownSignature,
         }
     }
@@ -116,6 +128,8 @@ impl Signature {
                 .map_err(|_| crate::CryptoError::InvalidSignature),
             #[cfg(feature = "bls")]
             Self::Bls(s) => blst::min_pk::Signature::try_from(s).map(|_| ()),
+            #[cfg(feature = "slh-dsa")]
+            Self::SlhDsa(_) => Ok(()),
             Self::Ed25519(_) | Self::P256(_) | Self::Unknown(_) => Ok(()),
         }
     }
@@ -129,6 +143,8 @@ impl AsRef<[u8]> for Signature {
             Self::P256(s) => s.as_ref(),
             #[cfg(feature = "bls")]
             Self::Bls(s) => s.as_ref(),
+            #[cfg(feature = "slh-dsa")]
+            Self::SlhDsa(s) => s.as_ref(),
             Self::Unknown(s) => s.as_ref(),
         }
     }
@@ -142,6 +158,8 @@ impl From<Signature> for Vec<u8> {
             Signature::P256(s) => s.into(),
             #[cfg(feature = "bls")]
             Signature::Bls(s) => s.into(),
+            #[cfg(feature = "slh-dsa")]
+            Signature::SlhDsa(s) => s.into(),
             Signature::Unknown(s) => s.into(),
         }
     }
@@ -155,6 +173,10 @@ impl TryFrom<Vec<u8>> for Signature {
         if hash.len() == BlsSignature::SIZE {
             return Ok(Signature::Bls(BlsSignature::try_from(hash)?));
         }
+        #[cfg(feature = "slh-dsa")]
+        if hash.len() == SlhDsaSignature::SIZE {
+            return Ok(Signature::SlhDsa(SlhDsaSignature::try_from(hash)?));
+        }
         Ok(Signature::Unknown(UnknownSignature::try_from(hash)?))
     }
 }
@@ -166,6 +188,10 @@ impl TryFrom<&[u8]> for Signature {
         #[cfg(feature = "bls")]
         if let Ok(s) = BlsSignature::try_from(hash) {
             return Ok(Signature::Bls(s));
+        }
+        #[cfg(feature = "slh-dsa")]
+        if let Ok(s) = SlhDsaSignature::try_from(hash) {
+            return Ok(Signature::SlhDsa(s));
         }
         Ok(Signature::Unknown(UnknownSignature::try_from(hash)?))
     }
@@ -208,6 +234,8 @@ from_s_for_sig!(Secp256k1Signature, Secp256k1);
 from_s_for_sig!(P256Signature, P256);
 #[cfg(feature = "bls")]
 from_s_for_sig!(BlsSignature, Bls);
+#[cfg(feature = "slh-dsa")]
+from_s_for_sig!(SlhDsaSignature, SlhDsa);
 from_s_for_sig!(UnknownSignature, Unknown);
 
 #[derive(Debug, Error, PartialEq, Eq, Clone)]
@@ -247,6 +275,18 @@ impl TryFrom<Signature> for BlsSignature {
     }
 }
 
+#[cfg(feature = "slh-dsa")]
+impl TryFrom<Signature> for SlhDsaSignature {
+    type Error = TryFromSignatureError;
+
+    fn try_from(s: Signature) -> Result<Self, Self::Error> {
+        match s {
+            Signature::SlhDsa(s) => Ok(s),
+            s => Err(Self::Error::InvalidKind(s.hash_type())),
+        }
+    }
+}
+
 impl TryFrom<Signature> for UnknownSignature {
     type Error = TryFromSignatureError;
 
@@ -258,6 +298,8 @@ impl TryFrom<Signature> for UnknownSignature {
             Signature::Unknown(s) => Ok(s),
             #[cfg(feature = "bls")]
             Signature::Bls(_) => Err(Self::Error::InvalidKind(BlsSignature::hash_type())),
+            #[cfg(feature = "slh-dsa")]
+            Signature::SlhDsa(_) => Err(Self::Error::InvalidKind(HashType::SlhDsaSignature)),
         }
     }
 }
