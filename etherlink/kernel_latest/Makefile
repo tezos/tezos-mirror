@@ -79,6 +79,9 @@ test:
 # Rust's max stack size.
 	@RUST_MIN_STACK=104857600 RUST_TEST_THREADS=1 cargo test --features testing ${TESTNAME}
 	@cargo test -p tezos-evm-runtime-latest --no-default-features --lib ${TESTNAME}
+# No crate of the workspace enables the 'bls' feature of this one: the first
+# run above skips its BLS tests.
+	@RUST_MIN_STACK=104857600 cargo test -p tezos-execution-latest --features bls --lib ${TESTNAME}
 
 .PHONY: check
 check:
