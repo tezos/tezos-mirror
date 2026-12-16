@@ -42,6 +42,7 @@ depends: [
   "octez-performance-metrics"
 ]
 conflicts: [
+  "prettym" { >= "0.0.4" }
   "websocket"
 ]
 build: [

@@ -18,7 +18,7 @@
     # ci-check-version-sh-lock app enforces this.
     opam-repository = {
       flake = false;
-      url = "github:ocaml/opam-repository/4b7fffe3880d54b35a7e3b5a2101260356bca8c9";
+      url = "github:ocaml/opam-repository/d7820b76e9e4359f87fecaf673192ee4da296b54";
     };
 
     # This library helps us build OCaml packages and dependencies.

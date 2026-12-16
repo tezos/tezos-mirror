@@ -19,6 +19,9 @@ depends: [
   "dream" { >= "1.0.0~alpha8-octez" }
   "tezos-openapi"
 ]
+conflicts: [
+  "prettym" { >= "0.0.4" }
+]
 build: [
   ["rm" "-rf" "vendors" "contrib"]
   ["dune" "build" "-p" name "-j" jobs]

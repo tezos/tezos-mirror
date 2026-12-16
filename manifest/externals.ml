@@ -319,7 +319,10 @@ let tar_unix = external_lib "tar-unix" V.(at_least "2.0.1" && less_than "3.0.0")
 
 let terminal = external_lib "terminal" V.True
 
-let tls_lwt = external_lib "tls-lwt" V.(at_least "1.0.4")
+(* tls 2.1.0 adds the keyUsage and extendedKeyUsage checks of certificates
+   (OSEC-2026-06 for clients, OSEC-2026-07 for servers). tls-lwt and tls
+   share the same version numbers. *)
+let tls_lwt = external_lib "tls-lwt" V.(at_least "2.1.0")
 
 let trace = external_lib "trace" V.True
 
@@ -366,7 +369,8 @@ let tezt_lib =
 let tezt_core_lib =
   external_sublib tezt_lib "tezt.core" ~main_module:"Tezt_core"
 
-let x509 = external_lib "x509" V.(at_least "1.0.0")
+(* See [Conflicts.x509] for the upper bound. *)
+let x509 = external_lib "x509" V.(at_least "1.0.0" && less_than "1.1.0")
 
 let tezt_json_lib = external_sublib tezt_lib "tezt.json" ~main_module:"JSON"
 
@@ -379,6 +383,24 @@ module Conflicts = struct
   let checkseum = external_lib "checkseum" V.(exactly "0.5.0")
 
   let hacl_x25519 = external_lib "hacl_x25519" V.True
+
+  (* x509 is a transitive dependency of Octez, through tls, which the RPC
+     client uses for HTTPS. x509 1.0.x rejects certificate chains with an
+     intermediate CA that has a critical Name Constraints extension. Starting
+     with 1.1.0, x509 accepts them but does not fully enforce the constraints:
+     it ignores name forms other than DNS names and IP addresses (such as
+     directoryName), and a wildcard certificate can cover an excluded DNS name.
+     No release fixes this yet (1.2.1 is the latest at the time of writing).
+     Note that tls 2.1.4 and later require x509 >= 1.2.0, so this also limits
+     tls to 2.1.3. *)
+  let x509 = external_lib "x509" V.(at_least "1.1.0")
+
+  (* prettym is a transitive dependency of Octez through dream, which depends
+     on multipart_form. Starting with 0.0.4, prettym depends on bstr, whose
+     [Bstr.with_range] can create an invalid view of a buffer when the range
+     does not intersect the buffer. Nothing in Octez calls it, but we prefer
+     not to depend on bstr at all. *)
+  let prettym = external_lib "prettym" V.(at_least "0.0.4")
 end
 
 (* DEVELOPMENT-ONLY DEPENDENCIES *)

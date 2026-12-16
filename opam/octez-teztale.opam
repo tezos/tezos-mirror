@@ -24,9 +24,9 @@ depends: [
   "cmdliner" { >= "1.1.0" }
   "octez-rust-deps"
   "octez-shell-libs"
-  "tls-lwt" { >= "1.0.4" }
+  "tls-lwt" { >= "2.1.0" }
   "conduit-lwt-unix" { >= "7.1.0" }
-  "x509" { >= "1.0.0" }
+  "x509" { >= "1.0.0" & < "1.1.0" }
   "cohttp-lwt" { = "5.3.1~octez" }
 ]
 depopts: [

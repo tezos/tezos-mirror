@@ -20,7 +20,7 @@ depends: [
   "ambient-context-lwt" {= "0.1.1"}
   "angstrom" {= "0.16.1"}
   "asetmap" {= "0.8.1"}
-  "asn1-combinators" {= "0.3.2"}
+  "asn1-combinators" {= "0.3.3"}
   "astring" {= "0.8.5"}
   "atomic" {= "base"}
   "backoff" {= "0.1.1"}
@@ -39,16 +39,16 @@ depends: [
   "bigstring" {= "0.3"}
   "bigstringaf" {= "0.10.0"}
   "bisect_ppx" {= "2.8.3"}
-  "bos" {= "0.2.1"}
-  "ca-certs" {= "1.0.1"}
+  "bos" {= "0.3.0"}
+  "ca-certs" {= "1.0.3"}
   "camlp-streams" {= "5.0.1"}
-  "camlzip" {= "1.13"}
+  "camlzip" {= "1.14"}
   "caqti" {= "2.1.2"}
   "caqti-driver-postgresql" {= "2.1.2"}
   "caqti-driver-sqlite3" {= "2.1.1"}
-  "caqti-dynload" {= "2.0.1"}
+  "caqti-dynload" {= "2.3.0"}
   "caqti-lwt" {= "2.1.1"}
-  "checkseum" {= "0.5.2"}
+  "checkseum" {= "0.5.4"}
   "clap" {= "0.3.0"}
   "class_group_vdf" {= "0.0.5"}
   "cmdliner" {= "1.3.0"}
@@ -66,7 +66,7 @@ depends: [
   "conf-libev" {= "4-13"}
   "conf-libffi" {= "2.0.0"}
   "conf-libssl" {= "4"}
-  "conf-pkg-config" {= "4"}
+  "conf-pkg-config" {= "5"}
   "conf-postgresql" {= "2"}
   "conf-rust" {= "0.1"}
   "conf-sqlite3" {= "1"}
@@ -74,32 +74,31 @@ depends: [
   "conf-zlib" {= "1"}
   "conf-zstd" {= "1.3.8"}
   "cppo" {= "1.8.0"}
-  "crowbar" {= "0.2.1"}
-  "crunch" {= "4.0.0"}
+  "crowbar" {= "0.2.2"}
+  "crunch" {= "4.1.0"}
   "csexp" {= "1.5.2"}
-  "cstruct" {= "6.2.0"}
-  "cstruct-lwt" {= "6.2.0"}
-  "ctypes" {= "0.23.0"}
-  "ctypes-foreign" {= "0.23.0"}
-  "decompress" {= "1.5.3"}
-  "digestif" {= "1.3.0"}
+  "cstruct" {= "6.3.0"}
+  "cstruct-lwt" {= "6.3.0"}
+  "ctypes" {= "0.24.0"}
+  "ctypes-foreign" {= "0.24.0"}
+  "decompress" {= "1.6.1"}
+  "digestif" {= "1.4.2"}
   "dmap" {= "0.5"}
   "domain-local-await" {= "1.0.1"}
   "domain-name" {= "0.5.0"}
   "domainslib" {= "0.5.2"}
   "dream" {= "1.0.0~alpha8-octez"}
   "dream-httpaf" {= "1.0.0~alpha4-octez"}
-  "dream-pure" {= "1.0.0~alpha2"}
-  "dune" {= "3.24.2"}
-  "dune-build-info" {= "3.24.2"}
-  "dune-compiledb" {= "0.6.0"}
-  "dune-configurator" {= "3.24.2"}
+  "dream-pure" {= "1.0.0"}
+  "dune" {= "3.25.0"}
+  "dune-build-info" {= "3.25.0"}
+  "dune-configurator" {= "3.25.0"}
   "dune-private-libs" {= "3.20.2"}
   "dune-site" {= "3.20.2"}
-  "duration" {= "0.2.1"}
+  "duration" {= "0.3.1"}
   "dyn" {= "3.20.2"}
-  "eio" {= "1.3"}
-  "eio_main" {= "1.3"}
+  "eio" {= "1.6"}
+  "eio_posix" {= "1.6"}
   "either" {= "1.0.0"}
   "eqaf" {= "0.10"}
   "ezgzip" {= "0.2.3"}
@@ -134,17 +133,17 @@ depends: [
   "httpun-types" {= "0.1.0"}
   "httpun-ws" {= "0.2.0"}
   "index" {= "1.6.2"}
-  "integers" {= "0.7.0"}
+  "integers" {= "0.8.0"}
   "iomux" {= "0.4"}
-  "ipaddr" {= "5.6.1"}
-  "ipaddr-sexp" {= "5.6.1"}
+  "ipaddr" {= "5.6.2"}
+  "ipaddr-sexp" {= "5.6.2"}
   "jane-street-headers" {= "v0.16.0"}
-  "jingoo" {= "1.5.1"}
+  "jingoo" {= "1.5.4"}
   "jsonm" {= "1.0.2"}
   "jst-config" {= "v0.16.0"}
-  "kdf" {= "1.0.0"}
+  "kdf" {= "1.1.2"}
   "ke" {= "0.6"}
-  "lambda-term" {= "3.3.2"}
+  "lambda-term" {= "3.4.1"}
   "lambdasoup" {= "1.1.1"}
   "ledgerwallet" {= "0.4.1"}
   "logs" {= "0.7.0"}
@@ -155,18 +154,19 @@ depends: [
   "lwt-exit" {= "1.0"}
   "lwt-watcher" {= "0.2"}
   "lwt_eio" {= "0.5.1"}
-  "lwt_log" {= "1.1.2"}
+  "lwt_log" {= "1.1.3"}
   "lwt_ppx" {= "5.9.1"}
   "lwt_react" {= "1.2.0"}
   "lwt_ssl" {= "1.2.0"}
-  "macaddr" {= "5.6.1"}
+  "macaddr" {= "5.6.2"}
   "magic-mime" {= "1.3.1"}
   "markup" {= "1.0.3"}
   "memtrace" {= "0.2.3"}
-  "menhir" {= "20250912"}
-  "menhirCST" {= "20250912"}
-  "menhirLib" {= "20250912"}
-  "menhirSdk" {= "20250912"}
+  "menhir" {= "20260209"}
+  "menhirCST" {= "20260209"}
+  "menhirGLR" {= "20260209"}
+  "menhirLib" {= "20260209"}
+  "menhirSdk" {= "20260209"}
   "mew" {= "0.1.0"}
   "mew_vi" {= "0.5.0"}
   "mirage-clock" {= "4.2.0"}
@@ -175,10 +175,10 @@ depends: [
   "mirage-crypto-pk" {= "1.2.0"}
   "mirage-crypto-rng" {= "1.2.0"}
   "mirage-crypto-rng-lwt" {= "1.2.0"}
-  "mtime" {= "2.1.0"}
-  "multicore-magic" {= "2.3.1"}
-  "multipart_form" {= "0.7.0"}
-  "multipart_form-lwt" {= "0.7.0"}
+  "mtime" {= "2.2.0"}
+  "multicore-magic" {= "2.3.2"}
+  "multipart_form" {= "0.8.0"}
+  "multipart_form-lwt" {= "0.8.0"}
   "num" {= "1.6"}
   "ocaml" {= "5.3.0"}
   "ocaml-base-compiler" {= "5.3.0"}
@@ -187,7 +187,7 @@ depends: [
   "ocaml-config" {= "3"}
   "ocaml-options-vanilla" {= "1"}
   "ocaml-syntax-shims" {= "1.0.0"}
-  "ocaml-version" {= "4.0.3"}
+  "ocaml-version" {= "4.1.6"}
   "ocamlbuild" {= "0.16.1"}
   "ocamlfind" {= "1.9.8"}
   "ocamlformat" {= "0.27.0"}
@@ -201,12 +201,11 @@ depends: [
   "opentelemetry" {= "0.12"}
   "opentelemetry-client-cohttp-lwt" {= "0.12"}
   "opentelemetry-lwt" {= "0.12"}
-  "optint" {= "0.3.0"}
+  "optint" {= "0.3.1"}
   "ordering" {= "3.20.2"}
-  "parsexp" {= "v0.16.0"}
   "pbrt" {= "3.1.1"}
   "pecu" {= "0.7"}
-  "postgresql" {= "5.3.2"}
+  "postgresql" {= "5.2.0"}
   "pp" {= "2.0.0"}
   "pprint" {= "20230830"}
   "ppx_assert" {= "v0.16.0"}
@@ -220,7 +219,7 @@ depends: [
   "ppx_globalize" {= "v0.16.0"}
   "ppx_hash" {= "v0.16.0"}
   "ppx_here" {= "v0.16.0"}
-  "ppx_import" {= "1.12.0"}
+  "ppx_import" {= "1.13.0"}
   "ppx_inline_test" {= "v0.16.1"}
   "ppx_optcomp" {= "v0.16.0"}
   "ppx_repr" {= "0.7.0"}
@@ -236,8 +235,8 @@ depends: [
   "ptime" {= "1.2.0"}
   "pure-splitmix" {= "0.3"}
   "pyml" {= "20250807"}
-  "qcheck-alcotest" {= "0.26"}
-  "qcheck-core" {= "0.26"}
+  "qcheck-alcotest" {= "0.27"}
+  "qcheck-core" {= "0.27"}
   "re" {= "1.14.0"}
   "react" {= "1.2.2"}
   "repr" {= "0.7.0"}
@@ -252,7 +251,6 @@ depends: [
   "semaphore-compat" {= "1.0.2"}
   "seq" {= "base"}
   "seqes" {= "0.4"}
-  "sexplib" {= "v0.16.0"}
   "sexplib0" {= "v0.16.0"}
   "sqlite3" {= "5.3.1"}
   "ssl" {= "0.8.1"}
@@ -270,17 +268,17 @@ depends: [
   "thread-local-storage" {= "0.2"}
   "thread-table" {= "1.0.0"}
   "time_now" {= "v0.16.0"}
-  "tls" {= "2.0.3"}
-  "tls-lwt" {= "2.0.3"}
-  "topkg" {= "1.1.0"}
+  "tls" {= "2.1.3"}
+  "tls-lwt" {= "2.1.3"}
+  "topkg" {= "1.1.1"}
   "trie" {= "1.0.0"}
   "uchar" {= "0.0.2"}
-  "unstrctrd" {= "0.4"}
+  "unstrctrd" {= "0.5"}
   "uri" {= "4.4.0"}
   "uri-sexp" {= "4.4.0"}
-  "uucp" {= "17.0.0"}
+  "uucp" {= "18.0.0"}
   "uuidm" {= "0.9.10"}
-  "uuseg" {= "17.0.0"}
+  "uuseg" {= "18.0.0"}
   "uutf" {= "1.0.4"}
   "vector" {= "1.0.0"}
   "x509" {= "1.0.6"}
@@ -297,6 +295,7 @@ conflicts: [
   "json_data_encoding_browser"
   "json_data_encoding_bson"
   "lwt_domain"
+  "prettym" {>= "0.0.4"}
   "prometheus"
   "prometheus-app"
   "resto"
@@ -309,6 +308,7 @@ conflicts: [
   "resto-json"
   "result" {< "1.5"}
   "websocket"
+  "x509" {>= "1.1.0"}
 ]
 available: os-family != "windows"
 dev-repo: "git+https://gitlab.com/tezos/tezos.git"

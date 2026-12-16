@@ -396,6 +396,7 @@ let evm_node_lib_dev =
         evm_node_sqlite_receipt_bloom;
         octez_sqlite_zstd;
       ]
+    ~conflicts:[Conflicts.prettym]
 
 let floodgate_lib =
   private_lib
@@ -812,6 +813,7 @@ let _fa_bridge_watchtower =
         dream;
         octez_openapi;
       ]
+    ~conflicts:[Conflicts.prettym]
     ~dune:
       Dune.
         [

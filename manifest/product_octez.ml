@@ -3016,6 +3016,7 @@ let tezt_cloud =
         dream;
         data_encoding;
       ]
+    ~conflicts:[Conflicts.prettym]
 
 let tezt_tezos =
   public_lib
@@ -5052,6 +5053,7 @@ let octez_rpc_http_client_unix =
         octez_rpc_http_client |> open_;
       ]
     ~modules:["RPC_client_unix"]
+    ~conflicts:[Conflicts.x509]
 
 let octez_rpc_http_server =
   octez_lib

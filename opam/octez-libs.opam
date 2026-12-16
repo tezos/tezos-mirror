@@ -110,6 +110,7 @@ conflicts: [
   "resto-directory"
   "resto-json"
   "result" { < "1.5" }
+  "x509" { >= "1.1.0" }
 ]
 build: [
   ["rm" "-rf" "vendors" "contrib"]
