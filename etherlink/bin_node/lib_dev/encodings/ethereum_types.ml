@@ -843,24 +843,24 @@ let block_from_rlp_v2 bytes =
               "0000000000000000000000000000000000000000000000000000000000000000"));
   }
 
-let empty_block_access_list_hash =
-  Hash (Hex "1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347")
+let zero_block_access_list_hash =
+  Hash (Hex "0000000000000000000000000000000000000000000000000000000000000000")
 
 let empty_requests_hash =
   Hash (Hex "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
 
 (* Blocks of the Amsterdam EVM version: same payload as version 2, plus the
    header fields introduced by Amsterdam. The kernel has no slots, so the slot
-   number is the block number. Block access lists are not produced, so the hash
-   of an empty list, [keccak256(rlp([]))], is returned for
-   [blockAccessListHash]. No execution requests are
-   produced either: [requestsHash] is the SHA-256 of the empty string. *)
+   number is the block number. Block access lists are not produced, so the zero
+   hash, which is the hash of no list, is returned for [blockAccessListHash].
+   No execution requests are produced either: [requestsHash] is the SHA-256 of
+   the empty string. *)
 let block_from_rlp_v3 bytes =
   let block = block_from_rlp_v2 bytes in
   {
     block with
     slotNumber = Some block.number;
-    blockAccessListHash = Some empty_block_access_list_hash;
+    blockAccessListHash = Some zero_block_access_list_hash;
     requestsHash = Some empty_requests_hash;
   }
 

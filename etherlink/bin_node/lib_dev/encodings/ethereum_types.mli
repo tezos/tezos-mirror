@@ -251,9 +251,10 @@ val block_encoding_without_amsterdam_fields :
 val amsterdam_fields_encoding :
   (quantity option * hash option * hash option) Data_encoding.t
 
-(** [keccak256(rlp([]))], the [blockAccessListHash] of the Amsterdam blocks:
-    the kernel does not produce block access lists. *)
-val empty_block_access_list_hash : hash
+(** The zero hash, the [blockAccessListHash] of the Amsterdam blocks: the kernel
+    does not produce block access lists, and the zero hash is not the hash of
+    any list. *)
+val zero_block_access_list_hash : hash
 
 (** [sha256("")], the [requestsHash] of the Amsterdam blocks: the kernel does
     not produce execution requests. *)
