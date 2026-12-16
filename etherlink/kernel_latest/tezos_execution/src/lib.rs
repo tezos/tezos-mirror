@@ -198,6 +198,7 @@ pub mod account_storage;
 // `mir::interpreter::compute_contract_address` directly.
 #[cfg(test)]
 mod address;
+pub mod authenticator;
 pub mod context;
 #[cfg(test)]
 pub(crate) mod counting_host;
@@ -11023,6 +11024,130 @@ mod tests {
             ),
             "Expected Successful Transfer operation result, got {:?}",
             receipts[0].receipt
+        );
+    }
+
+    /// Contracts call the view `%authenticate_manager` of a stateful account.
+    /// `VIEW` gives `None` for another account, name or type.
+    #[test]
+    fn contracts_authenticate_stateful_accounts() {
+        use crate::authenticator::tests::{full_keyring, SIGNED_BYTES, VECTORS};
+
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let (stateful, src) = (bootstrap1(), bootstrap2());
+        init_account(rk.tez_accounts_mut(), &src.pkh, 1_000_000);
+        reveal_account(rk.tez_accounts_mut(), &src);
+        context::implicit_from_public_key_hash(&stateful.pkh)
+            .unwrap()
+            .install_keyring(rk.tez_accounts_mut(), &full_keyring())
+            .unwrap();
+        let parser = Parser::new();
+        let encode = |m: Micheline| m.encode(&mut Gas::default()).unwrap().unwrap();
+        let mut counter = 0;
+        // `input` makes the input of the view from the signed bytes and the
+        // envelope.
+        let mut call = |input: &str,
+                        account: &PublicKeyHash,
+                        name: &str,
+                        ty: &str,
+                        envelope: &str| {
+            let caller = ContractKt1Hash::from_base58_check(CONTRACT_1).unwrap();
+            let script = format!(
+                "parameter (pair address bytes bytes) ; storage (option {ty}) ; \
+                 code {{ CAR ; UNPAIR ; SWAP ; {input} VIEW \"{name}\" {ty} ; \
+                 NIL operation ; PAIR }}"
+            );
+            let none = parser.parse("None").unwrap();
+            let account_storage =
+                init_contract(&mut rk, &caller, &script, &none, &0.into());
+            counter += 1;
+            let value = format!(
+                "Pair \"{}\" 0x{SIGNED_BYTES} 0x{envelope}",
+                account.to_b58check()
+            );
+            let operation = make_transfer_operation(
+                15,
+                counter,
+                21000,
+                500,
+                src.clone(),
+                0.into(),
+                Contract::Originated(caller),
+                Parameters {
+                    entrypoint: Entrypoint::default(),
+                    value: encode(Parser::new().parse(&value).unwrap()),
+                },
+            );
+            let receipts = ProcessedOperation::into_receipts(
+                validate_and_apply_operation(
+                    &mut rk,
+                    &NotWiredRegistry,
+                    &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                    operation,
+                    &block_ctx!(),
+                    false,
+                    None,
+                    None,
+                )
+                .unwrap(),
+            );
+            match receipts.into_iter().next().unwrap().receipt {
+                OperationResultSum::Transfer(OperationResult {
+                    result: ContentResult::Applied(_),
+                    ..
+                }) => {
+                    #[allow(clippy::disallowed_methods)]
+                    let storage = account_storage.storage(rk.tez_accounts()).unwrap();
+                    Ok(storage)
+                }
+                OperationResultSum::Transfer(OperationResult {
+                    result: ContentResult::Failed(errors),
+                    ..
+                }) => Err(errors.errors),
+                other => panic!("unexpected receipt: {other:?}"),
+            }
+        };
+        let some_unit = encode(parser.parse("Some Unit").unwrap());
+        let none = encode(parser.parse("None").unwrap());
+        let [ed, sp, _] = &VECTORS;
+        let view = "authenticate_manager";
+
+        assert_eq!(
+            call("", &stateful.pkh, view, "unit", ed.default),
+            Ok(some_unit.clone())
+        );
+        assert_eq!(
+            call("", &stateful.pkh, view, "unit", sp.named),
+            Ok(some_unit)
+        );
+        let refusal = mir::interpreter::InterpretError::failed_with_string(
+            "authenticator: bad_signature",
+        );
+        assert_eq!(
+            call("", &stateful.pkh, view, "unit", sp.default),
+            Err(vec![TransferError::MichelsonContractInterpretError(
+                refusal.into()
+            )
+            .into()])
+        );
+
+        assert_eq!(
+            call("", &src.pkh, view, "unit", ed.default),
+            Ok(none.clone())
+        );
+        assert_eq!(
+            call("", &stateful.pkh, "authenticate", "unit", ed.default),
+            Ok(none.clone())
+        );
+        assert_eq!(
+            call("", &stateful.pkh, view, "nat", ed.default),
+            Ok(none.clone())
+        );
+        // The input is the signed bytes alone.
+        assert_eq!(
+            call("CAR ;", &stateful.pkh, view, "unit", ed.default),
+            Ok(none)
         );
     }
 

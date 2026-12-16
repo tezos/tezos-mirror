@@ -265,6 +265,23 @@ pub trait CtxTrait<'a>: TypecheckingCtx<'a> {
         None
     }
 
+    /// Runs the view `name` of the implicit account `account` on `input`, of
+    /// type `arg_type`. `Ok(None)` makes `VIEW` push `None`: the account has
+    /// no such view, or not of these types.
+    ///
+    /// The result must be of type `return_type`. The implementation charges
+    /// the lookup and the view.
+    fn run_implicit_view(
+        &mut self,
+        _account: &PublicKeyHash,
+        _name: &str,
+        _input: &TypedValue<'a>,
+        _arg_type: &Type,
+        _return_type: &Type,
+    ) -> Result<Option<TypedValue<'a>>, crate::interpreter::InterpretError> {
+        Ok(None)
+    }
+
     /// Register an address and return its unique index, or return the existing
     /// index if already registered.
     fn index_address(

@@ -1398,7 +1398,7 @@ fn handle_step<'a, 'b>(
 /// `Ok(false)` on a genuine type mismatch (the caller pushes `None`, like
 /// L1's `return_none`), and `Err` for gas exhaustion / cost overflow, which
 /// abort the operation like L1 rather than collapsing into a `None` push.
-fn view_ty_eq(
+pub fn view_ty_eq(
     gas: &mut crate::gas::Gas,
     ty1: &Type,
     ty2: &Type,
@@ -1680,6 +1680,17 @@ fn interpret_step<'a, 'b>(
 
             let kt1 = match hash {
                 AddressHash::Kt1(kt1) => kt1,
+                AddressHash::Implicit(account) => {
+                    let result = ctx.run_implicit_view(
+                        &account,
+                        name,
+                        &input,
+                        arg_type,
+                        return_type,
+                    )?;
+                    stack.push(V::new_option(result));
+                    return Ok(StepResult::Done);
+                }
                 _ => {
                     stack.push(V::Option(None));
                     return Ok(StepResult::Done);
