@@ -488,25 +488,76 @@ script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 cd "${script_dir}"/..
 
 function alpha_rst() {
-  printf "Protocol Alpha
+  # Prints the initial changelog of protocol alpha, that is, an empty
+  # changelog with respect to protocol $1.
+  # $1: the name of the protocol alpha is compared with (e.g. Tallinn)
+  # $2: the name of the protocol $1 is compared with (e.g. Seoul)
+  # $3: the changelog page of $1, without extension (e.g. 024_tallinn)
+  # The notes for editors at the top of the page are the same as in
+  # docs/protocols/alpha.rst: update both together.
+  local template
+  template=$(
+    cat << 'EOF'
+.. TODO #2170: search shifted protocol name/number & adapt
+
+.. Notes for the editors of this changelog, humans and agents alike.
+
+   - Put each entry in the section of the topic it changes, in the
+     order of the sections below. A large feature may get its own
+     section, with ``^^^`` subsections if needed. Feature flags, and
+     their removal, go in "Protocol parameters" > "Feature flags",
+     even when the feature has its own section.
+   - Prefer short entries starting with a past-tense verb (Added,
+     Removed, Changed, Fixed...). For complex changes, use the sentence
+     structure that best explains their effect on users. End each
+     sentence with a period. Focus on what bakers, wallets, indexers
+     and tool developers can observe. Keep implementation details in
+     "Internal".
+   - Prefix with ``**Breaking change**`` every entry that may break a
+     tool or a setup: a removed or changed operation, receipt,
+     encoding, RPC, error (including its kind) or parametric constant.
+     Prefix deprecations with ``**Deprecation**``. Describe each of
+     them, with more context, in the section of this protocol in
+     docs/introduction/breaking_changes.rst. Pay attention to
+     everything that indexers such as TzKT parse: operations,
+     receipts, RPCs.
+   - Reference public tezos/tezos merge requests at the end of the
+     entry, as ``(MR :gl:`!12345`)``. Reference merge requests of the
+     private repository at the end of the entry, with one RST comment
+     per merge request,
+     ``.. MR: nomadic-labs/private/tezos!123``, since :gl: links to
+     tezos/tezos.
+   - Do not add an entry for a change to behaviour that was never
+     released, such as a fix of a feature added earlier in this
+     protocol: update the entry that introduced it, if any.
+   - Say in the section title or in the entry when a feature is under
+     a feature flag that is off on mainnet.
+   - No internal references (issue trackers, bug bounties) in entries.
+
+Protocol Alpha
 ==============
 
-This page documents the changes brought by protocol Alpha with respect
-to %s (see :ref:\`naming_convention\`).
+This page lists the changes brought by protocol Alpha with respect
+to @REFERENCE@ (see :ref:`naming_convention`).
+For the list of changes brought by @REFERENCE@ with respect to @PREVIOUS@, see :doc:`./@REFERENCE_PAGE@`.
 
-For changes brought by Quebec with respect to Paris, see :doc:\`../protocols/021_quebec\`.
+.. Once the announcement blog post is published, add:
+   For a higher-level overview of the most salient new features see the
+   `announcement blog <URL of the post>`__.
 
-The code can be found in directory :src:\`src/proto_alpha\` of the \`\`master\`\`
+An overview of breaking changes and deprecations introduced in
+protocol Alpha can be found :ref:`here <alpha_breaking_changes>`. These
+changes are also listed below in their respective topical section,
+tagged with **Breaking change** or **Deprecation**.
+
+The code can be found in directory :src:`src/proto_alpha` of the ``master``
 branch of Octez.
 
 Environment Version
 -------------------
 
-
-
 Smart Rollups
 -------------
-
 
 Data Availability Layer
 -----------------------
@@ -514,28 +565,29 @@ Data Availability Layer
 Adaptive Issuance
 -----------------
 
+Michelson
+---------
 
-Gas improvements
-----------------
-
-Breaking Changes
-----------------
+Gas changes
+-----------
 
 RPC Changes
 -----------
 
+Operations
+----------
+
 Operation receipts
 ------------------
-
 
 Errors
 ------
 
-
 Protocol parameters
 -------------------
 
-
+Feature flags
+^^^^^^^^^^^^^
 
 Bug Fixes
 ---------
@@ -545,9 +597,12 @@ Minor Changes
 
 Internal
 --------
-
-
-" "$1"
+EOF
+  )
+  template="${template//@REFERENCE_PAGE@/$3}"
+  template="${template//@REFERENCE@/$1}"
+  template="${template//@PREVIOUS@/$2}"
+  printf '%s\n' "${template}"
 }
 
 function sanity_check_before_script() {
@@ -2687,21 +2742,35 @@ succeeds. The rest of this page reproduces the changes brought by ${capitalized_
 #
 # DESCRIPTION:
 #   Regenerates docs/protocols/alpha.rst using the alpha_rst function
-#   with the new capitalized label.
+#   with the new capitalized label, the protocol alpha was compared with
+#   (read from the new changelog after the move or copy), and the page of
+#   the new protocol.
 #   When stabilising from an already snapshotted protocol, alpha is not the
 #   source of the new protocol and keeps its changes, which now apply with
-#   respect to the new protocol: only the reference protocol is updated.
+#   respect to the new protocol: only the reference protocol, and the link to
+#   its page, are updated.
 #
 # CREATES: 1 commit — "docs: reset docs/protocols/alpha.rst", or 0-1 commits —
 #          "docs: update the reference protocol of docs/protocols/alpha.rst"
 #          (conditional) when stabilising from a snapshotted protocol
 function docs_commit_05_reset_alpha_rst() {
   if [[ ${source_is_snapshotted} == true ]]; then
-    sed -i "s/^to ${capitalized_source} (see/to ${capitalized_label} (see/" \
+    sed -i \
+      -e "s/^to ${capitalized_source} (see/to ${capitalized_label} (see/" \
+      -e "s|^For the list of changes brought by ${capitalized_source} with respect to \(.*\), see :doc:\`\./[^\`]*\`\.|For the list of changes brought by ${capitalized_label} with respect to ${capitalized_source}, see :doc:\`./${new_versioned_name}\`.|" \
       "docs/protocols/alpha.rst"
     commit_if_changes "docs: update the reference protocol of docs/protocols/alpha.rst"
   else
-    alpha_rst "${capitalized_label}" > "docs/protocols/alpha.rst"
+    # The protocol alpha was compared with is the one the new protocol is
+    # compared with in its own page.
+    local previous changelog="docs/protocols/${new_versioned_name}.rst"
+    previous=$(sed -n "s/^to \(.*\) (see :ref:\`naming_convention\`).*/\1/p" \
+      "${changelog}" | head -n 1)
+    if [[ -z ${previous} ]]; then
+      warning "${changelog} does not say which protocol it is compared with: fix the introduction of the new docs/protocols/alpha.rst by hand"
+      previous="<previous protocol>"
+    fi
+    alpha_rst "${capitalized_label}" "${previous}" "${new_versioned_name}" > "docs/protocols/alpha.rst"
     commit "docs: reset docs/protocols/alpha.rst"
   fi
 }
@@ -3278,7 +3347,8 @@ function finalize_docs() {
       -e "s/Protocol ${protocol_source}/Protocol ${capitalized_doc_label}/g" \
       -e "s/protocol $(echo "${protocol_source}" | tr '[:lower:]' '[:upper:]')/protocol ${capitalized_doc_label}/g" \
       -e "s/Protocol $(echo "${protocol_source}" | tr '[:lower:]' '[:upper:]')/Protocol ${capitalized_doc_label}/g" \
-      -e "s@\.\./${protocol_source}/index@../${doc_label}/index@g" \
+      -e "s@\.\./${protocol_source}/@../${doc_label}/@g" \
+      -e "s/_${protocol_source}>/_${doc_label}>/g" \
       -e "s/_${protocol_source}_/_${doc_label}_/g" \
       -e "s/<${protocol_source}_/<${doc_label}_/g" \
       "${new_changelog}"
@@ -3303,6 +3373,8 @@ function finalize_docs() {
   log_blue "Updating docs/introduction/breaking_changes.rst"
   if [[ -f "docs/introduction/breaking_changes.rst" ]]; then
     sed -i.old \
+      -e "s@\.\./${protocol_source}/@../${doc_label}/@g" \
+      -e "s/_${protocol_source}>/_${doc_label}>/g" \
       -e "s/_${protocol_source}_/_${doc_label}_/g" \
       -e "s/<${protocol_source}_/<${doc_label}_/g" \
       -e "s/>${protocol_source}_/>${doc_label}_/g" \
@@ -3327,6 +3399,9 @@ function finalize_docs() {
     sed -i.old \
       -e "s/to ${protocol_source}/to ${capitalized_doc_label}/g" \
       -e "s/to $(echo "${protocol_source}" | tr '[:lower:]' '[:upper:]')/to ${capitalized_doc_label}/g" \
+      -e "s/brought by ${protocol_source} with/brought by ${capitalized_doc_label} with/g" \
+      -e "s/brought by $(echo "${protocol_source}" | tr '[:lower:]' '[:upper:]') with/brought by ${capitalized_doc_label} with/g" \
+      -e "s@:doc:\`\./${version}_${protocol_source}\`@:doc:\`./${version}_${doc_label}\`@g" \
       docs/protocols/alpha.rst
     commit_if_changes "docs: update docs/protocols/alpha.rst"
   fi
