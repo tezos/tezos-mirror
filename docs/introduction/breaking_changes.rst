@@ -20,6 +20,7 @@ current or recent protocols, protocol proposals, and Octez versions:
 - :ref:`ushuaia_breaking_changes`
 - :ref:`tallinn_breaking_changes`
 - :ref:`seoul_breaking_changes`
+- :ref:`v26_breaking_changes`
 - :ref:`v25_breaking_changes`
 - :ref:`v24_breaking_changes`
 - :ref:`v23_breaking_changes`
@@ -129,6 +130,45 @@ hard gas limit, also with ``unlimited_gas`` or a larger explicit ``gas``. A
 view that needs more gas than one operation can use now fails with a
 gas-exhaustion error, also with the ``--unlimited-gas`` or ``--gas`` options
 of ``octez-client``. See the :doc:`Octez changelog <../CHANGES>`.
+
+
+.. _v26_breaking_changes:
+
+Octez Version 26
+----------------
+
+:doc:`Full Octez Version 26 Changelog<../releases/version-26>`
+
+Removal of Octez packages
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Octez v26 no longer ships the Debian and Ubuntu packages nor the Homebrew
+formula, deprecated in Octez v25. See :ref:`octez_packages_v26` for the
+alternatives.
+
+Smart rollup node no longer in the Octez suite
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The Octez suite no longer ships ``octez-smart-rollup-node``. The node is
+`released on its own <https://octez.tezos.com/releases/octez-smart-rollup-node/>`__,
+from a dated tag ``octez-smart-rollup-node-vYYYYMMDD``. Install it with
+octez-manager, the standalone static binaries, or the
+``tezos/tezos-bare:octez-smart-rollup-node-latest`` Docker image; a
+docker-compose file is provided at :src:`scripts/docker/smart-rollup-node.yml`.
+The ``octez-smart-rollup-node`` Debian package is removed, like the other Octez
+packages. This mirrors how ``octez-evm-node`` is already released.
+
+Node metrics no longer served on the RPC listener
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The ``octez-node`` ``/metrics`` endpoint is no longer served on the
+``--rpc-addr`` (or ``--external-rpc-addr``) listener; querying
+``/metrics`` on the RPC port now returns ``404``. Metrics are served
+only by the dedicated metrics server enabled with ``--metrics-addr``.
+This removes an ACL bypass by which metrics were exposed even under the
+``secure`` RPC ACL policy, and aligns the node with the smart rollup and
+DAL nodes. Setups scraping ``/metrics`` on the RPC port must now run the
+node with ``--metrics-addr``.
 
 
 .. _ushuaia_breaking_changes:
@@ -521,30 +561,7 @@ Upcoming Octez Release
      "N/A" (unless there are already changes planned for the version
      after the newly released one, of course)
 
-Smart rollup node no longer in the Octez suite
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-The Octez suite no longer ships ``octez-smart-rollup-node``. The node is
-released on its own, from a dated tag ``octez-smart-rollup-node-vYYYYMMDD``, at
-https://octez.tezos.com/releases/octez-smart-rollup-node/. Install it with
-octez-manager, the standalone static binaries, or the
-``tezos/tezos-bare:octez-smart-rollup-node-latest`` Docker image; a
-docker-compose file is provided at :src:`scripts/docker/smart-rollup-node.yml`.
-The ``octez-smart-rollup-node`` Debian package is removed. The other Octez
-packages are deprecated, see :ref:`octez_packages_v25`. This mirrors how
-``octez-evm-node`` is already released.
-
-Node metrics no longer served on the RPC listener
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-The ``octez-node`` ``/metrics`` endpoint is no longer served on the
-``--rpc-addr`` (or ``--external-rpc-addr``) listener; querying
-``/metrics`` on the RPC port now returns ``404``. Metrics are served
-only by the dedicated metrics server enabled with ``--metrics-addr``.
-This removes an ACL bypass by which metrics were exposed even under the
-``secure`` RPC ACL policy, and aligns the node with the smart rollup and
-DAL nodes. Setups scraping ``/metrics`` on the RPC port must now run the
-node with ``--metrics-addr``.
+N/A
 
 
 .. _alpha_breaking_changes:

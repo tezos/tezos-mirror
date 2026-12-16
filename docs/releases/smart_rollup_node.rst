@@ -27,9 +27,9 @@ A release pipeline runs when you push a release tag. It produces:
   ``tezos/tezos-debug``, tagged ``octez-smart-rollup-node-vYYYYMMDD``. A
   release also moves the ``octez-smart-rollup-node-latest`` tag. A prerelease
   does not move it;
-- an entry on the release page
-  https://octez.tezos.com/releases/octez-smart-rollup-node/, with a link to the
-  changelog.
+- an entry on `the release page
+  <https://octez.tezos.com/releases/octez-smart-rollup-node/>`__, with a link to
+  the changelog.
 
 Compatibility with Octez suite versions
 ---------------------------------------
