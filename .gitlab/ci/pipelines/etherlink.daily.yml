@@ -47,11 +47,11 @@ etherlink.build_evm_node_static_arm64:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - ./scripts/ci/take_ownership.sh
-  - ./scripts/ci/update_opam_switch.sh
   - eval $(opam env)
   - ./scripts/ci/build_static_binaries.sh
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
@@ -94,11 +94,11 @@ etherlink.build_evm_node_static_x86_64:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - ./scripts/ci/take_ownership.sh
-  - ./scripts/ci/update_opam_switch.sh
   - eval $(opam env)
   - ./scripts/ci/build_static_binaries.sh
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
@@ -145,6 +145,7 @@ etherlink.build_tezt:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -219,6 +220,7 @@ etherlink.lint_wasm_runtime:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -698,6 +700,7 @@ etherlink.unit_tests:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -809,6 +812,7 @@ oc.build_x86_64-exp:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -869,6 +873,7 @@ oc.build_x86_64-released:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:

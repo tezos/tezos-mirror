@@ -68,6 +68,7 @@ build-layer1-profiling:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -128,6 +129,7 @@ build_octez_source:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -411,6 +413,7 @@ oc.build:static-arm64-linux-experimental-binaries:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -456,11 +459,11 @@ oc.build:static-arm64-linux-released-binaries:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - ./scripts/ci/take_ownership.sh
-  - ./scripts/ci/update_opam_switch.sh
   - eval $(opam env)
   - ./scripts/ci/build_static_binaries.sh
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
@@ -501,6 +504,7 @@ oc.build:static-x86_64-linux-experimental-binaries:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -546,11 +550,11 @@ oc.build:static-x86_64-linux-released-binaries:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - ./scripts/ci/take_ownership.sh
-  - ./scripts/ci/update_opam_switch.sh
   - eval $(opam env)
   - ./scripts/ci/build_static_binaries.sh
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
@@ -591,6 +595,7 @@ oc.build_arm64-exp:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -646,6 +651,7 @@ oc.build_arm64-extra-dev:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -700,6 +706,7 @@ oc.build_arm64-released:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -814,6 +821,7 @@ oc.build_x86_64-exp:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -878,6 +886,7 @@ oc.build_x86_64-extra-dev:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -938,6 +947,7 @@ oc.build_x86_64-released:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -994,6 +1004,7 @@ oc.check_lift_limits_patch:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -1137,6 +1148,7 @@ oc.integration:compiler-rejections:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -1200,6 +1212,7 @@ oc.ocaml_fmt:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - ./scripts/ci/take_ownership.sh
@@ -1281,6 +1294,7 @@ oc.script:snapshot_alpha_and_link:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -1321,6 +1335,7 @@ oc.script:test-gen-genesis:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - eval $(opam env)
@@ -1343,6 +1358,7 @@ oc.script:test_octez_release_versions:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - ./scripts/ci/take_ownership.sh
@@ -1392,6 +1408,7 @@ oc.test-liquidity-baking-scripts:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - . ./scripts/version.sh
@@ -1535,6 +1552,7 @@ oc.unit:other-x86_64:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -1592,6 +1610,7 @@ oc.unit:proto-x86_64:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -1645,6 +1664,7 @@ oc.unit:protocol_compiles:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/sccache-start.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
@@ -1730,6 +1750,7 @@ ocaml-check:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - ./scripts/ci/take_ownership.sh
@@ -1914,6 +1935,7 @@ sanity_ci:
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
+  - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - ./scripts/ci/take_ownership.sh

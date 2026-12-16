@@ -939,6 +939,26 @@ let job ?(arch : Runner.Arch.t option) ?(after_script = []) ?allow_failure
   in
   validate_retry ~name retry ;
   validate_margebot ~name tag ;
+  (* The [build] image contains an opam switch with the dependencies of
+     Octez, installed from the lock file of the commit the image was built
+     from. Jobs that run in this image first make this switch match the lock
+     file of their own commit: this does nothing unless the lock file changed
+     since the image was built. Jobs whose git strategy is [No_strategy]
+     ([GIT_STRATEGY: none]) are excluded: the runner does not clone the
+     repository for them, so they do not have the script. *)
+  let before_script =
+    let has_octez_opam_switch =
+      match image with
+      | Some image -> Images.Image.equal image Images.Base_images.alpine_build
+      | None -> false
+    in
+    let has_checkout =
+      match git_strategy with Some No_strategy -> false | _ -> true
+    in
+    if has_octez_opam_switch && has_checkout then
+      "./scripts/ci/update_opam_switch.sh" :: before_script
+    else before_script
+  in
   let job : Gitlab_ci.Types.job =
     {
       name;
