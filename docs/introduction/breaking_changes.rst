@@ -148,7 +148,7 @@ Octez Version 25
 
 :doc:`Full Octez Version 25 Changelog<../releases/version-25>`
 
-Octez v25 will deprecate Octez packages, and Octez v26 will remove them.
+Octez v25 deprecates Octez packages, and Octez v26 removes them (see :ref:`octez_packages_v26`).
 Instead, the new ``octez-manager`` tool included in the Octez suite (see https://octez-manager.tezos.com) will handle installation, configuration, and running of static binaries in a more user-friendly way than source or binary packages.
 
 Thus, in Octez v25, installing packages would display a warning about the deprecation and would link to ``octez-manager``.
@@ -156,7 +156,7 @@ Thus, in Octez v25, installing packages would display a warning about the deprec
 Alternatively, Debian and Ubuntu packages built along the same lines as the Octez packages, called Tzinit packages, are available.
 See :doc:`tzinit-packages` for instructions on how to migrate to these packages.
 
-Octez v25.3 also deprecates the Homebrew formula, which is scheduled for removal in Octez v26.
+Octez v25.3 also deprecates the Homebrew formula, which is removed in Octez v26.
 Homebrew formulae providing prebuilt binaries for macOS, called Tzinit formulae, are available instead.
 See :doc:`tzinit-homebrew` for instructions on how to migrate to these formulae.
 

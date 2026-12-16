@@ -10,6 +10,13 @@ Version 26.0
   to switch to new protocol Ushuaia2 (``PtUSHuai``),
   which contains a number of security fixes.
 
+Packaging
+---------
+
+- **Breaking change**: Octez no longer ships Debian and Ubuntu packages or a
+  Homebrew formula, deprecated since Octez v25.0 and v25.3 respectively. See
+  :ref:`octez_packages_v26`.
+
 Version 25.3
 ============
 

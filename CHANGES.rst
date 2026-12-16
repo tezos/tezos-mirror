@@ -229,22 +229,6 @@ Docker Images
 Packaging
 ---------
 
-- Added ``octez-archive-keyring`` Debian package containing the APT repository
-  signing key, ensuring users can verify package authenticity even after key
-  rotation. The keyring is recommended by the ``octez-node``, ``octez-client``,
-  ``octez-signer``, and ``octez-dal-node`` packages.
-  (MR :gl:`!21826`)
-
-- Dropped support for Debian 12 (``bookworm``). Debian packages are now only
-  built and tested for Debian 13 (``trixie``). Users on Debian 12 can upgrade
-  their system to Debian 13 to keep receiving Octez packages, or build Octez
-  from source (see the installation documentation).
-  (MR :gl:`!22355`)
-
-- Dropped support for Ubuntu 22.04. Ubuntu packages are no longer built or
-  tested for it. Released packages for Ubuntu 22.04 had already stopped with
-  Octez version 25. Users on Ubuntu 22.04 can upgrade to Ubuntu 24.04 or 26.04.
-
 Smart Rollup node
 -----------------
 
@@ -255,9 +239,7 @@ Smart Rollup node
   it with octez-manager, the standalone static binaries, or the
   ``tezos/tezos-bare:octez-smart-rollup-node-latest`` Docker image. A
   docker-compose file that runs it next to an Octez node is available at
-  :src:`scripts/docker/smart-rollup-node.yml`. The Debian package
-  ``octez-smart-rollup-node`` is removed. The other Octez packages are
-  deprecated, see :ref:`octez_packages_v25`.
+  :src:`scripts/docker/smart-rollup-node.yml`.
 
 Smart Rollup WASM Debugger
 --------------------------

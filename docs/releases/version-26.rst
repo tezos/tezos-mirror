@@ -31,6 +31,8 @@ Update Instructions
 This section contains update instructions specialized for the current release, handling only a few installation types that are most common or that require special handling for this version.
 For full instructions on updating your Octez suite for any types of installation, refer to :doc:`../introduction/howtoget`.
 
+.. _octez_packages_v26:
+
 Ubuntu, Debian and Homebrew packages
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
