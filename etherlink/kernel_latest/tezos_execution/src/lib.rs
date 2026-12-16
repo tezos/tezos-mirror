@@ -40,7 +40,7 @@ use tezos_crypto_rs::{
     hash::{ContractKt1Hash, ContractTz1Hash},
     PublicKeyWithHash,
 };
-use tezos_data_encoding::types::Narith;
+use tezos_data_encoding::types::{Narith, Zarith};
 use tezos_evm_logging::{log, Level::*};
 use tezos_evm_runtime::runtime_keyspaces::{BigMapsTreeHost, RuntimeKeyspaces};
 use tezos_evm_runtime::snapshot::SnapshotError;
@@ -211,6 +211,7 @@ pub mod rescue_key;
 pub mod scope;
 pub mod stateful_account;
 pub mod storage_fees;
+mod upgrader;
 mod validate;
 
 /// Where an internal operation entered the current frame's tree.
@@ -1624,10 +1625,16 @@ where
             )?;
 
             let delegated_storage_cost_before = operation_ctx.delegated_storage_cost;
-            let (internal_operations, new_storage, address_registry_diff): (
+            let (
+                internal_operations,
+                new_storage,
+                address_registry_diff,
+                enshrined_paid_storage,
+            ): (
                 Vec<OperationInfo<'a>>,
                 Vec<u8>,
                 Vec<AddressRegistry>,
+                Zarith,
             ) = {
                 let mut ctx = Ctx {
                     tc_ctx: &mut *tc_ctx,
@@ -1636,6 +1643,7 @@ where
                     journal: &mut *journal,
                     registry,
                     address_registry_diff: Vec::new(),
+                    enshrined_paid_storage: 0.into(),
                 };
                 let (internal_operations, new_storage) = match code {
                     Code::Code(code_bytes) => {
@@ -1658,8 +1666,12 @@ where
                         (ops, vec![])
                     }
                 };
-                let address_registry_diff = ctx.address_registry_diff;
-                (internal_operations, new_storage, address_registry_diff)
+                (
+                    internal_operations,
+                    new_storage,
+                    ctx.address_registry_diff,
+                    ctx.enshrined_paid_storage,
+                )
             };
             let delegated_storage_cost = operation_ctx
                 .delegated_storage_cost
@@ -1685,13 +1697,14 @@ where
             // `/info` record, each at the exact number of bytes moved. The
             // record is only persisted (further below) once its cost has been
             // charged. Enshrined contracts have synthetic storage that is not
-            // accounted: they read, charge, and write nothing here.
+            // accounted: they read, charge, and write nothing here. The source
+            // still pays for what they allocated elsewhere.
             let (storage_space, info_to_write) =
                 if enshrined_contracts::is_enshrined(dest_account.kt1()) {
                     (
                         StorageSpace {
                             used_bytes: 0.into(),
-                            allocated_bytes: 0.into(),
+                            allocated_bytes: enshrined_paid_storage,
                         },
                         None,
                     )
@@ -2240,6 +2253,7 @@ where
         journal,
         registry,
         address_registry_diff: Vec::new(),
+        enshrined_paid_storage: 0.into(),
     };
 
     // Wrapped so the temporary big_maps this run allocated are cleared on
@@ -10722,10 +10736,16 @@ mod tests {
         use crate::enshrined_contracts::{
             self, get_enshrined_contract_entrypoint, EnshrinedContracts,
         };
+        use crate::rescue_key::{consent_bytes, consent_statement};
+        use crate::stateful_account::Keyring;
         use mir::ast::{AddressHash, ByteReprTrait, Type};
+        use num_bigint::BigInt;
         use pretty_assertions::assert_eq;
         use std::collections::HashMap;
-        use tezos_tezlink::operation_result::UpgraderError;
+        use tezos_crypto_rs::hash::ChainId;
+        use tezos_crypto_rs::signature::Signature;
+        use tezos_data_encoding::enc::BinWriter;
+        use tezos_tezlink::operation_result::{StatefulAccountError, UpgraderError};
 
         const UPGRADER: &str = "KT1UpgradeToStatefuLAccountNow2YZN5k";
 
@@ -10927,16 +10947,424 @@ mod tests {
             );
         }
 
-        // The checks of the call pass: the upgrade itself is not there yet.
+        // The account, the chain, the rescue key and its proof of possession
+        // of the test vector of L1.
+        const RESCUE_KEY: &str = "SLpk1yg5nCRm73NpN4FZY2QzB2m2o3Z6TZwCgbquKLxsvrAGYkkAMA";
+        const RESCUE_KEY_PROOF: &str =
+            include_str!("../tests/data/l1_rescue_key_proof.txt");
+
+        // `{default, rescue_key}` in binary Micheline, after its length: the
+        // sequence (5), then each entry with its name and its key.
+        const KEYRING_BYTES: u64 = 4 + 5 + (45 + 7) + (45 + 10);
+
+        fn chain_id() -> ChainId {
+            ChainId::from_base58_check("NetXdQprcVkpaWU").unwrap()
+        }
+
+        fn account() -> Bootstrap {
+            Bootstrap {
+                pkh: PublicKeyHash::from_b58check("tz1fGgYB55McofrgxCafc4jgZXiGAEoAAhHQ")
+                    .unwrap(),
+                pk: PublicKey::from_b58check(
+                    "edpkuQcPjf4HEVwnQMM9TFicc1kKbBnG9epTPVEwFArM49UFJVvC2W",
+                )
+                .unwrap(),
+                sk: SecretKeyEd25519::from_base58_check(
+                    "edsk4HX68uNYLBGuRpzM5gNzLYuvCGYKQg2nxTuJhjtVPo7MbftE6Z",
+                )
+                .unwrap(),
+            }
+        }
+
+        fn rescue_key() -> PublicKey {
+            PublicKey::from_b58check(RESCUE_KEY).unwrap()
+        }
+
+        // The acknowledgment of the upgrade of `pkh` with `rescue_key`, signed
+        // by `signer`.
+        fn acknowledgment(
+            signer: &Bootstrap,
+            pkh: &PublicKeyHash,
+            rescue_key: &PublicKey,
+        ) -> String {
+            let statement =
+                consent_statement(pkh, &chain_id(), &rescue_key.to_bytes().unwrap());
+            Signature::from(signer.sk.sign(consent_bytes(&statement).unwrap()).unwrap())
+                .to_base58_check()
+        }
+
+        fn upgrade_call(
+            rescue_key: &PublicKey,
+            proof: &str,
+            acknowledgment: &str,
+        ) -> TransferContent {
+            TransferContent {
+                amount: 0.into(),
+                destination: upgrader(),
+                parameters: parameters(
+                    "upgrade",
+                    &format!(
+                        "Pair \"{}\" \"{}\" \"{acknowledgment}\"",
+                        rescue_key.to_b58check(),
+                        proof.trim()
+                    ),
+                ),
+            }
+        }
+
+        fn valid_call() -> TransferContent {
+            let source = account();
+            upgrade_call(
+                &rescue_key(),
+                RESCUE_KEY_PROOF,
+                &acknowledgment(&source, &source.pkh, &rescue_key()),
+            )
+        }
+
+        const GAS_LIMIT: u64 = 100_000;
+
+        // The receipts of a batch of `source` on the chain of the vector.
+        fn apply(
+            rk: &mut RuntimeKeyspaces<MockKernelHost>,
+            source: Bootstrap,
+            counter: u64,
+            gas_limit: u64,
+            storage_limit: u64,
+            contents: Vec<OperationContent>,
+        ) -> Vec<OperationResultSum> {
+            let operation =
+                make_operation(15, counter, gas_limit, storage_limit, source, contents);
+            ProcessedOperation::into_receipts(
+                validate_and_apply_operation(
+                    rk,
+                    &NotWiredRegistry,
+                    &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                    operation,
+                    &BlockCtx {
+                        stateful_accounts_enabled: true,
+                        chain_id: &chain_id(),
+                        ..block_ctx!()
+                    },
+                    false,
+                    None,
+                    None,
+                )
+                .expect("no kernel error"),
+            )
+            .into_iter()
+            .map(|operation| operation.receipt)
+            .collect()
+        }
+
+        // The receipt of a call to the upgrader by `source`, its first
+        // operation.
+        fn apply_call(
+            rk: &mut RuntimeKeyspaces<MockKernelHost>,
+            source: Bootstrap,
+            call: TransferContent,
+        ) -> OperationResultSum {
+            let call = OperationContent::Transfer(call);
+            apply(rk, source, 1, GAS_LIMIT, 1000, vec![call]).remove(0)
+        }
+
+        fn rk_with(
+            host: &mut MockKernelHost,
+            source: Bootstrap,
+        ) -> RuntimeKeyspaces<'_, MockKernelHost> {
+            let mut rk = RuntimeKeyspaces::init(host).unwrap();
+            init_account(rk.tez_accounts_mut(), &source.pkh, 1000);
+            reveal_account(rk.tez_accounts_mut(), &source);
+            rk
+        }
+
+        fn keyring(
+            rk: &RuntimeKeyspaces<MockKernelHost>,
+            source: &Bootstrap,
+        ) -> Option<Keyring> {
+            context::implicit_from_public_key_hash(&source.pkh)
+                .unwrap()
+                .keyring(rk.tez_accounts())
+                .unwrap()
+        }
+
+        fn success(receipt: &OperationResultSum) -> Option<&TransferSuccess> {
+            match receipt {
+                OperationResultSum::Transfer(OperationResult {
+                    result: ContentResult::Applied(TransferTarget::ToContract(success)),
+                    ..
+                }) => Some(success),
+                _ => None,
+            }
+        }
+
         #[test]
-        fn a_direct_call_reaches_the_upgrade() {
+        fn an_upgrade_installs_the_revealed_key_and_the_rescue_key() {
             let mut host = MockKernelHost::default();
-            let mut rk = rk_with_bootstrap1(&mut host);
-            let receipt = call(&mut rk, 0, upgrade_parameters());
+            let mut rk = rk_with(&mut host, account());
+            let receipt = apply_call(&mut rk, account(), valid_call());
+            let success = success(&receipt).expect("the upgrade is applied");
             assert_eq!(
-                errors(&receipt),
-                Some(&upgrader_error(UpgraderError::NotImplemented))
+                success.paid_storage_size_diff,
+                BigInt::from(KEYRING_BYTES).into()
             );
+            assert_eq!(
+                keyring(&rk, &account()),
+                Some(
+                    Keyring::new(vec![
+                        ("default".into(), account().pk),
+                        ("rescue_key".into(), rescue_key()),
+                    ])
+                    .unwrap()
+                )
+            );
+            // The account pays the fee, then its keyring, at 1 mutez per byte.
+            let balance = context::implicit_from_public_key_hash(&account().pkh)
+                .unwrap()
+                .balance(rk.tez_accounts())
+                .unwrap();
+            assert_eq!(balance.as_u64(), 1000 - 15 - KEYRING_BYTES);
+        }
+
+        #[test]
+        fn an_account_upgrades_once() {
+            let mut host = MockKernelHost::default();
+            let mut rk = rk_with(&mut host, account());
+            let call = || vec![OperationContent::Transfer(valid_call())];
+            let receipts = apply(&mut rk, account(), 1, GAS_LIMIT, 1000, call());
+            assert!(success(&receipts[0]).is_some());
+            let upgraded = keyring(&rk, &account());
+            // Each call also breaks the rules that L1 checks after the rule of
+            // its error: the scheme of the rescue key, then the state of the
+            // account, then the signatures.
+            let by_another_key = |rescue_key: &PublicKey| {
+                upgrade_call(
+                    rescue_key,
+                    RESCUE_KEY_PROOF,
+                    &acknowledgment(&bootstrap1(), &account().pkh, rescue_key),
+                )
+            };
+            for (counter, rescue_key, expected) in [
+                (
+                    2,
+                    bootstrap2().pk,
+                    vec![ApplyOperationError::Transfer(
+                        StatefulAccountError::RescueKeyNotSlhDsa.into(),
+                    )],
+                ),
+                (
+                    3,
+                    rescue_key(),
+                    upgrader_error(UpgraderError::AlreadyStateful {
+                        source: account().pkh,
+                    }),
+                ),
+            ] {
+                let refused =
+                    vec![OperationContent::Transfer(by_another_key(&rescue_key))];
+                let receipts =
+                    apply(&mut rk, account(), counter, GAS_LIMIT, 1000, refused);
+                assert_eq!(errors(&receipts[0]), Some(&expected));
+            }
+            assert_eq!(keyring(&rk, &account()), upgraded);
+        }
+
+        #[test]
+        fn an_account_reveals_its_key_and_upgrades_in_a_batch() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            init_account(rk.tez_accounts_mut(), &account().pkh, 1000);
+            let receipts = apply(
+                &mut rk,
+                account(),
+                1,
+                GAS_LIMIT,
+                1000,
+                vec![
+                    OperationContent::Reveal(RevealContent {
+                        pk: account().pk,
+                        proof: None,
+                    }),
+                    OperationContent::Transfer(valid_call()),
+                ],
+            );
+            assert!(success(&receipts[1]).is_some());
+            assert!(keyring(&rk, &account()).is_some());
+        }
+
+        // Each refused upgrade writes nothing.
+        #[test]
+        fn an_upgrade_is_refused_without_its_signatures() {
+            let acknowledged = |signer: &Bootstrap, pkh: &PublicKeyHash| {
+                acknowledgment(signer, pkh, &rescue_key())
+            };
+            let valid = acknowledged(&account(), &account().pkh);
+            let invalid_acknowledgment = |source: Bootstrap| {
+                upgrader_error(UpgraderError::InvalidAcknowledgmentSignature {
+                    source: source.pkh,
+                })
+            };
+            let invalid_proof = || {
+                vec![ApplyOperationError::Transfer(
+                    TransferError::MichelsonContractInterpretError(
+                        mir::interpreter::InterpretError::failed_with_string(
+                            "authenticator: invalid_keyring_proof",
+                        )
+                        .into(),
+                    ),
+                )]
+            };
+            for (case, source, rescue_key, proof, acknowledgment, expected) in [
+                (
+                    "a rescue key of another scheme, with no valid signature",
+                    account(),
+                    bootstrap2().pk,
+                    valid.as_str(),
+                    "edsigtXomBKi5CTRf5cjATJWSyaRvhfYNHqSUGrn4SdbYRcGwQrUGjzEfQDTuqHhuA8b2d8NarZjz8TRf65WkpQmo423BtomS8Q".to_string(),
+                    vec![ApplyOperationError::Transfer(
+                        StatefulAccountError::RescueKeyNotSlhDsa.into(),
+                    )],
+                ),
+                (
+                    "an acknowledgment by another key",
+                    account(),
+                    rescue_key(),
+                    RESCUE_KEY_PROOF,
+                    acknowledged(&bootstrap1(), &account().pkh),
+                    invalid_acknowledgment(account()),
+                ),
+                (
+                    "an acknowledgment for another account",
+                    account(),
+                    rescue_key(),
+                    RESCUE_KEY_PROOF,
+                    acknowledged(&account(), &bootstrap1().pkh),
+                    invalid_acknowledgment(account()),
+                ),
+                (
+                    "an acknowledgment for another rescue key",
+                    account(),
+                    rescue_key(),
+                    RESCUE_KEY_PROOF,
+                    acknowledgment(&account(), &account().pkh, &bootstrap2().pk),
+                    invalid_acknowledgment(account()),
+                ),
+                (
+                    "no valid signature: the acknowledgment is checked first",
+                    account(),
+                    rescue_key(),
+                    valid.as_str(),
+                    acknowledged(&bootstrap1(), &account().pkh),
+                    invalid_acknowledgment(account()),
+                ),
+                (
+                    "a proof by the key of the account",
+                    account(),
+                    rescue_key(),
+                    valid.as_str(),
+                    valid.clone(),
+                    invalid_proof(),
+                ),
+                (
+                    "a proof for another account",
+                    bootstrap1(),
+                    rescue_key(),
+                    RESCUE_KEY_PROOF,
+                    acknowledged(&bootstrap1(), &bootstrap1().pkh),
+                    invalid_proof(),
+                ),
+            ] {
+                let mut host = MockKernelHost::default();
+                let mut rk = rk_with(&mut host, source.clone());
+                let call = upgrade_call(&rescue_key, proof, &acknowledgment);
+                let receipt = apply_call(&mut rk, source.clone(), call);
+                assert_eq!(errors(&receipt), Some(&expected), "{case}");
+                assert_eq!(keyring(&rk, &source), None, "{case}");
+            }
+        }
+
+        // The upgrade is undone when the rest of its batch fails.
+        #[test]
+        fn an_upgrade_is_backtracked_with_its_batch() {
+            let mut host = MockKernelHost::default();
+            let mut rk = rk_with(&mut host, account());
+            let mut with_tez = valid_call();
+            with_tez.amount = 1.into();
+            let receipts = apply(
+                &mut rk,
+                account(),
+                1,
+                GAS_LIMIT,
+                1000,
+                vec![
+                    OperationContent::Transfer(valid_call()),
+                    OperationContent::Transfer(with_tez),
+                ],
+            );
+            assert!(matches!(
+                &receipts[0],
+                OperationResultSum::Transfer(OperationResult {
+                    result: ContentResult::BackTracked(_),
+                    ..
+                })
+            ));
+            assert_eq!(
+                errors(&receipts[1]),
+                Some(&upgrader_error(UpgraderError::NonZeroAmount { amount: 1 }))
+            );
+            assert_eq!(keyring(&rk, &account()), None);
+        }
+
+        #[test]
+        fn the_storage_limit_bounds_the_upgrade() {
+            for (storage_limit, upgraded) in
+                [(KEYRING_BYTES - 1, false), (KEYRING_BYTES, true)]
+            {
+                let mut host = MockKernelHost::default();
+                let mut rk = rk_with(&mut host, account());
+                let call = vec![OperationContent::Transfer(valid_call())];
+                let receipts =
+                    apply(&mut rk, account(), 1, GAS_LIMIT, storage_limit, call);
+                assert_eq!(success(&receipts[0]).is_some(), upgraded);
+                assert_eq!(keyring(&rk, &account()).is_some(), upgraded);
+            }
+        }
+
+        // The receipt shows the gas of the transfer, without the gas that the
+        // manager operation consumes first.
+        #[test]
+        fn the_gas_limit_bounds_the_upgrade() {
+            let mut host = MockKernelHost::default();
+            let mut rk = rk_with(&mut host, account());
+            let receipt = apply_call(&mut rk, account(), valid_call());
+            let consumed = &success(&receipt).unwrap().consumed_milligas;
+            let consumed = u64::try_from(&consumed.0).unwrap();
+            // The checks of the two signatures: the SLH-DSA one alone costs
+            // more than 1_100_000 milligas.
+            assert!(consumed > 1_100_000, "{consumed}");
+            let needed = consumed.div_ceil(1000);
+            // With 1_000 gas less, the gas runs out in the check of the proof
+            // of possession, which costs more.
+            for (gas_limit, upgraded) in [
+                (needed - 1_000, false),
+                (needed - 1, false),
+                (needed + 1, true),
+            ] {
+                let mut host = MockKernelHost::default();
+                let mut rk = rk_with(&mut host, account());
+                let call = vec![OperationContent::Transfer(valid_call())];
+                let receipts = apply(&mut rk, account(), 1, gas_limit, 1000, call);
+                assert_eq!(success(&receipts[0]).is_some(), upgraded, "{gas_limit}");
+                if !upgraded {
+                    assert_eq!(
+                        errors(&receipts[0]),
+                        Some(&vec![ApplyOperationError::Transfer(
+                            TransferError::OutOfGas(mir::gas::OutOfGas)
+                        )]),
+                        "{gas_limit}"
+                    );
+                }
+                assert_eq!(keyring(&rk, &account()).is_some(), upgraded);
+            }
         }
 
         // A proxy which calls the upgrader, or fails with `Unit` if it does

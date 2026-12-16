@@ -47,8 +47,9 @@ use crate::account_storage::TezosAccount;
 use crate::context::OriginReadError;
 use crate::mir_ctx::{
     HasContractAccount, HasCracChainDepth, HasCrossRuntime, HasDelegatedStorageCost,
-    HasOperationGas, HasOriginLookup, HasSourcePublicKey,
+    HasEnshrinedPaidStorage, HasOperationGas, HasOriginLookup, HasSourcePublicKey,
 };
+use crate::upgrader::upgrade;
 
 /// Errors from CRAC-capable operations. The two variants have fundamentally
 /// different semantics and must be handled at different levels.
@@ -266,7 +267,8 @@ pub(crate) fn execute_enshrined_contract<'a, 'host, Host>(
               + HasOriginLookup
               + HasCrossRuntime<'host, Host>
               + HasCracChainDepth
-              + HasDelegatedStorageCost),
+              + HasDelegatedStorageCost
+              + HasEnshrinedPaidStorage),
 ) -> Result<Vec<OperationInfo<'a>>, CracError>
 where
     Host: KeySpaceLoader + 'host,
@@ -388,30 +390,10 @@ where
         }
         // `%upgrade` is its only entrypoint: the typecheck refused the others.
         EnshrinedContracts::Upgrader => {
-            upgrade(ctx).map_err(|e| TransferError::Upgrader(e).into())
+            upgrade(ctx, typed)?;
+            Ok(vec![])
         }
     }
-}
-
-/// `%upgrade`: checks that the implicit account which calls the upgrader
-/// calls it directly, without tez.
-fn upgrade<'a>(
-    ctx: &mut impl CtxTrait<'a>,
-) -> Result<Vec<OperationInfo<'a>>, UpgraderError> {
-    let amount = ctx.amount();
-    if amount != 0 {
-        return Err(UpgraderError::NonZeroAmount { amount });
-    }
-    let source = ctx.source();
-    let sender = ctx.sender();
-    // This refuses every NAC too: its source is the null account, never its
-    // sender.
-    if sender != AddressHash::Implicit(source.clone()) {
-        return Err(UpgraderError::NotDirectCall { sender, source });
-    }
-    // TODO: https://linear.app/tezos/issue/ENG-790
-    // Install the keyring of the account and its rescue key.
-    Err(UpgraderError::NotImplemented)
 }
 
 // ── Gateway gas constants (milligas) ─────────────────────────────────

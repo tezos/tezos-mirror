@@ -1274,6 +1274,17 @@ impl TezosImplicitAccount {
         Ok(false)
     }
 
+    /// Returns whether the account has a keyring: whether it is stateful. The
+    /// lookup is charged first, as a read of no bytes: the keyring is not read.
+    pub fn has_keyring(
+        &self,
+        tez_accounts: &impl KeySpace,
+        operation_gas: &mut TezlinkOperationGas,
+    ) -> Result<bool, mir::gas::OutOfGas> {
+        consume_storage_read_milligas(operation_gas, 1, 0)?;
+        Ok(tez_accounts.contains(&self.keyring_key))
+    }
+
     /// Returns the keyring of the account, if it has one.
     ///
     /// Fails with a read error when the stored keyring does not decode.

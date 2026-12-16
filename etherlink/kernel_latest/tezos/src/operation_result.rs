@@ -254,18 +254,11 @@ impl StatefulAccountError {
                 "contract.manager.missing_default_key",
                 vec![],
             )),
-            StatefulAccountError::MissingRescueKey => Protocol(L1Error::new(
-                Permanent,
-                "contract.manager.missing_rescue_key",
-                vec![],
-            )),
-            // L1 names no error for a rescue key of another scheme.
+            StatefulAccountError::MissingRescueKey => {
+                Protocol(L1Error::new(Permanent, "rescue_key.missing", vec![]))
+            }
             StatefulAccountError::RescueKeyNotSlhDsa => {
-                Protocol(L1Error::tezosx_internal(
-                    Permanent,
-                    "authenticator.rescue_key_not_slh_dsa",
-                    self,
-                ))
+                Protocol(L1Error::new(Permanent, "rescue_key.invalid_scheme", vec![]))
             }
         }
     }
@@ -315,7 +308,19 @@ pub enum UpgraderError {
         sender: mir::ast::AddressHash,
         source: PublicKeyHash,
     },
-    NotImplemented,
+    AlreadyStateful {
+        source: PublicKeyHash,
+    },
+    UnrevealedKey {
+        source: PublicKeyHash,
+    },
+    /// The key of the account has a scheme that cannot be upgraded.
+    UnsupportedKeyScheme {
+        source: PublicKeyHash,
+    },
+    InvalidAcknowledgmentSignature {
+        source: PublicKeyHash,
+    },
 }
 
 // Written by hand: `thiserror` takes a field named `source` for the cause.
@@ -336,9 +341,21 @@ impl std::fmt::Display for UpgraderError {
                 "The upgrader was called by {} in an operation of {source}: it only upgrades an implicit account which calls it directly.",
                 sender.to_base58_check()
             ),
-            UpgraderError::NotImplemented => {
-                write!(f, "The upgrade of accounts is not implemented yet.")
+            UpgraderError::AlreadyStateful { source } => {
+                write!(f, "The account {source} is already a stateful account.")
             }
+            UpgraderError::UnrevealedKey { source } => write!(
+                f,
+                "The account {source} must reveal its key before its upgrade."
+            ),
+            UpgraderError::UnsupportedKeyScheme { source } => write!(
+                f,
+                "The account {source} has a key of a scheme that cannot be upgraded."
+            ),
+            UpgraderError::InvalidAcknowledgmentSignature { source } => write!(
+                f,
+                "The acknowledgment of the upgrade is not signed by the key of {source}."
+            ),
         }
     }
 }
@@ -372,9 +389,26 @@ impl UpgraderError {
                     ("source", source.to_string()),
                 ],
             ),
-            UpgraderError::NotImplemented => {
-                L1Error::tezosx_internal(Permanent, "upgrader.not_implemented", self)
-            }
+            UpgraderError::AlreadyStateful { source } => L1Error::new(
+                Branch,
+                "upgrader.already_stateful",
+                vec![("source", source.to_string())],
+            ),
+            UpgraderError::UnrevealedKey { source } => L1Error::new(
+                Branch,
+                "upgrader.unrevealed_key",
+                vec![("source", source.to_string())],
+            ),
+            UpgraderError::UnsupportedKeyScheme { .. } => L1Error::tezosx_internal(
+                Permanent,
+                "upgrader.unsupported_key_scheme",
+                self,
+            ),
+            UpgraderError::InvalidAcknowledgmentSignature { source } => L1Error::new(
+                Permanent,
+                "upgrader.invalid_acknowledgment_signature",
+                vec![("source", source.to_string())],
+            ),
         }
     }
 }
@@ -439,7 +473,7 @@ pub enum TransferError {
     #[error("{0} cannot be the address of an account")]
     ForbiddenImplicitAccount(PublicKeyHash),
     #[error(transparent)]
-    Upgrader(UpgraderError),
+    Upgrader(#[from] UpgraderError),
     /// MIR's `VIEW` opcode reached a synthetic enshrined-view dispatch
     /// (today: the gateway's `staticcall_evm`) and the peer runtime
     /// returned a 5xx or could not be reached. Distinct from the
@@ -1977,7 +2011,7 @@ mod tests {
             TransferError::from(StatefulAccountError::MissingRescueKey)
                 .to_l1_error()
                 .id,
-            ErrorId::L1("contract.manager.missing_rescue_key")
+            ErrorId::L1("rescue_key.missing")
         );
     }
 
@@ -2577,6 +2611,47 @@ mod tests {
                 "michelson_v1.bad_contract_parameter",
                 &[("contract", "KT1UpgradeToStatefuLAccountNow2YZN5k")],
             )
+        );
+    }
+
+    #[test]
+    fn the_errors_of_an_upgrade_are_encoded_as_on_l1() {
+        let pkh = "tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx";
+        let source = PublicKeyHash::from_b58check(pkh).unwrap();
+        let upgrader_errors = [
+            (
+                UpgraderError::AlreadyStateful {
+                    source: source.clone(),
+                },
+                "branch",
+                "upgrader.already_stateful",
+            ),
+            (
+                UpgraderError::UnrevealedKey {
+                    source: source.clone(),
+                },
+                "branch",
+                "upgrader.unrevealed_key",
+            ),
+            (
+                UpgraderError::InvalidAcknowledgmentSignature { source },
+                "permanent",
+                "upgrader.invalid_acknowledgment_signature",
+            ),
+        ];
+        for (error, kind, id) in upgrader_errors {
+            let error = ApplyOperationError::Transfer(TransferError::Upgrader(error));
+            assert_eq!(
+                encode_error(&error),
+                expected_object(kind, id, &[("source", pkh)])
+            );
+        }
+        let error = ApplyOperationError::Transfer(
+            StatefulAccountError::RescueKeyNotSlhDsa.into(),
+        );
+        assert_eq!(
+            encode_error(&error),
+            expected_object("permanent", "rescue_key.invalid_scheme", &[])
         );
     }
 

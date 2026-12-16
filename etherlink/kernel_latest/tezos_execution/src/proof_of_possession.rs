@@ -18,7 +18,7 @@ use crate::gas::{Cost, TezlinkOperationGas};
 /// Why a proof of possession is refused.
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum ProofOfPossessionError {
-    /// The key is not an Ed25519, a Secp256k1 or a P-256 key.
+    /// The key is not an Ed25519, a Secp256k1, a P-256 or an SLH-DSA key.
     #[error("no proof of possession of this scheme")]
     UnsupportedKeyScheme,
     /// The proof is not the signature of the key.
@@ -46,7 +46,10 @@ pub fn check_proof_of_possession(
     // The SDK may have schemes that this crate does not see (BLS through
     // the features of mir): any scheme not listed is refused.
     match key {
-        PublicKey::Ed25519(_) | PublicKey::Secp256k1(_) | PublicKey::P256(_) => (),
+        PublicKey::Ed25519(_)
+        | PublicKey::Secp256k1(_)
+        | PublicKey::P256(_)
+        | PublicKey::SlhDsa(_) => (),
         // Unreachable when the SDK has none of them.
         #[allow(unreachable_patterns)]
         _ => return Err(ProofOfPossessionError::UnsupportedKeyScheme),
