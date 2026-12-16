@@ -29,7 +29,7 @@ datadog_pipeline_trace:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
 
 release_site.render:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-release-page:master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-release-page:master-5807585a
   stage: publish
   tags:
   - gcp_not_interruptible
@@ -64,7 +64,7 @@ release_site.render:
   retry: 0
 
 teztale.build-arm64:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-5807585a
   stage: build
   tags:
   - gcp_arm64
@@ -113,7 +113,7 @@ teztale.build-arm64:
     when: on_success
 
 teztale.build-x86_64:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-5807585a
   stage: build
   tags:
   - gcp_very_high_cpu
@@ -162,7 +162,7 @@ teztale.build-x86_64:
     when: on_success
 
 teztale.gitlab_release:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/ci-release:trixie-master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/ci-release:trixie-master-5807585a
   stage: publish
   tags:
   - gcp_not_interruptible
@@ -186,7 +186,7 @@ teztale.gitlab_release:
   retry: 0
 
 teztale.release-page-deploy-assets:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-release-page:master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-release-page:master-5807585a
   stage: publish
   tags:
   - gcp_not_interruptible

@@ -29,7 +29,7 @@ datadog_pipeline_trace:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
 
 dispatch-call:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-prebuild:master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-prebuild:master-5807585a
   stage: publish
   tags:
   - gcp_not_interruptible
@@ -54,7 +54,7 @@ dispatch-call:
   retry: 0
 
 docker:merge_manifests:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-5807585a
   stage: publish
   tags:
   - gcp_not_interruptible
@@ -85,7 +85,7 @@ docker:merge_manifests:
   retry: 0
 
 docker:mirror_to_gitlab_registry:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-5807585a
   stage: publish
   tags:
   - gcp_not_interruptible
@@ -115,7 +115,7 @@ docker:mirror_to_gitlab_registry:
   retry: 0
 
 gitlab:release:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/ci-release:trixie-master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/ci-release:trixie-master-5807585a
   stage: publish
   tags:
   - gcp_not_interruptible
@@ -144,7 +144,7 @@ gitlab:release:
   retry: 0
 
 oc.build:static-arm64-linux-released-binaries:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-5807585a
   stage: build
   tags:
   - gcp_arm64
@@ -191,7 +191,7 @@ oc.build:static-arm64-linux-released-binaries:
     - octez-binaries/$ARCH/*
 
 oc.build:static-x86_64-linux-released-binaries:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-5807585a
   stage: build
   tags:
   - gcp_very_high_cpu
@@ -238,7 +238,7 @@ oc.build:static-x86_64-linux-released-binaries:
     - octez-binaries/$ARCH/*
 
 oc.docker:amd64:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-5807585a
   stage: build
   tags:
   - gcp
@@ -253,8 +253,8 @@ oc.docker:amd64:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - ./scripts/ci/docker_initialize.sh --image-names
-  - ./scripts/ci/docker_release.sh --runtime-image ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-runtime:master-b0de9371
-    --build-deps-image ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-b0de9371
+  - ./scripts/ci/docker_release.sh --runtime-image ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-runtime:master-5807585a
+    --build-deps-image ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-5807585a
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
@@ -275,7 +275,7 @@ oc.docker:amd64:
     - runner_system_failure
 
 oc.docker:arm64:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-5807585a
   stage: build
   tags:
   - gcp_arm64
@@ -290,8 +290,8 @@ oc.docker:arm64:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - ./scripts/ci/docker_initialize.sh --image-names
-  - ./scripts/ci/docker_release.sh --runtime-image ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-runtime:master-b0de9371
-    --build-deps-image ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-b0de9371
+  - ./scripts/ci/docker_release.sh --runtime-image ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-runtime:master-5807585a
+    --build-deps-image ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-build:master-5807585a
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
@@ -312,7 +312,7 @@ oc.docker:arm64:
     - runner_system_failure
 
 release_page.deploy-assets:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-release-page:master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-release-page:master-5807585a
   stage: publish
   tags:
   - gcp_not_interruptible
@@ -348,7 +348,7 @@ release_page.deploy-assets:
   retry: 0
 
 release_site.render:
-  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-release-page:master-b0de9371
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-release-page:master-5807585a
   stage: publish
   tags:
   - gcp_not_interruptible
