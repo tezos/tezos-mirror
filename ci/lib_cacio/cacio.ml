@@ -406,6 +406,7 @@ type job = {
   needs : (need * job) list;
   parallel : Gitlab_ci.Types.parallel option;
   only_if : Condition.t;
+  component_changeset : Tezos_ci.Changeset.t;
   variables : Gitlab_ci.Types.variables;
   before_script : string list;
   script : string list;
@@ -436,7 +437,8 @@ module UID_map = Map.Make (Int)
 (* GRAPH TRANSFORMATIONS
 
    Step 1: the user specifies a list of jobs, as well as how they want those jobs
-   to be triggered. This list thus have type [(trigger * job) list].
+   to be triggered, and under which condition (the [~only_if] of [register_jobs]).
+   This list thus has type [(trigger * Condition.t * job) list].
 
    Step 2: the [make_graph] function converts this list into a graph, of type [job_graph].
    The main differences with the original list are:
@@ -446,6 +448,8 @@ module UID_map = Map.Make (Int)
      of the graph even if they were not explicitly given in the original list.
    Additionally, [make_graph] checks that the same job does not appear twice
    in the original list with different triggers.
+   The condition of each job of the original list is stored in the graph,
+   so that [fix_graph] can combine it with the [~only_if] of the job.
 
    Step 3: the [fix_graph] function converts the [job_graph] into a [fixed_job_graph].
    This function fixes triggers and conditions.
@@ -503,12 +507,16 @@ module UID_map = Map.Make (Int)
 
 (* [rev_deps]: UIDs of jobs that directly depend on [job].
    [explicit]: whether the job was explicitly requested
-   or automatically added to satisfy dependencies. *)
+   or automatically added to satisfy dependencies.
+   [registered_if]: the disjunction of the conditions with which the job
+   was explicitly requested (see [~only_if] in [register_jobs]);
+   [Condition.false_] if it was not. *)
 type job_graph_node = {
   job : job;
   trigger : trigger option;
   rev_deps : UID_set.t;
   explicit : bool;
+  registered_if : Condition.t;
 }
 
 type job_graph = job_graph_node UID_map.t
@@ -529,20 +537,23 @@ let error pos x = Printf.ksprintf (error_s pos) x
 (* Compute the transitive closure of [jobs] as a [job_graph].
    Also makes sure that the same job is not requested twice with different triggers.
    See GRAPH TRANSFORMATIONS above (step 2). *)
-let make_graph (jobs : (trigger * job) list) : job_graph =
+let make_graph (jobs : (trigger * Condition.t * job) list) : job_graph =
   (* [add_job] adds [job] to [acc], as well as its dependencies, recursively.
      [acc] is the resulting graph being built.
      [add_job] also adds [rev_deps] to the list of reverse dependencies of [job].
      [trigger] is the trigger to use for [job]; it can be:
      - [Some _] if the trigger was specified by the user, from the [jobs] list;
-     - [None] if the job was added automatically as a dependency.*)
-  let rec add_job ~explicit ~trigger ~rev_deps acc job =
+     - [None] if the job was added automatically as a dependency.
+     [registered_if] is the condition with which the job was specified by
+     the user, or [Condition.false_] if it was added automatically. *)
+  let rec add_job ~explicit ~trigger ~registered_if ~rev_deps acc job =
     (* Add dependencies of [job], with at least [job] as reverse dependency. *)
     let acc : job_graph_node UID_map.t =
       List.fold_left
         (add_job
            ~explicit:false
            ~trigger:None
+           ~registered_if:Condition.false_
            ~rev_deps:(UID_set.singleton job.uid))
         acc
         (List.map snd job.needs)
@@ -551,13 +562,14 @@ let make_graph (jobs : (trigger * job) list) : job_graph =
     let update = function
       | None ->
           (* [job] is not in the graph yet, just add it. *)
-          Some {job; trigger; rev_deps; explicit}
+          Some {job; trigger; rev_deps; explicit; registered_if}
       | Some
           {
             job;
             trigger = old_trigger;
             rev_deps = old_rev_deps;
             explicit = old_explicit;
+            registered_if = old_registered_if;
           } ->
           (* [job] is already in the graph, update it. *)
           (* Make sure the triggers are compatible. *)
@@ -588,16 +600,27 @@ let make_graph (jobs : (trigger * job) list) : job_graph =
              of multiple reverse dependencies.
              Make sure all those reverse dependencies are stored. *)
           let rev_deps = UID_set.union rev_deps old_rev_deps in
-          Some {job; trigger; rev_deps; explicit = explicit || old_explicit}
+          (* A job that is specified twice, with different conditions,
+             is included if any of those conditions holds. *)
+          let registered_if = Condition.(registered_if || old_registered_if) in
+          Some
+            {
+              job;
+              trigger;
+              rev_deps;
+              explicit = explicit || old_explicit;
+              registered_if;
+            }
     in
     UID_map.update job.uid update acc
   in
   (* Start from the empty graph and use [add_jobs] to add all [jobs]. *)
   List.fold_left
-    (fun acc (trigger, job) ->
+    (fun acc (trigger, registered_if, job) ->
       add_job
         ~explicit:true
         ~trigger:(Some trigger)
+        ~registered_if
         ~rev_deps:UID_set.empty
         acc
         job)
@@ -636,7 +659,7 @@ let fix_graph (graph : job_graph) : fixed_job_graph =
           | None ->
               (* Not supposed to happen. *)
               assert false
-          | Some {job; trigger; rev_deps; explicit} ->
+          | Some {job; trigger; rev_deps; explicit; registered_if} ->
               (* Fix and add reverse dependencies recursively. *)
               let rev_deps = rev_deps |> UID_set.elements |> List.map fix_uid in
               (* Fix [trigger]. *)
@@ -687,10 +710,19 @@ let fix_graph (graph : job_graph) : fixed_job_graph =
               in
               (* Fix the job's conditions so that it becomes the disjunction
                  of the conditions of its transitive dependencies (including itself)
-                 that were explicitly added. *)
+                 that were explicitly added. The condition of a job that was
+                 explicitly added is its [~only_if] and the condition with
+                 which it was registered. *)
               let only_if =
                 let initial_only_if =
-                  if explicit then job.only_if
+                  if explicit then
+                    (* [registered_if] may refer to [component_changes]:
+                       it means the changeset of the component of [job]. *)
+                    Condition.(
+                      job.only_if
+                      && resolve_component_changes
+                           job.component_changeset
+                           registered_if)
                   else
                     (* This job is only present because it is a dependency of another job.
                        So its trigger conditions are irrelevant: we only want this job
@@ -794,7 +826,8 @@ let convert_graph ?(interruptible_pipeline = true)
       error
         job.source_location
         "job %s was explicitly added to pipeline %s, in which its condition \
-         never holds, so it would never be included: check its ~only_if"
+         never holds, so it would never be included: check its ~only_if, and \
+         the ~only_if of register_jobs"
         job.name
         pipeline_name ) ;
   (* To build the graph, we take all jobs from [graph], convert them,
@@ -833,6 +866,7 @@ let convert_graph ?(interruptible_pipeline = true)
                     needs;
                     parallel;
                     only_if = _;
+                    component_changeset = _;
                     variables;
                     before_script;
                     script;
@@ -887,8 +921,8 @@ let convert_graph ?(interruptible_pipeline = true)
                 with Failure message ->
                   error
                     source_location
-                    "job %s: %s, either in its ~only_if or in the ~only_if of \
-                     a job that needs it"
+                    "job %s: %s, either in its ~only_if, in the ~only_if of a \
+                     job that needs it, or in the ~only_if of register_jobs"
                     name
                     message
               in
@@ -975,7 +1009,7 @@ let convert_graph ?(interruptible_pipeline = true)
    See GRAPH TRANSFORMATIONS. *)
 let convert_jobs ?interruptible_pipeline ?interruptible_publish
     ?with_job_trigger ?merge_request ~pipeline_name
-    (jobs : (trigger * job) list) : Tezos_ci.tezos_job list =
+    (jobs : (trigger * Condition.t * job) list) : Tezos_ci.tezos_job list =
   jobs |> make_graph |> fix_graph
   |> (match with_job_trigger with
      | None -> Fun.id
@@ -1087,6 +1121,7 @@ end
    (see [get_jobs]).
 
    [jobs] is the list of jobs that were added with [register_jobs],
+   with the condition they were registered with,
    in reverse order of registration.
 
    This record is defined in its own module because several of its fields
@@ -1106,7 +1141,7 @@ module Global_pipeline = struct
     with_job_trigger : bool;
     with_datadog_pipeline_trace : bool;
     allow_manual_jobs : bool;
-    mutable jobs : (trigger * job) list;
+    mutable jobs : (trigger * Condition.t * job) list;
   }
 end
 
@@ -1149,9 +1184,11 @@ let new_global_pipeline ?variables ?auto_cancel ?interruptible_pipeline
   pipeline
 
 let is_manual =
- fun (mode, _) -> match mode with Manual -> true | Auto | Immediate -> false
+ fun (mode, _, _) ->
+  match mode with Manual -> true | Auto | Immediate -> false
 
-let check_no_manual_jobs pipeline_name (jobs : (trigger * job) list) =
+let check_no_manual_jobs pipeline_name
+    (jobs : (trigger * Condition.t * job) list) =
   match List.filter is_manual jobs with
   | [] -> ()
   | _ :: _ as manual_jobs ->
@@ -1162,11 +1199,13 @@ let check_no_manual_jobs pipeline_name (jobs : (trigger * job) list) =
            pipeline_name
            (String.concat
               ", "
-              (List.map (fun (_, job) -> job.name) manual_jobs)))
+              (List.map (fun (_, _, job) -> job.name) manual_jobs)))
 
-let register_jobs (pipeline : global_pipeline) jobs =
+let register_jobs ?(only_if = Condition.true_) (pipeline : global_pipeline) jobs
+    =
   let open Global_pipeline in
   check_not_closed "jobs" ;
+  let jobs = List.map (fun (trigger, job) -> (trigger, only_if, job)) jobs in
   if not pipeline.allow_manual_jobs then check_no_manual_jobs pipeline.name jobs ;
   pipeline.jobs <- List.rev_append jobs pipeline.jobs
 
@@ -1231,11 +1270,13 @@ let get_jobs (pipeline : global_pipeline) =
   let jobs = List.rev pipeline.jobs in
   let jobs =
     if pipeline.with_datadog_pipeline_trace then
-      (Auto, job_datadog_pipeline_trace) :: jobs
+      (Auto, Condition.true_, job_datadog_pipeline_trace) :: jobs
     else jobs
   in
   let jobs =
-    if pipeline.with_job_trigger then (Manual, job_trigger) :: jobs else jobs
+    if pipeline.with_job_trigger then
+      (Manual, Condition.true_, job_trigger) :: jobs
+    else jobs
   in
   convert_jobs
     ?interruptible_pipeline:pipeline.interruptible_pipeline
@@ -1481,6 +1522,7 @@ module Make (Component : COMPONENT) : COMPONENT_API = struct
       needs;
       parallel;
       only_if = Condition.resolve_component_changes component_changeset only_if;
+      component_changeset;
       variables;
       before_script;
       script;
@@ -1757,7 +1799,9 @@ module Make (Component : COMPONENT) : COMPONENT_API = struct
         (convert_jobs
            ?interruptible_pipeline
            ~pipeline_name:(make_name name)
-           ((Auto, job_datadog_pipeline_trace) :: jobs))
+           (List.map
+              (fun (trigger, job) -> (trigger, Condition.true_, job))
+              ((Auto, job_datadog_pipeline_trace) :: jobs)))
       (make_name name)
       rules
 

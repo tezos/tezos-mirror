@@ -522,8 +522,25 @@ val new_global_pipeline :
   Gitlab_ci.If.t Lazy.t ->
   global_pipeline
 
-(** Add jobs to a given global pipeline. *)
-val register_jobs : global_pipeline -> (trigger * job) list -> unit
+(** Add jobs to a given global pipeline.
+
+    Jobs are only included if [only_if] holds, in addition to their own
+    [only_if] (see {!COMPONENT_API.job}). Default is {!Condition.true_}.
+    In [only_if], {!Condition.component_changes} refers, for each job,
+    to the changeset of the component of this job.
+
+    This separates what a job does, in its definition, from when it is
+    included in a given pipeline. This is useful for jobs that do the same
+    thing under different conditions, for instance with different
+    credentials: each [register_jobs] call can then list the jobs of one
+    part of the pipeline, and its condition.
+
+    As with the [only_if] of jobs, the jobs that the registered jobs need
+    are included whenever they are.
+    If the same job is registered several times in the same pipeline,
+    with different conditions, it is included if any of them holds. *)
+val register_jobs :
+  ?only_if:Condition.t -> global_pipeline -> (trigger * job) list -> unit
 
 (** {2 Listing registered jobs and more} *)
 
