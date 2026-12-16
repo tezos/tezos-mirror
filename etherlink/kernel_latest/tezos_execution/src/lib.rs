@@ -204,6 +204,7 @@ pub mod enshrined_contracts;
 mod gas;
 pub mod ledger;
 pub mod mir_ctx;
+pub mod proof_of_possession;
 pub mod rescue_key;
 pub mod scope;
 pub mod stateful_account;
