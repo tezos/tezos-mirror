@@ -32,6 +32,7 @@ check: installer-template publish-check doc riscv-check
 	@cargo clippy --all-targets --all-features -- --deny warnings
 	@cargo check --no-default-features
 	@cargo check --target wasm32-unknown-unknown
+	@cargo check -p tezos-smart-rollup-keyspace --target wasm32-unknown-unknown --no-default-features
 
 # Ensure that individual crates have setup features on
 # their own dependencies correctly - when building as
