@@ -39,7 +39,15 @@ let job_docker_container_scanning =
     ~description:
       "Scan released Docker images for vulnerabilities using GCP Artifact \
        Registry scanning"
-    ~stage:Publish
+    ~stage:(match mode with `release -> Test | `test | `docker_hub -> Publish)
+    ?allow_failure:
+      (match mode with
+      (* In the [octez_release] pipeline, vulnerabilities must not block
+         the release: a vulnerability can be published on the day of a
+         release that cannot wait. The release manager reads the report,
+         and can make a packaging revision later. *)
+      | `release -> Some Gitlab_ci.Types.Yes
+      | `test | `docker_hub -> None)
     ~image:Images.Base_images.alpine_docker_ci
     ~needs:[(Job, job_docker_merge_manifests mode)]
     ~artifacts:
@@ -478,13 +486,167 @@ let () =
 
    This pipeline does not depend on the kind of release.
    Build jobs are automatic. They push Docker images to the GCP registry.
-   Jobs that publish are manual. *)
+   Jobs that publish are manual. Jobs that publish publicly come with twins
+   that publish somewhere that users do not see
+   (see [Tezos_ci_pipelines.Condition]).
+
+   The conditions under which jobs are included are given when registering
+   them, in the [let ()] at the end of this file, so that they can all be
+   read in one place. *)
+
+module Condition = Tezos_ci_pipelines.Condition
+
+let job_docker_copy_to_gitlab_registry =
+  CI.job
+    "docker:mirror_to_gitlab_registry"
+    ~__POS__
+    ~description:
+      "Copy the Docker images from the GCP registry into this repository's \
+       GitLab container registry."
+    ~stage:Publish
+    ~image:Images.Base_images.alpine_docker_ci
+    ~needs:[(Job, job_docker_merge_manifests `release)]
+      (* No dind service, and no docker_initialize.sh: the job copies registry
+         to registry with regctl, which talks to the registry API directly and
+         never needs a Docker daemon. docker_image_names.sh is pure shell. *)
+    ~variables:[Docker.docker_hub_variable `release]
+    ~script:
+      [
+        "./scripts/ci/docker_image_names.sh";
+        "./scripts/ci/docker_copy_images.sh --to gitlab-registry";
+      ]
+
+let job_docker_hub_publish =
+  CI.job
+    "docker_hub:publish"
+    ~__POS__
+    ~description:
+      "Copy the Docker images from the GCP registry to Docker Hub, and verify \
+       their signatures and attestations on Docker Hub."
+    ~stage:Publish
+    ~image:Images.Base_images.alpine_docker_ci
+    ~needs:[(Job, job_docker_merge_manifests `release)]
+    ~services:[{name = Images.Base_images.dind_service}]
+    ~variables:
+      [("DOCKER_VERSION", Docker.version); Docker.docker_hub_variable `release]
+      (* Docker Hub credentials (CI_DOCKER_AUTH) and the production
+         signer are scoped to the [docker-publish] environment. *)
+    ~environment:Gitlab_ci.Types.{name = "docker-publish"; action = Some Access}
+    ~script:
+      [
+        (* Compute the names of the images in the GCP registry. *)
+        "./scripts/ci/docker_initialize.sh --image-names";
+        "./scripts/ci/docker_copy_images.sh --to docker-hub";
+        (* Compute the names of the images on Docker Hub, to verify them. *)
+        "CI_DOCKER_HUB=true ./scripts/ci/docker_image_names.sh";
+        "./scripts/ci/docker_verify_signature.sh";
+        "./scripts/ci/docker_verify_attestation.sh";
+      ]
+
+(* Promote Docker images to another tag, in a given [registry].
+   Jobs that promote on Docker Hub need nothing, as they act on images that
+   are already on Docker Hub: they can be run days after [docker_hub:publish].
+   Jobs that promote in the GCP registry act on images of the current
+   pipeline, so they need the vulnerability scan (from which they take the
+   vulnerability predicate) and thus the Docker images. *)
+let make_job_docker_promote ~__POS__ ~name ~description ~script ~registry =
+  CI.job
+    ((match registry with
+     | `docker_hub -> "docker_hub"
+     | `gcp -> "gcp_registry")
+    ^ ":" ^ name)
+    ~__POS__
+    ~description:
+      (match registry with
+      | `docker_hub -> description ^ " On Docker Hub."
+      | `gcp -> description ^ " In the GCP registry, not on Docker Hub.")
+    ~stage:Publish
+    ~image:Images.Base_images.alpine_docker_ci
+    ~needs:
+      (match registry with
+      | `docker_hub -> []
+      | `gcp ->
+          [
+            (Job, job_docker_merge_manifests `release);
+            (Artifacts, job_docker_container_scanning `release);
+          ])
+    ~retry:no_retry
+    ~services:[{name = Images.Base_images.dind_service}]
+    ~variables:
+      (("DOCKER_VERSION", Docker.version)
+      ::
+      (match registry with
+      | `docker_hub -> [("CI_DOCKER_HUB", "true")]
+      | `gcp ->
+          [
+            Docker.docker_hub_variable `release;
+            ("VULN_PREDICATE", vuln_predicate);
+          ]))
+    ?environment:
+      (match registry with
+      | `docker_hub ->
+          (* Docker Hub credentials (CI_DOCKER_AUTH) and the production
+             signer are scoped to the [docker-publish] environment. *)
+          Some Gitlab_ci.Types.{name = "docker-publish"; action = Some Access}
+      | `gcp -> None)
+    ~script:["./scripts/ci/docker_initialize.sh --image-names"; script]
+
+let job_docker_promote_to_latest =
+  let job =
+    Cacio.parameterize @@ fun registry ->
+    make_job_docker_promote
+      ~__POS__
+      ~name:"promote_to_latest"
+      ~description:"Add the latest tag to the Docker images of this release."
+      ~script:"./scripts/ci/docker_promote_to_latest.sh"
+      ~registry
+  in
+  fun ~registry -> job registry
+
+let job_docker_promote_revision_to_version =
+  let job =
+    Cacio.parameterize @@ fun registry ->
+    make_job_docker_promote
+      ~__POS__
+      ~name:"promote_revision_to_version"
+      ~description:
+        "Promote the Docker images from the packaging revision tag to the \
+         canonical version tag (e.g., octez-v1.2 from octez-v1.2-1)."
+      ~script:"./scripts/ci/docker_promote_to_version.sh"
+      ~registry
+  in
+  fun ~registry -> job registry
+
 let () =
-  Cacio.register_jobs
-    Tezos_ci_pipelines.octez_release
+  let register ?only_if jobs =
+    Cacio.register_jobs ?only_if Tezos_ci_pipelines.octez_release jobs
+  in
+  register
     [
       (Auto, Build.job_build_static_linux_released_binaries Amd64 `release);
       (Auto, Build.job_build_static_linux_released_binaries Arm64 `release);
       (Auto, job_docker_merge_manifests `release);
       (Auto, job_docker_container_scanning `release);
-    ]
+    ] ;
+  (* Jobs that publish in the current project: they are useful in any project,
+     so they have no twin. *)
+  register
+    ~only_if:Condition.protected_ref
+    [(Manual, job_docker_copy_to_gitlab_registry)] ;
+  (* Jobs that publish publicly, and their twins. *)
+  register
+    ~only_if:Condition.(tezos_namespace && protected_ref)
+    [(Manual, job_docker_hub_publish)] ;
+  register
+    ~only_if:Condition.(final_version_tag && tezos_namespace && protected_ref)
+    [(Manual, job_docker_promote_to_latest ~registry:`docker_hub)] ;
+  register
+    ~only_if:
+      Condition.(final_version_tag && not_ tezos_namespace && protected_ref)
+    [(Manual, job_docker_promote_to_latest ~registry:`gcp)] ;
+  register
+    ~only_if:Condition.(revision_tag && tezos_namespace && protected_ref)
+    [(Manual, job_docker_promote_revision_to_version ~registry:`docker_hub)] ;
+  register
+    ~only_if:Condition.(revision_tag && not_ tezos_namespace && protected_ref)
+    [(Manual, job_docker_promote_revision_to_version ~registry:`gcp)]

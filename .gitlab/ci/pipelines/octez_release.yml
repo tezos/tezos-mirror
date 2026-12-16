@@ -4,6 +4,7 @@
 stages:
 - start
 - build
+- test
 - publish
 
 datadog_pipeline_trace:
@@ -30,14 +31,15 @@ datadog_pipeline_trace:
 
 docker:container_scanning:
   image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-5807585a
-  stage: publish
+  stage: test
   tags:
-  - gcp_not_interruptible
+  - gcp
   needs:
   - docker:merge_manifests
   dependencies: []
+  allow_failure: true
   timeout: 60 minutes
-  interruptible: false
+  interruptible: true
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
@@ -57,19 +59,18 @@ docker:container_scanning:
     - vuln-predicate.json
     reports:
       container_scanning: gl-container-scanning-report.json
-  retry: 0
 
 docker:merge_manifests:
   image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-5807585a
-  stage: publish
+  stage: build
   tags:
-  - gcp_not_interruptible
+  - gcp
   needs:
   - oc.docker:amd64
   - oc.docker:arm64
   dependencies: []
   timeout: 60 minutes
-  interruptible: false
+  interruptible: true
   before_script:
   - SCRIPT_STEP_BEGIN=$(date +%s)
   - . ./scripts/ci/datadog_send_job_info.sh
@@ -88,6 +89,209 @@ docker:merge_manifests:
   environment:
     name: docker-publish
     action: access
+  retry: 0
+
+docker:mirror_to_gitlab_registry:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-5807585a
+  stage: publish
+  tags:
+  - gcp_not_interruptible
+  rules:
+  - if: $CI_COMMIT_REF_PROTECTED =~ /^(?:true)$/
+    when: manual
+    allow_failure: true
+  needs:
+  - docker:merge_manifests
+  dependencies: []
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_image_names.sh
+  - ./scripts/ci/docker_copy_images.sh --to gitlab-registry
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  variables:
+    CI_DOCKER_HUB: "false"
+  retry: 0
+
+docker_hub:promote_revision_to_version:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-5807585a
+  stage: publish
+  tags:
+  - gcp_not_interruptible
+  rules:
+  - if: $CI_COMMIT_TAG =~ /^(?:octez-v\d+\.\d+-\d+)$/ && $CI_PROJECT_NAMESPACE =~
+      /^(?:tezos)$/ && $CI_COMMIT_REF_PROTECTED =~ /^(?:true)$/
+    when: manual
+    allow_failure: true
+  needs: []
+  dependencies: []
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh --image-names
+  - ./scripts/ci/docker_promote_to_version.sh
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    CI_DOCKER_HUB: "true"
+    DOCKER_VERSION: 28.5.1
+  environment:
+    name: docker-publish
+    action: access
+  retry: 0
+
+docker_hub:promote_to_latest:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-5807585a
+  stage: publish
+  tags:
+  - gcp_not_interruptible
+  rules:
+  - if: $CI_COMMIT_TAG =~ /^(?:octez-v\d+\.\d+(?:-\d+)?)$/ && $CI_PROJECT_NAMESPACE
+      =~ /^(?:tezos)$/ && $CI_COMMIT_REF_PROTECTED =~ /^(?:true)$/
+    when: manual
+    allow_failure: true
+  needs: []
+  dependencies: []
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh --image-names
+  - ./scripts/ci/docker_promote_to_latest.sh
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    CI_DOCKER_HUB: "true"
+    DOCKER_VERSION: 28.5.1
+  environment:
+    name: docker-publish
+    action: access
+  retry: 0
+
+docker_hub:publish:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-5807585a
+  stage: publish
+  tags:
+  - gcp_not_interruptible
+  rules:
+  - if: $CI_PROJECT_NAMESPACE =~ /^(?:tezos)$/ && $CI_COMMIT_REF_PROTECTED =~ /^(?:true)$/
+    when: manual
+    allow_failure: true
+  needs:
+  - docker:merge_manifests
+  dependencies: []
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh --image-names
+  - ./scripts/ci/docker_copy_images.sh --to docker-hub
+  - CI_DOCKER_HUB=true ./scripts/ci/docker_image_names.sh
+  - ./scripts/ci/docker_verify_signature.sh
+  - ./scripts/ci/docker_verify_attestation.sh
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    CI_DOCKER_HUB: "false"
+    DOCKER_VERSION: 28.5.1
+  environment:
+    name: docker-publish
+    action: access
+  retry: 0
+
+gcp_registry:promote_revision_to_version:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-5807585a
+  stage: publish
+  tags:
+  - gcp_not_interruptible
+  rules:
+  - if: $CI_COMMIT_TAG =~ /^(?:octez-v\d+\.\d+-\d+)$/ && $CI_PROJECT_NAMESPACE !~
+      /^(?:tezos)$/ && $CI_COMMIT_REF_PROTECTED =~ /^(?:true)$/
+    when: manual
+    allow_failure: true
+  needs:
+  - docker:merge_manifests
+  - docker:container_scanning
+  dependencies:
+  - docker:container_scanning
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh --image-names
+  - ./scripts/ci/docker_promote_to_version.sh
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    CI_DOCKER_HUB: "false"
+    DOCKER_VERSION: 28.5.1
+    VULN_PREDICATE: vuln-predicate.json
+  retry: 0
+
+gcp_registry:promote_to_latest:
+  image: ${GCP_PROTECTED_REGISTRY}/tezos/tezos/alpine-docker-ci:28.5.1-master-5807585a
+  stage: publish
+  tags:
+  - gcp_not_interruptible
+  rules:
+  - if: $CI_COMMIT_TAG =~ /^(?:octez-v\d+\.\d+(?:-\d+)?)$/ && $CI_PROJECT_NAMESPACE
+      !~ /^(?:tezos)$/ && $CI_COMMIT_REF_PROTECTED =~ /^(?:true)$/
+    when: manual
+    allow_failure: true
+  needs:
+  - docker:merge_manifests
+  - docker:container_scanning
+  dependencies:
+  - docker:container_scanning
+  timeout: 60 minutes
+  interruptible: false
+  before_script:
+  - SCRIPT_STEP_BEGIN=$(date +%s)
+  - . ./scripts/ci/datadog_send_job_info.sh
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
+  script:
+  - ./scripts/ci/docker_initialize.sh --image-names
+  - ./scripts/ci/docker_promote_to_latest.sh
+  - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
+  after_script:
+  - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
+  services:
+  - docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd
+  variables:
+    CI_DOCKER_HUB: "false"
+    DOCKER_VERSION: 28.5.1
+    VULN_PREDICATE: vuln-predicate.json
   retry: 0
 
 oc.build:static-arm64-linux-released-binaries:
