@@ -80,6 +80,60 @@ val non_release_tag_test : Cacio.global_pipeline
     which they actually publish there. *)
 val octez_release : Cacio.global_pipeline
 
+(** {2 Conditions}
+
+    {!Cacio.Condition}, with conditions that are specific to Octez.
+    Those are meant to be used as [~only_if] (see {!Cacio}).
+
+    In {!octez_release}, the jobs that publish are registered with
+    [Cacio.register_jobs ~only_if], so that the [let ()] that registers them
+    summarizes where and when they publish. They publish:
+    - in the GitLab project that runs the pipeline,
+      e.g. in its container registry, its packages or its releases,
+      only for {!Condition.protected_ref};
+    - somewhere that users see, e.g. on Docker Hub or on the release page,
+      only for {!Condition.protected_ref} and {!Condition.tezos_namespace}.
+
+    Jobs that publish somewhere that users see come with a twin:
+    a job that publishes somewhere that users do not see instead,
+    e.g. in the GCP registry instead of Docker Hub, or in a test bucket
+    instead of the release page, so that one can test release pipelines
+    by pushing a protected tag to a fork. Twins are registered with
+    [not_ tezos_namespace] instead of [tezos_namespace]: in any pipeline,
+    at most one of a job and its twin is included. Unprotected tags include
+    neither: they cannot publish, as the credentials that publication needs
+    are protected. A twin must have a different name than the job, which says
+    where it publishes, such as a [gcp_registry:] prefix or a [-test-bucket]
+    suffix. *)
+module Condition : sig
+  include module type of struct
+    include Cacio.Condition
+  end
+
+  (** The tag is the tag of an Octez version that is not a packaging revision:
+      a release, release candidate or beta,
+      e.g. [octez-v1.0], [octez-v1.2], [octez-v1.2-rc4] or [octez-v1.2-beta5]. *)
+  val non_revision_version_tag : t
+
+  (** The tag is the tag of an Octez packaging revision, e.g. [octez-v1.0-2]. *)
+  val revision_tag : t
+
+  (** The tag is the tag of an Octez version:
+      {!non_revision_version_tag} or {!revision_tag}. *)
+  val version_tag : t
+
+  (** The tag is the tag of a final Octez version, i.e. not of a release
+      candidate nor of a beta, e.g. [octez-v1.2] or [octez-v1.2-1]. *)
+  val final_version_tag : t
+
+  (** The ref (here, the tag) is protected. *)
+  val protected_ref : t
+
+  (** The project that runs the pipeline is in the [tezos] namespace,
+      e.g. tezos/tezos, as opposed to a fork. *)
+  val tezos_namespace : t
+end
+
 (** Add jobs to the release pipelines.
 
     This is equivalent to registering the jobs into both
