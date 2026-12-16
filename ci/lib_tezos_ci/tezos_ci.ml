@@ -949,7 +949,7 @@ let job ?(arch : Runner.Arch.t option) ?(after_script = []) ?allow_failure
   let before_script =
     let has_octez_opam_switch =
       match image with
-      | Some image -> image = Images.Base_images.alpine_build
+      | Some image -> Images.Image.equal image Images.Base_images.alpine_build
       | None -> false
     in
     let has_checkout =

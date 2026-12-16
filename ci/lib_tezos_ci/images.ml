@@ -39,6 +39,10 @@ module Image = struct
 
   let pp ppf (img : t) =
     match img with Image image_name -> Format.fprintf ppf "%s" image_name
+
+  (* [equal a b] is [true] if [a] and [b] are the same image, that is if they
+     have the same path. *)
+  let equal (Image a : t) (Image b : t) = String.equal a b
 end
 
 (* Register external images.
