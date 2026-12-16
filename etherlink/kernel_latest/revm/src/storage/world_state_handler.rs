@@ -521,9 +521,9 @@ impl StorageAccount {
     /// Persist an already-encoded info record at this account's
     /// `/info`.
     ///
-    /// Writes at offset 0 rather than replacing the whole value,
+    /// Overwrites the value rather than setting it ([`KeySpace::overwrite`]),
     /// relying on the invariant documented on [`AccountInfo::MAX_RLP_SIZE`]
-    /// that the record only ever grows: a write at offset 0 then always
+    /// that the record only ever grows: the new record then always
     /// fully covers the previous content, so no stale trailing bytes can
     /// remain.
     ///
@@ -531,13 +531,14 @@ impl StorageAccount {
     /// and can shrink, or a classification can be downgraded, switch
     /// this back to a whole-value write; otherwise a shorter rewrite would
     /// leave trailing bytes from the previous record and corrupt the
-    /// next decode.
+    /// next decode, or drop them, depending on the storage of the key
+    /// space.
     fn write_info_record(
         &self,
         eth_accounts: &mut impl KeySpace,
         value: &[u8],
     ) -> Result<(), EvmDbError> {
-        eth_accounts.write(&self.segment_key(&INFO)?, 0, value)?;
+        eth_accounts.overwrite(&self.segment_key(&INFO)?, value)?;
         Ok(())
     }
 

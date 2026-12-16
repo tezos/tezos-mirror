@@ -87,7 +87,8 @@ impl CodeStorage {
         let code_hash = code_hash.unwrap_or_else(|| bytes_hash(bytecode));
         let code = Self::new(&code_hash)?;
         if !code.exists(eth_accounts)? {
-            eth_accounts.write(&code.segment_key(&CODE)?, 0, bytecode)?;
+            // There is no value to cover at an absent key.
+            eth_accounts.overwrite(&code.segment_key(&CODE)?, bytecode)?;
         };
         code.increment_code_usage(eth_accounts)?;
         Ok(code_hash)

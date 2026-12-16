@@ -8,9 +8,9 @@
   `get_le`, `get_be`, their `_or` counterparts, `store_le` and
   `store_be`. The width comes from the integer type, so a caller never names
   a byte count.
-- Add `write_le` and `write_be` to `KeySpaceExtNum`. They write an integer at
-  offset 0 without deleting the old value first, so they replace it only when
-  it is no longer than the integer.
+- Add `write_le` and `write_be` to `KeySpaceExtNum`. They overwrite the value
+  at a key with an integer, without deleting the old value first, so they
+  replace it only when it is no longer than the integer.
 - Add `KeySpaceExtRlp` behind the `rlp` feature, `store_rlp`, `read_rlp` and
   `read_rlp_or` for every `KeySpace`.
 - Add `store_rlp_list` to `KeySpaceExtRlp`. It writes a slice of values as one
@@ -106,6 +106,9 @@
 - On an NDS key space, `read`, and `get` of a value that fits in a chunk
   (`MAX_FILE_CHUNK_SIZE`), no longer ask the host for the size of the value
   before they read it, which saves a host call.
+- Add `overwrite` to `KeySpace`. It replaces a value that is no longer than
+  the new one, the cheapest way the key space has: a write at offset 0 by
+  default, a set on an NDS key space.
 
 ### Installer client/kernel
 

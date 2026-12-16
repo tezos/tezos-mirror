@@ -304,6 +304,43 @@ pub trait KeySpace {
         data: impl AsRef<[u8]>,
     ) -> Result<usize, KeySpaceError>;
 
+    /// Replaces the whole value at `key` with `value`, creating the key if
+    /// absent, when the value it replaces is no longer than `value`.
+    ///
+    /// It is for the values that never shrink, the fixed-size ones first:
+    /// the key space replaces them the cheapest way it has. By default, it is
+    /// a [`Self::write`] at `offset` 0, which saves the delete a
+    /// [`Self::set`] costs in the Irmin durable storage. An NDS key space
+    /// sets the value instead: a write there merges `value` into the stored
+    /// value, which costs more than replacing it.
+    ///
+    /// When the value at `key` is longer than `value`, the key space either
+    /// keeps or drops its bytes past `value`: two key spaces then end up
+    /// with different values. Use [`Self::set`] to drop them, and
+    /// [`Self::write`] to keep them.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, the default implementation panics when the value at
+    /// `key` is longer than `value`.
+    ///
+    /// # Errors
+    ///
+    /// - [`WriteKind::ValueSizeExceeded`] when `value` exceeds the largest
+    ///   value the key space accepts.
+    fn overwrite(
+        &mut self,
+        key: &Key,
+        value: impl AsRef<[u8]>,
+    ) -> Result<(), KeySpaceError> {
+        debug_assert!(
+            self.value_length(key)
+                .is_none_or(|length| length <= value.as_ref().len()),
+            "overwrite of a value longer than the new one"
+        );
+        self.write(key, 0, value).map(|_| ())
+    }
+
     /// Retrieve the length of the value associated with the key.
     /// Returns `None` if the key does not exist.
     fn value_length(&self, key: &Key) -> Option<usize>;
@@ -383,6 +420,14 @@ impl<KS: KeySpace> KeySpace for &mut KS {
         data: impl AsRef<[u8]>,
     ) -> Result<usize, KeySpaceError> {
         (**self).write(key, offset, data)
+    }
+
+    fn overwrite(
+        &mut self,
+        key: &Key,
+        value: impl AsRef<[u8]>,
+    ) -> Result<(), KeySpaceError> {
+        (**self).overwrite(key, value)
     }
 
     fn value_length(&self, key: &Key) -> Option<usize> {
@@ -570,6 +615,135 @@ mod tests {
         assert_eq!(dst.get(&key(b"/new")), Some(b"src".to_vec()));
         assert!(!dst.contains(&key(b"/old")));
         assert!(!src.contains(&key(b"/new")));
+    }
+
+    fn lent_overwrite<KS: KeySpace>(mut base: KS, key: &Key, value: &[u8]) {
+        base.overwrite(key, value).unwrap()
+    }
+
+    #[test]
+    fn overwrite_replaces_a_value_no_longer_than_the_new_one() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut ks = load(&mut registry, &mut host, "/values");
+        let k = key(b"/value");
+
+        // An absent key is created.
+        ks.overwrite(&k, b"abc").unwrap();
+        assert_eq!(ks.get(&k), Some(b"abc".to_vec()));
+
+        // A value as long as the new one is replaced.
+        ks.overwrite(&k, b"xyz").unwrap();
+        assert_eq!(ks.get(&k), Some(b"xyz".to_vec()));
+
+        // So is a shorter one.
+        ks.overwrite(&k, b"vwxyz").unwrap();
+        assert_eq!(ks.get(&k), Some(b"vwxyz".to_vec()));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "overwrite of a value longer than the new one")]
+    fn overwrite_of_a_longer_value_panics_in_a_debug_build() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut ks = load(&mut registry, &mut host, "/values");
+        let k = key(b"/value");
+
+        ks.set(&k, b"vwxyz").unwrap();
+        let _ = ks.overwrite(&k, b"abc");
+    }
+
+    /// A key space that counts the calls to its own `overwrite`.
+    struct CountingOverwrites {
+        inner: MockKeySpace,
+        overwrites: usize,
+    }
+
+    impl KeySpace for CountingOverwrites {
+        fn name(&self) -> &Name {
+            self.inner.name()
+        }
+
+        fn get(&self, key: &Key) -> Option<Vec<u8>> {
+            self.inner.get(key)
+        }
+
+        fn read(&self, key: &Key, offset: usize, buffer: &mut [u8]) -> Option<usize> {
+            self.inner.read(key, offset, buffer)
+        }
+
+        fn set(
+            &mut self,
+            key: &Key,
+            value: impl AsRef<[u8]>,
+        ) -> Result<(), KeySpaceError> {
+            self.inner.set(key, value)
+        }
+
+        fn write(
+            &mut self,
+            key: &Key,
+            offset: usize,
+            data: impl AsRef<[u8]>,
+        ) -> Result<usize, KeySpaceError> {
+            self.inner.write(key, offset, data)
+        }
+
+        fn overwrite(
+            &mut self,
+            key: &Key,
+            value: impl AsRef<[u8]>,
+        ) -> Result<(), KeySpaceError> {
+            self.overwrites += 1;
+            self.inner.overwrite(key, value)
+        }
+
+        fn value_length(&self, key: &Key) -> Option<usize> {
+            self.inner.value_length(key)
+        }
+
+        fn contains(&self, key: &Key) -> bool {
+            self.inner.contains(key)
+        }
+
+        fn delete(&mut self, key: &Key) -> bool {
+            self.inner.delete(key)
+        }
+
+        fn clear(&mut self) {
+            self.inner.clear()
+        }
+
+        fn copy_from(&mut self, other: &Self) {
+            self.inner.copy_from(&other.inner)
+        }
+
+        fn move_from(&mut self, other: &mut Self) {
+            self.inner.move_from(&mut other.inner)
+        }
+
+        fn hash(&self) -> Vec<u8> {
+            self.inner.hash()
+        }
+    }
+
+    #[test]
+    fn borrowed_key_space_forwards_overwrite() {
+        let mut host = MockHost::default();
+        let mut registry = IrminKeySpaceRegistry::new();
+        let mut ks = CountingOverwrites {
+            inner: load(&mut registry, &mut host, "/lent"),
+            overwrites: 0,
+        };
+        let k = key(b"/value");
+
+        lent_overwrite(&mut ks, &k, b"abc");
+
+        // The borrow reaches the `overwrite` of the key space. The default
+        // one would write the same bytes without calling it.
+        assert_eq!(ks.overwrites, 1);
+        assert_eq!(ks.get(&k), Some(b"abc".to_vec()));
     }
 
     #[test]
