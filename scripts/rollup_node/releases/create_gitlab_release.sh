@@ -116,6 +116,6 @@ release-cli create \
   --tag-name="${CI_COMMIT_TAG}" \
   --description="Download the Octez Smart Rollup node, part of a reference implementation for the Tezos blockchain.
 
-🔗 New Release Page: https://octez.tezos.com/releases/octez-smart-rollup-node/" \
-  --assets-link="{\"name\":\"NEW RELEASE PAGE (Use This Instead)\",\"url\":\"https://octez.tezos.com/releases/\",\"link_type\":\"other\"}" \
+🔗 Octez Release Page: https://octez.tezos.com/releases/octez-smart-rollup-node/" \
+  --assets-link="{\"name\":\"Octez Release Page\",\"url\":\"https://octez.tezos.com/releases/\",\"link_type\":\"other\"}" \
   --assets-link="{\"name\":\"Static binaries\",\"url\":\"${gitlab_binaries_url}\",\"link_type\":\"package\"}"

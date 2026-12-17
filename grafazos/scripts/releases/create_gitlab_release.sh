@@ -107,7 +107,7 @@ release-cli create \
   --tag-name="${CI_COMMIT_TAG}" \
   --description="Download Grafazos, Grafana dashboards to monitor Octez nodes on the Tezos blockchain.
 
-🔗 New Release Page: https://octez.tezos.com/releases/grafazos/" \
-  --assets-link="{\"name\":\"NEW RELEASE PAGE (Use This Instead)\",\"url\":\"https://octez.tezos.com/releases/\",\"link_type\":\"other\"}" \
+🔗 Octez Release Page: https://octez.tezos.com/releases/grafazos/" \
+  --assets-link="{\"name\":\"Octez Release Page\",\"url\":\"https://octez.tezos.com/releases/\",\"link_type\":\"other\"}" \
   --assets-link="{\"name\":\"Dashboards\",\"url\":\"${dashboards_url}\",\"link_type\":\"package\"}" \
   --assets-link="{\"name\":\"Grafazos source\",\"url\":\"${source_url}\",\"link_type\":\"other\"}"
