@@ -14,9 +14,11 @@ module Inbox = Sr.Inbox
 module Payloads = Sr.Inbox_merkelized_payload_hashes
 
 (* [context] is the context at the START of the block: it is not updated as
-   operations are applied. The refutation-move soundness checks that needed a
-   fresh game state now live in [lib_protocol] ([Sc_rollup_game_repr.play]), so
-   the plugin no longer reads the game state here and keeps no per-game state. *)
+   operations are applied. The protocol checks refutation-move soundness in
+   [lib_protocol] ([Sc_rollup_game_repr.play]). The plugin reads the
+   start-of-block game only for its node-side blinded-read defence, which the
+   protocol does not do, and skips a game the same operation opens or reopens,
+   which that context does not describe. *)
 type block_validation_state = {context : context}
 
 let init_block_validation_state validation_state : block_validation_state =
@@ -28,6 +30,10 @@ type Environment.Error_monad.error +=
   | Sc_rollup_inbox_proof_relabelled_indices of {head : Payloads.Hash.t}
   | Sc_rollup_inbox_proof_unreadable_cells of {head : Payloads.Hash.t}
   | Sc_rollup_ill_formed_pvm_proof of {rollup : Sr.t}
+  | Sc_rollup_proof_on_game_started_in_same_operation of {
+      rollup : Sr.t;
+      stakers : Game.Index.t;
+    }
 
 let () =
   let open Environment.Error_monad in
@@ -110,7 +116,38 @@ let () =
     Data_encoding.(obj1 (req "rollup" Sr.Address.encoding))
     (function
       | Sc_rollup_ill_formed_pvm_proof {rollup} -> Some rollup | _ -> None)
-    (fun rollup -> Sc_rollup_ill_formed_pvm_proof {rollup})
+    (fun rollup -> Sc_rollup_ill_formed_pvm_proof {rollup}) ;
+  register_error_kind
+    `Permanent
+    ~id:
+      "block_validation_plugin.sc_rollup_proof_on_game_started_in_same_operation"
+    ~title:"Refutation Proof move on a game opened by the same operation"
+    ~description:
+      "A block contains an operation that both opens a smart rollup refutation \
+       game and plays a Proof move in it. That move is applied to a game the \
+       block did not start from, so it cannot be checked against the state the \
+       block started from, and it is rejected."
+    ~pp:(fun ppf (rollup, stakers) ->
+      Format.fprintf
+        ppf
+        "Refutation Proof move on the game between %a and %a on rollup %a, \
+         opened by the same operation"
+        Sr.Staker.pp
+        stakers.Game.Index.alice
+        Sr.Staker.pp
+        stakers.Game.Index.bob
+        Sr.Address.pp
+        rollup)
+    Data_encoding.(
+      obj2
+        (req "rollup" Sr.Address.encoding)
+        (req "stakers" Game.Index.encoding))
+    (function
+      | Sc_rollup_proof_on_game_started_in_same_operation {rollup; stakers} ->
+          Some (rollup, stakers)
+      | _ -> None)
+    (fun (rollup, stakers) ->
+      Sc_rollup_proof_on_game_started_in_same_operation {rollup; stakers})
 
 (* A payload hash cell is hashed without its index, so
    [Sc_rollup_inbox_repr.verify_proof] reads indices that nothing binds: a
@@ -443,15 +480,46 @@ let check_proof_not_blinded context ~player ~opponent rollup
      the protocol. *)
   | Ok (_, _) | Error _ -> return_unit
 
-(* Reject every refutation [Proof] move in [pvm_proofs] whose PVM proof blinds
-   a durable value its disputed tick reads. *)
-let reject_blinded_in_proofs context pvm_proofs =
+(* The games a [Start] in this operation opens. [1M] keeps the [Start] and the
+   [Move] that exploits it in the same operation, so this operation is enough. *)
+let games_started_in_operation
+    ({protocol_data = Operation_data {contents; _}; _} : packed_operation) =
+  List.filter_map
+    (function
+      | Contents
+          (Manager_operation
+             {
+               source;
+               operation = Sc_rollup_refute {rollup; opponent; refutation};
+               _;
+             }) -> (
+          match refutation with
+          | Game.Start _ -> Some (rollup, Sr.Game.Index.make source opponent)
+          | Game.Move _ -> None)
+      | _ -> None)
+    (Operation.to_list (Contents_list contents))
+
+let game_key_equal (rollup1, stakers1) (rollup2, stakers2) =
+  Sr.Address.equal rollup1 rollup2
+  && Sr.Staker.equal stakers1.Game.Index.alice stakers2.Game.Index.alice
+  && Sr.Staker.equal stakers1.Game.Index.bob stakers2.Game.Index.bob
+
+(* Each refutation [Proof] move. When this operation opens or reopens the game,
+   the move is applied to one the block did not start from, so [context] cannot
+   replay its proof and the move is rejected. Otherwise reject it when its PVM
+   proof blinds a durable value its disputed tick reads. *)
+let check_refute_proofs context ~games_started pvm_proofs =
   let open Environment.Error_monad.Lwt_result_syntax in
   List.iter_es
     (fun (rollup, proof) ->
       match proof with
       | Refutation_proof {proof; player; opponent} ->
-          check_proof_not_blinded context ~player ~opponent rollup proof
+          let stakers = Sr.Game.Index.make player opponent in
+          if List.exists (game_key_equal (rollup, stakers)) games_started then
+            tzfail
+              (Sc_rollup_proof_on_game_started_in_same_operation
+                 {rollup; stakers})
+          else check_proof_not_blinded context ~player ~opponent rollup proof
       | Output_proof _ -> return_unit)
     pvm_proofs
 
@@ -471,8 +539,9 @@ let check_block_operation {context} (packed_op : packed_operation) :
     | Some error -> tzfail (Environment.wrap_tzerror error)
     | None -> return_unit
   in
+  let games_started = games_started_in_operation packed_op in
   let* () =
-    reject_blinded_in_proofs context pvm_proofs
+    check_refute_proofs context ~games_started pvm_proofs
     |> Lwt.map Environment.wrap_tzresult
   in
   return {context}

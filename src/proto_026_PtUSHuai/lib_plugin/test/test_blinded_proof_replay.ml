@@ -501,6 +501,17 @@ let is_blinded_rejection = function
       true
   | _ -> false
 
+let is_same_operation_rejection = function
+  | Error
+      [
+        Environment.Ecoproto_error
+          (Plugin.Block_validation
+           .Sc_rollup_proof_on_game_started_in_same_operation
+             _);
+      ] ->
+      true
+  | _ -> false
+
 let () =
   register_test
     ~title:
@@ -648,9 +659,12 @@ let () =
   let* same_batch =
     check_in_block before_start (move ~start:start_refutation blinded)
   in
+  (* The plugin rejects a proof on a game the same batch opens: the
+     start-of-block context does not hold it, so it cannot be replayed. *)
   Check.is_true
-    (Result.is_ok same_batch)
-    ~error_msg:"the plugin checked a game opened in the same batch" ;
+    (is_same_operation_rejection same_batch)
+    ~error_msg:
+      "the plugin did not reject a proof on a game opened in the same batch" ;
   (* Apply the same proof through the protocol, including its inbox proof.
      This input tick does not match the chosen terminal tick, so the resulting
      Final_move shows that the batch is possible, not that it wins. *)
