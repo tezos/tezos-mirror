@@ -930,12 +930,17 @@ let sources_from_operation ctxt
     | Single (Manager_operation {source; _}) -> return [source]
     | Cons (Manager_operation {source; _}, _) -> return [source]
   in
-  (* FIXME-PA *)
+  (* The shell identifies sources by account hash. The hash of a stateful
+     (tza) account, which the validation of this protocol rejects, gives no
+     source. *)
   let map_pkh_env pkhs =
-    List.map
+    List.filter_map
       (fun pkh ->
-        Tezos_crypto.Signature.Of_V4.public_key_hash
-          (Implicit_account_repr.Forbidden.to_pkh pkh))
+        Option.map
+          (fun pkh ->
+            Tezos_crypto.Hashed.Account_hash.of_pkh
+              (Tezos_crypto.Signature.Of_V4.public_key_hash pkh))
+          (Implicit_account_repr.to_pkh_opt pkh))
       pkhs
   in
   return @@ map_pkh_env sources

@@ -60,7 +60,7 @@ module Key = struct
   let is_bls t =
     match Key_id.to_pkh t.id with
     | Bls _ | Bls48 _ -> true
-    | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ -> false
+    | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Slhdsa _ -> false
 
   (* Whether two keys are of the same BLS scheme. *)
   let same_bls_scheme t t' =

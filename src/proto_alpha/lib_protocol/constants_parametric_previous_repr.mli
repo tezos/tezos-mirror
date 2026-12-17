@@ -26,50 +26,6 @@
 (*                                                                           *)
 (*****************************************************************************)
 
-(** Protocol-specific constants.
-
-    When the protocol is activated via migration from its predecessor
-    (e.g. on mainnet, ghostnet, <proto-name>net), these constants are
-    fully controlled by {!Raw_context.prepare_first_block}, which
-    copies over the value from the previous protocol for most
-    constants, but may also modify some of them and/or initialize new
-    constants.
-
-    When the protocol is activated from Genesis, e.g. in most tests,
-    constant values must be provided through a parameter file (or
-    internal arguments, depending of the level of abstraction). Typical
-    default values for various situations are available in
-    [lib_parameters/default_parameters.ml].
-
-    Note that there are also "hard" constants (non-parametric: cannot
-    be adjusted in tests) which are defined in {!Constants_repr}.
-
-    Documentation on individual constants can be found either in this
-    file or in [lib_parameters/default_parameters.ml]. Eventually, we
-    would like to keep the constant's documentation mainly into
-    [lib_parameters/default_parameters.ml] as it allows it to be
-    rights next to each constant's current value, no matter whether the
-    constant has been updated in the current protocol or not (whereas
-    only the values of modified constants can be found in
-    {!Raw_context.prepare_first_block}, so it's not a good place to put
-    the documentation).
-
-    In order to add or modify a protocol constant, you should
-    therefore:
-
-    - Add/update its value in {!Raw_context.prepare_first_block}, in
-      the branch of the pattern matching corresponding to [alpha]'s
-      predecessor.
-
-    - Add/update the same value in [lib_parameters/default_parameters.ml].
-
-    - Add/update the documentation on the constant in
-      [lib_parameters/default_parameters.ml]. If the constant is already
-      documented elsewhere, please move the documentation there.
-
-    (The CI will fail if you don't update [default_parameters.ml] accordingly.)
-*)
-
 type dal = {
   feature_enable : bool;
   incentives_enable : bool;
@@ -255,7 +211,7 @@ type t = {
   percentage_of_frozen_deposits_slashed_per_double_baking : Percentage.t;
   max_slashing_per_block : Percentage.t;
   max_slashing_threshold : Ratio_repr.t;
-  testnet_dictator : Implicit_account_repr.t option;
+  testnet_dictator : Signature.Public_key_hash.t option;
   initial_seed : State_hash.t option;
   cache_script_size : int;
   (* in bytes *)
@@ -280,9 +236,6 @@ type t = {
   zk_rollup : zk_rollup;
   adaptive_issuance : adaptive_issuance;
   direct_ticket_spending_enable : bool;
-  (* attestation aggregation feature flag *)
-  aggregate_attestation : bool;
-  allow_tz4_delegate_enable : bool;
   (* Portion of tz4 bakers required to activate all bakers attest *)
   all_bakers_attest_activation_threshold : Ratio_repr.t;
   (* Native contracts feature flag *)
@@ -292,17 +245,34 @@ type t = {
      When true: use deterministic SWRR precomputed selections
      When false: fall back to legacy alias sampler (Sampler)
 
-     Migration safety:
-     - Can be toggled between cycles without breaking consensus
-     - Both systems maintain independent state (no conflicts)
-     - Smooth protocol upgrade path from alias sampler to deterministic selection
+     Turning it on (at a protocol migration): the cycles whose rights were
+     already selected with the alias sampler keep it, and SWRR selects the
+     bakers of the cycles selected afterwards.
 
-     Toggling behavior:
-     - Disabled → Enabled: SWRR is used to compute future cycles instead of alias; 
-     already computed cycles with alias are used until then. *)
+     Until a protocol with the flag on is active on mainnet, the code must
+     work with the flag both on and off, even if alpha sets it to true: it can
+     still be set back to false if needed.
+
+     Turning it off is not supported once a protocol with the flag on is
+     active on mainnet: the following protocols must keep the flag true. A
+     protocol that turns it off must handle the following at its migration,
+     and its tests must cover the transition:
+     - The cycles whose rights were already selected with SWRR have no alias
+       sampler state ([Storage.Delegate_sampler_state]). With the flag off,
+       [Delegate_sampler.baking_rights_owner] reads it for these cycles and
+       fails with a missing key, and so does everything that calls it: block
+       validation, the attesting rights, and the DAL shard assignment, in the
+       protocol and in the plugin's RPCs. No block can be validated.
+     - The SWRR credits ([Storage.Stake.SWRR_credits]) are never removed:
+       they keep the values of the last cycle selected with SWRR. If a later
+       protocol turns the flag back on, its first selection starts from these
+       stale credits, unless a migration removes them. *)
   swrr_new_baker_lottery_enable : bool;
-  (* Tz5 ML-DSA-44 account feature flag *)
-  tz5_account_enable : bool;
+  (* Tz7 BLS48-581 account feature flag: tz7 accounts, and BLS48-581 keys,
+     key hashes and signatures in Michelson *)
+  tz7_account_enable : bool;
+  (* Tz7 BLS48-581 consensus and companion keys feature flag *)
+  tz7_consensus_key_enable : bool;
 }
 
 val encoding : t Data_encoding.encoding

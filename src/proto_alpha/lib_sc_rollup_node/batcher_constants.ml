@@ -55,3 +55,8 @@ let protocol_max_batch_size =
   - Data_encoding.Binary.length
       Operation.encoding
       (Operation.pack empty_message_op)
+
+(* Operations are signed with plain signatures, as reserved. *)
+let extra_signature_size _cctxt _operators = Lwt_result_syntax.return 0
+
+let max_extra_signature_size = 0

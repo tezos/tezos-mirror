@@ -728,6 +728,11 @@ let signature_size_of_algo : Signature.algo -> int = function
       (* BLS48-581 signatures in operations are encoded with 2 extra bytes: a
          [ff] prefix and a tag [0d]. *)
       Signature.Bls48.size + 2
+  | Slhdsa ->
+      (* SLH-DSA keys are not supported by this protocol. The size is the one
+         of their signatures in the operations of protocol 027: 2 extra
+         bytes, a [ff] prefix and a tag. *)
+      Signature.Slhdsa.size + 2
 
 (* This value is used as a safety guard for gas limit. *)
 let default_safety_guard = Gas.Arith.(integral_of_int_exn 100)
@@ -1622,6 +1627,7 @@ let inject_manager_operation cctxt ~chain ~block ?successor_level ?branch
     | Bls _ -> Bls
     | Mldsa44 _ -> Mldsa44
     | Bls48 _ -> Bls48
+    | Slhdsa _ -> Slhdsa
   in
   match key with
   | None when not (has_reveal operations) -> (

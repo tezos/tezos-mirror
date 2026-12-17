@@ -40,6 +40,11 @@ val is_tz5 : t -> bool
     key. *)
 val is_tz7 : t -> bool
 
+(** [to_pkh_opt h] is the public key hash of [h], or [None] if [h] is the
+    hash of a stateful (tza) account. The environment decodes such hashes
+    for protocol 027; this protocol does not support them. *)
+val to_pkh_opt : t -> Signature.Public_key_hash.t option
+
 type error += Account_hash_invalid_notation of string (* `Permanent *)
 
 module Map : sig

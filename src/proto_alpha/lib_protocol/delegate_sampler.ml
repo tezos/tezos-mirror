@@ -405,7 +405,8 @@ let select_distribution_for_cycle ctxt cycle =
         let tz4_count =
           match pk.consensus_pk with
           | Bls _ | Bls48 _ -> tz4_count_acc + 1
-          | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ -> tz4_count_acc
+          | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Slhdsa _ ->
+              tz4_count_acc
         in
         return
           ( (pk, stake_weight) :: list_acc,
