@@ -97,7 +97,7 @@ let test_version_3 () =
     ~__LOC__
     block
     ~slot_number:(Some (Qty (Z.of_int number)))
-    ~access_list:(Some empty_block_access_list_hash)
+    ~access_list:(Some zero_block_access_list_hash)
     ~requests:(Some empty_requests_hash) ;
   let fields = json_fields block in
   List.iter

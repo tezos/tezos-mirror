@@ -1079,7 +1079,7 @@ let check_amsterdam_block_fields ~__LOC__ ~amsterdam block =
         ~error_msg:"slotNumber: expected %R but got %L") ;
     Check.(
       (JSON.(block |-> "blockAccessListHash" |> as_string)
-      = "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347")
+      = "0x0000000000000000000000000000000000000000000000000000000000000000")
         string
         ~__LOC__
         ~error_msg:"blockAccessListHash: expected %R but got %L") ;
