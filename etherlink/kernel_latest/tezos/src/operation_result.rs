@@ -117,6 +117,10 @@ pub enum ValidityError {
     /// exceeds the mutez domain (`i64::MAX`).
     #[error("Amount is out of the mutez domain.")]
     AmountOutOfDomain(Narith),
+    /// The token module reported a failure that the debit of a fee cannot
+    /// produce. Kernel-internal.
+    #[error("Unexpected token module failure: {0}")]
+    UnexpectedTokenFailure(String),
 }
 
 impl From<KeySpaceError> for ValidityError {

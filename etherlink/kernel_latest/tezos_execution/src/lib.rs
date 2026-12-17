@@ -2947,15 +2947,15 @@ where
 {
     log!(Debug, "Verifying that the batch is valid");
 
-    // `execute_validation` writes to `rk` only once every check has passed:
-    // an invalid batch leaves `rk` as it was.
+    // `execute_validation` writes to `rk` only once every check has passed,
+    // under a scope of its own: an invalid batch leaves `rk` as it was.
     let validation_info = validate::execute_validation(
-        rk.tez_accounts_mut(),
+        &mut *rk,
+        &mut *journal,
         operation,
         skip_signature_check,
         required_fees,
-    )
-    .map_err(OperationError::Validation)?;
+    )?;
 
     let fee_refund_config =
         fee_refund_config.map(|config| (config, validation_info.total_fees));
@@ -3001,9 +3001,9 @@ where
         },
     )?;
 
-    // `apply_fee_refund` writes through `rk` outside the safe copy of the
-    // application, so a failed operation keeps the refund. A rollback of the
-    // storage under `rk` drops the refund too.
+    // `apply_fee_refund` writes through `rk` outside the scopes of the batch,
+    // so a failed operation keeps the refund. A rollback of the storage under
+    // `rk` drops the refund too.
     if let Some((config, total_fees)) = fee_refund_config {
         let fee_refund = compute_fee_refund(total_fees, &processed_ops, &config);
         // The refund credit is a `BlockAbort` on failure: it runs after
@@ -3054,8 +3054,8 @@ fn apply_fee_refund(
         source_pkh
     );
 
-    // Record balance updates in the receipt (same ordering as
-    // compute_fees_balance_updates: Account first, BlockFees second).
+    // Record balance updates in the receipt (same ordering as the debit
+    // of the fee: Account first, BlockFees second).
     let contract = Contract::Implicit(source_pkh);
     let receipt = &mut first_op.operation_with_metadata.receipt;
     receipt.push_balance_update(BalanceUpdate {
@@ -3416,7 +3416,7 @@ mod tests {
     use crate::storage_fees::{StorageBudget, COST_PER_BYTES, ORIGINATION_SIZE};
     use crate::storage_read_cost_milligas;
     use crate::{
-        account_storage::{Manager, TezosAccount},
+        account_storage::{Manager, TezosAccount, TezosAccountInfoUpdate},
         burn_pass, cross_runtime_transfer, validate_and_apply_operation,
         CracTransferError, FeeRefundConfig, OperationError, ProcessedOperation,
         TaggedInternalOp,
@@ -4590,7 +4590,7 @@ mod tests {
     }
 
     // A counter past `u64::MAX` passes every check but cannot be stored: the
-    // validation fails before it writes the fee or the counter.
+    // validation fails, and leaves the source as it was.
     #[test]
     fn validation_with_a_counter_past_u64_leaves_the_source_unchanged() {
         use crate::validate::execute_validation;
@@ -4600,11 +4600,9 @@ mod tests {
         let source = bootstrap1();
         let src_account = init_account(rk.tez_accounts_mut(), &source.pkh, 50);
         src_account
-            .set_balance_and_counter(
-                rk.tez_accounts_mut(),
-                &Mutez::try_from(50_u64).unwrap(),
-                &u64::MAX.into(),
-            )
+            .info_update(rk.tez_accounts_mut())
+            .and_then(|update| update.with_counter(&u64::MAX.into()))
+            .and_then(TezosAccountInfoUpdate::apply)
             .unwrap();
 
         let branch = TezBlock::genesis_block_hash();
@@ -4627,10 +4625,19 @@ mod tests {
             signature,
         };
 
-        let result = execute_validation(rk.tez_accounts_mut(), operation, false, None);
+        let result = execute_validation(
+            &mut rk,
+            &mut TezosXJournal::mock(RuntimeId::Ethereum),
+            operation,
+            false,
+            None,
+        );
 
         assert!(
-            matches!(result, Err(ValidityError::KeySpace(_))),
+            matches!(
+                result,
+                Err(OperationError::Validation(ValidityError::KeySpace(_)))
+            ),
             "expected a write error, got {:?}",
             result.err()
         );

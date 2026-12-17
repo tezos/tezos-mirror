@@ -6,21 +6,29 @@ use tezos_crypto_rs::{PublicKeySignatureVerifier, PublicKeyWithHash};
 use tezos_data_encoding::enc::BinWriter;
 use tezos_data_encoding::types::Narith;
 use tezos_evm_logging::{log, Level::*};
+use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 use tezos_protocol::contract::Contract;
-use tezos_smart_rollup::types::{PublicKey, PublicKeyHash};
-use tezos_smart_rollup_keyspace::KeySpace;
+use tezos_smart_rollup::types::PublicKey;
+use tezos_smart_rollup_host::storage::StorageV1;
+use tezos_smart_rollup_keyspace::{KeySpace, KeySpaceLoader};
 use tezos_tezlink::{
     operation::{
         serialize_unsigned_operation, ManagerOperation, ManagerOperationContent,
         ManagerOperationContentConv, ManagerOperationField, OperationContent,
     },
-    operation_result::{Balance, CounterError, UpdateOrigin, ValidityError},
+    operation_result::{CounterError, OperationError, ValidityError},
 };
+use tezosx_journal::TezosXJournal;
+use tezosx_token::{Giver, Receiver, Sink, TezosHolder, Token, TokenError};
 
 use crate::{
-    account_storage::{Manager, TezosAccount, TezosImplicitAccount},
+    account_storage::{
+        Manager, TezosAccount, TezosAccountInfoUpdate, TezosImplicitAccount,
+    },
     context,
     gas::TezlinkOperationGas,
+    ledger::{tezos_receipt, AccountsLedger, AccountsLedgerError},
+    scope::{Close, ValidationScope},
     storage_fees::HARD_STORAGE_LIMIT_PER_OPERATION,
     BalanceUpdate,
 };
@@ -64,27 +72,46 @@ fn check_and_increment_counter(
     }
 }
 
-/// Prepares balance updates when accounting fees in the format expected by the Tezos operation.
-/// No updates on a zero amount.
-fn compute_fees_balance_updates(
-    source: &PublicKeyHash,
-    amount: Mutez,
-) -> Vec<BalanceUpdate> {
-    if amount == Mutez::ZERO {
-        return vec![];
-    }
-    let changes: i64 = amount.into();
-    let source_update = BalanceUpdate {
-        balance: Balance::Account(Contract::Implicit(source.clone())),
-        changes: -changes,
-        update_origin: UpdateOrigin::BlockApplication,
-    };
-    let block_fees = BalanceUpdate {
-        balance: Balance::BlockFees,
-        changes,
-        update_origin: UpdateOrigin::BlockApplication,
-    };
-    vec![source_update, block_fees]
+/// Move `fee` from `source` into [`Sink::BlockFees`], and return the
+/// receipt entries of the move. A zero fee moves nothing and has none.
+///
+/// Fails with [`ValidityError::CantPayFees`] when `source` does not hold
+/// `fee`. Failures the move cannot produce are reported as
+/// [`ValidityError::UnexpectedTokenFailure`].
+fn debit_fee(
+    tez_accounts: &mut impl KeySpace,
+    source: &Contract,
+    fee: Mutez,
+) -> Result<Vec<BalanceUpdate>, ValidityError> {
+    let updates = Token::transfer_mutez(
+        &mut AccountsLedger::new(tez_accounts),
+        Giver::Holder(TezosHolder::Account(source.clone())),
+        Receiver::Burn(Sink::BlockFees),
+        fee,
+    )
+    .map_err(|error| match error {
+        TokenError::Backend(AccountsLedgerError::KeySpace(error)) => {
+            ValidityError::KeySpace(error)
+        }
+        TokenError::Backend(AccountsLedgerError::Key(error)) => error.into(),
+        TokenError::BalanceTooLow { .. } => ValidityError::CantPayFees(fee),
+        // Besides storage, only the source's balance can fail this move: it
+        // credits no holder, and the Michelson ledger takes any amount into
+        // this sink.
+        // TODO: https://linear.app/tezos/issue/ENG-530
+        //   Remove the unreachable cases once the token module's types
+        //   exclude them.
+        TokenError::BalanceOverflow { .. }
+        | TokenError::NotDrained { .. }
+        | TokenError::Backend(AccountsLedgerError::UnsupportedSink(_)) => {
+            ValidityError::UnexpectedTokenFailure(format!("{error:?}"))
+        }
+    })?;
+    // Receipts show both ends of the move: the source, and the sink as the
+    // block fees.
+    tezos_receipt(updates).map_err(|account| {
+        ValidityError::UnexpectedTokenFailure(format!("no Tezos balance for {account:?}"))
+    })
 }
 
 /// In order to validate an operation, we need to check its signature,
@@ -167,7 +194,6 @@ fn validate_source(
 
 fn validate_individual_operation(
     content: ManagerOperation<OperationContent>,
-    account_pkh: &PublicKeyHash,
     account_balance: &mut Mutez,
     account_counter: &mut Narith,
     total_fees: &mut Mutez,
@@ -234,17 +260,18 @@ fn validate_individual_operation(
         account_balance
     );
 
-    let balance_updates = compute_fees_balance_updates(account_pkh, fee);
-
     Ok(ValidatedOperation {
-        balance_updates,
+        balance_updates: Vec::new(),
         gas,
         content,
+        fee,
         amount,
     })
 }
 
 pub struct ValidatedOperation {
+    /// The balance updates of the operation: none when it is validated, then
+    /// those of its fee, added when the fee is debited.
     pub balance_updates: Vec<BalanceUpdate>,
     /// Gas available to this operation.
     /// Set from the operation's declared gas_limit, except for the
@@ -252,6 +279,8 @@ pub struct ValidatedOperation {
     /// during validation.
     pub gas: TezlinkOperationGas,
     pub content: ManagerOperation<OperationContent>,
+    /// The fee of the operation.
+    pub fee: Mutez,
     /// The operation's amount (Transaction) or initial balance
     /// (Origination), already validated to lie in the mutez domain.
     /// `Mutez::ZERO` for Reveal, which carries neither.
@@ -292,7 +321,7 @@ pub fn verify_signature(
 }
 
 /// Runs the checks of [`execute_validation`] and returns the validated batch,
-/// with the balance and the counter of the source after the batch.
+/// with the counter of the source after the batch.
 ///
 /// Fails with a [`ValidityError`] when a check fails or when the source cannot
 /// be read.
@@ -301,7 +330,7 @@ fn check_batch(
     operation: tezos_tezlink::operation::Operation,
     skip_signature_check: bool,
     required_fees: Option<Mutez>,
-) -> Result<(ValidatedBatch, Mutez, Narith), ValidityError> {
+) -> Result<(ValidatedBatch, Narith), ValidityError> {
     if operation.content.is_empty() {
         return Err(ValidityError::EmptyBatch);
     }
@@ -349,7 +378,6 @@ fn check_batch(
     let gas_charged_operation = unvalidated_operation.remove(0);
     validated_operations.push(validate_individual_operation(
         gas_charged_operation,
-        source_account.pkh(),
         &mut source_balance,
         &mut source_counter,
         &mut total_fees,
@@ -360,7 +388,6 @@ fn check_batch(
             .map_err(|err| ValidityError::GasLimitSetError(err.to_string()))?;
         let validated_operation = validate_individual_operation(
             content,
-            source_account.pkh(),
             &mut source_balance,
             &mut source_counter,
             &mut total_fees,
@@ -395,39 +422,53 @@ fn check_batch(
             validated_operations,
             total_fees,
         },
-        source_balance,
         source_counter,
     ))
 }
 
-/// Checks `operation` against `tez_accounts`, then debits the fees of the batch
-/// from the source and sets the counter of the source to the counter of the
-/// last operation.
+/// Checks `operation` against the accounts of `rk`, then debits the fees of
+/// the batch from the source and sets the counter of the source to the counter
+/// of the last operation.
 ///
 /// Accepts a failed signature check when `skip_signature_check` is set, and
 /// skips the check that the fees of the batch cover `required_fees` when it is
 /// `None`.
 ///
-/// Fails with a [`ValidityError`] when a check fails, when the source cannot
-/// be read, or when the write of the source fails. That write is the only
-/// change to `tez_accounts`, and it comes after every check.
-pub fn execute_validation(
-    tez_accounts: &mut impl KeySpace,
+/// Fails with [`OperationError::Validation`] when a check fails, when the
+/// source cannot be read, or when a write of the source fails. The writes
+/// come after every check, under a scope of its own: a failed write leaves
+/// the accounts as they were. Fails with another [`OperationError`] when that
+/// scope cannot be opened or closed.
+pub fn execute_validation<Host: StorageV1 + KeySpaceLoader>(
+    rk: &mut RuntimeKeyspaces<'_, Host>,
+    journal: &mut TezosXJournal,
     operation: tezos_tezlink::operation::Operation,
     skip_signature_check: bool,
     required_fees: Option<Mutez>,
-) -> Result<ValidatedBatch, ValidityError> {
-    let (batch, source_balance, source_counter) =
-        check_batch(tez_accounts, operation, skip_signature_check, required_fees)?;
-    // TODO: https://linear.app/tezos/issue/ENG-20
-    //   Debit the fee through the token module.
-    #[allow(clippy::disallowed_methods)]
-    batch.source_account.set_balance_and_counter(
-        tez_accounts,
-        &source_balance,
-        &source_counter,
-    )?;
-    Ok(batch)
+) -> Result<ValidatedBatch, OperationError> {
+    let (mut batch, source_counter) = check_batch(
+        rk.tez_accounts(),
+        operation,
+        skip_signature_check,
+        required_fees,
+    )
+    .map_err(OperationError::Validation)?;
+    let source = Contract::Implicit(batch.source_account.pkh().clone());
+    ValidationScope::run(rk, journal, |tez_accounts| {
+        for operation in &mut batch.validated_operations {
+            operation.balance_updates.extend(
+                debit_fee(tez_accounts, &source, operation.fee)
+                    .map_err(OperationError::Validation)?,
+            );
+        }
+        batch
+            .source_account
+            .info_update(tez_accounts)
+            .and_then(|update| update.with_counter(&source_counter))
+            .and_then(TezosAccountInfoUpdate::apply)
+            .map_err(|error| OperationError::Validation(error.into()))?;
+        Ok(Close::Commit(batch))
+    })
 }
 
 #[cfg(test)]
@@ -437,12 +478,12 @@ mod tests {
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_tezlink::operation::Operation;
 
-    // `execute_validation` writes the accounts once, after every check: the
+    // `execute_validation` writes the accounts only after every check: the
     // checks run in `check_batch`, which only reads them. This test stops
     // compiling when `check_batch` gets the accounts by `&mut`.
     #[test]
     fn check_batch_only_reads_the_accounts() {
-        type Checked = Result<(ValidatedBatch, Mutez, Narith), ValidityError>;
+        type Checked = Result<(ValidatedBatch, Narith), ValidityError>;
         fn read_only<K: KeySpace>(_: &K) {
             let _: fn(&K, Operation, bool, Option<Mutez>) -> Checked = check_batch;
         }

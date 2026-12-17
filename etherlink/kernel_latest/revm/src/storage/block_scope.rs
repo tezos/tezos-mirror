@@ -246,9 +246,11 @@ where
                 update_burned_fees(self.0.evm_world_state_mut(), amount)
                     .map_err(|e| TokenError::Backend(e.to_string()))
             }
-            Sink::FailedDeposit | Sink::StorageFees => Err(TokenError::Backend(format!(
-                "{sink:?} is not recorded in the block's scope"
-            ))),
+            Sink::FailedDeposit | Sink::StorageFees | Sink::BlockFees => {
+                Err(TokenError::Backend(format!(
+                    "{sink:?} is not recorded in the block's scope"
+                )))
+            }
         }
     }
 }
@@ -375,6 +377,25 @@ mod tests {
                 scope,
                 Giver::Holder(alice),
                 Receiver::Burn(Sink::FailedDeposit),
+                amount(30),
+            )
+        });
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn michelson_block_fees_are_burned_in_no_block_scope() {
+        let mut host = MockKernelHost::default();
+        let mut rk = MockRuntimeKeyspaces::init(&mut host).unwrap();
+        let alice = holder(1);
+        fund(&mut rk, &alice, 100);
+
+        let result = in_block(&mut rk, |scope| {
+            Token::transfer_wei(
+                scope,
+                Giver::Holder(alice),
+                Receiver::Burn(Sink::BlockFees),
                 amount(30),
             )
         });
