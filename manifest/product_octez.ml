@@ -987,6 +987,46 @@ let octez_ml_dsa =
     ~synopsis:"ML-DSA-44 signature scheme"
     ~deps:[octez_libcrux_ml_dsa]
 
+let octez_rust_slh_dsa =
+  public_lib
+    "octez-rust-slh-dsa"
+    ~internal_name:"octez_rust_slh_dsa"
+    ~path:"src/rust_slh_dsa/src"
+    ~opam:"octez-rust-slh-dsa"
+    ~synopsis:"Rust foreign archive for the RustCrypto slh-dsa crate"
+    ~foreign_archives:["octez_rust_slh_dsa"]
+    ~flags:(Flags.standard ~disable_warnings:[9; 27; 66] ())
+    ~dune:
+      Dune.
+        [
+          [
+            S "rule";
+            [
+              S "targets";
+              S "liboctez_rust_slh_dsa.a";
+              S "dlloctez_rust_slh_dsa.so";
+            ];
+            [
+              S "deps";
+              [S "sandbox"; S "none"];
+              [S "file"; S "build.sh"];
+              [S "glob_files"; S "*.rs"];
+              [S "file"; S "../Cargo.toml"];
+              [S "file"; S "../Cargo.lock"];
+              [S "file"; S "../../../rust-toolchain"];
+              [S "source_tree"; S "../.cargo"];
+            ];
+            [S "action"; [S "no-infer"; cargo_build ~root:"../../.." "slh-dsa"]];
+          ];
+        ]
+
+let octez_slh_dsa =
+  public_lib
+    "octez-slh-dsa"
+    ~path:"src/lib_slh_dsa"
+    ~synopsis:"SLH-DSA (FIPS 205) signature schemes"
+    ~deps:[octez_rust_slh_dsa]
+
 let octez_crypto =
   octez_lib
     "crypto"
@@ -1001,6 +1041,7 @@ let octez_crypto =
         lwt;
         octez_hacl;
         octez_ml_dsa;
+        octez_slh_dsa;
         secp256k1_internal;
         octez_error_monad |> open_ |> open_ ~m:"TzLwtreslib";
         octez_rpc;
@@ -1027,9 +1068,11 @@ let _octez_crypto_tests =
       "test_signature";
       "test_signature_encodings";
       "test_bls48";
+      "test_slhdsa";
       "test_timelock_legacy";
       "test_timelock";
       "test_context_hash";
+      "test_account_hash";
       "vectors_secp256k1_keccak256";
     ]
     ~path:"src/lib_crypto/test"
@@ -1041,6 +1084,7 @@ let _octez_crypto_tests =
         octez_error_monad |> open_ ~m:"TzLwtreslib";
         zarith;
         octez_hacl;
+        octez_slh_dsa;
         data_encoding |> open_;
         alcotezt;
         qcheck_alcotest;
@@ -5747,6 +5791,21 @@ let _octez_libcrux_ml_dsa_tests =
         octez_ml_dsa;
       ]
 
+let _octez_rust_slh_dsa_tests =
+  tezt
+    ["test_main"; "test_bindings"; "acvp_vectors"]
+    ~path:"src/rust_slh_dsa/test"
+    ~opam:"octez-rust-slh-dsa-test"
+    ~synopsis:"Tests for the SLH-DSA bindings"
+    ~deps:
+      [
+        octez_base |> open_ ~m:"TzPervasives";
+        octez_stdlib_unix |> open_;
+        alcotezt;
+        octez_hacl;
+        octez_slh_dsa;
+      ]
+
 let octez_layer2_store =
   octez_l2_lib
     "layer2_store"
@@ -6057,7 +6116,12 @@ let octez_dal_node_lib =
 
 let _octez_dal_node_lib_test =
   tezt
-    ["test_storage"; "test_skip_shards"; "test_committee_fetch"]
+    [
+      "test_storage";
+      "test_skip_shards";
+      "test_committee_fetch";
+      "test_publish_slots_regularly";
+    ]
     ~path:"src/lib_dal_node/test/"
     ~opam:"tezos-dal-node-lib"
     ~with_macos_security_framework:true
@@ -7027,6 +7091,7 @@ end = struct
             ("test_combined_operations", true);
             ("test_failing_noop", true);
             ("test_bls48_keys", N.(number >= 027));
+            ("test_slhdsa_keys", N.(number == 027));
             ("test_origination", true);
             ("test_paid_storage_increase", true);
             ("test_reveal", true);
@@ -7036,6 +7101,13 @@ end = struct
             ("test_voting", true);
             ("test_zk_rollup", true);
             ("test_transfer_ticket", N.(number >= 016));
+            ("test_authenticator_same_block", N.(number == 027));
+            ("test_authenticator_mldsa44_source", N.(number == 027));
+            ("test_authenticator_subkey_takeover", N.(number == 027));
+            ("test_tza_triage", N.(number == 027));
+            ("test_rescue_key", N.(number == 027));
+            ("test_upgrader", N.(number == 027));
+            ("test_keyring_bls_proofs", N.(number == 027));
           ]
           |> conditional_list
         in
@@ -7112,7 +7184,7 @@ end = struct
             ("test_token", true);
             ("test_native_contracts", N.(number >= 025));
             ("test_clst", N.(number >= 025));
-            ("test_swrr", String.equal name_dash "alpha");
+            ("test_swrr", N.(number >= 027));
           ]
           |> conditional_list
         in
@@ -7161,6 +7233,7 @@ end = struct
             ("test_operation_encoding", N.(number >= 016));
             ("test_balance_updates_encoding", N.(number >= 018));
             ("test_bytes_conversion", N.(number >= 016));
+            ("test_authenticator_encoding", N.(number == 027));
           ]
           |> conditional_list
         in
@@ -7208,6 +7281,7 @@ end = struct
             ("test_fixed_point", true);
             ("test_gas_monad", true);
             ("test_global_constants_storage", true);
+            ("test_key_role_types", N.(number == 027));
             ("test_level_module", true);
             ("test_liquidity_baking_repr", true);
             ("test_merkle_list", N.(number <= 023));
@@ -7222,6 +7296,7 @@ end = struct
             ("test_sc_rollup_inbox", N.(number >= 016));
             ("test_sc_rollup_management_protocol", N.(number >= 016));
             ("test_sc_rollup_storage", N.(number >= 016));
+            ("test_signature_policy", N.(number == 027));
             ("test_skip_list_repr", true);
             ("test_tez_repr", true);
             ("test_time_repr", true);
@@ -7789,6 +7864,7 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|}
                   else
                     {|
 module Mldsa44 = Tezos_crypto.Signature.Mldsa44
+module Slhdsa = Tezos_crypto.Signature.Slhdsa
 module Bls48 = Tezos_crypto.Signature.Bls48|})
                  (signature_version_number ~env_version));
           ]
@@ -8036,9 +8112,9 @@ module Bls48 = Tezos_crypto.Signature.Bls48|})
            "test_fee_needed_to_overtake";
            "test_fee_needed_to_replace_by_fee";
          ]
-        @
-        if has_inbox_index_proof name then ["test_relabelled_inbox_proof"]
-        else [])
+        @ (if has_inbox_index_proof name then ["test_relabelled_inbox_proof"]
+           else [])
+        @ if N.(number == 027) then ["test_mempool_sources"] else [])
         ~path:(path // "lib_plugin/test")
         ~with_macos_security_framework:true
         ~opam:(sf "octez-protocol-%s-libs" name_dash)
@@ -8067,15 +8143,19 @@ module Bls48 = Tezos_crypto.Signature.Bls48|})
     let _client_tests =
       only_if active @@ fun () ->
       tezt
-        [
-          "test_michelson_v1_macros";
-          "test_client_proto_contracts";
-          "test_client_proto_context";
-          "test_proxy";
-        ]
+        ([
+           ("test_michelson_v1_macros", true);
+           ("test_client_proto_contracts", true);
+           ("test_client_proto_context", true);
+           ("test_proxy", true);
+           ("test_pq_test_vectors", N.(number == 027));
+         ]
+        |> conditional_list)
         ~path:(path // "lib_client/test")
         ~opam:(sf "octez-protocol-%s-libs" name_dash)
         ~with_macos_security_framework:true
+        ~dep_files:
+          (conditional_list [("pq_test_vectors.json", N.(number == 027))])
         ~deps:
           [
             octez_base |> open_ ~m:"TzPervasives"
@@ -8087,6 +8167,8 @@ module Bls48 = Tezos_crypto.Signature.Bls48|})
             octez_test_helpers |> open_;
             alcotezt;
             qcheck_alcotest;
+            octez_ml_dsa |> if_ N.(number == 027);
+            octez_slh_dsa |> if_ N.(number == 027);
           ]
     in
     let client_commands =
@@ -8497,7 +8579,8 @@ module Bls48 = Tezos_crypto.Signature.Bls48|})
     let _dal_tests =
       only_if (active && N.(number >= 016)) @@ fun () ->
       tezt
-        ["test_dal_slot_frame_encoding"; "test_helpers"]
+        (["test_dal_slot_frame_encoding"; "test_helpers"]
+        @ if N.(number == 027) then ["test_dal_publish_limits"] else [])
         ~path:(path // "lib_dal/test")
         ~opam:(sf "octez-protocol-%s-libs" name_dash)
         ~with_macos_security_framework:true
@@ -8692,6 +8775,13 @@ module Bls48 = Tezos_crypto.Signature.Bls48|})
     let benchmark =
       opt_map test_helpers @@ fun test_helpers ->
       only_if active @@ fun () ->
+      (* Protocol 027 is the only one which supports SLH-DSA keys. The
+         protocols before it use the samplers of the earlier versions of
+         [Signature], which have no SLH-DSA keys: only the protocols after
+         027 need the samplers without them. *)
+      let crypto_samplers_suffix =
+        if N.(number <= 027) then "" else "_without_slhdsa"
+      in
       public_lib
         (sf "tezos-benchmark-%s" name_dash)
         ~path:(path // "lib_benchmark")
@@ -8728,8 +8818,9 @@ module Bls48 = Tezos_crypto.Signature.Bls48|})
                   S
                     (sf
                        "include module type of \
-                        Tezos_benchmark.Crypto_samplers.V%d"
-                       (signature_version_number ~env_version));
+                        Tezos_benchmark.Crypto_samplers.V%d%s"
+                       (signature_version_number ~env_version)
+                       crypto_samplers_suffix);
                 ];
             Dune.targets_rule
               ["crypto_samplers.ml"]
@@ -8739,8 +8830,9 @@ module Bls48 = Tezos_crypto.Signature.Bls48|})
                   S "%{targets}";
                   S
                     (sf
-                       "include Tezos_benchmark.Crypto_samplers.V%d"
-                       (signature_version_number ~env_version));
+                       "include Tezos_benchmark.Crypto_samplers.V%d%s"
+                       (signature_version_number ~env_version)
+                       crypto_samplers_suffix);
                 ];
           ]
     in
@@ -8941,6 +9033,8 @@ module Bls48 = Tezos_crypto.Signature.Bls48|})
   let _025_PsUshuai = frozen (Name.v "PsUshuai" 025)
 
   let _026_PtUSHuai = active (Name.v "PtUSHuai" 026)
+
+  let _027_PsVienna = active (Name.v "PsVienna" 027)
 
   let alpha = active (Name.dev "alpha")
 
@@ -10094,8 +10188,10 @@ let _octez_smart_rollup_node_lib_tests =
   tezt
     [
       "canary";
+      "test_batcher_signature_reserve";
       "test_context_gc";
       "test_loser_mode";
+      "test_injector_split";
       "test_operation_priority";
       "test_store";
       "test_wasm_2_0_0_dual_state";
