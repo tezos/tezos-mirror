@@ -126,6 +126,7 @@ let register_protocol_tests_that_use_supports_correctly () =
   Baking.register_operations_pool ~protocols ;
   Base58_decode_bound.register ~protocols ;
   Basic.register ~protocols ;
+  Output_proof_forgery.register ~protocols ;
   Big_map_all.register ~protocols ;
   Big_map_arity.register ~protocols ;
   Bls_signature.register ~protocols ;

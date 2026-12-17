@@ -119,6 +119,8 @@ val tezt_cloud : Manifest.target
 
 val tezt_tx_kernel : Manifest.target
 
+val tezt_output_proof_forger : Manifest.target
+
 val tezt_wrapper : Manifest.target
 
 module Protocol : sig

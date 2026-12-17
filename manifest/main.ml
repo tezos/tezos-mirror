@@ -99,6 +99,7 @@ let () =
       bls12_381;
       tezt_tezos |> open_ |> open_ ~m:"Runnable.Syntax";
       tezt_tx_kernel;
+      tezt_output_proof_forger;
       Data_encoding.data_encoding;
       octez_base;
       octez_base_unix;

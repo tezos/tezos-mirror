@@ -3291,6 +3291,22 @@ let _octez_smart_rollup_wasm_in_memory_tests =
         alcotezt;
       ]
 
+(* Forger of a poisoned smart-rollup output proof, linked into the Tezt
+   executable and called by [tezt/tests/output_proof_forgery.ml]. *)
+let tezt_output_proof_forger =
+  private_lib
+    "tezt_output_proof_forger"
+    ~opam:""
+    ~path:"tezt/output_proof_forger"
+    ~bisect_ppx:No
+    ~deps:
+      [
+        octez_base |> open_ ~m:"TzPervasives";
+        octez_scoru_wasm;
+        octez_context_memory;
+        octez_smart_rollup_wasm_in_memory;
+      ]
+
 let octez_scoru_wasm_fast =
   octez_l2_lib
     "scoru-wasm-fast"

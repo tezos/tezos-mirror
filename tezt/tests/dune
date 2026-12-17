@@ -13,6 +13,7 @@
   bls12-381
   tezt-tezos
   tezt_tx_kernel
+  tezt_output_proof_forger
   octez-libs.data-encoding
   octez-libs.base
   octez-libs.base.unix
