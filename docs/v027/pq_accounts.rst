@@ -1005,7 +1005,13 @@ Client
   and the rescue key as ``rescue_key``. Other keys are set afterwards
   with ``set keys for``. If the key of the account is not revealed and no
   fee is given (``--fee``), the client reveals it first, in the same
-  operation.
+  operation. Before anything is signed, the command prints
+  the acknowledgment statement and asks on stdin whether to sign it
+  (``y`` to go on). ``--yes`` (``-y``) skips the question, for scripts;
+  without ``--yes``, a stdin which gives no answer (e.g. closed) makes
+  the command fail. The question is printed on stdout, with the output of
+  the command, and the password of an encrypted key is read from the same
+  stdin as the answer: scripts pass ``--yes``.
 - ``octez-client show upgrade acknowledgment for <account> with rescue
   key <alias>`` prints the acknowledgment statement and its packed
   bytes, without signing anything. ``octez-client show upgrade parameter

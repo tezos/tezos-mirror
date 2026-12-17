@@ -231,6 +231,7 @@ let upgrade client ~confirmation ?bake_keys upgrades =
              "rescue";
              "key";
              rescue;
+             "--yes";
            ])
          prepared)
   in

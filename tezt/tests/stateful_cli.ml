@@ -604,7 +604,7 @@ let test_rotated_upgraded_account =
          "key";
          "ek5";
        ]
-      @ burn_cap)
+      @ burn_cap @ ["--yes"])
   in
   let* rot = import_fresh_key client "rot" in
   let* alt = import_fresh_key client "alt" in
@@ -836,7 +836,7 @@ let test_rotated_upgraded_account =
          "key";
          "ek_nd";
        ]
-      @ burn_cap)
+      @ burn_cap @ ["--yes"])
   in
   let* () =
     run_included
@@ -900,7 +900,7 @@ let test_votes_with_key_name =
          "key";
          "ek5";
        ]
-      @ burn_cap)
+      @ burn_cap @ ["--yes"])
   in
   let* rot = import_fresh_key client "rot" in
   let* alt = import_fresh_key client "alt" in
@@ -1004,7 +1004,7 @@ let test_alias_collision =
       client
       ~id:pkh
       (["upgrade"; account.alias; "to"; "stateful"; "account"; "with"]
-      @ ["rescue"; "key"; "ek4"] @ burn_cap)
+      @ ["rescue"; "key"; "ek4"] @ burn_cap @ ["--yes"])
   in
   let* out =
     Client.spawn_command
@@ -1108,7 +1108,7 @@ let test_slhdsa_key_name =
       client
       ~id:pkh
       (["upgrade"; account.alias; "to"; "stateful"; "account"; "with"]
-      @ ["rescue"; "key"; "ek5"] @ burn_cap)
+      @ ["rescue"; "key"; "ek5"] @ burn_cap @ ["--yes"])
   in
   let* () =
     Client.spawn_command client ["gen"; "keys"; "slh"; "--sig"; "slhdsa"]
@@ -1191,7 +1191,7 @@ let test_upgrade_unrevealed =
       ~msg:"Requested operation requires to perform a public key revelation"
       (["upgrade"; fresh.alias; "to"; "stateful"; "account"; "with"]
       @ ["rescue"; "key"; "ek_fresh"; "--fee"; "1"]
-      @ burn_cap)
+      @ burn_cap @ ["--yes"])
   in
   Log.info "Upgrade %s, whose key is not revealed" pkh ;
   let* () =
@@ -1201,7 +1201,7 @@ let test_upgrade_unrevealed =
       ~id:pkh
       (["upgrade"; fresh.alias; "to"; "stateful"; "account"; "with"]
       @ ["rescue"; "key"; "ek_fresh"]
-      @ burn_cap)
+      @ burn_cap @ ["--yes"])
   in
   let* json = Client.RPC.call client @@ RPC.get_chain_block_operations () in
   let kinds =

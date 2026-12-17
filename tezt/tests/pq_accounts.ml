@@ -83,6 +83,7 @@ let test_pq_accounts =
           rescue_key;
           "--burn-cap";
           "1";
+          "--yes";
         ])
   in
   let* (_ : string) = Client.gen_keys ~alias:"not_slhdsa" client in
@@ -116,6 +117,7 @@ let test_pq_accounts =
         "ek1";
         "--burn-cap";
         "1";
+        "--yes";
       ]
   in
   let* () = Client.bake_for_and_wait client in
