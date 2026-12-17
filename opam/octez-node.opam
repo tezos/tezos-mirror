@@ -28,6 +28,8 @@ depends: [
   "tezos-protocol-000-Ps9mPmXa" { = version }
   "tezos-protocol-026-PtUSHuai" { = version }
   "octez-protocol-026-PtUSHuai-libs" { = version }
+  "tezos-protocol-027-PsVienna" { = version }
+  "octez-protocol-027-PsVienna-libs" { = version }
 ]
 depopts: [
   "tezos-protocol-genesis"

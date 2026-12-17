@@ -16,6 +16,7 @@ depends: [
   "octez-shell-libs" { = version }
   "octez-baker-lib" { = version }
   "octez-protocol-026-PtUSHuai-libs" { = version }
+  "octez-protocol-027-PsVienna-libs" { = version }
 ]
 depopts: [
   "octez-protocol-alpha-libs"

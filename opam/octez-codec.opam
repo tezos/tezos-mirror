@@ -41,6 +41,7 @@ depopts: [
   "octez-protocol-024-PtTALLiN-libs"
   "octez-protocol-025-PsUshuai-libs"
   "octez-protocol-026-PtUSHuai-libs"
+  "octez-protocol-027-PsVienna-libs"
   "octez-protocol-alpha-libs"
 ]
 conflicts: [
@@ -66,6 +67,7 @@ conflicts: [
   "octez-protocol-024-PtTALLiN-libs" { != version }
   "octez-protocol-025-PsUshuai-libs" { != version }
   "octez-protocol-026-PtUSHuai-libs" { != version }
+  "octez-protocol-027-PsVienna-libs" { != version }
   "octez-protocol-alpha-libs" { != version }
 ]
 build: [

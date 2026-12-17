@@ -42,6 +42,7 @@
    (octez_smart_rollup_node_PsUshuai -> void_for_linking-octez_smart_rollup_node_PsUshuai.empty)
    (-> void_for_linking-octez_smart_rollup_node_PsUshuai.empty))
   octez_smart_rollup_node_PtUSHuai
+  octez_smart_rollup_node_PsVienna
   (select void_for_linking-octez_smart_rollup_node_alpha from
    (octez_smart_rollup_node_alpha -> void_for_linking-octez_smart_rollup_node_alpha.empty)
    (-> void_for_linking-octez_smart_rollup_node_alpha.empty)))

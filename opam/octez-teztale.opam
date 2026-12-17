@@ -56,6 +56,7 @@ depopts: [
   "octez-protocol-024-PtTALLiN-libs"
   "octez-protocol-025-PsUshuai-libs"
   "octez-protocol-026-PtUSHuai-libs"
+  "octez-protocol-027-PsVienna-libs"
   "octez-protocol-alpha-libs"
 ]
 build: [
