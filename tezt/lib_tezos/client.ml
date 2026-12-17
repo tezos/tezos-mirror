@@ -1251,7 +1251,8 @@ let add_address ?force client ~alias ~src =
 let spawn_transfer ?env ?hooks ?(log_requests = false) ?log_output ?endpoint
     ?(wait = "none") ?burn_cap ?fee ?fee_cap ?gas_limit ?safety_guard
     ?storage_limit ?counter ?entrypoint ?arg ?(simulation = false)
-    ?(force = false) ?minimal_nanotez_per_byte ~amount ~giver ~receiver client =
+    ?(force = false) ?minimal_nanotez_per_byte ?key_name ~amount ~giver
+    ~receiver client =
   spawn_command
     ?env
     ?log_output
@@ -1273,6 +1274,7 @@ let spawn_transfer ?env ?hooks ?(log_requests = false) ?log_output ?endpoint
     @ optional_arg "counter" string_of_int counter
     @ optional_arg "entrypoint" Fun.id entrypoint
     @ optional_arg "arg" Fun.id arg
+    @ optional_arg "key-name" Fun.id key_name
     @ (if simulation then ["--simulation"] else [])
     @ (if force then ["--force"] else [])
     @ optional_arg
@@ -1282,8 +1284,8 @@ let spawn_transfer ?env ?hooks ?(log_requests = false) ?log_output ?endpoint
 
 let transfer ?env ?hooks ?log_requests ?log_output ?endpoint ?wait ?burn_cap
     ?fee ?fee_cap ?gas_limit ?safety_guard ?storage_limit ?counter ?entrypoint
-    ?arg ?simulation ?force ?expect_failure ?minimal_nanotez_per_byte ~amount
-    ~giver ~receiver client =
+    ?arg ?simulation ?force ?key_name ?expect_failure ?minimal_nanotez_per_byte
+    ~amount ~giver ~receiver client =
   spawn_transfer
     ?env
     ?log_requests
@@ -1303,6 +1305,7 @@ let transfer ?env ?hooks ?log_requests ?log_output ?endpoint ?wait ?burn_cap
     ?simulation
     ?force
     ?minimal_nanotez_per_byte
+    ?key_name
     ~amount
     ~giver
     ~receiver
@@ -1635,8 +1638,8 @@ let paid_storage_space ?hooks ?endpoint ?(wait = "none") ~contract client =
     @ ["get"; "contract"; "paid"; "storage"; "space"; "for"; contract])
   |> Process.check_and_read_stdout
 
-let update_consensus_key ?hooks ?endpoint ?(wait = "none") ?burn_cap
-    ?consensus_key_pop ?expect_failure ~src ~pk client =
+let spawn_update_consensus_key ?hooks ?endpoint ?(wait = "none") ?burn_cap
+    ?consensus_key_pop ~src ~pk client =
   spawn_command
     ?hooks
     ?endpoint
@@ -1645,6 +1648,18 @@ let update_consensus_key ?hooks ?endpoint ?(wait = "none") ?burn_cap
     @ ["set"; "consensus"; "key"; "for"; src; "to"; pk]
     @ optional_arg "burn-cap" Tez.to_string burn_cap
     @ optional_arg "consensus-key-pop" Fun.id consensus_key_pop)
+
+let update_consensus_key ?hooks ?endpoint ?wait ?burn_cap ?consensus_key_pop
+    ?expect_failure ~src ~pk client =
+  spawn_update_consensus_key
+    ?hooks
+    ?endpoint
+    ?wait
+    ?burn_cap
+    ?consensus_key_pop
+    ~src
+    ~pk
+    client
   |> Process.check ?expect_failure
 
 let update_fresh_consensus_key ?alias ?algo ?hooks ?endpoint ?wait ?burn_cap
@@ -1663,8 +1678,8 @@ let update_fresh_consensus_key ?alias ?algo ?hooks ?endpoint ?wait ?burn_cap
   in
   return key
 
-let update_companion_key ?hooks ?endpoint ?(wait = "none") ?burn_cap
-    ?companion_key_pop ?expect_failure ~src ~pk client =
+let spawn_update_companion_key ?hooks ?endpoint ?(wait = "none") ?burn_cap
+    ?companion_key_pop ~src ~pk client =
   spawn_command
     ?hooks
     ?endpoint
@@ -1673,6 +1688,18 @@ let update_companion_key ?hooks ?endpoint ?(wait = "none") ?burn_cap
     @ ["set"; "companion"; "key"; "for"; src; "to"; pk]
     @ optional_arg "burn-cap" Tez.to_string burn_cap
     @ optional_arg "companion-key-pop" Fun.id companion_key_pop)
+
+let update_companion_key ?hooks ?endpoint ?wait ?burn_cap ?companion_key_pop
+    ?expect_failure ~src ~pk client =
+  spawn_update_companion_key
+    ?hooks
+    ?endpoint
+    ?wait
+    ?burn_cap
+    ?companion_key_pop
+    ~src
+    ~pk
+    client
   |> Process.check ?expect_failure
 
 let update_fresh_companion_key ?alias ?algo ?hooks ?endpoint ?wait ?burn_cap
@@ -2655,7 +2682,7 @@ let sign_message ?branch client message ~src =
     spawn_sign_message ?branch client message ~src
     |> Process.check_and_read_stdout
   in
-  match output =~* rex "Signature: ([a-zA-Z0-9]+)" with
+  match output =~* rex "Signature: ([a-zA-Z0-9.]+)" with
   | Some signature -> Lwt.return signature
   | None -> Test.fail "Couldn't sign message '%s' for %s." message src
 
@@ -3425,7 +3452,7 @@ let sign_bytes ~signer ~data client =
   let* output =
     spawn_sign_bytes ~signer ~data client |> Process.check_and_read_stdout
   in
-  match output =~* rex "Signature: ([a-zA-Z0-9]+)" with
+  match output =~* rex "Signature: ([a-zA-Z0-9.]+)" with
   | Some signature -> Lwt.return signature
   | None -> Test.fail "Couldn't sign message '%s' for %s." data signer
 
@@ -4824,6 +4851,36 @@ let create_bls_proof ?override_pk ~signer client =
   in
   return (String.trim s)
 
+let spawn_create_consensus_key_proof ?override_pk ~signer ~delegate client =
+  spawn_command
+    client
+    ([
+       "create";
+       "consensus";
+       "key";
+       "proof";
+       "for";
+       signer;
+       "and";
+       "delegate";
+       delegate;
+     ]
+    @ optional_arg "override-public-key" Fun.id override_pk)
+
+let create_consensus_key_proof ?override_pk ~signer ~delegate client =
+  let* s =
+    spawn_create_consensus_key_proof ?override_pk ~signer ~delegate client
+    |> Process.check_and_read_stdout
+  in
+  return (String.trim s)
+
+let consensus_key_proof_protocol = 027
+
+let create_consensus_key_pop ~protocol ~signer ~delegate client =
+  if Protocol.number protocol = consensus_key_proof_protocol then
+    create_consensus_key_proof ~signer ~delegate client
+  else create_bls_proof ~signer client
+
 let spawn_check_bls_proof ?override_pk ~pk ~proof client =
   let override_pk =
     match override_pk with
@@ -4857,15 +4914,37 @@ let aggregate_bls_public_keys client pks_with_proofs =
   let group_pkh = JSON.(output |-> "public_key_hash" |> as_string) in
   return (group_pk, group_pkh)
 
-let spawn_aggregate_bls_proofs ~pk client (proofs : string list) =
+let spawn_aggregate_bls_proofs ?delegate ~pk client (proofs : string list) =
   let proofs = List.map (fun proof -> `String proof) proofs in
   let pk_with_proofs = [("public_key", `String pk); ("proofs", `A proofs)] in
   let json_batch = `O pk_with_proofs |> JSON.encode_u in
-  spawn_command client @@ ["aggregate"; "bls"; "proofs"; json_batch]
+  spawn_command client
+  @@ ["aggregate"; "bls"; "proofs"; json_batch]
+  @ optional_arg "delegate" Fun.id delegate
 
-let aggregate_bls_proofs ~pk client proofs =
+let aggregate_bls_proofs ?delegate ~pk client proofs =
   let* s =
-    spawn_aggregate_bls_proofs ~pk client proofs
+    spawn_aggregate_bls_proofs ?delegate ~pk client proofs
+    |> Process.check_and_read_stdout
+  in
+  return (String.trim s)
+
+let spawn_threshold_bls_proofs ?delegate ~pk client
+    (proofs : (int * string) list) =
+  let proofs =
+    List.map
+      (fun (id, proof) ->
+        `O [("id", `Float (float_of_int id)); ("proof", `String proof)])
+      proofs
+  in
+  let json = `O [("public_key", `String pk); ("proofs", `A proofs)] in
+  spawn_command client
+  @@ ["threshold"; "bls"; "proofs"; JSON.encode_u json]
+  @ optional_arg "delegate" Fun.id delegate
+
+let threshold_bls_proofs ?delegate ~pk client proofs =
+  let* s =
+    spawn_threshold_bls_proofs ?delegate ~pk client proofs
     |> Process.check_and_read_stdout
   in
   return (String.trim s)

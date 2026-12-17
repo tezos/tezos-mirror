@@ -1775,7 +1775,7 @@ let register ~__FILE__ ~protocols =
     ~parameters:[(["tz7_consensus_key_enable"], `Bool true)]
     "slot is protocol attested even if tz7 attestations are aggregated"
     (test_aggregation_required_to_pass_quorum ~scheme:`Tz7)
-    (List.filter (fun p -> p = Protocol.Alpha) protocols) ;
+    (List.filter (fun p -> Protocol.number p >= 027) protocols) ;
   scenario_with_layer1_node
     ~__FILE__
     ~traps_fraction:Q.one

@@ -142,6 +142,92 @@ let signer_magic_bytes_test =
   in
   unit
 
+let signer_key_proof_test =
+  register_signer_test
+    ~__FILE__
+    ~title:"Consensus key proofs with a baking-only signer"
+    ~tags:[team; "signer"; "consensus_key"; "key_proof"]
+    ~supports:
+      (Protocol.Between_protocols
+         ( Client.consensus_key_proof_protocol,
+           Client.consensus_key_proof_protocol ))
+    ~uses:(fun _ -> [Constant.octez_signer])
+  @@ fun launch_mode protocol ->
+  let* node, client = Client.init_with_protocol ~protocol `Client () in
+  let check_refusal signer (key : Account.key) msg =
+    let* wallet = Client.init ~endpoint:(Node node) ~keys:[] () in
+    let* () =
+      Client.import_signer_key
+        ~alias:key.alias
+        ~signer:(Signer.uri signer)
+        ~public_key_hash:key.public_key_hash
+        wallet
+    in
+    Client.spawn_create_consensus_key_proof
+      ~signer:key.alias
+      ~delegate:Constant.bootstrap1.public_key_hash
+      wallet
+    |> Process.check_error ~msg:(rex msg)
+  in
+  let ed = Account.generate_new_key ~algo:Ed25519 ~alias:"remote_ed" in
+  let* disabled = Signer.init ~launch_mode ~keys:[ed] () in
+  let* () =
+    check_refusal disabled ed "Request to prove possession is not allowed"
+  in
+  let cases =
+    [
+      (Constant.bootstrap1, ed);
+      ( Constant.bootstrap2,
+        Account.generate_new_key ~algo:Secp256k1 ~alias:"remote_secp" );
+      ( Constant.bootstrap3,
+        Account.generate_new_key ~algo:P256 ~alias:"remote_p256" );
+      (Constant.bootstrap4, Constant.tz4_account);
+      (Constant.bootstrap5, Constant.tz7_account);
+    ]
+  in
+  let* signer =
+    Signer.init
+      ~launch_mode
+      ~keys:(List.map snd cases)
+      ~magic_byte:"0x11,0x12,0x13"
+      ~allow_to_prove_possession:true
+      ~require_authentication:true
+      ()
+  in
+  let* () = Signer.add_authorized_key signer Constant.bootstrap5 in
+  let* () =
+    check_refusal signer ed "remote signer expects authentication signature"
+  in
+  let* () =
+    Lwt_list.iter_s
+      (fun ((delegate : Account.key), (key : Account.key)) ->
+        let* () =
+          Client.import_signer_key
+            ~alias:key.alias
+            ~signer:(Signer.uri signer)
+            ~public_key_hash:key.public_key_hash
+            client
+        in
+        (* Enabling proofs must leave the generic signing filter unchanged. *)
+        let* () =
+          Client.spawn_sign_bytes ~signer:key.alias ~data:"0x54" client
+          |> Process.check_error ~msg:(rex "magic byte 0x54 not allowed")
+        in
+        let* proof =
+          Client.create_consensus_key_proof
+            ~signer:key.alias
+            ~delegate:delegate.alias
+            client
+        in
+        Client.update_consensus_key
+          ~src:delegate.alias
+          ~pk:key.alias
+          ~consensus_key_pop:proof
+          client)
+      cases
+  in
+  Client.bake_for_and_wait client
+
 let signer_bls_test =
   register_signer_test
     ~__FILE__
@@ -918,7 +1004,7 @@ let signer_tz7_sign_test =
     ~title:"signer tz7 keys test"
     ~tags:[team; "signer"; "bls48"; "tz7"]
     ~uses:(fun _ -> [Constant.octez_signer])
-    ~supports:Protocol.(From_protocol (number Alpha))
+    ~supports:(Protocol.From_protocol 027)
   @@ fun launch_mode protocol ->
   let* _node, client = Client.init_with_protocol ~protocol `Client () in
   let* signer =
@@ -953,7 +1039,7 @@ let signer_prove_possession_tz7_test =
     ~title:"Prove possession of tz7 test"
     ~tags:[team; "signer"; "prove"; "possession"; "keys"; "bls48"; "tz7"]
     ~uses:(fun _ -> [Constant.octez_signer])
-    ~supports:Protocol.(From_protocol (number Alpha))
+    ~supports:(Protocol.From_protocol 027)
   @@ fun launch_mode protocol ->
   let* parameter_file = tz7_parameter_file protocol in
   let* _node, client =
@@ -1023,6 +1109,7 @@ let signer_bls48_proof_command_test () =
 let register ~protocols =
   signer_simple_test protocols ;
   signer_magic_bytes_test protocols ;
+  signer_key_proof_test protocols ;
   signer_bls_test protocols ;
   signer_mldsa44_test ~authenticate:false protocols ;
   signer_mldsa44_test ~authenticate:true protocols ;

@@ -46,6 +46,7 @@ open Sc_rollup_helpers
 let default_wasm_pvm_revision = function
   | Protocol.T024 | S023 -> "2.0.0-r5"
   | Alpha -> "2.0.0-r7"
+  | V027 -> "2.0.0-r7"
   | U025 -> "2.0.0-r6"
   | U026 -> "2.0.0-r7"
 
@@ -8613,6 +8614,36 @@ let custom_mode_empty_operation_kinds ~kind =
   in
   unit
 
+(* Caps the size of the batches of [rollup_node] (to be called before it
+   runs), for tests which count the messages of a full batch. With
+   [~one_batch_per_operation:true], the injector also puts a single batch in
+   each L1 operation, as when the maximal size of an operation is that of a
+   batch (two capped batches would fit in an operation of a protocol with
+   larger operations). *)
+let cap_batch_size ?(one_batch_per_operation = false) rollup_node rollup_addr
+    size =
+  let* _config = Sc_rollup_node.config_init rollup_node rollup_addr in
+  Sc_rollup_node.Config_file.update rollup_node (fun config ->
+      let config =
+        JSON.update
+          "batcher"
+          (JSON.put
+             ( "max_batch_size",
+               JSON.annotate
+                 ~origin:"max batch size"
+                 (`Float (float_of_int size)) ))
+          config
+      in
+      if one_batch_per_operation then
+        JSON.update
+          "injector"
+          (JSON.put
+             ( "max_batch_length",
+               JSON.annotate ~origin:"max batch length" (`Float 1.) ))
+          config
+      else config) ;
+  unit
+
 (* adds multiple batcher keys for a rollup node runs in batcher mode
    and make sure all keys are used to sign batches and injected in a
    block. *)
@@ -8655,6 +8686,15 @@ let test_multiple_batcher_key ~kind =
       ~sc_rollup
       tezos_node
       client
+  in
+  (* Batches of [msg_per_batch] messages, one per operation: a 32 KiB
+     batch, also where operations are larger (64 KiB from Alpha). *)
+  let* () =
+    cap_batch_size
+      ~one_batch_per_operation:true
+      sc_rollup_node
+      sc_rollup
+      ((msg_per_batch * (msg_size + 4)) + 72)
   in
   let* () =
     Sc_rollup_node.run ~event_level:`Debug sc_rollup_node sc_rollup []
@@ -9275,6 +9315,15 @@ let test_injector_uses_available_keys ~kind =
     }
   @@ fun _protocol rollup_node rollup_addr node client ->
   Log.info "Batcher setup" ;
+  (* Batches of 8 messages of 4000 bytes (see below), one per operation: a
+     32 KiB batch, also where operations are larger (64 KiB from Alpha). *)
+  let* () =
+    cap_batch_size
+      ~one_batch_per_operation:true
+      rollup_node
+      rollup_addr
+      ((8 * 4004) + 72)
+  in
   let* () = Sc_rollup_node.run ~event_level:`Debug rollup_node rollup_addr [] in
   let batch ~msg_per_batch ~msg_size =
     let msg_cpt = ref 0 in

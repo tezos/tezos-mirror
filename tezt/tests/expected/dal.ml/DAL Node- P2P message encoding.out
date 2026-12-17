@@ -82,6 +82,18 @@ Mldsa44 (tag 4)
 +---------------------------+----------+------------------------+
 
 
+Slhdsa (tag 5)
+==============
+
++-------------------------+----------+------------------------+
+| Name                    | Size     | Contents               |
++=========================+==========+========================+
+| Tag                     | 1 byte   | unsigned 8-bit integer |
++-------------------------+----------+------------------------+
+| SLH_DSA.Public_key_hash | 20 bytes | bytes                  |
++-------------------------+----------+------------------------+
+
+
 Bls48 (tag 7)
 =============
 
@@ -318,8 +330,8 @@ $DAL_commitment:
   /* Commitment representation for the DAL (Base58Check-encoded) */
   $unistring
 $Signature.Public_key_hash:
-  /* A Ed25519, Secp256k1, P256, BLS, Mldsa44 or BLS48 public key hash
-     (Base58Check-encoded) */
+  /* A Ed25519, Secp256k1, P256, BLS, Mldsa44, SLH-DSA or BLS48 public key
+     hash (Base58Check-encoded) */
   $unistring
 $p2p_point.id:
   /* Identifier for a peer point */

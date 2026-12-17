@@ -895,6 +895,7 @@ val transfer :
   ?arg:string ->
   ?simulation:bool ->
   ?force:bool ->
+  ?key_name:string ->
   ?expect_failure:bool ->
   ?minimal_nanotez_per_byte:int ->
   amount:Tez.t ->
@@ -923,6 +924,7 @@ val spawn_transfer :
   ?simulation:bool ->
   ?force:bool ->
   ?minimal_nanotez_per_byte:int ->
+  ?key_name:string ->
   amount:Tez.t ->
   giver:string ->
   receiver:string ->
@@ -1236,6 +1238,18 @@ val update_consensus_key :
   t ->
   unit Lwt.t
 
+(** Same as [update_consensus_key], but do not wait for the process to exit. *)
+val spawn_update_consensus_key :
+  ?hooks:Process.hooks ->
+  ?endpoint:endpoint ->
+  ?wait:string ->
+  ?burn_cap:Tez.t ->
+  ?consensus_key_pop:string ->
+  src:string ->
+  pk:string ->
+  t ->
+  Process.t
+
 (** [update_fresh_consensus_key delegate client] runs the following commands:
     [octez-client gen keys] to generate a new key,
     [octez-client show address] to retrieve the newly generated key <fresh>,
@@ -1265,6 +1279,18 @@ val update_companion_key :
   pk:string ->
   t ->
   unit Lwt.t
+
+(** Same as [update_companion_key], but do not wait for the process to exit. *)
+val spawn_update_companion_key :
+  ?hooks:Process.hooks ->
+  ?endpoint:endpoint ->
+  ?wait:string ->
+  ?burn_cap:Tez.t ->
+  ?companion_key_pop:string ->
+  src:string ->
+  pk:string ->
+  t ->
+  Process.t
 
 (** [update_fresh_companion_key delegate client] runs the following commands:
     [octez-client gen keys] to generate a new key,
@@ -3466,6 +3492,27 @@ val create_bls_proof : ?override_pk:string -> signer:string -> t -> string Lwt.t
 val spawn_create_bls_proof :
   ?override_pk:string -> signer:string -> t -> Process.t
 
+(** Same as {!create_consensus_key_proof}, without waiting for the result. *)
+val spawn_create_consensus_key_proof :
+  ?override_pk:string -> signer:string -> delegate:string -> t -> Process.t
+
+(** Run [octez-client create consensus key proof for <signer> and delegate
+    <delegate> [--override-public-key <override_pk>]] (protocols after
+    [026]) and return the proof. *)
+val create_consensus_key_proof :
+  ?override_pk:string -> signer:string -> delegate:string -> t -> string Lwt.t
+
+(** The only protocol (V027) where the proof of possession of a consensus or
+    companion key is bound to the delegate and the chain, and is required
+    for every scheme (see {!create_consensus_key_proof}). *)
+val consensus_key_proof_protocol : int
+
+(** The proof of possession of the BLS key [signer] for [delegate] in
+    [protocol]: {!create_consensus_key_proof} after [026],
+    {!create_bls_proof} before. *)
+val create_consensus_key_pop :
+  protocol:Protocol.t -> signer:string -> delegate:string -> t -> string Lwt.t
+
 (** Run [octez-client check bls proof <proof> for <pk>]. *)
 val check_bls_proof :
   ?override_pk:string -> pk:string -> proof:string -> t -> unit Lwt.t
@@ -3475,8 +3522,23 @@ val check_bls_proof :
 val aggregate_bls_public_keys :
   t -> (string * string) list -> (string * string) Lwt.t
 
-(** Run [octez-client aggregate bls proofs <pk_with_proofs>]. *)
-val aggregate_bls_proofs : pk:string -> t -> string list -> string Lwt.t
+(** Run [octez-client aggregate bls proofs <pk_with_proofs>
+    [--delegate <delegate>]]. *)
+val aggregate_bls_proofs :
+  ?delegate:string -> pk:string -> t -> string list -> string Lwt.t
+
+(** Same as [aggregate_bls_proofs], but do not wait for the process to exit. *)
+val spawn_aggregate_bls_proofs :
+  ?delegate:string -> pk:string -> t -> string list -> Process.t
+
+(** Same as [threshold_bls_proofs], but do not wait for the process to exit. *)
+val spawn_threshold_bls_proofs :
+  ?delegate:string -> pk:string -> t -> (int * string) list -> Process.t
+
+(** Run [octez-client threshold bls proofs <pk_with_id_proofs>
+    [--delegate <delegate>]]. *)
+val threshold_bls_proofs :
+  ?delegate:string -> pk:string -> t -> (int * string) list -> string Lwt.t
 
 (** Run [octez-client share bls secret key <sk> between <n> shares
     with threshold <m>]. *)

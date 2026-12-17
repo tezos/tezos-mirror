@@ -3173,7 +3173,7 @@ let tz7_attestations_aggregation_with_signer =
     ~title:"tz7 attestations aggregation with a remote signer"
     ~tags:
       [team; "baker"; "attestation"; "aggregation"; "bls48"; "tz7"; "signer"]
-    ~supports:Protocol.(From_protocol (number Alpha))
+    ~supports:(Protocol.From_protocol 027)
     ~uses:(fun _protocol ->
       [Constant.octez_agnostic_baker; Constant.octez_signer])
   @@ fun protocol ->
@@ -3201,7 +3201,7 @@ let tz7_attestations_aggregation ~mixed ~remote_mode =
         "tz7";
         (if remote_mode then "remote" else "local");
       ]
-    ~supports:Protocol.(From_protocol (number Alpha))
+    ~supports:(Protocol.From_protocol 027)
     ~uses:(fun _protocol -> [Constant.octez_agnostic_baker])
   @@ fun protocol -> tz7_attestation_aggregation ~mixed ~remote_mode protocol
 

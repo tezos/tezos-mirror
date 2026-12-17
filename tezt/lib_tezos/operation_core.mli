@@ -566,9 +566,22 @@ module Manager : sig
       required only for BLS (tz4) keys. *)
   val create_proof_of_possession : signer:Account.key -> string option
 
+  (** [create_consensus_key_proof_of_possession ~chain_id ~delegate
+      ~public_key ~signer ()] is the proof of possession of [public_key],
+      made by [signer], for [delegate] in protocols after [026] (see
+      [Operation_repr.check_consensus_key_proof]). It is built from the
+      documented bytes, independently of the protocol and the client. *)
+  val create_consensus_key_proof_of_possession :
+    chain_id:string ->
+    delegate:Account.key ->
+    public_key:string ->
+    signer:Account.key ->
+    unit ->
+    string
+
   (** [update_consensus_key ~public_key ~proof ()] builds an
-      update_consenus_key operation. [proof] is required only for tz4
-      public keys. *)
+      update_consenus_key operation. [proof] is required for tz4 public
+      keys and, after protocol [026], for all keys. *)
   val update_consensus_key :
     public_key:string -> ?proof:string -> unit -> payload
 

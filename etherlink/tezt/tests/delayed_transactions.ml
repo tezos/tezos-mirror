@@ -518,8 +518,17 @@ let test_largest_delayed_transfer_is_included =
       _protocol
     ->
   let _endpoint = Evm_node.endpoint sequencer in
-  (* This is the largest ethereum transaction we transfer via the bridge contract. *)
-  let max_data = String.make 64896 '0' in
+  (* This is the largest ethereum transaction we transfer via the bridge
+     contract. It is bounded by the maximal size of an L1 operation, a
+     constant of the protocol: the L1 operation and the envelope of the
+     ethereum transaction take 320 bytes of it, the data takes the rest. *)
+  let* constants =
+    Client.RPC.call client @@ RPC.get_chain_block_context_constants ()
+  in
+  let max_operation_data_length =
+    JSON.(constants |-> "max_operation_data_length" |> as_int)
+  in
+  let max_data = String.make (2 * (max_operation_data_length - 320)) '0' in
   let* transfer_that_fits =
     Cast.craft_tx
       ~source_private_key:Eth_account.bootstrap_accounts.(0).private_key

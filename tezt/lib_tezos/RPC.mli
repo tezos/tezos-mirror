@@ -994,6 +994,14 @@ val get_chain_block_context_contract_entrypoints :
 val get_chain_block_context_contract_manager_key :
   ?chain:string -> ?block:string -> id:string -> unit -> JSON.t t
 
+(** RPC [GET /chains/<chain>/blocks/<block>/context/contracts/<id>/rescue_key]
+
+    [chain] defaults to ["main"].
+    [block] defaults to ["head"].
+*)
+val get_chain_block_context_contract_rescue_key :
+  ?chain:string -> ?block:string -> id:string -> unit -> JSON.t t
+
 (** RPC [GET /chains/<chain>/blocks/<block>/context/contracts/<id>/script]
 
     [chain] defaults to ["main"].

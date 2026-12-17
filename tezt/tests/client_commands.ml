@@ -55,6 +55,8 @@ module Helpers = struct
   let supported_signature_schemes (protocol : Protocol.t) =
     match protocol with
     | Alpha -> ["ed25519"; "secp256k1"; "p256"; "bls"; "mldsa44"]
+    (* ML-DSA-44 keys cannot be implicit accounts (tz5) in V027. *)
+    | V027 -> ["ed25519"; "secp256k1"; "p256"; "bls"]
     | U025 -> ["ed25519"; "secp256k1"; "p256"; "bls"; "mldsa44"]
     | U026 -> ["ed25519"; "secp256k1"; "p256"; "bls"; "mldsa44"]
     | T024 | S023 -> ["ed25519"; "secp256k1"; "p256"; "bls"]
@@ -121,6 +123,12 @@ end
 module Simulation = struct
   let transfer ~arg ?simulation ?force k protocol =
     let* _node, client = Client.init_with_protocol `Client ~protocol () in
+    let* () =
+      Stateful_switch.maybe_switch_accounts
+        ~protocol
+        client
+        [Constant.bootstrap1]
+    in
     let* contract = Helpers.originate_fail_on_false protocol client in
     Client.spawn_transfer
       ~amount:(Tez.of_int 2)
@@ -134,6 +142,12 @@ module Simulation = struct
 
   let multiple_transfers ~args ?simulation ?force k protocol =
     let* _node, client = Client.init_with_protocol `Client ~protocol () in
+    let* () =
+      Stateful_switch.maybe_switch_accounts
+        ~protocol
+        client
+        [Constant.bootstrap1]
+    in
     let* contract = Helpers.originate_fail_on_false protocol client in
     let batches =
       Ezjsonm.list
@@ -279,6 +293,12 @@ module Transfer = struct
       ~tags:[team; "client"; "alias"; "transfer"]
     @@ fun protocol ->
     let* node, client = Client.init_with_protocol `Client ~protocol () in
+    let* () =
+      Stateful_switch.maybe_switch_accounts
+        ~protocol
+        client
+        [Constant.bootstrap1]
+    in
     let* client2 = Client.init ~endpoint:(Node node) () in
     let* victim = Client.gen_and_show_keys ~alias:"victim" client in
     let* malicious = Client.gen_and_show_keys ~alias:"malicious" client2 in
@@ -316,6 +336,12 @@ module Transfer = struct
       ~tags:[team; "client"; "alias"; "transfer"]
     @@ fun protocol ->
     let* node, client = Client.init_with_protocol `Client ~protocol () in
+    let* () =
+      Stateful_switch.maybe_switch_accounts
+        ~protocol
+        client
+        [Constant.bootstrap1; Constant.bootstrap2]
+    in
     let* client2 = Client.init ~endpoint:(Node node) () in
     let* malicious = Client.gen_and_show_keys ~alias:"malicious" client in
     let* victim = Client.gen_and_show_keys ~alias:"victim" client2 in
@@ -513,6 +539,12 @@ module Transfer = struct
       ~supports:Protocol.(From_protocol 23)
     @@ fun protocol ->
     let* _node, client = Client.init_with_protocol `Client ~protocol () in
+    let* () =
+      Stateful_switch.maybe_switch_accounts
+        ~protocol
+        client
+        [Constant.bootstrap1]
+    in
     let* staker = Client.gen_and_show_keys ~alias:"staker" client in
     let* () =
       Client.transfer
@@ -549,6 +581,12 @@ module Transfer = struct
       ~supports:Protocol.(From_protocol 23)
     @@ fun protocol ->
     let* _node, client = Client.init_with_protocol `Client ~protocol () in
+    let* () =
+      Stateful_switch.maybe_switch_accounts
+        ~protocol
+        client
+        [Constant.bootstrap1]
+    in
     let* staker = Client.gen_and_show_keys ~alias:"staker" client in
     let* () =
       Client.transfer
@@ -585,6 +623,12 @@ module Transfer = struct
       ~supports:Protocol.(From_protocol 23)
     @@ fun protocol ->
     let* _node, client = Client.init_with_protocol `Client ~protocol () in
+    let* () =
+      Stateful_switch.maybe_switch_accounts
+        ~protocol
+        client
+        [Constant.bootstrap1]
+    in
     let* staker = Client.gen_and_show_keys ~alias:"staker" client in
     let* () =
       Client.transfer
@@ -619,6 +663,12 @@ module Transfer = struct
       ~supports:Protocol.(From_protocol 23)
     @@ fun protocol ->
     let* _node, client = Client.init_with_protocol `Client ~protocol () in
+    let* () =
+      Stateful_switch.maybe_switch_accounts
+        ~protocol
+        client
+        [Constant.bootstrap1; Constant.bootstrap3]
+    in
     let parameters = JSON.parse_file (Protocol.parameter_file protocol) in
     let blocks_per_cycle = JSON.(get "blocks_per_cycle" parameters |> as_int) in
     let delegate_parameters_activation_delay =
@@ -701,16 +751,30 @@ module Transfer = struct
       ~tags:[team; "client"; "transfer"]
     @@ fun protocol ->
     let* _node, client = Client.init_with_protocol `Client ~protocol () in
-    let check_balance_and_deposits ~__LOC__ (account : Account.key)
-        expected_amount =
+    let baker_keys = ["bootstrap2"; "bootstrap3"; "bootstrap4"] in
+    (* The blocks of the switch are not baked by bootstrap1, whose balance
+       is checked. *)
+    let* bootstrap5 =
+      Stateful_switch.maybe_switch_to_stateful
+        ~bake_keys:baker_keys
+        ~protocol
+        client
+        Constant.bootstrap5
+    in
+    let balance_and_deposits (account : Account.key) =
       let* all_deposits =
         Client.RPC.call client
         @@ RPC.get_chain_block_context_delegate_frozen_deposits
              account.public_key_hash
       in
       let* balance = get_balance account.public_key_hash client in
+      return Tez.(balance + all_deposits)
+    in
+    let check_balance_and_deposits ~__LOC__ (account : Account.key)
+        expected_amount =
+      let* actual = balance_and_deposits account in
       Check.(
-        (Tez.(balance + all_deposits) = expected_amount)
+        (actual = expected_amount)
           Tez.typ
           ~__LOC__
           ~error_msg:
@@ -723,28 +787,23 @@ module Transfer = struct
         ~minimal_fees:0
         ~minimal_nanotez_per_gas_unit:0
         ~minimal_nanotez_per_byte:0
-        ~keys:["bootstrap2"; "bootstrap3"; "bootstrap4"]
+        ~keys:baker_keys
         client
     in
-    let (Account.{public_key_hash = bootstrap1_pkh; _} as bootstrap1) =
-      Constant.bootstrap1
-    in
-    let (Account.{public_key_hash = bootstrap5_pkh; _} as bootstrap5) =
-      Constant.bootstrap5
-    in
+    let bootstrap1 = Constant.bootstrap1 in
     let fee = Tez.zero in
-    let initial_balance = Tez.of_int 4_000_000 in
     let* () = bake () in
-    let* () = check_balance_and_deposits ~__LOC__ bootstrap1 initial_balance in
-    let* () = check_balance_and_deposits ~__LOC__ bootstrap5 initial_balance in
+    (* The balances after the switch, which may have paid fees. *)
+    let* initial_balance1 = balance_and_deposits bootstrap1 in
+    let* initial_balance5 = balance_and_deposits bootstrap5 in
     let amount = Tez.of_int 400_000 in
     let* () =
       Client.transfer
         client
         ~amount
         ~fee
-        ~giver:bootstrap5_pkh
-        ~receiver:bootstrap1_pkh
+        ~giver:bootstrap5.public_key_hash
+        ~receiver:bootstrap1.public_key_hash
     in
     let* () = bake () in
     let* _ = Client.get_balance_for ~account:"bootstrap5" client in
@@ -752,27 +811,24 @@ module Transfer = struct
       check_balance_and_deposits
         ~__LOC__
         bootstrap5
-        Tez.(initial_balance - amount)
+        Tez.(initial_balance5 - amount)
     in
     let* () =
       check_balance_and_deposits
         ~__LOC__
         bootstrap1
-        Tez.(initial_balance + amount)
+        Tez.(initial_balance1 + amount)
     in
     let* () =
       Client.transfer
         client
         ~amount
         ~fee
-        ~giver:bootstrap1_pkh
-        ~receiver:bootstrap5_pkh
+        ~giver:bootstrap1.public_key_hash
+        ~receiver:bootstrap5.public_key_hash
     in
     let* () = bake () in
-    let* () =
-      check_balance_and_deposits ~__LOC__ Constant.bootstrap5 initial_balance
-    in
-    unit
+    check_balance_and_deposits ~__LOC__ bootstrap5 initial_balance5
 
   let safety_guard =
     Protocol.register_test
@@ -781,6 +837,12 @@ module Transfer = struct
       ~tags:[team; "client"; "transfer"; "safety_guard"]
     @@ fun protocol ->
     let* _node, client = Client.init_with_protocol `Client ~protocol () in
+    let* () =
+      Stateful_switch.maybe_switch_accounts
+        ~protocol
+        client
+        [Constant.bootstrap2; Constant.bootstrap5]
+    in
     let Account.{public_key_hash = bootstrap1_pkh; _} = Constant.bootstrap1 in
     let Account.{public_key_hash = bootstrap2_pkh; _} = Constant.bootstrap2 in
     let Account.{public_key_hash = bootstrap5_pkh; _} = Constant.bootstrap5 in
@@ -806,18 +868,39 @@ module Transfer = struct
       Client.RPC.call client
       @@ RPC.get_chain_block_operations_validation_pass ~validation_pass:3 ()
     in
+    (* The gas limit of each operation is the gas consumed by its simulation,
+       rounded up to a unit, plus the safety guard. The consumed gas includes
+       the authentication of the account, which depends on its key. *)
     let ops =
       JSON.as_list operations
       |> List.map (fun op ->
              let open JSON in
              let op = op |-> "contents" |=> 0 in
-             (op |-> "source" |> as_string, op |-> "gas_limit" |> as_int))
+             let consumed_milligas =
+               op |-> "metadata" |-> "operation_result" |-> "consumed_milligas"
+               |> as_string |> int_of_string
+             in
+             ( op |-> "source" |> as_string,
+               (op |-> "gas_limit" |> as_int, consumed_milligas) ))
     in
-    let gas_limit0 = List.assoc bootstrap5_pkh ops in
-    let gas_limit300 = List.assoc bootstrap2_pkh ops in
-    Check.((gas_limit300 = gas_limit0 + 300) int)
-      ~error_msg:"Gas limit is %L but should be %R, i.e. 300 more" ;
-    unit
+    let check_gas_limit ~guard source =
+      let gas_limit, consumed_milligas = List.assoc source ops in
+      Log.info
+        "%s: gas limit %d, consumed %d milligas, safety guard %d"
+        source
+        gas_limit
+        consumed_milligas
+        guard ;
+      Check.(
+        (gas_limit = ((consumed_milligas + 999) / 1000) + guard)
+          int
+          ~error_msg:
+            "Gas limit is %L but should be the consumed gas, rounded up, plus \
+             the safety guard: %R") ;
+      unit
+    in
+    let* () = check_gas_limit ~guard:0 bootstrap5_pkh in
+    check_gas_limit ~guard:300 bootstrap2_pkh
 
   let register protocols =
     alias_pkh_destination protocols ;
@@ -946,6 +1029,12 @@ module Signatures = struct
       ~tags:[team; "client"; "signature"; "check"; "bls"]
     @@ fun protocol ->
     let* _node, client = Client.init_with_protocol `Client ~protocol () in
+    let* () =
+      Stateful_switch.maybe_switch_accounts
+        ~protocol
+        client
+        [Constant.bootstrap1; Constant.bootstrap2]
+    in
     let* contract, _hash =
       Client.originate_contract_at
         ~amount:Tez.zero

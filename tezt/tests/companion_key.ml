@@ -349,7 +349,11 @@ let test_update_companion_key_with_external_pop =
     Client.gen_and_show_keys ~alias:"companion_key" ~sig_alg:"bls" client2
   in
   let* companion_key_pop =
-    Client.create_bls_proof ~signer:companion_key_bls.alias client2
+    Client.create_consensus_key_pop
+      ~protocol
+      ~signer:companion_key_bls.alias
+      ~delegate:delegate.public_key_hash
+      client2
   in
 
   Log.info "Import the key on the first client" ;
@@ -457,13 +461,21 @@ let test_register_keys_with_proofs_and_stake =
     Client.gen_and_show_keys ~alias:"consensus_key" ~sig_alg:"bls" client
   in
   let* consensus_pop =
-    Client.create_bls_proof ~signer:consensus_key_bls.alias client
+    Client.create_consensus_key_pop
+      ~protocol
+      ~signer:consensus_key_bls.alias
+      ~delegate:delegate.public_key_hash
+      client
   in
   let* companion_key_bls =
     Client.gen_and_show_keys ~alias:"companion_key" ~sig_alg:"bls" client
   in
   let* companion_pop =
-    Client.create_bls_proof ~signer:companion_key_bls.alias client
+    Client.create_consensus_key_pop
+      ~protocol
+      ~signer:companion_key_bls.alias
+      ~delegate:delegate.public_key_hash
+      client
   in
   let amount = Tez.of_int 900_000 in
   Log.info "Registering a companion key with an invalid proof." ;
@@ -480,9 +492,14 @@ let test_register_keys_with_proofs_and_stake =
   let* () =
     Process.check_error
       ~msg:
-        (rex
-           "Update to a BLS companion key ([^ ]+) contains an incorrect proof \
-            of possession")
+        (if Protocol.number protocol = Client.consensus_key_proof_protocol then
+           rex
+             "Update to the companion key ([^ ]+) from ([^ ]+) contains an \
+              incorrect proof of possession"
+         else
+           rex
+             "Update to a BLS companion key ([^ ]+) contains an incorrect \
+              proof of possession")
       register_key_process
   in
   Log.info "Registering consensus and companion keys with valid proofs." ;
@@ -531,13 +548,21 @@ let test_update_keys_with_proofs =
     Client.gen_and_show_keys ~alias:"consensus_key" ~sig_alg:"bls" client
   in
   let* consensus_key_pop =
-    Client.create_bls_proof ~signer:consensus_key_bls.alias client
+    Client.create_consensus_key_pop
+      ~protocol
+      ~signer:consensus_key_bls.alias
+      ~delegate:delegate.public_key_hash
+      client
   in
   let* companion_key_bls =
     Client.gen_and_show_keys ~alias:"companion_key" ~sig_alg:"bls" client
   in
   let* companion_key_pop =
-    Client.create_bls_proof ~signer:companion_key_bls.alias client
+    Client.create_consensus_key_pop
+      ~protocol
+      ~signer:companion_key_bls.alias
+      ~delegate:delegate.public_key_hash
+      client
   in
 
   Log.info "Updating consensus and companion keys." ;
@@ -580,7 +605,7 @@ let test_update_tz7_companion_key =
     ~__FILE__
     ~title:"update tz7 companion key"
     ~tags:[team; "companion_key"; "bls48"; "tz7"]
-    ~supports:Protocol.(From_protocol (number Alpha))
+    ~supports:(Protocol.From_protocol 027)
   @@ fun protocol ->
   let parameters =
     [
