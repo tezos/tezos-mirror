@@ -512,6 +512,15 @@ let is_same_operation_rejection = function
       true
   | _ -> false
 
+let is_absent_game_rejection = function
+  | Error
+      [
+        Environment.Ecoproto_error
+          (Plugin.Block_validation.Sc_rollup_refute_move_on_absent_game _);
+      ] ->
+      true
+  | _ -> false
+
 let () =
   register_test
     ~title:
@@ -665,6 +674,15 @@ let () =
     (is_same_operation_rejection same_batch)
     ~error_msg:
       "the plugin did not reject a proof on a game opened in the same batch" ;
+
+  (* A proof in another operation than the [Start]: the game this block opens
+     is not in the start-of-block context either, so the proof is rejected. *)
+  let* other_operation = check_in_block before_start (move blinded) in
+  Check.is_true
+    (is_absent_game_rejection other_operation)
+    ~error_msg:
+      "the plugin did not reject a proof on a game absent at block start" ;
+
   (* Apply the same proof through the protocol, including its inbox proof.
      This input tick does not match the chosen terminal tick, so the resulting
      Final_move shows that the batch is possible, not that it wins. *)

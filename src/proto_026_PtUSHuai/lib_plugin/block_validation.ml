@@ -17,8 +17,9 @@ module Payloads = Sr.Inbox_merkelized_payload_hashes
    operations are applied. The protocol checks refutation-move soundness in
    [lib_protocol] ([Sc_rollup_game_repr.play]). The plugin reads the
    start-of-block game only for its node-side blinded-read defence, which the
-   protocol does not do, and skips a game the same operation opens or reopens,
-   which that context does not describe. *)
+   protocol does not do, and rejects a Proof move on a game that context does
+   not describe: one the same operation opens or reopens, or one absent at the
+   start of the block. *)
 type block_validation_state = {context : context}
 
 let init_block_validation_state validation_state : block_validation_state =
@@ -31,6 +32,10 @@ type Environment.Error_monad.error +=
   | Sc_rollup_inbox_proof_unreadable_cells of {head : Payloads.Hash.t}
   | Sc_rollup_ill_formed_pvm_proof of {rollup : Sr.t}
   | Sc_rollup_proof_on_game_started_in_same_operation of {
+      rollup : Sr.t;
+      stakers : Game.Index.t;
+    }
+  | Sc_rollup_refute_move_on_absent_game of {
       rollup : Sr.t;
       stakers : Game.Index.t;
     }
@@ -147,7 +152,36 @@ let () =
           Some (rollup, stakers)
       | _ -> None)
     (fun (rollup, stakers) ->
-      Sc_rollup_proof_on_game_started_in_same_operation {rollup; stakers})
+      Sc_rollup_proof_on_game_started_in_same_operation {rollup; stakers}) ;
+  register_error_kind
+    `Temporary
+    ~id:"block_validation_plugin.sc_rollup_refute_move_on_absent_game"
+    ~title:"Refutation Move on a game that does not exist yet"
+    ~description:
+      "A block contains a smart rollup refutation Move on a refutation game \
+       that did not exist at the start of the block. The player may inject it \
+       again in a later block."
+    ~pp:(fun ppf (rollup, stakers) ->
+      Format.fprintf
+        ppf
+        "Refutation Move on the game between %a and %a on rollup %a, which \
+         does not exist at the start of the block"
+        Sr.Staker.pp
+        stakers.Game.Index.alice
+        Sr.Staker.pp
+        stakers.Game.Index.bob
+        Sr.Address.pp
+        rollup)
+    Data_encoding.(
+      obj2
+        (req "rollup" Sr.Address.encoding)
+        (req "stakers" Game.Index.encoding))
+    (function
+      | Sc_rollup_refute_move_on_absent_game {rollup; stakers} ->
+          Some (rollup, stakers)
+      | _ -> None)
+    (fun (rollup, stakers) ->
+      Sc_rollup_refute_move_on_absent_game {rollup; stakers})
 
 (* A payload hash cell is hashed without its index, so
    [Sc_rollup_inbox_repr.verify_proof] reads indices that nothing binds: a
@@ -395,9 +429,10 @@ let find_ill_formed_pvm_proof context op =
    during a game, so the replay does not depend on the moves played before this
    operation, in this block or in earlier ones. The turn and the stakes, which
    do change, are not looked at: they are the protocol's to check. When the
-   game is not in the context (it is opened by an operation of the same block,
-   or does not exist) there is no snapshot to replay on: the check is skipped
-   and the protocol decides.
+   game is not in the context there is no snapshot to replay on, and the move
+   is rejected: an earlier operation of the block may have opened the game and
+   handed the turn over, e.g. [Start; Dissection] then this [Proof]. The
+   player may inject it again once the game is in the context.
 
    Replaying the proof here is a deliberate cost, accepted for this check: one
    replay per refutation [Proof] move. *)
@@ -424,8 +459,8 @@ let check_proof_not_blinded context ~player ~opponent rollup
             (proof.Proof.pvm_step :> string) )
       with
       | None, _ ->
-          (* No game to replay on: the protocol decides. *)
-          return_unit
+          (* No game to replay on: reject, see above. *)
+          tzfail (Sc_rollup_refute_move_on_absent_game {rollup; stakers})
       | _, None ->
           (* Malformed PVM proof: its rejection is the protocol's job. *)
           return_unit
@@ -480,8 +515,11 @@ let check_proof_not_blinded context ~player ~opponent rollup
      the protocol. *)
   | Ok (_, _) | Error _ -> return_unit
 
-(* The games a [Start] in this operation opens. [1M] keeps the [Start] and the
-   [Move] that exploits it in the same operation, so this operation is enough. *)
+(* The games a [Start] in this operation opens. [1M] keeps the opener's [Start]
+   and [Proof] in the same operation, so this operation is enough for the
+   opener. A [Proof] by the opponent comes in another operation, after a
+   [Dissection] hands the turn over; [check_proof_not_blinded] rejects it when
+   the game is absent at the start of the block. *)
 let games_started_in_operation
     ({protocol_data = Operation_data {contents; _}; _} : packed_operation) =
   List.filter_map
