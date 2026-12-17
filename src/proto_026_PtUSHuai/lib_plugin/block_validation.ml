@@ -329,30 +329,67 @@ let find_ill_formed_pvm_proof context op =
    this is NOT a consensus change. It is a node-side replay of the proof with
    blinded-read detection enabled ([with_blinded_read_detection]): the detector
    observes the pruned read in the context backend, and the operation is kept
-   out of blocks. Only whether a pruned node was read matters; the verification
-   result is discarded (proof correctness is asserted by the protocol).
-   Replaying the proof here is a deliberate cost, accepted for this check. *)
-let check_proof_not_blinded context rollup (proof : Proof.serialized Proof.t) =
+   out of blocks.
+
+   The replay is the protocol's own proof validation, [Proof.valid], run on the
+   inbox snapshot, the DAL snapshot and the levels the game recorded when it
+   started. It computes the input of the tick from [proof.input_proof] exactly
+   as the protocol does, and replays the tick on that input: a tick that
+   consumes an inbox message or a reveal does not read the same nodes without
+   its input. [Proof.valid] converts every exception into an error, but it
+   does so after the detector has seen the read, so the detector's note is
+   what matters; the result is discarded (proof correctness is asserted by the
+   protocol) and nothing is written to the context.
+
+   Only what the game fixed at its start is read: that snapshot never changes
+   during a game, so the replay does not depend on the moves played before this
+   operation, in this block or in earlier ones. The turn and the stakes, which
+   do change, are not looked at: they are the protocol's to check. When the
+   game is not in the context (it is opened by an operation of the same block,
+   or does not exist) there is no snapshot to replay on: the check is skipped
+   and the protocol decides.
+
+   Replaying the proof here is a deliberate cost, accepted for this check: one
+   replay per refutation [Proof] move. *)
+let check_proof_not_blinded context ~player ~opponent rollup
+    (proof : Proof.serialized Proof.t) =
   let open Environment.Error_monad.Lwt_result_syntax in
   let* _ctxt, kind = Sr.kind context rollup in
   match kind with
   | Sr.Kind.Wasm_2_0_0 -> (
-      (* An empty signal set suffices: the detection observes reads of pruned
-         nodes in the Irmin storage proof, which do not depend on the NDS
-         signals the config gates. *)
-      let (module PVM) = Sr.Wasm_2_0_0PVM.protocol_implementation ~config:[] in
+      let* signals = Sr.signals context in
+      let config =
+        List.map (fun (name, level) -> (name, Raw_level.to_int32 level)) signals
+      in
+      let pvm = Sr.Wasm_2_0_0PVM.protocol_implementation ~config in
+      let (module PVM) = pvm in
+      let stakers = Sr.Game.Index.make player opponent in
+      let* _ctxt, game =
+        Sr.Refutation_storage.find_game context rollup stakers
+      in
       match
-        Data_encoding.Binary.of_string_opt
-          PVM.proof_encoding
-          (proof.Proof.pvm_step :> string)
+        ( game,
+          Data_encoding.Binary.of_string_opt
+            PVM.proof_encoding
+            (proof.Proof.pvm_step :> string) )
       with
-      | None ->
+      | None, _ ->
+          (* No game to replay on: the protocol decides. *)
+          return_unit
+      | _, None ->
           (* Malformed PVM proof: its rejection is the protocol's job. *)
           return_unit
-      | Some pvm_step ->
-          let is_reveal_enabled =
-            Sr.is_reveal_enabled_predicate
-              (Constants.sc_rollup_reveal_activation_level context)
+      | Some game, Some pvm_step ->
+          let* _ctxt, genesis_info = Sr.genesis_info context rollup in
+          let metadata =
+            Sr.Metadata.
+              {address = rollup; origination_level = genesis_info.level}
+          in
+          let constants = Constants.parametric context in
+          let dal_activation_level =
+            if constants.dal.feature_enable then
+              Some constants.sc_rollup.reveal_activation_level.dal_parameters
+            else None
           in
           let*! (_ : unit), blinded =
             Tezos_context_sigs.Context.with_blinded_read_detection (fun () ->
@@ -360,7 +397,22 @@ let check_proof_not_blinded context rollup (proof : Proof.serialized Proof.t) =
                   (fun () ->
                     let open Lwt_syntax in
                     let* _ =
-                      PVM.verify_proof ~is_reveal_enabled None pvm_step
+                      Proof.valid
+                        ~pvm:(module PVM)
+                        ~metadata
+                        game.Game.inbox_snapshot
+                        game.Game.inbox_level
+                        game.Game.dal_snapshot
+                        ~find_dal_parameters:
+                          (Dal.Past_parameters.parameters context)
+                        ~dal_activation_level
+                        ~is_reveal_enabled:
+                          (Sr.is_reveal_enabled_predicate
+                             constants.sc_rollup.reveal_activation_level)
+                        ~dal_attested_slots_validity_lag:
+                          constants.sc_rollup.reveal_activation_level
+                            .dal_attested_slots_validity_lag
+                        {proof with Proof.pvm_step}
                     in
                     return_unit)
                   (function
@@ -386,16 +438,18 @@ let reject_blinded_refutation_proofs context
       | Contents
           (Manager_operation
              {
+               source;
                operation =
                  Sc_rollup_refute
                    {
                      rollup;
+                     opponent;
                      refutation = Game.Move {step = Game.Proof proof; _};
                      _;
                    };
                _;
              }) ->
-          check_proof_not_blinded context rollup proof
+          check_proof_not_blinded context ~player:source ~opponent rollup proof
       | _ -> return_unit)
     (Operation.to_list (Contents_list contents))
 
