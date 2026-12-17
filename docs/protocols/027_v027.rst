@@ -3,10 +3,18 @@
 Protocol V027
 ==============
 
-This page documents the changes brought by protocol V027 with respect
+This page lists the changes brought by protocol V027 with respect
 to Ushuaia2 (see :ref:`naming_convention`).
+For the list of changes brought by Ushuaia2 with respect to Ushuaia, see :doc:`./026_ushuaia2`.
 
-For changes brought by Ushuaia2 with respect to Ushuaia, see :doc:`../protocols/026_ushuaia2`.
+.. Once the announcement blog post is published, add:
+   For a higher-level overview of the most salient new features see the
+   `announcement blog <URL of the post>`__.
+
+An overview of breaking changes and deprecations introduced in
+protocol V027 can be found :ref:`here <vienna_breaking_changes>`. These
+changes are also listed below in their respective topical section,
+tagged with **Breaking change** or **Deprecation**.
 
 The code can be found in directory :src:`src/proto_027_PtVienna` of the ``master``
 branch of Octez.
@@ -17,37 +25,45 @@ Environment Version
 Protocol V027 uses environment version V18, a copy of environment V17,
 with the following changes:
 
-- The ``Signature`` module adds the SLH-DSA-SHA2-128s signature scheme
-  (FIPS 205; ``SLpk``, ``SLsk``, ``SLsig``, ``tz6`` prefixes), and the
-  module ``Slhdsa``. SLH-DSA signatures use a multipart
-  Base58Check encoding: parts of 1024 bytes joined with ``.``.
+- Added the SLH-DSA-SHA2-128s signature scheme to the ``Signature``
+  module (FIPS 205; ``SLpk``, ``SLsk``, ``SLsig``, ``tz6`` prefixes), and
+  the module ``Slhdsa``. SLH-DSA signatures use a multipart Base58Check
+  encoding: parts of 1024 bytes joined with ``.``.
 
-- Environment V18 adds BLS48-581 signatures (``tz7`` addresses, ``B8pk``
-  public keys, ``B8sig`` signatures; public keys of 73 bytes, signatures of
-  584 bytes): the constructors ``Bls48`` of the types of module
-  ``Signature``, the module ``Bls48`` (aggregation, as for ``Bls``) and the
-  function ``Signature.pop_verify_bls48``, whose optional message is raw
-  bytes (``Signature.pop_verify`` refuses a message for a ``tz7`` key). The
-  binary encoding of ``tz7`` public keys only checks their length; their
-  point is checked by the functions which use them, and by
-  ``Bls48.check_public_key``. Protocol V027 does not accept these keys yet:
-  see the protocol parameters below.
+- Added BLS48-581 signatures (``tz7`` addresses, ``B8pk`` public keys,
+  ``B8sig`` signatures; public keys of 73 bytes, signatures of 584
+  bytes): the constructors ``Bls48`` of the types of module
+  ``Signature``, the module ``Bls48`` (aggregation, as for ``Bls``) and
+  the function ``Signature.pop_verify_bls48``, whose optional message is
+  raw bytes. The binary encoding of ``tz7`` public keys only checks their
+  length; their point is checked by the functions which use them, and by
+  ``Bls48.check_public_key``. On mainnet, protocol V027 accepts
+  ``tz7`` consensus and companion keys, but the separate feature flag
+  for ``tz7`` accounts is disabled. See
+  :ref:`the BLS48-581 keys <v027_changelog_bls48>` below.
+
+  .. MR: nomadic-labs/private/tezos!532
+
+- Added an optional message to ``Signature.pop_verify``, to check a BLS
+  proof of possession over.
+
+  .. MR: nomadic-labs/private/tezos!501
 
 Stateful accounts and post-quantum keys
 ---------------------------------------
 
-See :doc:`../v027/pq_accounts`.
+See :doc:`../v027/pq_accounts`. Existing ``tz1`` to ``tz4`` accounts can
+continue to use their keys and signatures without upgrading to stateful
+accounts.
 
-- Implicit accounts, and their signatures, are unchanged.
-
-- New stateful accounts, whose manager operations are authorized by a
+- Added stateful accounts, whose manager operations are authorized by a
   keyring of named keys (a native contract at the account's address),
-  managed by self-calls to the entrypoints
-  ``%set_keys``, ``%add_key`` and ``%remove_key``. The new manager
-  operation ``Init_account`` commits a new ``tza`` account, whose address
-  is the hash of its initial keyring and of a salt.
+  managed by self-calls to the entrypoints ``%set_keys``, ``%add_key``
+  and ``%remove_key``. The new manager operation ``Init_account`` commits
+  a new ``tza`` account, whose address is the hash of its initial keyring
+  and of a salt.
 
-- New native contract, the upgrader, at the fixed address
+- Added a native contract, the upgrader, at the fixed address
   ``KT1UpgradeToStatefuLAccountNow2YZN5k``: an implicit account upgrades
   in place to a stateful account with a transaction of 0 tez to its
   entrypoint ``%upgrade``, of type ``pair (key %rescue_key) (pair
@@ -65,352 +81,426 @@ See :doc:`../v027/pq_accounts`.
   the operation, when it calls it directly (``SENDER = SOURCE``). The call
   must be the last operation of its batch.
 
-- Changes of keys of a stateful account (calls to its own ``%set_keys``,
-  ``%add_key``, ``%remove_key``,
-  ``Update_consensus_key`` and ``Update_companion_key``) need a
-  named-key signature: a plain signature, as made by wallets which do not
-  know stateful accounts, is rejected at validation. A phished upgrade can
-  only install a rescue key of the attacker's choice, which has no power
-  and which the owner can replace.
+  .. MR: nomadic-labs/private/tezos!581
 
-- Every key enters a keyring with a proof of possession: the
+- Required a named-key signature for the changes of keys of a stateful
+  account (calls to its own ``%set_keys``, ``%add_key``, ``%remove_key``,
+  ``Update_consensus_key`` and ``Update_companion_key``): a plain
+  signature, as made by wallets which do not know stateful accounts, is
+  rejected at validation. A phished upgrade can only install a rescue key
+  of the attacker's choice, which has no power and which the owner can
+  replace.
+
+  .. MR: nomadic-labs/private/tezos!581
+
+- Required a proof of possession for every key entering a keyring: the
   ``proof_of_possession`` of each entry given to ``%set_keys`` and
   ``%add_key``, of type
   ``pair (string %name) (key %key) (signature %proof_of_possession)``,
   and of each entry of the ``initial_keyring`` of an ``Init_account``,
-  which has the type of the argument of ``%set_keys``. The
-  protocol verifies every proof against the chain identifier, account
-  and public key. Proofs are excluded from storage and address derivation.
-  The upgrader takes the proof of the rescue key (``rescue_proof``), and
+  which has the type of the argument of ``%set_keys``. The protocol
+  verifies every proof against the chain identifier, account and public
+  key. Proofs are excluded from storage and address derivation. The
+  upgrader takes the proof of the rescue key (``rescue_proof``), and
   installs the revealed key of the account, which was revealed with its
   proof (except for the bootstrap accounts of a new chain, revealed at
   genesis).
 
-- Every keyring holds a SLH-DSA-SHA2-128s key under the reserved name
-  ``rescue_key``. It never authorizes an operation: a named-key
-  signature by ``rescue_key`` is refused, for manager operations,
-  keyring changes, ballots and proposals. It enters a keyring with its
-  proof of possession, as any key. ``%set_keys`` is the only way to
-  replace it, and must keep a ``rescue_key`` entry, with its proof:
-  ``%add_key`` cannot add a second one, and ``%remove_key`` cannot remove
-  it. The same key may also be held under another name.
+  .. MR: nomadic-labs/private/tezos!581
+  .. MR: nomadic-labs/private/tezos!582
+  .. MR: nomadic-labs/private/tezos!586
+  .. MR: nomadic-labs/private/tezos!598
 
-- ``%remove_key`` of a key name absent from the keyring fails
-  (``authenticator: unknown_key_name``). The errors of the keyring report
+- Added the reserved key name ``rescue_key``: every keyring holds a
+  SLH-DSA-SHA2-128s key under this name. It never authorizes an
+  operation: a named-key signature by ``rescue_key`` is refused, for
+  manager operations, keyring changes, ballots and proposals. It enters a
+  keyring with its proof of possession, as any key. ``%set_keys`` is the
+  only way to replace it, and must keep a ``rescue_key`` entry, with its
+  proof: ``%add_key`` cannot add a second one, and ``%remove_key`` cannot
+  remove it. The same key may also be held under another name.
+
+  .. MR: nomadic-labs/private/tezos!581
+
+- Made ``%remove_key`` of a key name absent from the keyring fail
+  (``authenticator_contract.unknown_key_name``). The errors of the keyring report
   no contract address (it runs at the implicit address of its account).
 
-- The operations of a stateful account are signed by a key of its
-  keyring: such signatures carry the name of the key and the hash of the
-  authenticator of the account, which are signed with the operation and
-  the chain; so are the ballots and proposals of a stateful delegate.
-  By design, an implicit account
+- Added named-key signatures: the operations of a stateful account are
+  signed by a key of its keyring, and such signatures carry the name of
+  the key and the hash of the authenticator of the account, which are
+  signed with the operation and the chain; so are the ballots and
+  proposals of a stateful delegate. By design, an implicit account
   upgraded in place keeps plain signatures by the key of its address
   while that key is its default key: upgrading does not break the
   wallets which do not know stateful accounts, until the owner rotates
   the default key.
 
-- A stateful account (``tz1`` to ``tz4``) registers as a delegate
-  whatever its keyring, even after a rotation: its initial consensus key
-  is the ``default`` key of its keyring if its scheme may be a consensus
-  key (Ed25519, secp256k1, P-256 or BLS), otherwise the first key of its
-  keyring, in their order, whose scheme may. Without such a key, the
-  registration fails with the new error
+- Applied the signature rule of manager operations to the ballots and
+  proposals of stateful delegates: a named-key signature carrying the
+  hash of the keyring (by any key of the keyring), or a plain signature
+  while the ``default`` key is the key of the address. The rule is
+  checked on every validation, so a signature which does not verify is a
+  permanent ``invalid_signature`` error, and the check of the signature
+  of a voting operation may be skipped like that of a manager operation.
+  An unsigned operation of a stateful account fails the check of its
+  hash: simulations (``run_operation``) take the operation with its
+  signature, which clients fill with a dummy named-key signature carrying
+  the hash of the keyring and the name of the key which will sign (see
+  the :ref:`RPC changes <v027_changelog_rpc>` for the unsigned
+  operations of wallets which do not know stateful accounts).
+
+- Allowed a stateful account (``tz1`` to ``tz4``) to register as a
+  delegate whatever its keyring, even after a rotation: its initial
+  consensus key is the ``default`` key of its keyring if its scheme may
+  be a consensus key (Ed25519, secp256k1, P-256 or BLS), otherwise the
+  first key of its keyring, in their order, whose scheme may. Without
+  such a key, the registration fails with the new error
   ``delegate.no_consensus_capable_key``. The registration of other
   accounts is unchanged.
 
-- SLH-DSA keys can be keyring keys and be used by ``CHECK_SIGNATURE``,
-  but cannot be implicit account addresses, delegate, consensus or
-  companion keys. Likewise, ML-DSA-44 keys can no longer be implicit
-  accounts (``tz5``): the parametric constant ``tz5_account_enable`` is
-  removed. The roles of signature schemes are decided in one place,
-  ``Signature_policy``. Funds can be credited to no ``tz5`` or ``tz6``
-  address, which no key could spend. Existing ``tz5`` accounts (on chains
-  where they were enabled) keep their balances, which stay frozen: no key
-  can sign their operations.
+- Restricted the roles of signature schemes: SLH-DSA keys can be keyring
+  keys and be used by ``CHECK_SIGNATURE``, but cannot be implicit account
+  addresses, delegate, consensus or companion keys. Likewise, ML-DSA-44
+  keys can no longer be implicit accounts (``tz5``): see the removal of
+  ``tz5_account_enable`` in the :ref:`feature flags
+  <v027_changelog_feature_flags>`. The roles of signature schemes are
+  decided in one place, ``Signature_policy``. Funds can be credited to no
+  ``tz5`` or ``tz6`` address, which no key could spend.
 
+- Restricted ``tza`` accounts, for now: they cannot source smart rollup,
+  zk rollup or DAL publication operations, nor hold CLST tokens (new
+  error ``signature_policy.forbidden_tza_account``). The fields which
+  name a key hash (delegates, voters, consensus keys, smart rollup
+  stakers and opponents, whitelists, L1 destinations of zk rollup
+  operations) do not accept a ``tza`` account: an operation naming one
+  does not decode.
 
-- ``Signature.pop_verify`` takes an optional message to check a BLS
-  proof of possession over.
+.. _v027_changelog_bls48:
 
-Smart Rollups
--------------
+BLS48-581 keys
+--------------
 
-- The protocol can now designate a canonical rollup per chain, which
-  can send signals to activate rollup-specific features without
-  requiring a protocol amendment. The first supported signal,
-  ``WASM_PVM_ENABLE_NEW_DURABLE_STORAGE``, enables the WASM PVM to use
-  a new backend for its durable storage. (MR :gl:`!21634`)
-
-- Rollups originated before Ushuaia2 now upgrade from version 6 to version 7
-  of the WASM PVM when V027 activates. Version 7 bounds the payload of
-  ``store_write`` before reading it. In Ushuaia2, only the rollups
-  originated after its activation use version 7.
-
-Data Availability Layer
------------------------
-
-Enshrined Liquid Staking
-------------------------
-
-- Updated allocation agorithm of sTEZ rights at cycle end. The algorithm
-  greedily allocates to bakers in increasing fee order. In case of a tie, the
-  rights are distributed proportionally to their available space for the bakers
-  with equal fees. (MR :gl:`!21994`)
-
-
-Adaptive Issuance
------------------
-
-
-Gas improvements
-----------------
-
-- The gas costs of decoding and encoding public keys and signatures in
-  Michelson now depend on their scheme, instead of being the maximum over all
-  schemes. Strings which have not the prefix and the length of the readable
-  public keys of a scheme are rejected without being decoded.
-
-- The gas of ML-DSA-44 keys and signatures is now benchmarked on the reference
-  machine. They were charged the costs of Ed25519 before.
-
-- The gas of ``HASH_KEY`` depends on the scheme of the key: it drops from
-  0.605 to about 0.39 gas for ``tz1``, ``tz3`` and ``tz4`` keys, and rises to
-  0.84 gas for ``tz2`` keys, whose point is serialised before it is hashed,
-  and to 1.85 gas for ML-DSA-44 keys, which are larger.
-
-.. _governance_v027_changes:
-
-Governance
-----------
-
-- **Breaking change**: the amendment process skips the Exploration and
-  Cooldown periods: Proposal → Promotion → Adoption. Promotion is the only
-  vote, with unchanged quorum and supermajority rules. An amendment takes
-  three voting periods (about 6 weeks on Mainnet) instead of five (about 10
-  weeks).
-
-  This applies to networks migrating from Ushuaia to this protocol, including
-  Mainnet, through the new ``compact`` value of the ``governance_model``
-  parameter (see :doc:`../v027/voting`). A network migrating during
-  Exploration or Cooldown (user-activated upgrade on a test network) still goes
-  through Cooldown and Promotion. Networks started from genesis keep the
-  ``full`` model unless their parameters say otherwise.
-
-Breaking Changes
-----------------
-
-- Removed the ``Drain_delegate`` operation: the active consensus key
-  of a delegate can no longer transfer the spendable balance of the
-  delegate to another account. The operation tag ``9`` is no longer
-  used. The ``drain delegate`` commands of ``octez-client`` are
-  removed accordingly. (MR :gl:`!349`)
-
-- The maximal size of an operation (``max_operation_data_length``, a fixed
-  constant reported by the ``constants`` RPC) is raised from 32768 to 65536
-  bytes (64 KiB), to make room for large post-quantum signatures. The quota of the voting validation
-  pass is raised accordingly (from 32 KiB to 64 KiB), so that a block can
-  include a voting operation of the maximal size. The gas of the refutation
-  game of smart rollups, which over-approximates hashing by twice the
-  maximal size of an operation, follows, and so does the maximal size of the
-  batches of messages of the smart rollup node. The quota of the manager
-  operations pass of a block is unchanged (512 KiB): transactions move to
-  Tezos X and bulk data to the DAL.
-
-- The ``Update_consensus_key`` operation now requires, for a
-  consensus or companion key of any scheme, a proof of possession of
-  the new key bound to the delegate and to the chain (see
-  :ref:`consensus key <consensus_key_v027>`). For a ``tz4`` key, the
-  proof over the public key alone, as in a ``Reveal`` or as made by
-  ``octez-client create bls proof``, is no longer accepted. Existing
-  keys are kept. ``octez-client`` makes the proof when it has the
-  secret key, in its wallet or through a remote signer; otherwise, use
-  ``octez-client create consensus key proof for <key> and delegate
-  <mgr>``. For all supported schemes, update the remote signer and enable
-  ``--allow-to-prove-possession`` to request a proof.
-
-RPC Changes
------------
-
-- In the schemas of the RPCs that accept or return operations, the
-  ``proof`` field of ``update_consensus_key`` and
-  ``update_companion_key`` is now a signature of any scheme instead of
-  a BLS signature.
-
-- The operation kind ``drain_delegate`` no longer appears in the schemas
-  of the RPCs that accept or return operations or operation receipts,
-  following the removal of the ``Drain_delegate`` operation. (MR
-  :gl:`!349`)
-
-- Companion keys and their hashes, in the RPCs
-  ``/chains/<chain_id>/blocks/<block_id>/context/delegates/<pkh>``,
-  ``.../delegates/<pkh>/companion_key`` and
-  ``/chains/<chain_id>/blocks/<block_id>/helpers/validators``, can be
-  ``tz4`` or ``tz7`` keys. Their JSON is unchanged for ``tz4`` keys, but
-  their binary encoding is now the one of any public key (hash), whose
-  first byte is the tag of its scheme: binary clients of these RPCs must be
-  updated.
-
-- New RPC ``GET
-  /chains/<chain>/blocks/<block>/context/contracts/<id>/rescue_key``,
-  the ``rescue_key`` of the keyring of an account.
-
-- New RPC ``GET
-  /chains/<chain>/blocks/<block>/context/upgrader/contract_hash``, the
-  address of the upgrader.
-
-- New RPCs ``GET
-  /chains/<chain>/blocks/<block>/context/contracts/<id>/authenticator_keys``,
-  which returns the keyring of an account, and ``.../authenticator_hash``.
-
-Operation receipts
-------------------
-
-- Removed the receipt of the ``Drain_delegate`` operation, which no
-  longer exists. (MR :gl:`!349`)
-
-- New receipt for ``Init_account``.
-
-- The in-memory size of implicit addresses in the gas model accounts for
-  their representation (one more block), which slightly increases the gas
-  of scripts handling such addresses.
-
-- In the binary encoding of operations with metadata, a signature by a
-  named key adds an element of tag ``0xfe`` to the contents, as in the
-  binary encoding of operations. The encodings of plain signatures do not
-  change.
-
-- ``VIEW`` on an implicit address is charged a storage read (whether the
-  account is stateful); it still returns ``None`` on an account which is
-  not stateful.
-
-- The signature check of implicit accounts which are not stateful costs
-  as before, and so does a plain signature of an upgraded account whose
-  keyring is the key of its address alone. Other signatures of stateful
-  accounts are also charged the read of the hash of their authenticator.
-  The reads of the paid and used space of a keyring are charged as
-  storage reads.
-
-
-
-Errors
-------
-
-- Removed the errors of the ``Drain_delegate`` operation, which no
-  longer exists: ``operation.drain_delegate_key_on_unregistered_delegate``,
-  ``operation.invalid_drain.inactive_key``,
-  ``operation.invalid_drain.no_consensus_key``,
-  ``operation.invalid_drain.noop``,
-  ``operation.invalid_drain.insufficient_funds_for_burn_or_fees`` and
-  ``validate.operation.conflicting_drain``. (MR :gl:`!349`)
-
-- The error ``validate.operation.negative_storage_input``, for an
-  ``Increase_paid_storage`` operation with a null or negative amount, is now
-  permanent instead of temporary, so the mempool refuses such operations.
-
-- New errors ``rescue_key.missing``, ``rescue_key.invalid_scheme``,
-  ``rescue_key.cannot_sign``,
-  ``signature_policy.forbidden_signature_scheme``,
-  ``validate.operation.init_account_requires_tza``,
-  ``validate.operation.upgrader_call_not_last``,
-  ``validate.operation.keyring_change_requires_named_key_signature``
-  (``Branch``),
-  ``validate.operation.insufficient_gas_for_keyring_access`` (``Branch``),
-  ``init.upgrader_address_occupied``, and errors of the
-  ``authenticator``, ``authenticator_contract`` and ``upgrader``
-  namespaces.
-
-- New error ``signature_policy.forbidden_tza_account``: for now, a ``tza``
-  account cannot source smart rollup, zk rollup or DAL publication
-  operations, nor hold CLST tokens. The fields which name a key hash
-  (delegates, voters, consensus keys, smart rollup stakers and
-  opponents, whitelists, L1 destinations of zk rollup operations) do not
-  accept a ``tza`` account: an operation naming one does not decode.
-
-- RPC ``run_operation`` (and ``simulate_operation``) now simulate the
-  operation with its signature, unchecked, instead of removing it: for a
-  stateful account, callers must send a dummy named-key signature carrying
-  the hash of its keyring and the name of the key which will sign (or a
-  plain dummy signature while its ``default`` key is the key of its
-  address); an unsigned operation (or ballot, or proposals) of a stateful
-  account is refused (``missing_signature``), except that of an upgraded
-  account whose ``default`` key is the key of its address, as wallets
-  which do not know stateful accounts send it for estimation: it is
-  simulated with a dummy plain signature. Unsigned operations of other
-  accounts simulate as before.
-
-- Ballots and proposals of stateful delegates follow the rule of their
-  manager operations: a named-key signature carrying the hash of the
-  keyring (by any key of the keyring), or a plain signature while the
-  ``default`` key is the key of the address. The rule is checked on every
-  validation, so a signature which does not verify is a permanent
-  ``invalid_signature`` error, and the check of the signature of a voting
-  operation may be skipped like that of a manager operation. An unsigned
-  operation of a stateful account fails the check of its hash: simulations
-  (``run_operation``) take the operation with its signature, which clients
-  fill with a dummy named-key signature carrying the hash of the keyring
-  and the name of the key which will sign (see above for the unsigned
-  operations of wallets which do not know stateful accounts).
-
-- Added the errors ``validate.operation.missing_consensus_key_proof``
-  and ``validate.operation.incorrect_consensus_key_proof``, raised by
-  ``Update_consensus_key`` for keys of any scheme instead of
-  ``validate.operation.missing_bls_proof``,
-  ``validate.operation.incorrect_bls_proof`` and
-  ``validate.operation.unused_bls_proof``, which remain in use for
-  ``Reveal`` and keyring operations.
-
-
-Protocol parameters
--------------------
-
-- Added ``smart_rollup_canonical_rollup_address``, identifying the
-  canonical rollup for the current chain. (MR :gl:`!21634`)
-
-- Removed ``allow_tz4_delegate_enable`` and ``aggregate_attestation`` from the
-  parametric constants. Both feature flags had been ``true`` since their
-  introduction (in protocols 022 and 023 respectively) and the conditional
-  logic they gated was dead code. (MR :gl:`!21007`)
-
-- Added the feature flags ``tz7_account_enable`` and
-  ``tz7_consensus_key_enable`` of BLS48-581 (``tz7``) keys. In the mainnet
-  parameters, ``tz7_account_enable`` is ``false`` and
-  ``tz7_consensus_key_enable`` is ``true``.
+- Added BLS48-581 (``tz7``) accounts, under the feature flag
+  ``tz7_account_enable``, which is ``false`` in the mainnet parameters.
   While ``tz7_account_enable`` is unset, a manager operation from or to a
   ``tz7`` account fails with ``validate.operation.tz7_account_disabled``,
   and a BLS48-581 key, key hash, address or signature in Michelson with
   ``michelson_v1.tz7_account_disabled``. Once it is set,
   ``CHECK_SIGNATURE`` checks ``tz7`` signatures. A ``tz7`` signature is
   decoded lazily: any 584 bytes make a ``signature`` value, and whether
-  they encode a point of the curve is checked by ``CHECK_SIGNATURE``, which
-  returns ``False`` if not. ``tz7`` keys and signatures have gas costs of
-  their own, benchmarked on the reference machine: decoding 660 gas (public
-  keys in Base58Check; 651 gas in binary, the check of the point) and 66 gas
-  (signatures in Base58Check; 0.1 gas in binary), Base58Check encoding of a
-  signature 143 gas, and ``CHECK_SIGNATURE`` 75,700 gas plus 0.006 gas per
-  byte of message (a message whose hash is not cached).
-  ``tz7_consensus_key_enable``, set in
-  every network's parameters and at the migration, gates ``tz7`` consensus
-  keys: once it is set, ``Update_consensus_key`` accepts a ``tz7`` key with
-  a proof of possession bound to the chain and delegate, and the bootstrap
+  they encode a point of the curve is checked by ``CHECK_SIGNATURE``,
+  which returns ``False`` if not. A ``tz7`` account cannot be a delegate
+  (``delegate.tz7_cannot_be_a_delegate``), whatever the flags. A ``tz7``
+  public key is decoded lazily from binary, so that an operation is not
+  charged its check before it is validated: a ``Reveal`` checks it (for
+  651 gas), and fails with ``validate.operation.invalid_tz7_public_key``
+  if it is not a point of the curve, as a Michelson ``key`` in bytes does
+  with ``michelson_v1.invalid_syntactic_constant``.
+
+  .. MR: nomadic-labs/private/tezos!532
+  .. MR: nomadic-labs/private/tezos!611
+
+- Added ``tz7`` consensus keys, under the feature flag
+  ``tz7_consensus_key_enable``, which is ``true`` in the mainnet
+  parameters, set in every network's parameters and at the migration.
+  Once it is set, ``Update_consensus_key`` accepts a ``tz7`` key with a
+  proof of possession bound to the chain and delegate, and the bootstrap
   parameters a ``tz7`` consensus key (without a proof, as a ``tz4`` one).
   While it is unset, such a key fails with
   ``signature_policy.forbidden_signature_scheme``. A block carries one
   attestation aggregate and one preattestation aggregate per BLS scheme
   (``tz4`` and ``tz7``), and bakers with a ``tz7`` consensus key count
-  towards the activation of All Bakers Attest. The flag also gates ``tz7``
-  companion keys, set by ``Update_companion_key`` with a proof of
-  possession: a (pre)attestation with DAL content needs a companion key of
-  the scheme of its consensus key. A ``tz7`` account cannot be a delegate
-  (``delegate.tz7_cannot_be_a_delegate``), whatever the flags. A ``tz7``
-  public key is decoded lazily from
-  binary, so that an operation is not charged its check before it is
-  validated: a ``Reveal`` checks it (for 651 gas), and fails with
-  ``validate.operation.invalid_tz7_public_key`` if it is not a point of the
-  curve, as a Michelson ``key`` in bytes does with
-  ``michelson_v1.invalid_syntactic_constant``.
+  towards the activation of All Bakers Attest. The flag also gates
+  ``tz7`` companion keys, set by ``Update_companion_key`` with a proof of
+  possession: a (pre)attestation with DAL content needs a companion key
+  of the scheme of its consensus key.
+
+  .. MR: nomadic-labs/private/tezos!532
+  .. MR: nomadic-labs/private/tezos!534
+  .. MR: nomadic-labs/private/tezos!609
+
+Smart Rollups
+-------------
+
+- Upgraded the rollups originated before Ushuaia2 from version 6 to
+  version 7 of the WASM PVM when V027 activates. Version 7 bounds the
+  payload of ``store_write`` before reading it. In Ushuaia2, only the
+  rollups originated after its activation use version 7.
+
+  .. MR: nomadic-labs/private/tezos!503
+
+Data Availability Layer
+-----------------------
+
+Enshrined Liquid Staking (under a feature flag)
+-----------------------------------------------
+
+- Updated the allocation algorithm of sTEZ rights at cycle end. The
+  algorithm greedily allocates to bakers in increasing fee order. In case
+  of a tie, the rights are distributed proportionally to their available
+  space for the bakers with equal fees. (MR :gl:`!21994`)
+
+Adaptive Issuance
+-----------------
+
+Michelson
+---------
+
+Gas changes
+-----------
+
+- Changed the gas costs of decoding and encoding public keys and
+  signatures in Michelson to depend on their scheme, instead of being the
+  maximum over all schemes. Strings which have not the prefix and the
+  length of the readable public keys of a scheme are rejected without
+  being decoded.
+
+- Benchmarked the gas of ML-DSA-44 keys and signatures on the reference
+  machine. They were charged the costs of Ed25519 before.
+
+  .. MR: nomadic-labs/private/tezos!611
+
+- Added the gas costs of ``tz7`` keys and signatures, benchmarked on the
+  reference machine: decoding 660 gas (public keys in Base58Check; 651 gas
+  in binary, the check of the point) and 66 gas (signatures in
+  Base58Check; 0.1 gas in binary), Base58Check encoding of a signature 143
+  gas, and ``CHECK_SIGNATURE`` 75,700 gas plus 0.006 gas per byte of
+  message (a message whose hash is not cached).
+
+  .. MR: nomadic-labs/private/tezos!611
+
+- Changed the gas of ``HASH_KEY`` to depend on the scheme of the key: it
+  drops from 0.605 to about 0.39 gas for ``tz1``, ``tz3`` and ``tz4``
+  keys, and rises to 0.84 gas for ``tz2`` keys, whose point is serialised
+  before it is hashed, and to 1.85 gas for ML-DSA-44 keys, which are
+  larger.
+
+  .. MR: nomadic-labs/private/tezos!611
+
+- Changed the in-memory size of implicit addresses in the gas model to
+  account for their representation (one more block), which slightly
+  increases the gas of scripts handling such addresses.
+
+- Charged a storage read for ``VIEW`` on an implicit address (whether the
+  account is stateful); it still returns ``None`` on an account which is
+  not stateful.
+
+- Charged the signatures of stateful accounts the read of the hash of
+  their authenticator, except a plain signature of an upgraded account
+  whose keyring is the key of its address alone. The signature check of
+  implicit accounts which are not stateful costs as before. The reads of
+  the paid and used space of a keyring are charged as storage reads.
+
+  .. MR: nomadic-labs/private/tezos!581
+
+.. _governance_v027_changes:
+
+Governance
+----------
+
+- **Breaking change** The amendment process skips the Exploration and
+  Cooldown periods: Proposal → Promotion → Adoption. Promotion is the only
+  vote, with unchanged quorum and supermajority rules. An amendment takes
+  three voting periods (about 6 weeks on Mainnet) instead of five (about 10
+  weeks).
+
+  This applies to networks migrating from Ushuaia2 to this protocol, including
+  Mainnet, through the new ``compact`` value of the ``governance_model``
+  parameter (see :doc:`../v027/voting`). A network migrating during
+  Exploration or Cooldown (user-activated upgrade on a test network) still goes
+  through Cooldown and Promotion. Networks started from genesis keep the
+  ``full`` model unless their parameters say otherwise.
+
+.. _v027_changelog_rpc:
+
+RPC Changes
+-----------
+
+- **Breaking change** Changed the ``proof`` field of
+  ``update_consensus_key`` and ``update_companion_key``, in the schemas
+  of the RPCs that accept or return operations, to a signature of any
+  scheme instead of a BLS signature.
+
+  .. MR: nomadic-labs/private/tezos!501
+
+- **Breaking change** Removed the operation kind ``drain_delegate`` from
+  the schemas of the RPCs that accept or return operations or operation
+  receipts, following the removal of the ``Drain_delegate`` operation.
+
+  .. MR: nomadic-labs/private/tezos!349
+
+- **Breaking change** Changed the binary encoding of companion keys and
+  their hashes, in the RPCs
+  ``/chains/<chain_id>/blocks/<block_id>/context/delegates/<pkh>``,
+  ``.../delegates/<pkh>/companion_key`` and
+  ``/chains/<chain_id>/blocks/<block_id>/helpers/validators``, which can
+  be ``tz4`` or ``tz7`` keys. Their JSON is unchanged for ``tz4`` keys,
+  but their binary encoding is now the one of any public key (hash),
+  whose first byte is the tag of its scheme: binary clients of these RPCs
+  must be updated.
+
+  .. MR: nomadic-labs/private/tezos!534
+
+- Changed the RPC ``run_operation`` (and ``simulate_operation``) to
+  simulate the operation with its signature, unchecked, instead of
+  removing it: for a stateful account, callers must send a dummy
+  named-key signature carrying the hash of its keyring and the name of
+  the key which will sign (or a plain dummy signature while its
+  ``default`` key is the key of its address); an unsigned operation (or
+  ballot, or proposals) of a stateful account is refused
+  (``operation.missing_signature``), except that of an upgraded account whose
+  ``default`` key is the key of its address, as wallets which do not know
+  stateful accounts send it for estimation: it is simulated with a dummy
+  plain signature. Unsigned operations of other accounts simulate as
+  before.
+
+- Added the RPC ``GET
+  /chains/<chain>/blocks/<block>/context/contracts/<id>/rescue_key``,
+  the ``rescue_key`` of the keyring of an account.
+
+  .. MR: nomadic-labs/private/tezos!581
+
+- Added the RPC ``GET
+  /chains/<chain>/blocks/<block>/context/upgrader/contract_hash``, the
+  address of the upgrader.
+
+- Added the RPCs ``GET
+  /chains/<chain>/blocks/<block>/context/contracts/<id>/authenticator_keys``,
+  which returns the keyring of an account, and ``.../authenticator_hash``.
+
+Operations
+----------
+
+- **Breaking change** Removed the ``Drain_delegate`` operation: the
+  active consensus key of a delegate can no longer transfer the spendable
+  balance of the delegate to another account. The operation tag ``9`` is
+  no longer used. The ``drain delegate`` commands of ``octez-client`` are
+  removed accordingly.
+
+  .. MR: nomadic-labs/private/tezos!349
+
+- **Breaking change** Raised the maximal size of an operation
+  (``max_operation_data_length``, a fixed constant reported by the
+  ``constants`` RPC) from 32768 to 65536 bytes (64 KiB), to make room for
+  large post-quantum signatures. The quota of the voting validation pass
+  is raised accordingly (from 32 KiB to 64 KiB), so that a block can
+  include a voting operation of the maximal size. The gas of the
+  refutation game of smart rollups, which over-approximates hashing by
+  twice the maximal size of an operation, follows, and so does the
+  maximal size of the batches of messages of the smart rollup node. The
+  quota of the manager operations pass of a block is unchanged (512 KiB):
+  transactions move to Tezos X and bulk data to the DAL.
+
+- **Breaking change** Required, in the ``Update_consensus_key``
+  operation, a proof of possession of the new key bound to the delegate
+  and to the chain, for a consensus or companion key of any scheme (see
+  :ref:`consensus key <consensus_key_v027>`). For a ``tz4`` key, the
+  proof over the public key alone, as in a ``Reveal`` or as made by
+  ``octez-client create bls proof``, is no longer accepted. Existing keys
+  are kept. ``octez-client`` makes the proof when it has the secret key,
+  in its wallet or through a remote signer; otherwise, use ``octez-client
+  create consensus key proof for <key> and delegate <mgr>``. For all
+  supported schemes, update the remote signer and enable
+  ``--allow-to-prove-possession`` to request a proof.
+
+  .. MR: nomadic-labs/private/tezos!501
+
+Operation receipts
+------------------
+
+- **Breaking change** Removed the receipt of the ``Drain_delegate``
+  operation, which no longer exists.
+
+  .. MR: nomadic-labs/private/tezos!349
+
+- Added the receipt of ``Init_account``.
+
+  .. MR: nomadic-labs/private/tezos!581
+
+- Added an element of tag ``0xfe`` to the contents, in the binary
+  encoding of operations with metadata, for a signature by a named key,
+  as in the binary encoding of operations. The encodings of plain
+  signatures do not change.
+
+Errors
+------
+
+- **Breaking change** Removed the errors of the ``Drain_delegate``
+  operation, which no longer exists:
+  ``operation.drain_delegate_key_on_unregistered_delegate``,
+  ``operation.invalid_drain.inactive_key``,
+  ``operation.invalid_drain.no_consensus_key``,
+  ``operation.invalid_drain.noop``,
+  ``operation.invalid_drain.insufficient_funds_for_burn_or_fees`` and
+  ``validate.operation.conflicting_drain``.
+
+  .. MR: nomadic-labs/private/tezos!349
+
+- **Breaking change** Changed the error
+  ``validate.operation.negative_storage_input``, for an
+  ``Increase_paid_storage`` operation with a null or negative amount, to
+  permanent instead of temporary, so the mempool refuses such operations.
+
+  .. MR: nomadic-labs/private/tezos!455
+
+- **Breaking change** Added the errors
+  ``validate.operation.missing_consensus_key_proof`` and
+  ``validate.operation.incorrect_consensus_key_proof``, raised by
+  ``Update_consensus_key`` for keys of any scheme instead of
+  ``validate.operation.missing_bls_proof``,
+  ``validate.operation.incorrect_bls_proof`` and
+  ``validate.operation.unused_bls_proof``, which remain in use for
+  ``Reveal`` and keyring operations.
+
+  .. MR: nomadic-labs/private/tezos!501
+
+- New errors include ``rescue_key.missing``, ``rescue_key.invalid_scheme``,
+  ``rescue_key.cannot_sign``,
+  ``signature_policy.forbidden_signature_scheme``,
+  ``signature_policy.forbidden_tza_account``,
+  ``validate.operation.init_account_requires_tza``,
+  ``validate.operation.upgrader_call_not_last``,
+  ``validate.operation.keyring_change_requires_named_key_signature``
+  (``Branch``),
+  ``validate.operation.insufficient_gas_for_keyring_access``
+  (``Branch``), ``init.upgrader_address_occupied``, and errors of the
+  ``authenticator``, ``authenticator_contract`` and ``upgrader``
+  namespaces.
+
+  .. MR: nomadic-labs/private/tezos!581
+
+Protocol parameters
+-------------------
 
 - Added ``governance_model`` (``full`` or ``compact``). See
   :ref:`governance_v027_changes`.
+
+.. _v027_changelog_feature_flags:
+
+Feature flags
+^^^^^^^^^^^^^
+
+- **Breaking change** Removed ``allow_tz4_delegate_enable`` and
+  ``aggregate_attestation`` from the parametric constants. Both feature
+  flags were introduced in Rio and have been enabled on mainnet since
+  Seoul.
+  (MR :gl:`!21007`)
+
+- **Breaking change** Removed the parametric constant
+  ``tz5_account_enable``: ML-DSA-44 keys can no longer be implicit
+  accounts (``tz5``). Existing ``tz5`` accounts (on chains where they
+  were enabled) keep their balances, which stay frozen: no key can sign
+  their operations.
+
+- Added the feature flags ``tz7_account_enable`` and
+  ``tz7_consensus_key_enable`` of BLS48-581 (``tz7``) keys: see
+  :ref:`the BLS48-581 keys <v027_changelog_bls48>`. In the mainnet
+  parameters, ``tz7_account_enable`` is ``false`` and
+  ``tz7_consensus_key_enable`` is ``true``.
+
+  .. MR: nomadic-labs/private/tezos!532
+  .. MR: nomadic-labs/private/tezos!609
 
 Bug Fixes
 ---------
@@ -423,10 +513,13 @@ Bug Fixes
 Minor Changes
 -------------
 
-- A denunciation of a double (pre)attestation refuses an aggregate whose
-  committee holds a slot that is not the first slot of its delegate, as a
-  (pre)attestation aggregate in a block does. This bounds the cost of
-  checking its signature by the number of delegates. (MR :gl:`!534`)
+- A (pre)attestation aggregate can no longer be used as evidence of
+  double (pre)attestation if it contains a slot other than its
+  delegate's first slot. This matches the validity rule for aggregates
+  included in blocks and bounds the cost of checking the signature by
+  the number of delegates.
+
+  .. MR: nomadic-labs/private/tezos!534
 
 Internal
 --------
