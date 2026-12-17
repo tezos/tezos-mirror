@@ -44,8 +44,9 @@ type baked_level = {
 
 (* A block in which [player] has opened a game against [opponent] on a WASM
    rollup, with the levels baked after the origination, as the node sees them.
-   Both commitments are one tick long. *)
-let game_block () =
+   The player's commitment has one tick; the opponent's tick count is
+   configurable. *)
+let game_block_with_start ?(opponent_ticks = 1L) () =
   let open Lwt_result_syntax in
   let levels = ref [] in
   let bake ?operations block =
@@ -98,7 +99,15 @@ let game_block () =
       }
   in
   let player_commitment = commitment "player" in
+  let* opponent_number_of_ticks =
+    match Sc_rollup.Number_of_ticks.of_value opponent_ticks with
+    | Some number_of_ticks -> return number_of_ticks
+    | None -> failwith "invalid defender tick count"
+  in
   let opponent_commitment = commitment "opponent" in
+  let opponent_commitment =
+    {opponent_commitment with number_of_ticks = opponent_number_of_ticks}
+  in
   let* block =
     bake_until player_commitment.Sc_rollup.Commitment.inbox_level block
   in
@@ -116,25 +125,26 @@ let game_block () =
       (1 -- (commitment_period - 1))
   in
   let opponent_pkh = Account.pkh_of_contract_exn opponent in
+  let start_refutation =
+    Sc_rollup.Game.Start
+      {
+        player_commitment_hash =
+          Sc_rollup.Commitment.hash_uncarbonated player_commitment;
+        opponent_commitment_hash =
+          Sc_rollup.Commitment.hash_uncarbonated opponent_commitment;
+      }
+  in
   let* start =
-    Op.sc_rollup_refute
-      (B block)
-      player
-      rollup
-      opponent_pkh
-      (Sc_rollup.Game.Start
-         {
-           player_commitment_hash =
-             Sc_rollup.Commitment.hash_uncarbonated player_commitment;
-           opponent_commitment_hash =
-             Sc_rollup.Commitment.hash_uncarbonated opponent_commitment;
-         })
+    Op.sc_rollup_refute (B block) player rollup opponent_pkh start_refutation
   in
   (* The game snapshots the inbox as the start block finds it. *)
   let* snapshot_inbox = Context.Sc_rollup.inbox (B block) in
-  let* block = Block.bake ~operation:start block in
+  let before_start = block in
+  let* block = Block.bake ~operation:start before_start in
   return
-    ( block,
+    ( before_start,
+      start_refutation,
+      block,
       rollup,
       Account.pkh_of_contract_exn player,
       opponent_pkh,
@@ -142,6 +152,30 @@ let game_block () =
       chain_inbox,
       snapshot_inbox,
       List.rev !levels )
+
+let game_block () =
+  let open Lwt_result_syntax in
+  let* ( _before_start,
+         _start_refutation,
+         block,
+         rollup,
+         player,
+         opponent,
+         origination_level,
+         chain_inbox,
+         snapshot_inbox,
+         levels ) =
+    game_block_with_start ()
+  in
+  return
+    ( block,
+      rollup,
+      player,
+      opponent,
+      origination_level,
+      chain_inbox,
+      snapshot_inbox,
+      levels )
 
 (* The inbox the node keeps for the levels baked after the origination, from
    the inbox the chain had at the origination. *)
@@ -349,10 +383,11 @@ let manager ~source operation =
       storage_limit = Z.zero;
     }
 
-(* A refutation Proof move at the initial tick, with the index proof of its
+(* A refutation Proof move, with the index proof of its
    inbox proof published by the same batch. *)
-let refute_operation ~rollup ~source ~opponent ~level ~inclusion ~payloads_proof
-    ~index_proof pvm_step : packed_operation =
+let refute_operation ?start ?(choice = Sc_rollup.Tick.initial) ~rollup ~source
+    ~opponent ~level ~inclusion ~payloads_proof ~index_proof pvm_step :
+    packed_operation =
   let proof =
     Sc_rollup.Inbox.Internal_for_tests.make_proof inclusion payloads_proof
   in
@@ -366,7 +401,7 @@ let refute_operation ~rollup ~source ~opponent ~level ~inclusion ~payloads_proof
            refutation =
              Sc_rollup.Game.Move
                {
-                 choice = Sc_rollup.Tick.initial;
+                 choice;
                  step =
                    Proof
                      {
@@ -387,12 +422,29 @@ let refute_operation ~rollup ~source ~opponent ~level ~inclusion ~payloads_proof
   let add_messages =
     manager ~source (Sc_rollup_add_messages {messages = index_proof})
   in
-  Operation.pack
-    {
-      shell = {branch = Block_hash.zero};
-      protocol_data =
-        {contents = Cons (add_messages, Single refute); signature = None};
-    }
+  match start with
+  | None ->
+      Operation.pack
+        {
+          shell = {branch = Block_hash.zero};
+          protocol_data =
+            {contents = Cons (add_messages, Single refute); signature = None};
+        }
+  | Some refutation ->
+      Operation.pack
+        {
+          shell = {branch = Block_hash.zero};
+          protocol_data =
+            {
+              contents =
+                Cons
+                  ( manager
+                      ~source
+                      (Sc_rollup_refute {rollup; opponent; refutation}),
+                    Cons (add_messages, Single refute) );
+              signature = None;
+            };
+        }
 
 (* Whether the detector notes a blinded read when the protocol PVM replays
    [pvm_step] on [input]. This is what the real tick does with the real input. *)
@@ -527,4 +579,148 @@ let () =
   in
   Check.((List.length accepted = 0) int)
     ~error_msg:"%L of the blinded proofs read by the input tick were accepted" ;
+  unit
+
+let () =
+  register_test
+    ~title:
+      "a game can start and receive a proof on its final section in one \
+       manager batch"
+  @@ fun () ->
+  let defender_ticks = 3000L in
+  let choice = Sc_rollup.Tick.of_z (Z.of_int64 defender_ticks) in
+  let* ( before_start,
+         start_refutation,
+         after_start,
+         rollup,
+         source,
+         opponent,
+         origination_level,
+         chain_inbox,
+         snapshot_inbox,
+         levels ) =
+    Lwt.bind
+      (game_block_with_start ~opponent_ticks:defender_ticks ())
+      (ok_or_fail ~__LOC__)
+  in
+  let* node_inbox =
+    Lwt.bind (node_inbox_of ~chain_inbox levels) (ok_or_fail ~__LOC__)
+  in
+  let snapshot = Sc_rollup.Inbox.take_snapshot snapshot_inbox in
+  let* level, input, honest, inclusion, payloads_proof, node_inbox =
+    Lwt.bind
+      (honest_second_step ~origination_level ~node_inbox ~snapshot)
+      (ok_or_fail ~__LOC__)
+  in
+  let* index_proof =
+    Lwt.bind
+      (index_proof_messages ~node_inbox payloads_proof)
+      (ok_or_fail ~__LOC__)
+  in
+  let* candidates = blindings honest in
+  let* candidates =
+    Lwt_list.filter_s
+      (fun proof -> reads_blinded_node ~input:(Some input) (serialize proof))
+      candidates
+  in
+  let blinded =
+    match candidates with
+    | proof :: _ -> proof
+    | [] -> Test.fail "no blinded proof reaches the disputed input tick"
+  in
+  let move ?start proof =
+    refute_operation
+      ?start
+      ~choice
+      ~rollup
+      ~source
+      ~opponent
+      ~level
+      ~inclusion
+      ~payloads_proof
+      ~index_proof
+      (serialize proof)
+  in
+  let* existing_game = check_in_block after_start (move blinded) in
+  Check.is_true
+    (is_blinded_rejection existing_game)
+    ~error_msg:"control failed: the existing game did not reject the blinding" ;
+  let* same_batch =
+    check_in_block before_start (move ~start:start_refutation blinded)
+  in
+  Check.is_true
+    (Result.is_ok same_batch)
+    ~error_msg:"the plugin checked a game opened in the same batch" ;
+  (* Apply the same proof through the protocol, including its inbox proof.
+     This input tick does not match the chosen terminal tick, so the resulting
+     Final_move shows that the batch is possible, not that it wins. *)
+  let player = Contract.Implicit source in
+  let* start_operation =
+    Lwt.bind
+      (Op.sc_rollup_refute
+         (B before_start)
+         player
+         rollup
+         opponent
+         start_refutation)
+      (ok_or_fail ~__LOC__)
+  in
+  let* add_messages_operation =
+    Lwt.bind
+      (Op.sc_rollup_add_messages (B before_start) player index_proof)
+      (ok_or_fail ~__LOC__)
+  in
+  let inbox_proof =
+    Sc_rollup.Inbox.Internal_for_tests.make_proof inclusion payloads_proof
+  in
+  let proof_move =
+    Sc_rollup.Game.Move
+      {
+        choice;
+        step =
+          Proof
+            {
+              pvm_step = serialize blinded;
+              input_proof =
+                Some
+                  (Inbox_proof
+                     {
+                       level;
+                       message_counter = Z.zero;
+                       proof = Sc_rollup.Inbox.to_serialized_proof inbox_proof;
+                     });
+            };
+      }
+  in
+  let* move_operation =
+    Lwt.bind
+      (Op.sc_rollup_refute (B before_start) player rollup opponent proof_move)
+      (ok_or_fail ~__LOC__)
+  in
+  let* batch =
+    Lwt.bind
+      (Op.batch_operations
+         ~recompute_counters:true
+         ~source:player
+         (B before_start)
+         [start_operation; add_messages_operation; move_operation])
+      (ok_or_fail ~__LOC__)
+  in
+  let* incremental =
+    Lwt.bind (Incremental.begin_construction before_start) (ok_or_fail ~__LOC__)
+  in
+  let* incremental =
+    Lwt.bind (Incremental.add_operation incremental batch) (ok_or_fail ~__LOC__)
+  in
+  let* games =
+    Lwt.bind
+      (Context.Sc_rollup.ongoing_games_for_staker (I incremental) rollup source)
+      (ok_or_fail ~__LOC__)
+  in
+  (match games with
+  | [(game, _, _)] -> (
+      match game.Sc_rollup.Game.game_state with
+      | Sc_rollup.Game.Final_move _ -> ()
+      | _ -> Test.fail "the blinded proof unexpectedly resolved the game")
+  | _ -> Test.fail "expected one ongoing game after the first proof move") ;
   unit
