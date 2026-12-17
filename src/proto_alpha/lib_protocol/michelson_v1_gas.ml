@@ -316,6 +316,10 @@ module Cost_of = struct
       | Bls _ -> Bls
       | Mldsa44 _ -> Mldsa44
       | Bls48 _ -> Bls48
+      (* SLH-DSA keys are rejected by the validation of operations and by the
+         typechecker: this case is not reached. It gets the algorithm with
+         the highest costs. *)
+      | Slhdsa _ -> Mldsa44
 
     let algo_of_public_key_hash (pkh : Implicit_account_repr.t) =
       (* FIXME-PA: probably irrelevant for tza, would need a new cost function *)
@@ -326,6 +330,8 @@ module Cost_of = struct
       | Bls _ -> Bls
       | Mldsa44 _ -> Mldsa44
       | Bls48 _ -> Bls48
+      (* Not reached, as in [algo_of_public_key]. *)
+      | Slhdsa _ -> Mldsa44
 
     let check_signature_on_algo algo length =
       match algo with
@@ -930,7 +936,7 @@ module Cost_of = struct
     let public_key_optimized_of_key : Signature.public_key -> Gas.cost =
       function
       | Bls48 _ -> atomic_step_cost cost_ENCODING_PUBLIC_KEY_bls48
-      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ ->
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Slhdsa _ ->
           public_key_optimized
 
     let public_key_readable =
@@ -948,7 +954,7 @@ module Cost_of = struct
 
     let public_key_readable_of_key : Signature.public_key -> Gas.cost = function
       | Bls48 _ -> atomic_step_cost cost_B58CHECK_ENCODING_PUBLIC_KEY_bls48
-      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ ->
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Slhdsa _ ->
           public_key_readable
 
     let key_hash_optimized =
@@ -992,7 +998,8 @@ module Cost_of = struct
 
     let signature_optimized_of_signature : Signature.t -> Gas.cost = function
       | Bls48 _ -> atomic_step_cost cost_ENCODING_SIGNATURE_bls48
-      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Unknown _ ->
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Slhdsa _
+      | Unknown _ ->
           signature_optimized
 
     let signature_readable =
@@ -1010,7 +1017,8 @@ module Cost_of = struct
 
     let signature_readable_of_signature : Signature.t -> Gas.cost = function
       | Bls48 _ -> atomic_step_cost cost_B58CHECK_ENCODING_SIGNATURE_bls48
-      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Unknown _ ->
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Slhdsa _
+      | Unknown _ ->
           signature_readable
 
     let chain_id_optimized = atomic_step_cost cost_ENCODING_CHAIN_ID

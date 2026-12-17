@@ -58,6 +58,10 @@ class mock_wallet (entities : string) : Tezos_client_base.Client_context.wallet
         string -> a -> a Data_encoding.encoding -> unit tzresult Lwt.t =
       fun _alias_name _list _encoding -> failwith "mock_wallet:write"
 
+    method write_durable : type a.
+        string -> a -> a Data_encoding.encoding -> unit tzresult Lwt.t =
+      fun _alias_name _list _encoding -> failwith "mock_wallet:write_durable"
+
     method last_modification_time : string -> float option tzresult Lwt.t =
       fun _ -> Lwt_result_syntax.return_none
   end

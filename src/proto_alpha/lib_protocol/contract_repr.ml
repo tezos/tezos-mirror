@@ -39,8 +39,9 @@ end)
 let in_memory_size =
   let open Cache_memory_helpers in
   function
-  (* FIXME-PA: change memory size for implicit accounts *)
-  | Implicit _ -> h1w +! public_key_hash_in_memory_size
+  (* The [Implicit] block, then the [Account_hash] block of the environment,
+     then a public key hash (an algorithm block and a 20-byte hash). *)
+  | Implicit _ -> h1w +! h1w +! public_key_hash_in_memory_size
   | Originated _ -> h1w +! blake2b_hash_size
 
 type error += Invalid_contract_notation of string (* `Permanent *)

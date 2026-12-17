@@ -1616,6 +1616,16 @@ let check_tz7_enabled ctxt ~loc ~is_bls48 =
     Result_syntax.tzfail @@ Tz7_account_disabled loc
   else Result_syntax.return_unit
 
+(* The environment has SLH-DSA keys, used by protocol 027, but this protocol
+   does not support them: SLH-DSA public keys, public key hashes, addresses
+   and signatures are not valid Michelson values. They are rejected once
+   decoded, at the cost of the decoding of the other schemes. *)
+let check_not_slhdsa ~loc ~expected expr ~is_slhdsa =
+  if is_slhdsa then
+    Result_syntax.tzfail
+    @@ Invalid_syntactic_constant (loc, strip_locations expr, expected)
+  else Result_syntax.return_unit
+
 let check_tz7_readable_prefix ctxt ~loc ~prefix s =
   if Constants.tz7_account_enable ctxt then Result_syntax.return_unit
   else check_tz7_enabled ctxt ~loc ~is_bls48:(starts_with ~prefix s)
@@ -1700,6 +1710,8 @@ let () =
 let _key_hash_readable_length : Signature.public_key_hash -> int = function
   | Signature.Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Bls48 _ ->
       key_hash_readable_max_length
+  (* Not supported: see [check_not_slhdsa]. *)
+  | Slhdsa _ -> key_hash_readable_max_length
 
 let _public_key_readable_length : Signature.public_key -> int = function
   | Signature.Ed25519 _ -> 54
@@ -1708,6 +1720,9 @@ let _public_key_readable_length : Signature.public_key -> int = function
   | Bls _ -> 76
   | Mldsa44 _ -> 1802
   | Bls48 _ -> 110
+  (* Not supported: see [check_not_slhdsa]. [SLpk] keys have 54
+     characters. *)
+  | Slhdsa _ -> 54
 
 (* Same for addresses: a new kind of destination fails to compile until its
    length is added here and, if it is longer, to the maximal length. *)
@@ -1730,15 +1745,19 @@ let check_readable_length ~loc ~max_length ~expected expr s =
 
 let parse_key ctxt : Script.node -> (public_key * context) tzresult =
   let open Result_syntax in
-  let key_allowed loc (k : public_key) ctxt =
+  let key_allowed loc expr (k : public_key) ctxt =
     let is_mldsa44 = match k with Signature.Mldsa44 _ -> true | _ -> false in
     let* () = check_tz5_enabled ctxt ~loc ~is_mldsa44 in
     let is_bls48 =
       match k with
       | Signature.Bls48 _ -> true
-      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ -> false
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Slhdsa _ -> false
     in
-    let+ () = check_tz7_enabled ctxt ~loc ~is_bls48 in
+    let* () = check_tz7_enabled ctxt ~loc ~is_bls48 in
+    let is_slhdsa = match k with Signature.Slhdsa _ -> true | _ -> false in
+    let+ () =
+      check_not_slhdsa ~loc ~expected:"a valid public key" expr ~is_slhdsa
+    in
     (k, ctxt)
   in
   function
@@ -1751,7 +1770,7 @@ let parse_key ctxt : Script.node -> (public_key * context) tzresult =
         Data_encoding.Binary.of_bytes_opt Signature.Public_key.encoding bytes
       with
       | Some k -> (
-          let* k, ctxt = key_allowed loc k ctxt in
+          let* k, ctxt = key_allowed loc expr k ctxt in
           (* The binary encoding does not check the point of a tz7 key: its
              cost is in [public_key_optimized_of_bytes]. *)
           match k with
@@ -1759,7 +1778,8 @@ let parse_key ctxt : Script.node -> (public_key * context) tzresult =
               tzfail
               @@ Invalid_syntactic_constant
                    (loc, strip_locations expr, "a valid public key")
-          | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Bls48 _ ->
+          | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Slhdsa _
+          | Bls48 _ ->
               return (k, ctxt))
       | None ->
           tzfail
@@ -1793,7 +1813,7 @@ let parse_key ctxt : Script.node -> (public_key * context) tzresult =
           s
       in
       match Signature.Public_key.of_b58check_opt s with
-      | Some k -> key_allowed loc k ctxt
+      | Some k -> key_allowed loc expr k ctxt
       | None ->
           tzfail
           @@ Invalid_syntactic_constant
@@ -1805,15 +1825,19 @@ let parse_key ctxt : Script.node -> (public_key * context) tzresult =
 let parse_key_hash ctxt :
     Script.node -> (Signature.Public_key_hash.t * context) tzresult =
   let open Result_syntax in
-  let key_hash_allowed loc (k : Signature.Public_key_hash.t) ctxt =
+  let key_hash_allowed loc expr (k : Signature.Public_key_hash.t) ctxt =
     let is_mldsa44 = match k with Signature.Mldsa44 _ -> true | _ -> false in
     let* () = check_tz5_enabled ctxt ~loc ~is_mldsa44 in
     let is_bls48 =
       match k with
       | Signature.Bls48 _ -> true
-      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ -> false
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Slhdsa _ -> false
     in
-    let+ () = check_tz7_enabled ctxt ~loc ~is_bls48 in
+    let* () = check_tz7_enabled ctxt ~loc ~is_bls48 in
+    let is_slhdsa = match k with Signature.Slhdsa _ -> true | _ -> false in
+    let+ () =
+      check_not_slhdsa ~loc ~expected:"a valid key hash" expr ~is_slhdsa
+    in
     (k, ctxt)
   in
   function
@@ -1827,7 +1851,7 @@ let parse_key_hash ctxt :
           Signature.Public_key_hash.encoding
           bytes
       with
-      | Some k -> key_hash_allowed loc k ctxt
+      | Some k -> key_hash_allowed loc expr k ctxt
       | None ->
           tzfail
           @@ Invalid_syntactic_constant
@@ -1843,7 +1867,7 @@ let parse_key_hash ctxt :
           s
       in
       match Signature.Public_key_hash.of_b58check_opt s with
-      | Some k -> key_hash_allowed loc k ctxt
+      | Some k -> key_hash_allowed loc expr k ctxt
       | None ->
           tzfail
           @@ Invalid_syntactic_constant
@@ -1854,7 +1878,7 @@ let parse_key_hash ctxt :
 
 let parse_signature ctxt : Script.node -> (signature * context) tzresult =
   let open Result_syntax in
-  let signature_allowed loc s ctxt =
+  let signature_allowed loc expr s ctxt =
     let is_mldsa44 =
       match Script_signature.get s with
       | Signature.Mldsa44 _ -> true
@@ -1864,10 +1888,19 @@ let parse_signature ctxt : Script.node -> (signature * context) tzresult =
     let is_bls48 =
       match Script_signature.get s with
       | Signature.Bls48 _ -> true
-      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Unknown _ ->
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Slhdsa _
+      | Unknown _ ->
           false
     in
-    let+ () = check_tz7_enabled ctxt ~loc ~is_bls48 in
+    let* () = check_tz7_enabled ctxt ~loc ~is_bls48 in
+    let is_slhdsa =
+      match Script_signature.get s with
+      | Signature.Slhdsa _ -> true
+      | _ -> false
+    in
+    let+ () =
+      check_not_slhdsa ~loc ~expected:"a valid signature" expr ~is_slhdsa
+    in
     (s, ctxt)
   in
   function
@@ -1878,7 +1911,7 @@ let parse_signature ctxt : Script.node -> (signature * context) tzresult =
       match
         Data_encoding.Binary.of_bytes_opt Script_signature.encoding bytes
       with
-      | Some k -> signature_allowed loc k ctxt
+      | Some k -> signature_allowed loc expr k ctxt
       | None ->
           tzfail
           @@ Invalid_syntactic_constant
@@ -1902,7 +1935,7 @@ let parse_signature ctxt : Script.node -> (signature * context) tzresult =
           s
       in
       match Script_signature.of_b58check_opt s with
-      | Some s -> signature_allowed loc s ctxt
+      | Some s -> signature_allowed loc expr s ctxt
       | None ->
           tzfail
           @@ Invalid_syntactic_constant
@@ -1939,7 +1972,7 @@ let parse_chain_id ctxt : Script.node -> (Script_chain_id.t * context) tzresult
 
 let parse_address ctxt : Script.node -> (address * context) tzresult =
   let open Result_syntax in
-  let destination_allowed loc {destination; entrypoint} ctxt =
+  let destination_allowed loc expr {destination; entrypoint} ctxt =
     match destination with
     | Destination.Zk_rollup _ when not (Constants.zk_rollup_enable ctxt) ->
         tzfail @@ Zk_rollup_disabled loc
@@ -1951,6 +1984,18 @@ let parse_address ctxt : Script.node -> (address * context) tzresult =
       when Implicit_account_repr.is_tz7 pkh
            && not (Constants.tz7_account_enable ctxt) ->
         tzfail @@ Tz7_account_disabled loc
+    | Destination.Contract (Implicit pkh) ->
+        let is_slhdsa =
+          (* The hash of a stateful (tza) account is rejected as the one of
+             an SLH-DSA key: this protocol supports neither. *)
+          match Implicit_account_repr.to_pkh_opt pkh with
+          | None | Some (Slhdsa _) -> true
+          | Some _ -> false
+        in
+        let+ () =
+          check_not_slhdsa ~loc ~expected:"a valid address" expr ~is_slhdsa
+        in
+        ({destination; entrypoint}, ctxt)
     | _ -> Ok ({destination; entrypoint}, ctxt)
   in
   function
@@ -1962,7 +2007,7 @@ let parse_address ctxt : Script.node -> (address * context) tzresult =
           bytes
       with
       | Some (destination, entrypoint) ->
-          destination_allowed loc {destination; entrypoint} ctxt
+          destination_allowed loc expr {destination; entrypoint} ctxt
       | None ->
           tzfail
           @@ Invalid_syntactic_constant
@@ -1987,7 +2032,7 @@ let parse_address ctxt : Script.node -> (address * context) tzresult =
           addr
       in
       let* destination = Destination.of_b58check addr in
-      destination_allowed loc {destination; entrypoint} ctxt
+      destination_allowed loc expr {destination; entrypoint} ctxt
   | expr ->
       tzfail
       @@ Invalid_kind (location expr, [String_kind; Bytes_kind], kind expr)

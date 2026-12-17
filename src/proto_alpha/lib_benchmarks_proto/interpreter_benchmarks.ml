@@ -3122,6 +3122,10 @@ module Registration_section = struct
       | Signature.Bls -> Interpreter_workload.N_ICheck_signature_bls
       | Signature.Mldsa44 -> Interpreter_workload.N_ICheck_signature_mldsa44
       | Signature.Bls48 -> Interpreter_workload.N_ICheck_signature_bls48
+      | Signature.Slhdsa ->
+          (* SLH-DSA keys are not supported by this protocol: there is no
+             benchmark for them. *)
+          invalid_arg "name_of_algo: SLH-DSA is not supported"
 
     (* BLS48-581 keeps the hashes to G2 of recent messages: without clearing
        them, every repetition of a measurement but the first would find the
@@ -3129,7 +3133,7 @@ module Registration_section = struct
        must cover a message never seen before. *)
     let before_each : Signature.algo -> (unit -> unit) option = function
       | Bls48 -> Some Bls48_581_signature.Internal_for_tests.clear_hash_cache
-      | Ed25519 | Secp256k1 | P256 | Bls | Mldsa44 -> None
+      | Ed25519 | Secp256k1 | P256 | Bls | Mldsa44 | Slhdsa -> None
 
     let check_signature (algo : Signature.algo) ~benchmark_type ~for_intercept =
       benchmark_with_stack_sampler

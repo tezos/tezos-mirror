@@ -156,7 +156,8 @@ module Contract = struct
         (* FIXME-PA *)
         match Implicit_account_repr.Forbidden.to_pkh delegate with
         | Mldsa44 tz5 -> tzfail (Tz5_cannot_be_a_delegate tz5)
-        | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Bls48 _ -> return_unit
+        | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Slhdsa _ | Bls48 _ ->
+            return_unit
       else return_unit
 
   (* A tz7 key is revealed without a proof of possession, which a BLS
@@ -168,7 +169,8 @@ module Contract = struct
       if Implicit_account_repr.is_tz7 delegate then
         match Implicit_account_repr.Forbidden.to_pkh delegate with
         | Bls48 tz7 -> tzfail (Tz7_cannot_be_a_delegate tz7)
-        | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ -> return_unit
+        | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Slhdsa _ ->
+            return_unit
       else return_unit
 
   let set_self_delegate c delegate =

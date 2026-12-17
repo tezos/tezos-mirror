@@ -533,7 +533,8 @@ module Consensus = struct
       Signature.t option -> aggregate_scheme tzresult = function
     | Some (Bls _) -> Ok Scheme_bls12
     | Some (Bls48 _) -> Ok Scheme_bls48
-    | Some (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Unknown _) | None ->
+    | Some (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Slhdsa _ | Unknown _)
+    | None ->
         Result_syntax.tzfail Non_bls_signature_in_aggregate
 
   let check_key_in_aggregate scheme (consensus_pk : Signature.Public_key.t) =
@@ -3092,6 +3093,29 @@ module Manager = struct
         else Ok ()
     | Originated _ -> Ok ()
 
+  (* The environment has SLH-DSA keys and stateful (tza) accounts, used by
+     protocol 027, but this protocol does not support them: neither an
+     SLH-DSA key hash nor the hash of a stateful account can be the source or
+     the destination of a manager operation, and an SLH-DSA key cannot be
+     revealed nor be a consensus or companion key. The matches on the schemes
+     and the conversions of account hashes to key hashes elsewhere in the
+     protocol rely on these checks. *)
+  let check_not_slhdsa_account (contract : Contract.t) =
+    match contract with
+    | Implicit pkh -> (
+        match Implicit_account_repr.to_pkh_opt pkh with
+        | None -> result_error Stateful_account_not_supported
+        | Some (Slhdsa _) -> result_error Slhdsa_not_supported
+        | Some (Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Bls48 _)
+          ->
+            Ok ())
+    | Originated _ -> Ok ()
+
+  let check_not_slhdsa_public_key (public_key : Signature.Public_key.t) =
+    match public_key with
+    | Slhdsa _ -> result_error Slhdsa_not_supported
+    | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Bls48 _ -> Ok ()
+
   let check_source ~expected_source ~source =
     Option.iter_e
       (fun expected_source ->
@@ -3211,6 +3235,7 @@ module Manager = struct
     in
     let*? () = check_tz5_account_enabled vi.ctxt (Implicit source) in
     let*? () = check_tz7_account_enabled vi.ctxt (Implicit source) in
+    let*? () = check_not_slhdsa_account (Implicit source) in
     let* balance = Contract.check_allocated_and_get_balance vi.ctxt source in
     let* () = Contract.check_counter_increment vi.ctxt source first_counter in
     let revealed_key =
@@ -3334,6 +3359,7 @@ module Manager = struct
         error_unless
           (Bls48.check_public_key pk)
           (Validate_errors.Manager.Invalid_tz7_public_key public_key)
+    | Slhdsa _ -> result_error Slhdsa_not_supported
     | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ -> return_unit
 
   let check_bls_proof_for_manager_pk remaining_gas source
@@ -3378,11 +3404,13 @@ module Manager = struct
              {kind = Manager_pk; source; public_key})
     | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Bls48 _), None ->
         return_unit
+    | Slhdsa _, _ -> result_error Slhdsa_not_supported
 
   let check_update_consensus_key vi remaining_gas source
       (public_key : Signature.Public_key.t) (proof : Signature.t option)
       (kind : Operation_repr.consensus_key_kind) =
     let open Result_syntax in
+    let* () = check_not_slhdsa_public_key public_key in
     let* () = Delegate.Consensus_key.check_not_tz5 kind public_key in
     let* () =
       Delegate.Consensus_key.check_not_tz7
@@ -3444,6 +3472,7 @@ module Manager = struct
              {kind = Consensus_pk; source; public_key})
     | (Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _), None, Consensus ->
         return_unit
+    | Slhdsa _, _, _ -> result_error Slhdsa_not_supported
 
   let validate_sc_rollup_refute ctxt source rollup opponent refutation =
     let open Lwt_result_syntax in
@@ -3509,6 +3538,7 @@ module Manager = struct
     | Transaction {parameters; destination; _} ->
         let*? () = check_tz5_account_enabled vi.ctxt destination in
         let*? () = check_tz7_account_enabled vi.ctxt destination in
+        let*? () = check_not_slhdsa_account destination in
         let*? (_ : Gas.Arith.fp) =
           consume_decoding_gas remaining_gas parameters
         in
@@ -3536,6 +3566,7 @@ module Manager = struct
     | Transfer_ticket {contents; ty; destination; _} ->
         let*? () = check_tz5_account_enabled vi.ctxt destination in
         let*? () = check_tz7_account_enabled vi.ctxt destination in
+        let*? () = check_not_slhdsa_account destination in
         let*? remaining_gas = consume_decoding_gas remaining_gas contents in
         let*? (_ : Gas.Arith.fp) = consume_decoding_gas remaining_gas ty in
         return_unit
