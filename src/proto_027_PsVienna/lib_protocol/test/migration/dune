@@ -1,0 +1,26 @@
+; This file was automatically generated, do not edit.
+; Edit file manifest/main.ml instead.
+
+(library
+ (name tezos_027_PsVienna_test_migration)
+ (public_name octez-protocol-027-PsVienna-libs.test-migration)
+ (instrumentation (backend bisect_ppx))
+ (libraries
+  tezt-migration-registry
+  octez-alcotezt
+  octez-libs.base
+  tezos-protocol-027-PsVienna.protocol
+  octez-protocol-027-PsVienna-libs.test-helpers
+  octez-libs.base-test-helpers
+  tezos-protocol-027-PsVienna.parameters
+  octez-protocol-027-PsVienna-libs.plugin)
+ (library_flags (:standard -linkall))
+ (flags
+  (:standard)
+  -open Octez_alcotezt
+  -open Tezos_base.TzPervasives
+  -open Tezos_protocol_027_PsVienna
+  -open Tezos_027_PsVienna_test_helpers
+  -open Tezos_base_test_helpers
+  -open Tezos_protocol_027_PsVienna_parameters
+  -open Tezos_protocol_plugin_027_PsVienna))
