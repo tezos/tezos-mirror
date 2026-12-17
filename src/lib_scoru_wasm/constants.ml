@@ -96,4 +96,6 @@ let proto_u026_name = "u026_026"
 
 let proto_u025_name = "u025_025"
 
+let proto_v027_name = "v027_027"
+
 let proto_alpha_name = "alpha_current"
