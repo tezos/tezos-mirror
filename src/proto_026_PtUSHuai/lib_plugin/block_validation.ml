@@ -27,6 +27,7 @@ type Environment.Error_monad.error +=
   | Sc_rollup_inbox_proof_missing_index_proof of {head : Payloads.Hash.t}
   | Sc_rollup_inbox_proof_relabelled_indices of {head : Payloads.Hash.t}
   | Sc_rollup_inbox_proof_unreadable_cells of {head : Payloads.Hash.t}
+  | Sc_rollup_ill_formed_pvm_proof of {rollup : Sr.t}
 
 let () =
   let open Environment.Error_monad in
@@ -91,7 +92,25 @@ let () =
     Data_encoding.(obj1 (req "head" Payloads.Hash.encoding))
     (function
       | Sc_rollup_inbox_proof_unreadable_cells {head} -> Some head | _ -> None)
-    (fun head -> Sc_rollup_inbox_proof_unreadable_cells {head})
+    (fun head -> Sc_rollup_inbox_proof_unreadable_cells {head}) ;
+  register_error_kind
+    `Permanent
+    ~id:"block_validation_plugin.sc_rollup_ill_formed_pvm_proof"
+    ~title:"Ill-formed PVM proof"
+    ~description:
+      "A refutation Proof move or an outbox execution carries a Merkle proof \
+       that no honest prover emits, and whose layout may show contents its \
+       hash does not commit to."
+    ~pp:(fun ppf rollup ->
+      Format.fprintf
+        ppf
+        "Ill-formed PVM proof for smart rollup %a"
+        Sr.Address.pp
+        rollup)
+    Data_encoding.(obj1 (req "rollup" Sr.Address.encoding))
+    (function
+      | Sc_rollup_ill_formed_pvm_proof {rollup} -> Some rollup | _ -> None)
+    (fun rollup -> Sc_rollup_ill_formed_pvm_proof {rollup})
 
 (* A payload hash cell is hashed without its index, so
    [Sc_rollup_inbox_repr.verify_proof] reads indices that nothing binds: a
@@ -201,12 +220,119 @@ let find_relabelled_inbox_proof
       | _ -> None)
     (Operation.to_list (Contents_list contents))
 
+(* The PVM proofs of an operation: the PVM step of every refutation Proof
+   move, and the output proof of every outbox execution. *)
+type pvm_proof = Pvm_step of Proof.serialized | Output_proof of string
+
+let pvm_proofs_of_operation
+    ({protocol_data = Operation_data {contents; _}; _} : packed_operation) =
+  List.filter_map
+    (function
+      | Contents
+          (Manager_operation
+             {
+               operation =
+                 Sc_rollup_refute
+                   {
+                     rollup;
+                     refutation = Game.Move {step = Game.Proof {pvm_step; _}; _};
+                     _;
+                   };
+               _;
+             }) ->
+          Some (rollup, Pvm_step pvm_step)
+      | Contents
+          (Manager_operation
+             {
+               operation =
+                 Sc_rollup_execute_outbox_message {rollup; output_proof; _};
+               _;
+             }) ->
+          Some (rollup, Output_proof output_proof)
+      | _ -> None)
+    (Operation.to_list (Contents_list contents))
+
+module Tree_proof =
+  Tezos_context_merkle_proof_encoding.Merkle_proof_encoding.V2.Tree2
+
+(* [true] iff [proof] starts with a binary tree proof that is not well-formed.
+   Arith and WASM PVM steps are such tree proofs, and their output proofs
+   start with one. Anything else is left to the protocol. *)
+let ill_formed_tree_proof proof =
+  let bytes =
+    match proof with
+    | Pvm_step pvm_step -> (pvm_step :> string)
+    | Output_proof output_proof -> output_proof
+  in
+  match
+    Tezos_base.TzPervasives.Data_encoding.Binary.read_opt
+      Tree_proof.tree_proof_encoding
+      bytes
+      0
+      (String.length bytes)
+  with
+  | Some (_, tree_proof) -> not (Tree_proof.well_formed_tree_proof tree_proof)
+  | None -> false
+
+(* [true] iff [proof] decodes as a proof of the RISC-V PVM, whose proofs are
+   not tree proofs. *)
+let decodes_as_riscv proof =
+  let (Sr.PVM.Packed ((module PVM) as pvm)) =
+    Sr.Kind.pvm_of ~config:[] Sr.Kind.Riscv
+  in
+  match proof with
+  | Pvm_step pvm_step -> (
+      match Proof.unserialize_pvm_step ~pvm pvm_step with
+      | Ok _ -> true
+      | Error _ -> false)
+  | Output_proof output_proof -> (
+      match
+        Data_encoding.Binary.of_string_opt
+          PVM.output_proof_encoding
+          output_proof
+      with
+      | Some _ -> true
+      | None -> false)
+
+(* The error of the first PVM proof of [op] that is an ill-formed tree proof,
+   and no RISC-V proof. Needs no context, hence is usable by the mempool,
+   which does not know the kind of the rollup. *)
+let find_ill_formed_pvm_proof_any_kind op =
+  List.find_map
+    (fun (rollup, proof) ->
+      if ill_formed_tree_proof proof && not (decodes_as_riscv proof) then
+        Some (Sc_rollup_ill_formed_pvm_proof {rollup})
+      else None)
+    (pvm_proofs_of_operation op)
+
+(* The error of the first PVM proof of [op] that is an ill-formed tree proof
+   while its rollup, read from [context], uses tree proofs. A rollup missing
+   from [context] is left to the protocol to reject. *)
+let find_ill_formed_pvm_proof context op =
+  let open Lwt_syntax in
+  let+ found =
+    List.find_s
+      (fun (rollup, proof) ->
+        let+ kind = Sr.kind context rollup in
+        match kind with
+        | Ok (_, (Example_arith | Wasm_2_0_0)) -> ill_formed_tree_proof proof
+        | Ok (_, Riscv) | Error _ -> false)
+      (pvm_proofs_of_operation op)
+  in
+  Option.map (fun (rollup, _) -> Sc_rollup_ill_formed_pvm_proof {rollup}) found
+
 let check_block_operation {context} (packed_op : packed_operation) :
     block_validation_state Environment.Error_monad.shell_tzresult Lwt.t =
   let open Lwt_result_syntax in
   let* () =
     match find_relabelled_inbox_proof packed_op with
     | Some trace -> Lwt.return_error (Environment.wrap_tztrace trace)
+    | None -> return_unit
+  in
+  let*! ill_formed = find_ill_formed_pvm_proof context packed_op in
+  let* () =
+    match ill_formed with
+    | Some error -> tzfail (Environment.wrap_tzerror error)
     | None -> return_unit
   in
   return {context}

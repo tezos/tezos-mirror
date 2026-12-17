@@ -10213,12 +10213,15 @@ let build_dangling_hash_refute ~replay_site ~sc_rollup client =
 (* Where an operation whose PVM proof replay raises -- instead of returning an
    error -- is stopped.
 
-   - [Plugin_gate]: the exception escapes [lib_protocol], so applying the
-     operation aborts whatever was applying it. The block-validation plugin
-     replays the proof at forging ([check_proof] and
-     [check_execute_outbox_message] in
-     [proto_025_PsUshuai/lib_plugin/block_validation.ml]) and keeps the
-     operation out of blocks. This is protocol 025.
+   - [Plugin_gate {apply_aborts}]: the block-validation plugin keeps the
+     operation out of blocks. On protocol 025 ([apply_aborts = true]) the
+     exception escapes [lib_protocol], so applying the operation aborts
+     whatever was applying it, and the plugin replays the proof at forging
+     ([check_proof] and [check_execute_outbox_message] in
+     [proto_025_PsUshuai/lib_plugin/block_validation.ml]). On protocol 026
+     ([apply_aborts = false]) the exception is caught in [lib_protocol], and
+     the plugin refuses the proof as an ill-formed Merkle proof (a stable root
+     extender) without replaying it.
 
    - [In_protocol status]: [lib_protocol] wraps the replay in
      [Error_monad.catch_s] ([Sc_rollup_proof_repr.valid] for refutations,
@@ -10231,17 +10234,23 @@ let build_dangling_hash_refute ~replay_site ~sc_rollup client =
      ([Result.value ~default:false]), so the move counts as a failed
      refutation attempt, which is a legal move: the game advances to
      [Final_move] and the turn passes to the opponent. Nobody loses yet. This
-     is protocol 026, where the plugin gate is gone. *)
-type proof_replay_mitigation = Plugin_gate | In_protocol of string
+     is the protocol-level behavior of protocol 026. *)
+type proof_replay_mitigation =
+  | Plugin_gate of {apply_aborts : bool}
+  | In_protocol of string [@warning "-37"]
+      (** Unused until Alpha carries the in-protocol catch. *)
 
 (* Tags and title fragment distinguishing the two variants of each test below.
    [op] names the operation kind in the title. *)
 let mitigation_tags = function
-  | Plugin_gate -> ["baker"; "plugin"]
+  | Plugin_gate _ -> ["baker"; "plugin"]
   | In_protocol _ -> ["apply"]
 
 let mitigation_title ~op = function
-  | Plugin_gate -> sf "baker drops un-appliable %s op at forging (plugin)" op
+  | Plugin_gate {apply_aborts = true} ->
+      sf "baker drops un-appliable %s op at forging (plugin)" op
+  | Plugin_gate {apply_aborts = false} ->
+      sf "baker drops ill-formed %s op at forging (plugin)" op
   | In_protocol _ -> sf "%s op applies cleanly (in-protocol)" op
 
 (* End-to-end check of both mitigations, on both operations they cover.
@@ -10281,8 +10290,11 @@ let mitigation_title ~op = function
    milliseconds after subscribing to the mempool and usually never sees the op
    at all.
 
-   Under [Plugin_gate], steps (2) and (3) also establish that the recorded
-   proof is a live reproducer: applied outside the plugin --
+   With [apply_aborts = false], step (2) answers 200 and step (3) fails on the
+   plugin's own check, which [run_operation] runs first.
+
+   Under [Plugin_gate {apply_aborts = true}], steps (2) and (3) also establish
+   that the recorded proof is a live reproducer: applied outside the plugin --
    [helpers/preapply/operations] and [run_operation] both apply operations with
    the protocol directly -- it aborts. Without them the test could pass
    vacuously if the literal ever stopped decoding, since the plugin rejects
@@ -10333,7 +10345,7 @@ let check_un_appliable_op ~mitigation ~protocol ~node ~client ~keys ~what op =
   in
   let body = JSON.encode response.body in
   (match mitigation with
-  | Plugin_gate ->
+  | Plugin_gate {apply_aborts = true} ->
       if response.code = 200 then
         Test.fail
           "Expected applying the operation outside the plugin to abort, but \
@@ -10345,7 +10357,7 @@ let check_un_appliable_op ~mitigation ~protocol ~node ~client ~keys ~what op =
         "OK (2): applying the operation outside the plugin aborts (HTTP %d): %s"
         response.code
         body
-  | In_protocol _ ->
+  | Plugin_gate {apply_aborts = false} | In_protocol _ ->
       if response.code <> 200 then
         Test.fail
           "Expected preapply to return HTTP 200 (the %s operation applies \
@@ -10359,7 +10371,8 @@ let check_un_appliable_op ~mitigation ~protocol ~node ~client ~keys ~what op =
         what) ;
   (* (3) [run_operation] is the other RPC that applies the operation with the
      protocol and without the plugin. Under [Plugin_gate] it aborts on the same
-     exception, and what matters is that it aborts as an RPC failure and
+     exception (without [apply_aborts], on the plugin's check, run first), and
+     what matters is that it aborts as an RPC failure and
      NOTHING MORE: the exception must surface to the caller as a 500, not be
      routed through the shell's critical-context-error path the way a failed
      block application is. Anyone can call this RPC on a public node, so the
@@ -10375,7 +10388,7 @@ let check_un_appliable_op ~mitigation ~protocol ~node ~client ~keys ~what op =
   in
   let run_body = JSON.encode run_response.body in
   (match mitigation with
-  | Plugin_gate ->
+  | Plugin_gate _ ->
       if run_response.code = 200 then
         Test.fail
           "Expected run_operation on the malicious %s operation to abort, but \
@@ -10406,7 +10419,7 @@ let check_un_appliable_op ~mitigation ~protocol ~node ~client ~keys ~what op =
   let* level_before = Node.get_level node in
   let* () =
     match mitigation with
-    | Plugin_gate ->
+    | Plugin_gate _ ->
         (* Hand the baker an external operations pool holding exactly the
            malicious op and nothing else, and forge on the node's context (see
            the configuration discussion above). *)
@@ -10465,7 +10478,7 @@ let check_un_appliable_op ~mitigation ~protocol ~node ~client ~keys ~what op =
     List.find_opt (fun o -> JSON.(o |-> "hash" |> as_string) = oph) manager_ops
   in
   (match (mitigation, included) with
-  | Plugin_gate, Some _ ->
+  | Plugin_gate _, Some _ ->
       Test.fail
         "The un-appliable operation %s was included in the forged block at \
          level %d; it must be dropped at forging, since applying it aborts \
@@ -10473,7 +10486,7 @@ let check_un_appliable_op ~mitigation ~protocol ~node ~client ~keys ~what op =
          every other node."
         oph
         level_after
-  | Plugin_gate, None ->
+  | Plugin_gate _, None ->
       Log.info
         "OK (4): the operation %s was dropped at forging and the block at \
          level %d was produced cleanly."
@@ -10818,7 +10831,8 @@ let register ~protocols =
   test_refute_apply_assertion_baker_excludes_op before_v ;
   test_refute_apply_assertion_halts_baking_2nodes protocols ;
   (* Proofs whose replay raises an Irmin exception are gated by the plugin on
-     protocol 025, and caught in [lib_protocol] on protocol 026.
+     protocol 025. On protocol 026 they are caught in [lib_protocol], and the
+     plugin refuses them as ill-formed Merkle proofs.
 
      Alpha has neither: the catch has not been ported there, and its plugin
      never carried the gate. Hence [= 026] rather than [>= 026], which would
@@ -10829,17 +10843,19 @@ let register ~protocols =
   List.iter
     (fun replay_site ->
       test_refute_dangling_hash_proof
-        ~mitigation:Plugin_gate
+        ~mitigation:(Plugin_gate {apply_aborts = true})
         ~replay_site
         proto_025 ;
       test_refute_dangling_hash_proof
-        ~mitigation:(In_protocol "applied")
+        ~mitigation:(Plugin_gate {apply_aborts = false})
         ~replay_site
         proto_026)
     [Pvm_step; Input_proof_level] ;
-  test_execute_outbox_dangling_hash_proof ~mitigation:Plugin_gate proto_025 ;
   test_execute_outbox_dangling_hash_proof
-    ~mitigation:(In_protocol "failed")
+    ~mitigation:(Plugin_gate {apply_aborts = true})
+    proto_025 ;
+  test_execute_outbox_dangling_hash_proof
+    ~mitigation:(Plugin_gate {apply_aborts = false})
     proto_026 ;
   test_recover_bond_of_stakers protocols ;
   test_patch_durable_storage_on_commitment protocols ;

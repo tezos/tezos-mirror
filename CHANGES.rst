@@ -110,6 +110,13 @@ Node
   now fails with a gas-exhaustion error, also with ``--unlimited-gas`` or a
   large ``--gas``.
 
+- The plugin of protocol U026 now refuses smart rollup refutation moves and
+  outbox message executions whose PVM proof is ill-formed, meaning that it
+  gives the inner layout of a node whose hash does not depend on that layout.
+  The mempool no longer propagates these operations, bakers no longer include
+  them, and the node rejects blocks that contain them. Honest proofs are not
+  affected.
+
 Client
 ------
 

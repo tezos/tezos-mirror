@@ -552,42 +552,51 @@ let pre_filter info config
   match Block_validation.find_relabelled_inbox_proof operation with
   | Some trace -> `Refused (Environment.wrap_tztrace trace)
   | None -> (
-      let prefilter_manager_op manager_op =
-        match pre_filter_manager info config op manager_op with
-        | `Passed_prefilter prio -> `Passed_prefilter (manager_prio prio)
-        | (`Branch_refused _ | `Branch_delayed _ | `Refused _ | `Outdated _) as
-          err ->
-            err
-      in
-      match contents with
-      | Single (Failing_noop _) ->
-          `Refused [Environment.wrap_tzerror Wrong_operation]
-      | Single (Preattestation consensus_content)
-      | Single (Attestation {consensus_content; dal_content = _}) ->
-          let level_and_round : level_and_round =
-            {level = consensus_content.level; round = consensus_content.round}
+      (* Without a context the kind of the rollup is unknown, so an
+         ill-formed tree proof is refused unless it is a RISC-V proof. Block
+         validation checks it against the PVM of its rollup. *)
+      match Block_validation.find_ill_formed_pvm_proof_any_kind operation with
+      | Some error -> `Refused [Environment.wrap_tzerror error]
+      | None -> (
+          let prefilter_manager_op manager_op =
+            match pre_filter_manager info config op manager_op with
+            | `Passed_prefilter prio -> `Passed_prefilter (manager_prio prio)
+            | (`Branch_refused _ | `Branch_delayed _ | `Refused _ | `Outdated _)
+              as err ->
+                err
           in
-          prefilter_consensus_operation info config level_and_round
-      | Single (Preattestations_aggregate _) ->
-          (* Aggregate are built at baking time and shouldn't be broadcasted between
+          match contents with
+          | Single (Failing_noop _) ->
+              `Refused [Environment.wrap_tzerror Wrong_operation]
+          | Single (Preattestation consensus_content)
+          | Single (Attestation {consensus_content; dal_content = _}) ->
+              let level_and_round : level_and_round =
+                {
+                  level = consensus_content.level;
+                  round = consensus_content.round;
+                }
+              in
+              prefilter_consensus_operation info config level_and_round
+          | Single (Preattestations_aggregate _) ->
+              (* Aggregate are built at baking time and shouldn't be broadcasted between
          mempools. *)
-          `Refused [Environment.wrap_tzerror Wrong_operation]
-      | Single (Attestations_aggregate _) ->
-          (* Aggregate are built at baking time and shouldn't be broadcasted between
+              `Refused [Environment.wrap_tzerror Wrong_operation]
+          | Single (Attestations_aggregate _) ->
+              (* Aggregate are built at baking time and shouldn't be broadcasted between
          mempools. *)
-          `Refused [Environment.wrap_tzerror Wrong_operation]
-      | Single (Seed_nonce_revelation _)
-      | Single (Double_baking_evidence _)
-      | Single (Double_consensus_operation_evidence _)
-      | Single (Dal_entrapment_evidence _)
-      | Single (Activate_account _)
-      | Single (Proposals _)
-      | Single (Vdf_revelation _)
-      | Single (Drain_delegate _)
-      | Single (Ballot _) ->
-          `Passed_prefilter other_prio
-      | Single (Manager_operation _) as op -> prefilter_manager_op op
-      | Cons (Manager_operation _, _) as op -> prefilter_manager_op op)
+              `Refused [Environment.wrap_tzerror Wrong_operation]
+          | Single (Seed_nonce_revelation _)
+          | Single (Double_baking_evidence _)
+          | Single (Double_consensus_operation_evidence _)
+          | Single (Dal_entrapment_evidence _)
+          | Single (Activate_account _)
+          | Single (Proposals _)
+          | Single (Vdf_revelation _)
+          | Single (Drain_delegate _)
+          | Single (Ballot _) ->
+              `Passed_prefilter other_prio
+          | Single (Manager_operation _) as op -> prefilter_manager_op op
+          | Cons (Manager_operation _, _) as op -> prefilter_manager_op op))
 
 let syntactic_check _ = Lwt.return `Well_formed
 

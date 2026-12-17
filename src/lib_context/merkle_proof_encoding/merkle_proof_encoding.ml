@@ -26,6 +26,8 @@
 (* Using vanilla Data_encoding.  Easier to parse but less efficient *)
 module Make_V1 (Conf : sig
   val entries : int
+
+  val stable_hash : int
 end) =
 struct
   open Tezos_context_sigs.Context.Proof_types
@@ -477,11 +479,42 @@ struct
   let tree_proof_encoding = encoding tree_encoding
 
   let stream_proof_encoding = encoding stream_encoding
+
+  (* A root inode with [length <= stable_hash] hashes as a flat node,
+     ignoring its bucket layout, so honest provers emit it as [Node]. Its
+     [Inode]/[Extender] form lets the layout disagree with the hash, e.g. a
+     step in two buckets: hashed as one binding, read from another.
+
+     Every [Inode]/[Extender] of [tree] is a root: inner inodes are
+     [inode_tree]s. An empty extender adds no inode level, so its child
+     could still be a root and bypass the length check. *)
+  let well_formed_tree_proof
+      (proof : tree Tezos_context_sigs.Context.Proof_types.t) =
+    let rec tree : tree -> bool = function
+      | Value _ | Blinded_value _ | Blinded_node _ -> true
+      | Node bindings -> List.for_all (fun (_, t) -> tree t) bindings
+      | Inode {length; proofs} ->
+          length > Conf.stable_hash
+          && List.for_all (fun (_, i) -> inode_tree i) proofs
+      | Extender {segment = []; _} -> false
+      | Extender {length; proof; _} ->
+          length > Conf.stable_hash && inode_tree proof
+    and inode_tree : inode_tree -> bool = function
+      | Blinded_inode _ -> true
+      | Inode_values bindings -> List.for_all (fun (_, t) -> tree t) bindings
+      | Inode_tree {proofs; _} ->
+          List.for_all (fun (_, i) -> inode_tree i) proofs
+      | Inode_extender {segment = []; _} -> false
+      | Inode_extender {proof; _} -> inode_tree proof
+    in
+    tree proof.state
 end
 
 (* Using `Data_encoding.Compact`. Harder to parse but more efficient *)
 module Make_V2 (Conf : sig
   val entries : int
+
+  val stable_hash : int
 end) =
 struct
   open Tezos_context_sigs.Context.Proof_types
@@ -990,6 +1023,8 @@ struct
 
   let tree_proof_encoding = Compact.make ~tag_size:`Uint8 tree_proof_compact
 
+  let well_formed_tree_proof = V1.well_formed_tree_proof
+
   let stream_proof_encoding =
     let open Compact in
     make ~tag_size:`Uint8 @@ encoding (payload stream_encoding)
@@ -998,10 +1033,14 @@ end
 module V1 = struct
   module Tree32 = Make_V1 (struct
     let entries = 32
+
+    let stable_hash = 256
   end)
 
   module Tree2 = Make_V1 (struct
     let entries = 2
+
+    let stable_hash = 2
   end)
 end
 
@@ -1013,13 +1052,22 @@ module V2 = struct
       Tezos_context_sigs.Context.Proof_types.tree
       Tezos_context_sigs.Context.Proof_types.t
       Data_encoding.Compact.t
+
+    val well_formed_tree_proof :
+      Tezos_context_sigs.Context.Proof_types.tree
+      Tezos_context_sigs.Context.Proof_types.t ->
+      bool
   end
 
   module Tree32 = Make_V2 (struct
     let entries = 32
+
+    let stable_hash = 256
   end)
 
   module Tree2 = Make_V2 (struct
     let entries = 2
+
+    let stable_hash = 2
   end)
 end

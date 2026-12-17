@@ -1,0 +1,13 @@
+; This file was automatically generated, do not edit.
+; Edit file manifest/main.ml instead.
+
+(library
+ (name tezt_output_proof_forger)
+ (libraries
+  octez-libs.base
+  octez-libs.scoru-wasm
+  octez-libs.tezos-context.memory
+  octez-libs.smart-rollup-wasm-in-memory)
+ (flags
+  (:standard)
+  -open Tezos_base.TzPervasives))

@@ -39,3 +39,26 @@ type Environment.Error_monad.error +=
 val find_relabelled_inbox_proof :
   Protocol.Alpha_context.packed_operation ->
   Environment.Error_monad.error Environment.Error_monad.trace option
+
+(** Error for a refutation Proof move or an outbox execution whose PVM proof
+    is an ill-formed Merkle proof (see
+    [Merkle_proof_encoding.V2.Tree2.well_formed_tree_proof]). *)
+type Environment.Error_monad.error +=
+  | Sc_rollup_ill_formed_pvm_proof of {
+      rollup : Protocol.Alpha_context.Sc_rollup.t;
+    }
+
+(** [find_ill_formed_pvm_proof_any_kind op] returns the error of the first PVM
+    proof of [op] (refutation Proof move or outbox execution) that is an
+    ill-formed tree proof and no RISC-V proof. It reads nothing but [op]. *)
+val find_ill_formed_pvm_proof_any_kind :
+  Protocol.Alpha_context.packed_operation ->
+  Environment.Error_monad.error option
+
+(** [find_ill_formed_pvm_proof ctxt op] returns the error of the first PVM
+    proof of [op] that is an ill-formed tree proof, for a rollup of [ctxt]
+    whose PVM uses tree proofs. *)
+val find_ill_formed_pvm_proof :
+  Protocol.Alpha_context.context ->
+  Protocol.Alpha_context.packed_operation ->
+  Environment.Error_monad.error option Lwt.t

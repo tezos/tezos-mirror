@@ -713,6 +713,118 @@ module Generic_memory =
     end)
     (Tezos_context_memory.Context)
 
+(* A stable inode (root, [length <= stable_hash]) hashes like a flat node,
+   regardless of its bucket layout. A forged root [Inode] putting the same
+   step in both buckets, e.g.
+
+     Inode {length = 2; proofs = [(0, [s -> evil]); (1, [s -> honest])]}
+
+   hashes as [{s -> honest}] (last binding wins), while reads follow the
+   bucket of [s]. The well-formedness predicate must reject it. *)
+let test_forged_stable_inode_proof () =
+  let open Lwt_syntax in
+  let module C = Tezos_context_memory.Context_binary in
+  let module E =
+    Tezos_context_merkle_proof_encoding.Merkle_proof_encoding.V2.Tree2
+  in
+  let open Tezos_context_sigs.Context.Proof_types in
+  let version =
+    Tezos_context_helpers.Context.encode_proof_version
+      ~is_stream:false
+      ~is_binary:true
+  in
+
+  (* Several steps, so that at least one lands in bucket 0. *)
+  let steps = Stdlib.List.init 16 (fun i -> Printf.sprintf "s%d" i) in
+  Lwt_list.iter_s
+    (fun s ->
+      let* honest =
+        C.Tree.add (C.make_empty_tree ()) [s] (Bytes.of_string "honest")
+      in
+      let root = C.Tree.hash honest in
+      let* honest_contents = C.Tree.find_tree honest [s] in
+      let* honest_contents =
+        match honest_contents with
+        | Some t -> return (C.Tree.hash t)
+        | None -> Assert.fail_msg "missing honest contents"
+      in
+      let state =
+        Inode
+          {
+            length = 2;
+            proofs =
+              [
+                (0, Inode_values [(s, Value (Bytes.of_string "evil"))]);
+                (1, Inode_values [(s, Blinded_value honest_contents)]);
+              ];
+          }
+      in
+      let proof = {version; before = `Node root; after = `Node root; state} in
+      if E.well_formed_tree_proof proof then
+        Assert.fail_msg "forged proof deemed well-formed for step %s" s ;
+      return_unit)
+    steps
+
+(* Stable root inodes are emitted as [Node] by honest provers. Their
+   [Inode]/[Extender] forms still decode, but are not well-formed. *)
+let test_well_formed_tree_proof () =
+  let open Tezos_context_sigs.Context.Proof_types in
+  let module E = Tezos_context_merkle_proof_encoding.Merkle_proof_encoding in
+  let h = Context_hash.zero in
+  let leaf : inode_tree = Inode_values [("s", Blinded_value h)] in
+  let root_inode length = Inode {length; proofs = [(0, leaf); (1, leaf)]} in
+  let root_extender length =
+    Extender {length; segment = [0; 1]; proof = leaf}
+  in
+
+  (* Inner inodes are not roots: their length is not constrained. *)
+  let inner_inode length =
+    Inode
+      {length = 1000; proofs = [(0, Inode_tree {length; proofs = [(1, leaf)]})]}
+  in
+  let check ~__LOC__ (name, stable_hash, enc, well_formed) =
+    let cases =
+      [
+        (root_inode stable_hash, false);
+        (root_extender stable_hash, false);
+        (root_inode (stable_hash + 1), true);
+        (root_extender (stable_hash + 1), true);
+        (inner_inode 1, true);
+        (Node [("s", root_inode stable_hash)], false);
+        (Node [("s", Blinded_node h)], true);
+      ]
+    in
+    List.iteri
+      (fun i (state, expected) ->
+        let proof = {version = 0; before = `Node h; after = `Node h; state} in
+
+        (* Decoding is unchanged: every case round-trips. *)
+        let b = Data_encoding.Binary.to_bytes_exn enc proof in
+        if Option.is_none (Data_encoding.Binary.of_bytes_opt enc b) then
+          Assert.fail_msg "%s: case %d does not decode" name i ;
+        if well_formed proof <> expected then
+          Assert.fail_msg
+            "%s (%s): case %d is %swell-formed"
+            name
+            __LOC__
+            i
+            (if expected then "not " else ""))
+      cases
+  in
+  List.iter
+    (check ~__LOC__)
+    [
+      ( "V2.Tree2",
+        2,
+        E.V2.Tree2.tree_proof_encoding,
+        E.V2.Tree2.well_formed_tree_proof );
+      ( "V2.Tree32",
+        256,
+        E.V2.Tree32.tree_proof_encoding,
+        E.V2.Tree32.well_formed_tree_proof );
+    ] ;
+  Lwt.return_unit
+
 let register_test title tags f = Tezt.Test.register ~__FILE__ ~tags ~title @@ f
 
 let register () =
@@ -721,4 +833,12 @@ let register () =
     Generic_disk.tests ;
   List.iter
     (fun (title, f) -> register_test title ["context"; "memory"] f)
-    Generic_memory.tests
+    Generic_memory.tests ;
+  register_test
+    "forged stable inode proof"
+    ["context"; "proof"; "binary"]
+    test_forged_stable_inode_proof ;
+  register_test
+    "well-formed tree proof"
+    ["context"; "proof"; "encoding"]
+    test_well_formed_tree_proof
