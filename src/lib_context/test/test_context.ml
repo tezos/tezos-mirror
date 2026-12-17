@@ -705,6 +705,219 @@ struct
         "blinded-read detector did NOT reach Make_tree during \
          verify_tree_proof: the Lwt sequence-local did not propagate"
 
+  (* [detect proof read] replays [proof] with the detector installed and
+     reports whether [read] raised and whether a blinded read was recorded.
+     Exceptions are swallowed here as the plugin does. *)
+  let detect proof read =
+    let raised = ref None in
+    let* (), detected =
+      Tezos_context_sigs.Context.with_blinded_read_detection (fun () ->
+          Lwt.catch
+            (fun () ->
+              let* _ =
+                Context.verify_tree_proof proof (fun t ->
+                    let* () =
+                      Lwt.catch
+                        (fun () -> read t)
+                        (fun exn ->
+                          raised := Some exn ;
+                          Lwt.reraise exn)
+                    in
+                    Lwt.return (t, ()))
+              in
+              Lwt.return_unit)
+            (fun _ -> Lwt.return_unit))
+    in
+    Lwt.return (!raised, detected)
+
+  (* A read that falls on a blinded *inode pointer* must be detected too.
+
+     The existing test blinds a whole subtree ([Blinded_node]). A large
+     directory is proved differently: it is split into buckets, and the proof
+     of one read keeps the other buckets as blinded pointers
+     ([Blinded_inode]). Reading a key of such a bucket is the same event (the
+     proof does not cover the read) and must be recorded.
+
+     No proof is modified here: it is the honest proof of one read, replayed
+     with another read of the same directory. *)
+  let test_blinded_inode_detection read {idx; block2; _} =
+    let* o = checkout idx block2 in
+    let ctxt =
+      match o with Some c -> c | None -> Assert.fail_msg "checkout block2"
+    in
+    (* More entries than any stable-root threshold (256), so that the
+       directory is proved as an inode tree. *)
+    let names = Stdlib.List.init 600 (fun i -> Printf.sprintf "k%03d" i) in
+    let* ctxt =
+      Lwt_list.fold_left_s
+        (fun ctxt name -> add ctxt ["big"; name] (Bytes.of_string name))
+        ctxt
+        names
+    in
+    let* h = commit ctxt in
+    let* o = checkout idx h in
+    let ctxt =
+      match o with Some c -> c | None -> Assert.fail_msg "checkout big"
+    in
+    let* subtree = find_tree ctxt ["big"] in
+    let tree =
+      match subtree with
+      | Some t -> t
+      | None -> Assert.fail_msg "subtree [big] not found"
+    in
+    let key =
+      match Tree.kinded_key tree with
+      | Some k -> k
+      | None -> Assert.fail_msg "subtree [big] has no key"
+    in
+    (* The honest proof of the read of the first name only. *)
+    let* proof, () =
+      produce_tree_proof idx key (fun t ->
+          let* () = read "k000" t in
+          Lwt.return (t, ()))
+    in
+    let* uncovered, undetected =
+      Lwt_list.fold_left_s
+        (fun (uncovered, undetected) name ->
+          let* raised, detected = detect proof (read name) in
+          match raised with
+          | None -> Lwt.return (uncovered, undetected)
+          | Some exn ->
+              Lwt.return
+                ( uncovered + 1,
+                  if detected then undetected
+                  else (name, Printexc.to_string exn) :: undetected ))
+        (0, [])
+        names
+    in
+    if uncovered = 0 then
+      Assert.fail_msg
+        "no read fell outside the proof: the test exercises nothing" ;
+    match List.rev undetected with
+    | [] -> Lwt.return_unit
+    | (name, exn) :: _ as l ->
+        Assert.fail_msg
+          "%d of the %d reads the proof does not cover were NOT recorded by \
+           the blinded-read detector; first: %s, which raised %s"
+          (List.length l)
+          uncovered
+          name
+          (String.sub exn 0 (min 60 (String.length exn)))
+
+  let read_find name t =
+    let* _ = Tree.find t [name] in
+    Lwt.return_unit
+
+  let read_find_tree name t =
+    let* _ = Tree.find_tree t [name] in
+    Lwt.return_unit
+
+  let read_mem name t =
+    let* _ = Tree.mem t [name] in
+    Lwt.return_unit
+
+  (* Every operation that falls on a blinded node must be detected like a
+     read: the replayed tick cannot be evaluated on this proof either. *)
+  let test_blinded_operation_detection operation {idx; block2; _} =
+    let* o = checkout idx block2 in
+    let ctxt =
+      match o with Some c -> c | None -> Assert.fail_msg "checkout block2"
+    in
+    let* subtree = find_tree ctxt ["a"] in
+    let tree =
+      match subtree with
+      | Some t -> t
+      | None -> Assert.fail_msg "subtree [a] not found"
+    in
+    let key =
+      match Tree.kinded_key tree with
+      | Some k -> k
+      | None -> Assert.fail_msg "subtree [a] has no key"
+    in
+    (* As in [test_blinded_read_detection]: the whole subtree is blinded. *)
+    let* proof, () = produce_tree_proof idx key (fun t -> Lwt.return (t, ())) in
+    let* raised, detected = detect proof operation in
+    match raised with
+    | None ->
+        Assert.fail_msg
+          "the operation did not raise on the blinded node: the test exercises \
+           nothing"
+    | Some exn ->
+        if detected then Lwt.return_unit
+        else
+          Assert.fail_msg
+            "an operation under a blinded node was NOT recorded by the \
+             blinded-read detector; it raised %s"
+            (let exn = Printexc.to_string exn in
+             String.sub exn 0 (min 60 (String.length exn)))
+
+  (* How a read reports its failure to the caller. *)
+  type outcome = Fulfilled | Rejected of string | Raised of string
+
+  let show_outcome = function
+    | Fulfilled -> "fulfilled"
+    | Rejected exn -> "rejected promise: " ^ exn
+    | Raised exn -> "raised: " ^ exn
+
+  let outcome read =
+    match read () with
+    | promise ->
+        Lwt.try_bind
+          (fun () -> promise)
+          (fun _ -> Lwt.return Fulfilled)
+          (fun exn -> Lwt.return (Rejected (Printexc.to_string exn)))
+    | exception ((Stack_overflow | Out_of_memory) as exn) -> raise exn
+    | exception exn -> Lwt.return (Raised (Printexc.to_string exn))
+
+  (* [Tezos_tree_encoding] decodes a pair with [Lwt.both], and the WASM PVM
+     writes the exception of a failed tick in its [Stuck] state. *)
+  let test_blinded_read_delivery {idx; block2; _} =
+    let* o = checkout idx block2 in
+    let ctxt =
+      match o with Some c -> c | None -> Assert.fail_msg "checkout block2"
+    in
+    let* subtree = find_tree ctxt ["a"] in
+    let tree =
+      match subtree with
+      | Some t -> t
+      | None -> Assert.fail_msg "subtree [a] not found"
+    in
+    let key =
+      match Tree.kinded_key tree with
+      | Some k -> k
+      | None -> Assert.fail_msg "subtree [a] has no key"
+    in
+    (* The honest proof of an absent key shows [a] and blinds [b] and [c]. *)
+    let* proof, () =
+      produce_tree_proof idx key (fun t ->
+          let* _ = Tree.find t ["absent"] in
+          Lwt.return (t, ()))
+    in
+    let outcomes = ref None in
+    let* _ =
+      Context.verify_tree_proof proof (fun t ->
+          let find name () = Tree.find t [name] in
+          let* left = outcome (find "b") in
+          let* right = outcome (find "c") in
+          let* both =
+            outcome (fun () -> Lwt.both (find "b" ()) (find "c" ()))
+          in
+          outcomes := Some (left, right, both) ;
+          Lwt.return (t, ()))
+    in
+    match !outcomes with
+    | Some (Rejected left, Rejected right, Rejected both)
+      when (not (String.equal left right)) && String.equal both left ->
+        Lwt.return_unit
+    | Some (left, right, both) ->
+        Assert.fail_msg
+          "expected three rejected promises, the pair with the exception of \
+           its left read; left: %s; right: %s; pair: %s"
+          (show_outcome left)
+          (show_outcome right)
+          (show_outcome both)
+    | None -> Assert.fail_msg "the proof was not replayed"
+
   (******************************************************************************)
 
   let tests : (string * (t -> unit Lwt.t)) list =
@@ -727,6 +940,26 @@ struct
       test "to_memory_tree" test_to_memory_tree;
       test "proof exn" test_proof_exn;
       test "blinded read detection" test_blinded_read_detection;
+      test
+        "blinded inode detection (find)"
+        (test_blinded_inode_detection read_find);
+      test
+        "blinded inode detection (find_tree)"
+        (test_blinded_inode_detection read_find_tree);
+      test
+        "blinded inode detection (mem)"
+        (test_blinded_inode_detection read_mem);
+      test
+        "blinded remove detection"
+        (test_blinded_operation_detection (fun t ->
+             let* _ = Tree.remove t ["b"] in
+             Lwt.return_unit));
+      test
+        "blinded fold detection"
+        (test_blinded_operation_detection (fun t ->
+             Tree.fold t [] ~order:`Sorted ~init:() ~f:(fun _ _ () ->
+                 Lwt.return_unit)));
+      test "blinded read delivery" test_blinded_read_delivery;
     ]
 
   let tests = List.map (fun (title, f) -> (title, wrap_context_init f ())) tests
