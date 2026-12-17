@@ -56,21 +56,85 @@ possession of the new key, bound to the delegate and to the chain (see
 :ref:`consensus key <consensus_key_v027>`), so its secret key is
 needed once. For a tz4 key, the proof made by ``octez-client create
 bls proof`` is no longer accepted: use ``octez-client create consensus
-key proof for <key> and delegate <mgr>``. Remote signers for all four schemes
-must support the new proof request and enable ``--allow-to-prove-possession``. See :ref:`consensus_key_details`.
+key proof for <key> and delegate <mgr>``. Remote signers must handle
+the new proof requests for all supported schemes and enable
+``--allow-to-prove-possession``. See :ref:`consensus_key_details`.
+
+The errors of ``Update_consensus_key`` for a missing or incorrect proof
+are now ``validate.operation.missing_consensus_key_proof`` and
+``validate.operation.incorrect_consensus_key_proof``, for keys of any
+scheme, instead of ``validate.operation.missing_bls_proof``,
+``validate.operation.incorrect_bls_proof`` and
+``validate.operation.unused_bls_proof``. These three BLS errors remain in
+use for ``Reveal`` and keyring operations. In the schemas of the RPCs that
+accept or return operations, the ``proof`` field of
+``update_consensus_key`` and ``update_companion_key`` is now a signature
+of any scheme instead of a BLS signature.
+
 
 Removal of the ``Drain_delegate`` operation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The active consensus key of a delegate can no longer transfer the spendable
-balance of the delegate to another account. The ``drain delegate`` commands
-of ``octez-client`` are removed.
+Protocol V027 removes the ``Drain_delegate`` operation: the active
+consensus key of a delegate can no longer transfer the spendable balance
+of the delegate to another account. Its operation tag ``9`` is no longer
+used, and the operation kind ``drain_delegate`` no longer appears in the
+schemas of the RPCs that accept or return operations or operation
+receipts. Its receipt and its errors
+(``operation.drain_delegate_key_on_unregistered_delegate``,
+``operation.invalid_drain.*`` and
+``validate.operation.conflicting_drain``) are removed, and so are the
+``drain delegate`` commands of ``octez-client``. Indexers and tools that
+decode or produce this operation should drop it.
 
-Operations of up to 64 KiB
-^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The maximal size of an operation (``max_operation_data_length``) is raised
-from 32768 to 65536 bytes, to make room for large post-quantum signatures.
+Maximal size of an operation raised to 64 KiB
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The maximal size of an operation (``max_operation_data_length``, reported
+by the ``constants`` RPC) is raised from 32768 to 65536 bytes, to make
+room for large post-quantum signatures, and the quota of the voting
+validation pass from 32 KiB to 64 KiB. Tools that check the size of
+operations against the previous limit, or that assume an operation fits
+in 32 KiB, should be updated. The quota of the manager operations pass of
+a block is unchanged.
+
+
+Binary encoding of companion keys in RPCs
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Companion keys and their hashes, in the RPCs
+``/chains/<chain_id>/blocks/<block_id>/context/delegates/<pkh>``,
+``.../delegates/<pkh>/companion_key`` and
+``/chains/<chain_id>/blocks/<block_id>/helpers/validators``, can now be
+``tz4`` or ``tz7`` keys. Their JSON is unchanged for ``tz4`` keys, but
+their binary encoding is now the one of any public key (hash), whose
+first byte is the tag of its scheme: binary clients of these RPCs must be
+updated.
+
+
+Removed parametric constants
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The following parametric constants no longer appear in the output of
+the ``constants`` RPC, nor in protocol parameter files:
+
+- ``allow_tz4_delegate_enable`` and ``aggregate_attestation``, which had
+  been ``true`` on mainnet since Seoul;
+
+- ``tz5_account_enable``: ML-DSA-44 keys can no longer be implicit
+  accounts (``tz5``). Existing ``tz5`` accounts (on chains where they
+  were enabled, not on mainnet) keep their balances, which stay frozen:
+  no key can sign their operations.
+
+
+Increase of paid storage with a non-positive amount
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The error ``validate.operation.negative_storage_input``, for an
+``Increase_paid_storage`` operation with a null or negative amount, is now
+permanent instead of temporary, so the mempool refuses such operations.
+
 
 Compact governance
 ^^^^^^^^^^^^^^^^^^
@@ -611,4 +675,15 @@ Development Protocol Alpha
 
 :doc:`Full Protocol Alpha Changelog<../protocols/alpha>`
 
-N/A
+.. This section gathers the entries of the protocol Alpha changelog
+   (docs/protocols/alpha.rst) tagged with **Breaking change** or
+   **Deprecation**, with more context when useful: what breaks, who is
+   affected, and what to do. Keep it in sync with that changelog: every
+   tagged entry has a subsection here, possibly shared with related
+   entries.
+
+   When protocol Alpha is snapshotted, this section becomes the section
+   of the new protocol, with links to and from its changelog, and a new
+   empty section for protocol Alpha is created.
+
+(No breaking changes yet.)
