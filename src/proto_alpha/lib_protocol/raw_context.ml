@@ -1317,6 +1317,7 @@ let prepare_first_block ~level ~timestamp chain_id ctxt =
                  blocks_per_cycle;
                  blocks_per_commitment;
                  nonce_revelation_threshold;
+                 governance_model;
                  cycles_per_voting_period;
                  hard_gas_limit_per_operation;
                  hard_gas_limit_per_block;
@@ -1374,6 +1375,7 @@ let prepare_first_block ~level ~timestamp chain_id ctxt =
             blocks_per_cycle;
             blocks_per_commitment;
             nonce_revelation_threshold;
+            governance_model;
             cycles_per_voting_period;
             hard_gas_limit_per_operation;
             hard_gas_limit_per_block;
@@ -1685,6 +1687,11 @@ let prepare_first_block ~level ~timestamp chain_id ctxt =
             blocks_per_cycle;
             blocks_per_commitment;
             nonce_revelation_threshold;
+            (* V027 already sets the compact model when it migrates from
+               U026. This only changes the networks started on V027 with the
+               full model: their governance will skip the Exploration and
+               Cooldown voting periods. *)
+            governance_model = Compact;
             cycles_per_voting_period;
             hard_gas_limit_per_operation;
             hard_gas_limit_per_block;

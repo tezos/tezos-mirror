@@ -60,6 +60,24 @@ Adaptive Issuance
 Gas improvements
 ----------------
 
+.. _governance_alpha_changes:
+
+Governance
+----------
+
+- **Breaking change**: the amendment process skips the Exploration and
+  Cooldown periods: Proposal → Promotion → Adoption. Promotion is the only
+  vote, with unchanged quorum and supermajority rules. An amendment takes
+  three voting periods (about 6 weeks on Mainnet) instead of five (about 10
+  weeks).
+
+  This applies to networks migrating from Ushuaia to this protocol, including
+  Mainnet, through the new ``compact`` value of the ``governance_model``
+  parameter (see :doc:`../alpha/voting`). A network migrating during
+  Exploration or Cooldown (user-activated upgrade on a test network) still goes
+  through Cooldown and Promotion. Networks started from genesis keep the
+  ``full`` model unless their parameters say otherwise.
+
 Breaking Changes
 ----------------
 
@@ -153,6 +171,9 @@ Protocol parameters
   ``validate.operation.invalid_tz7_public_key`` if it is not a point of the
   curve, as a Michelson ``key`` in bytes does with
   ``michelson_v1.invalid_syntactic_constant``.
+
+- Added ``governance_model`` (``full`` or ``compact``). See
+  :ref:`governance_alpha_changes`.
 
 Bug Fixes
 ---------

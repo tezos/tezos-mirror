@@ -120,7 +120,9 @@ let reset ctxt =
 let succ ctxt =
   let open Lwt_result_syntax in
   let* ctxt, current_period, start_position = common ctxt in
-  Voting_period_repr.raw_succ current_period ~start_position |> set_current ctxt
+  let governance_model = Constants_storage.governance_model ctxt in
+  Voting_period_repr.raw_succ ~governance_model current_period ~start_position
+  |> set_current ctxt
 
 let get_current_kind ctxt =
   let open Lwt_result_syntax in

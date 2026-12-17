@@ -152,6 +152,7 @@ val genesis :
   ?issuance_weights:Constants.Parametric.issuance_weights ->
   ?origination_size:int ->
   ?blocks_per_cycle:int32 ->
+  ?governance_model:Constants.Parametric.governance_model ->
   ?cycles_per_voting_period:int32 ->
   ?sc_rollup_arith_pvm_enable:bool ->
   ?sc_rollup_private_enable:bool ->
@@ -435,6 +436,7 @@ val prepare_initial_context_params :
   ?issuance_weights:Constants.Parametric.issuance_weights ->
   ?origination_size:int ->
   ?blocks_per_cycle:int32 ->
+  ?governance_model:Constants.Parametric.governance_model ->
   ?cycles_per_voting_period:int32 ->
   ?sc_rollup_arith_pvm_enable:bool ->
   ?sc_rollup_private_enable:bool ->

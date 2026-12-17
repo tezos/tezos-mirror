@@ -24,8 +24,10 @@
 (*****************************************************************************)
 
 (** The voting period kinds are ordered as follows:
-    Proposal -> Exploration -> Cooldown -> Promotion -> Adoption.
-    This order is the one used be the function [succ] below.
+    - [Full] governance model:
+      Proposal -> Exploration -> Cooldown -> Promotion -> Adoption.
+    - [Compact] governance model: Proposal -> Promotion -> Adoption.
+    This order is the one used by the function [raw_succ] below.
  *)
 type kind =
   | Proposal  (** protocols can be proposed *)
@@ -71,10 +73,14 @@ val pp_kind : Format.formatter -> kind -> unit
 *)
 val raw_reset : t -> start_position:Int32.t -> t
 
-(** [raw_succ period ~start_position] increment the index by one and set the
-    kind to its successor. [start_position] is the level at which this
-    voting_period started. *)
-val raw_succ : t -> start_position:Int32.t -> t
+(** [raw_succ ~governance_model period ~start_position] increment the index by
+    one and set the kind to its successor under [governance_model].
+    [start_position] is the level at which this voting_period started. *)
+val raw_succ :
+  governance_model:Constants_parametric_repr.governance_model ->
+  t ->
+  start_position:Int32.t ->
+  t
 
 val position_since : Level_repr.t -> t -> Int32.t
 

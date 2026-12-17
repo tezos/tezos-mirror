@@ -64,14 +64,13 @@ let qr_min_num = 2
 
 let qr_max_num = 7
 
-let expected_qr_num participation_ema =
-  let participation_ema = Int32.to_int participation_ema in
-  let participation_ema = participation_ema * den / percent_mul in
-  Float.(
-    of_int qr_min_num
-    +. of_int participation_ema
-       *. (of_int qr_max_num -. of_int qr_min_num)
-       /. of_int den)
+let expected_quorum participation_ema =
+  let open Z in
+  let minimum = of_int qr_min_num * of_int percent_mul / of_int den in
+  minimum
+  + of_int32 participation_ema
+    * (of_int qr_max_num - of_int qr_min_num)
+    / of_int den
 
 (* Protocol_hash.zero is "PrihK96nBAFSxVL1GLJTVhu9YnzkMFiBeuJRPA8NwuZVZCE1L6i" *)
 let protos =
@@ -206,6 +205,21 @@ let assert_empty_ballots b loc =
   match l with
   | [] -> return_unit
   | _ -> failwith "%s - Unexpected ballot list" loc
+
+let assert_current_proposal ~expected b loc =
+  let open Lwt_result_syntax in
+  let* current = Context.Vote.get_current_proposal (B b) in
+  match current with
+  | Some current when Protocol_hash.equal current expected -> return_unit
+  | Some _ -> failwith "%s - Wrong proposal" loc
+  | None -> failwith "%s - Missing proposal" loc
+
+let assert_no_current_proposal b loc =
+  let open Lwt_result_syntax in
+  let* current = Context.Vote.get_current_proposal (B b) in
+  match current with
+  | None -> return_unit
+  | Some _ -> failwith "%s - Unexpected current proposal" loc
 
 let mk_contracts_from_pkh pkh_list =
   List.map (fun c -> Contract.Implicit c) pkh_list
@@ -499,12 +513,7 @@ let test_successful_vote num_delegates () =
     else failwith "%s - Unexpected proposals" __LOC__
   in
   (* no current proposal during proposal period *)
-  let* () =
-    let* proposal = Context.Vote.get_current_proposal (B b) in
-    match proposal with
-    | None -> return_unit
-    | Some _ -> failwith "%s - Unexpected proposal" __LOC__
-  in
+  let* () = assert_no_current_proposal b __LOC__ in
   let del1 =
     WithExceptions.Option.get ~loc:__LOC__ @@ List.nth delegates_p1 0
   in
@@ -597,14 +606,7 @@ let test_successful_vote num_delegates () =
     else failwith "%s - Unexpected proposals" __LOC__
   in
   (* current proposal must be set during exploration period *)
-  let* () =
-    let* v_opt = Context.Vote.get_current_proposal (B b) in
-    match v_opt with
-    | Some v ->
-        if Protocol_hash.(equal zero v) then return_unit
-        else failwith "%s - Wrong proposal" __LOC__
-    | None -> failwith "%s - Missing proposal" __LOC__
-  in
+  let* () = assert_current_proposal ~expected:Protocol_hash.zero b __LOC__ in
   (* unanimous vote: all delegates --active when p2 started-- vote *)
   let* operations =
     List.map_es
@@ -686,14 +688,7 @@ let test_successful_vote num_delegates () =
     else failwith "%s - Unexpected proposals" __LOC__
   in
   (* current proposal must be set during promotion period *)
-  let* () =
-    let* v_opt = Context.Vote.get_current_proposal (B b) in
-    match v_opt with
-    | Some v ->
-        if Protocol_hash.(equal zero v) then return_unit
-        else failwith "%s - Wrong proposal" __LOC__
-    | None -> failwith "%s - Missing proposal" __LOC__
-  in
+  let* () = assert_current_proposal ~expected:Protocol_hash.zero b __LOC__ in
   (* unanimous vote: all delegates --active when p4 started-- vote *)
   let* operations =
     List.map_es
@@ -746,42 +741,95 @@ let test_successful_vote num_delegates () =
   in
   return_unit
 
-(* given a list of active delegates,
-   return the first k active delegates with which one can have quorum, that is:
-   their voting power divided by the total voting power is bigger than pr_ema_weight/den *)
+let sum_power =
+  List.fold_left (fun sum power -> Z.add sum (Z.of_int64 power)) Z.zero
+
+(* Return the shortest prefix reaching quorum, in reverse order so that
+   removing its head puts the remaining voters below quorum. *)
 let get_smallest_prefix_voters_for_quorum active_delegates active_power
     participation_ema =
-  let expected_quorum = expected_qr_num participation_ema in
-  List.fold_left (fun acc v -> Int64.(add v acc)) 0L active_power
-  |> fun active_power_sum ->
+  let quorum = expected_quorum participation_ema in
+  let threshold = Z.mul quorum (sum_power active_power) in
   let rec loop delegates power sum selected =
     match (delegates, power) with
     | [], [] -> selected
     | del :: delegates, del_power :: power ->
-        if
-          den * sum
-          < Float.to_int (expected_quorum *. Int64.to_float active_power_sum)
-        then
-          loop delegates power (sum + Int64.to_int del_power) (del :: selected)
+        if Z.(of_int percent_mul * sum < threshold) then
+          loop delegates power Z.(sum + of_int64 del_power) (del :: selected)
         else selected
     | _, _ -> []
   in
-  loop active_delegates active_power 0 []
+  loop active_delegates active_power Z.zero []
 
 let get_expected_participation_ema power voter_power old_participation_ema =
-  (* formula to compute the updated participation_ema *)
-  let get_updated_participation_ema old_participation_ema participation =
-    ((pr_ema_weight * Int32.to_int old_participation_ema)
-    + (pr_num * participation))
-    / den
-  in
-  List.fold_left (fun acc v -> Int64.(add v acc)) 0L power |> fun power_sum ->
-  List.fold_left (fun acc v -> Int64.(add v acc)) 0L voter_power
-  |> fun voter_power_sum ->
+  let open Z in
   let participation =
-    Int64.(to_int (div (mul voter_power_sum (of_int percent_mul)) power_sum))
+    sum_power voter_power * of_int percent_mul / sum_power power
   in
-  get_updated_participation_ema old_participation_ema participation
+  to_int
+    (((of_int pr_ema_weight * of_int32 old_participation_ema)
+     + (of_int pr_num * participation))
+    / of_int den)
+
+(** [vote_one_voter_short_of_quorum ~proposal ?expected_index ~expected_kind b]
+    makes the delegates of the listings of [b] vote yay on [proposal], one
+    voter short of the quorum, then bakes until the next period. It checks
+    the next period and the updated participation EMA. *)
+let vote_one_voter_short_of_quorum ~proposal ?expected_index ~expected_kind b =
+  let open Lwt_result_syntax in
+  let* delegates, power = get_delegates_and_power_from_listings b in
+  let* participation_ema = Context.Vote.get_participation_ema b in
+  let voters =
+    get_smallest_prefix_voters_for_quorum delegates power participation_ema
+  in
+
+  (* Drop the voter which reaches the quorum. Only yays, so the
+     supermajority is satisfied. *)
+  let voters = WithExceptions.Option.get ~loc:__LOC__ @@ List.tl voters in
+  let* voter_power = get_power b voters __LOC__ in
+  let* operations =
+    List.map_es (fun del -> Op.ballot (B b) del proposal Vote.Yay) voters
+  in
+  let* b = Block.bake ~operations b in
+  let* b = bake_until_first_block_of_next_period b in
+
+  let* () = assert_period ?expected_index ~expected_kind b __LOC__ in
+  let* new_participation_ema = Context.Vote.get_participation_ema b in
+  let* () =
+    Assert.equal_int
+      ~loc:__LOC__
+      (get_expected_participation_ema power voter_power participation_ema)
+      (Int32.to_int new_participation_ema)
+  in
+  return b
+
+(** [vote_around_supermajority ~supermajority ~proposal ?expected_index
+    ~expected_kind b] makes a fifth of the delegates of the listings of [b]
+    vote nay on [proposal], and just enough of the others vote yay to reach
+    the supermajority, minus one if [supermajority] is false. It then bakes
+    until the next period, and checks it. *)
+let vote_around_supermajority ~supermajority ~proposal ?expected_index
+    ~expected_kind b =
+  let open Lwt_result_syntax in
+  let* delegates, _power = get_delegates_and_power_from_listings b in
+
+  (* supermajority means [num_yays / (num_yays + num_nays) >= s_num / s_den],
+     which is equivalent with [num_yays >= num_nays * s_num / (s_den - s_num)] *)
+  let num_nays = List.length delegates / 5 in
+  let num_yays = num_nays * s_num / (s_den - s_num) in
+  let num_yays = if supermajority then num_yays else num_yays - 1 in
+  let nays_delegates, rest = List.split_n num_nays delegates in
+  let yays_delegates, _ = List.split_n num_yays rest in
+
+  let ballots ballot =
+    List.map_es (fun del -> Op.ballot (B b) del proposal ballot)
+  in
+  let* operations_yays = ballots Vote.Yay yays_delegates in
+  let* operations_nays = ballots Vote.Nay nays_delegates in
+  let* b = Block.bake ~operations:(operations_yays @ operations_nays) b in
+  let* b = bake_until_first_block_of_next_period b in
+  let* () = assert_period ?expected_index ~expected_kind b __LOC__ in
+  return b
 
 (** If not enough quorum
     -- get_updated_participation_ema < pr_ema_weight/den --
@@ -887,40 +935,13 @@ let test_not_enough_quorum_in_promotion num_delegates () =
     (* let* b = bake_until_first_block_of_next_period ~offset:1l b
      * in assert_period ~expected_kind:Promotion b __LOC__ *)
   in
-  let* initial_participation_ema = Context.Vote.get_participation_ema b in
-  (* beginning of promotion period, denoted by _p4;
-     take a snapshot of the active delegates and their voting power from listings *)
-  let* delegates_p4, power_p4 = get_delegates_and_power_from_listings b in
-  let* participation_ema = Context.Vote.get_participation_ema b in
-  get_smallest_prefix_voters_for_quorum delegates_p4 power_p4 participation_ema
-  |> fun voters ->
-  (* take the first voter out so there cannot be quorum *)
-  let voters_without_quorum =
-    WithExceptions.Option.get ~loc:__LOC__ @@ List.tl voters
-  in
-  let* voter_power = get_power b voters_without_quorum __LOC__ in
-  (* all voters_without_quorum vote, for yays;
-     no nays, so supermajority is satisfied *)
-  let* operations =
-    List.map_es
-      (fun del -> Op.ballot (B b) del Protocol_hash.zero Vote.Yay)
-      voters_without_quorum
-  in
-  let* b = Block.bake ~operations b in
-  (* skip to end of promotion period *)
-  let* b = bake_until_first_block_of_next_period b in
-  get_expected_participation_ema power_p4 voter_power initial_participation_ema
-  |> fun expected_participation_ema ->
-  let* new_participation_ema = Context.Vote.get_participation_ema b in
-  (* assert the formula to calculate participation_ema is correct *)
-  let* () =
-    Assert.equal_int
-      ~loc:__LOC__
-      expected_participation_ema
-      (Int32.to_int new_participation_ema)
-  in
   (* we move back to the proposal period because not enough quorum *)
-  let* () = assert_period ~expected_kind:Proposal b __LOC__ in
+  let* b =
+    vote_one_voter_short_of_quorum
+      ~proposal:Protocol_hash.zero
+      ~expected_kind:Proposal
+      b
+  in
   let* () = assert_listings_not_empty b ~loc:__LOC__ in
   return_unit
 
@@ -1060,46 +1081,168 @@ let test_supermajority_in_exploration supermajority () =
   (* move to exploration *)
   let* () = assert_period ~expected_kind:Exploration b __LOC__ in
   (* assert our proposal won *)
-  let* () =
-    let* v_opt = Context.Vote.get_current_proposal (B b) in
-    match v_opt with
-    | Some v ->
-        if Protocol_hash.(equal proposal v) then return_unit
-        else failwith "%s - Wrong proposal" __LOC__
-    | None -> failwith "%s - Missing proposal" __LOC__
-  in
-  (* beginning of exploration period, denoted by _p2;
-     take a snapshot of the active delegates and their voting power from listings *)
-  let* delegates_p2, _power_p2 = get_delegates_and_power_from_listings b in
-  (* supermajority means [num_yays / (num_yays + num_nays) >= s_num / s_den],
-     which is equivalent with [num_yays >= num_nays * s_num / (s_den - s_num)] *)
-  let num_delegates = List.length delegates_p2 in
-  let num_nays = num_delegates / 5 in
-  (* any smaller number will do as well *)
-  let num_yays = num_nays * s_num / (s_den - s_num) in
-  (* majority/minority vote depending on the [supermajority] parameter *)
-  let num_yays = if supermajority then num_yays else num_yays - 1 in
-  let open Alpha_context in
-  let nays_delegates, rest = List.split_n num_nays delegates_p2 in
-  let yays_delegates, _ = List.split_n num_yays rest in
-  let* operations_yays =
-    List.map_es
-      (fun del -> Op.ballot (B b) del proposal Vote.Yay)
-      yays_delegates
-  in
-  let* operations_nays =
-    List.map_es
-      (fun del -> Op.ballot (B b) del proposal Vote.Nay)
-      nays_delegates
-  in
-  let operations = operations_yays @ operations_nays in
-  let* b = Block.bake ~operations b in
-  let* b = bake_until_first_block_of_next_period b in
-  let* () =
-    if supermajority then assert_period ~expected_kind:Cooldown b __LOC__
-    else assert_period ~expected_kind:Proposal b __LOC__
+  let* () = assert_current_proposal ~expected:proposal b __LOC__ in
+  let* _b =
+    vote_around_supermajority
+      ~supermajority
+      ~proposal
+      ~expected_kind:(if supermajority then Cooldown else Proposal)
+      b
   in
   return_unit
+
+(** {3 Compact governance} *)
+
+(** [context_init_promotion_compact ?min_proposal_quorum ~proposal n] starts
+    a chain with [n] delegates under the compact model, makes the first
+    delegate propose [proposal], and bakes until the next period, which must
+    be Promotion: Exploration and Cooldown are skipped. *)
+let context_init_promotion_compact ?min_proposal_quorum ~proposal n =
+  let open Lwt_result_syntax in
+  let* b, delegates =
+    context_init ~governance_model:Compact ?min_proposal_quorum n ()
+  in
+  let* () = assert_period ~expected_kind:Proposal b __LOC__ in
+  let proposer =
+    WithExceptions.Option.get ~loc:__LOC__ @@ List.nth delegates 0
+  in
+  let* operation = Op.proposals (B b) proposer [proposal] in
+  let* b = Block.bake ~operation b in
+  let* b = bake_until_first_block_of_next_period b in
+  let* () =
+    assert_period ~expected_kind:Promotion ~expected_index:1l b __LOC__
+  in
+  (* The proposal is the current one, and no ballot has been cast on it. *)
+  let* () = assert_current_proposal ~expected:proposal b __LOC__ in
+  let* () = assert_empty_ballots b __LOC__ in
+  let* () = assert_listings_not_empty b ~loc:__LOC__ in
+  return b
+
+(** In the compact model, a proposal approved by the single vote (Promotion)
+    is activated at the end of Adoption, and the next amendment starts with a
+    Proposal period. The participation EMA is updated once. *)
+let test_compact_successful_vote num_delegates () =
+  let open Lwt_result_syntax in
+  let proposal = Protocol_hash.zero in
+  let min_proposal_quorum = Int32.(of_int @@ (100_00 / num_delegates)) in
+  let* b =
+    context_init_promotion_compact ~min_proposal_quorum ~proposal num_delegates
+  in
+  let* initial_participation_ema = Context.Vote.get_participation_ema b in
+  let* delegates_promotion, power_promotion =
+    get_delegates_and_power_from_listings b
+  in
+  let open Alpha_context in
+  (* A Proposals operation is refused during Promotion. *)
+  let* () =
+    assert_validate_proposals_fails
+      ~expected_error:wrong_voting_period_kind
+      ~proposer:
+        (WithExceptions.Option.get ~loc:__LOC__ @@ List.hd delegates_promotion)
+      ~proposals:[protos.(1)]
+      b
+      __LOC__
+  in
+  (* Unanimous vote. *)
+  let* operations =
+    List.map_es
+      (fun del -> Op.ballot (B b) del proposal Vote.Yay)
+      delegates_promotion
+  in
+  let* b = Block.bake ~operations b in
+  let power_sum = List.fold_left Int64.add 0L power_promotion in
+  let* () =
+    assert_ballots Vote.{yay = power_sum; nay = 0L; pass = 0L} b __LOC__
+  in
+  let* b = bake_until_first_block_of_next_period b in
+  let* () =
+    assert_period ~expected_kind:Adoption ~expected_index:2l b __LOC__
+  in
+  let* () = assert_empty_ballots b __LOC__ in
+  let* new_participation_ema = Context.Vote.get_participation_ema b in
+  let* () =
+    Assert.equal_int
+      ~loc:__LOC__
+      (get_expected_participation_ema
+         power_promotion
+         power_promotion
+         initial_participation_ema)
+      (Int32.to_int new_participation_ema)
+  in
+  (* Neither ballots nor proposals are accepted during Adoption. *)
+  let voter =
+    WithExceptions.Option.get ~loc:__LOC__ @@ List.hd delegates_promotion
+  in
+  let* () =
+    assert_validate_ballot_fails
+      ~expected_error:wrong_voting_period_kind
+      ~voter
+      ~proposal
+      ~ballot:Vote.Yay
+      b
+      __LOC__
+  in
+  (* End of Adoption: the proposal is activated. *)
+  let* b = bake_until_first_block_of_next_period b in
+  let* () =
+    assert_period ~expected_kind:Proposal ~expected_index:3l b __LOC__
+  in
+  let* () = assert_no_current_proposal b __LOC__ in
+  let* () = assert_listings_not_empty b ~loc:__LOC__ in
+  let*! p = Context.Vote.get_protocol b in
+  let* () =
+    Assert.equal
+      ~loc:__LOC__
+      Protocol_hash.equal
+      "Unexpected proposal"
+      Protocol_hash.pp
+      p
+      proposal
+  in
+  (* The participation EMA has not been updated again. *)
+  let* participation_ema = Context.Vote.get_participation_ema b in
+  Assert.equal_int
+    ~loc:__LOC__
+    (Int32.to_int new_participation_ema)
+    (Int32.to_int participation_ema)
+
+(** In the compact model, a proposal which does not reach the quorum in
+    Promotion, its single vote, is dropped: the next period is Proposal. *)
+let test_compact_not_enough_quorum_in_promotion num_delegates () =
+  let open Lwt_result_syntax in
+  let proposal = Protocol_hash.zero in
+  let min_proposal_quorum = Int32.(of_int @@ (100_00 / num_delegates)) in
+  let* b =
+    context_init_promotion_compact ~min_proposal_quorum ~proposal num_delegates
+  in
+  let* b =
+    vote_one_voter_short_of_quorum
+      ~proposal
+      ~expected_index:2l
+      ~expected_kind:Proposal
+      b
+  in
+  let* () = assert_no_current_proposal b __LOC__ in
+  let* () = assert_empty_ballots b __LOC__ in
+  assert_listings_not_empty b ~loc:__LOC__
+
+(** In the compact model, Promotion is the only vote: with the supermajority
+    the proposal goes to Adoption, one yay short of it the proposal is
+    dropped. *)
+let test_compact_supermajority_in_promotion supermajority () =
+  let open Lwt_result_syntax in
+  let proposal = protos.(0) in
+  let min_proposal_quorum = Int32.(of_int @@ (100_00 / 100)) in
+  let* b = context_init_promotion_compact ~min_proposal_quorum ~proposal 100 in
+  let* b =
+    vote_around_supermajority
+      ~supermajority
+      ~proposal
+      ~expected_index:2l
+      ~expected_kind:(if supermajority then Adoption else Proposal)
+      b
+  in
+  if supermajority then return_unit else assert_no_current_proposal b __LOC__
 
 (** Test also how the selection scales: all delegates propose max
     proposals. *)
@@ -2135,6 +2278,22 @@ let tests =
   [
     (* Scenarized tests *)
     Tztest.tztest "voting successful_vote" `Quick (test_successful_vote 137);
+    Tztest.tztest
+      "compact governance: successful vote and activation"
+      `Quick
+      (test_compact_successful_vote 137);
+    Tztest.tztest
+      "compact governance: not enough quorum in promotion"
+      `Quick
+      (test_compact_not_enough_quorum_in_promotion 432);
+    Tztest.tztest
+      "compact governance: supermajority in promotion"
+      `Quick
+      (test_compact_supermajority_in_promotion true);
+    Tztest.tztest
+      "compact governance: no supermajority in promotion"
+      `Quick
+      (test_compact_supermajority_in_promotion false);
     Tztest.tztest
       "voting cooldown, not enough quorum"
       `Quick
