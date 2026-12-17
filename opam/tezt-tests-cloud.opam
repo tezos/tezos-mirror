@@ -18,6 +18,7 @@ depends: [
   "tezt-cloud"
   "tezt-etherlink"
   "octez-protocol-alpha-libs"
+  "octez-protocol-027-PtVienna-libs"
   "octez-protocol-026-PtUSHuai-libs"
 ]
 build: [
