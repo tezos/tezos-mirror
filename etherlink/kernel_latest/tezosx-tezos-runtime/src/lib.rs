@@ -2988,6 +2988,71 @@ mod tests {
         );
     }
 
+    // A call from the EVM runtime finds the upgrader only with stateful
+    // accounts enabled, and cannot upgrade: neither from the alias of an EVM
+    // account, nor from an implicit account which comes back through the EVM.
+    #[test]
+    fn serve_finds_the_upgrader_only_with_stateful_accounts() {
+        use crate::headers::{
+            X_TEZOS_AMOUNT, X_TEZOS_BLOCK_NUMBER, X_TEZOS_GAS_LIMIT, X_TEZOS_SENDER,
+            X_TEZOS_TIMESTAMP,
+        };
+        let signature = "edsigtXomBKi5CTRf5cjATJWSyaRvhfYNHqSUGrn4SdbYRcGwQrUGjzEfQDTuqHhuA8b2d8NarZjz8TRf65WkpQmo423BtomS8Q";
+        let parameter = mir::parser::Parser::new()
+            .parse(&format!(
+                "Pair \"edpkuBknW28nW72KG6RoHtYW7p12T6GKc7nAbwYX5m8Wd9sDVC9yav\" \
+                 \"{signature}\" \"{signature}\""
+            ))
+            .unwrap()
+            .encode(&mut Gas::default())
+            .unwrap()
+            .unwrap();
+        const ALIAS: &str = "KT1GRAN26ni19mgd6xpL6tsH52LNnhKSQzP2";
+        const IMPLICIT: &str = "tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx";
+        for (stateful_accounts_enabled, sender, error) in [
+            (
+                false,
+                ALIAS,
+                "Contract KT1UpgradeToStatefuLAccountNow2YZN5k does not exist.",
+            ),
+            (
+                true,
+                ALIAS,
+                "The upgrader was called by KT1GRAN26ni19mgd6xpL6tsH52LNnhKSQzP2 in an operation of tz1Ke2h7sDdakHJQh8WX4Z372du1KChsksyU: it only upgrades an implicit account which calls it directly.",
+            ),
+            (
+                true,
+                IMPLICIT,
+                "The upgrader was called by tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx in an operation of tz1Ke2h7sDdakHJQh8WX4Z372du1KChsksyU: it only upgrades an implicit account which calls it directly.",
+            ),
+        ] {
+            let mut host = MockKernelHost::default();
+            let mut rk = test_rk(&mut host);
+            let runtime =
+                test_runtime().with_stateful_accounts(stateful_accounts_enabled);
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let uri = http::Uri::builder()
+                .scheme("http")
+                .authority(crate::url::TEZOS_RUNTIME_HOST)
+                .path_and_query("/KT1UpgradeToStatefuLAccountNow2YZN5k/upgrade")
+                .build()
+                .unwrap();
+            let request = http::Request::builder()
+                .method(http::Method::POST)
+                .uri(uri)
+                .header(X_TEZOS_AMOUNT, "0")
+                .header(X_TEZOS_GAS_LIMIT, "600000000")
+                .header(X_TEZOS_TIMESTAMP, "1000000")
+                .header(X_TEZOS_BLOCK_NUMBER, "1")
+                .header(X_TEZOS_SENDER, sender)
+                .body(parameter.clone())
+                .unwrap();
+            let resp = runtime.serve(&NotWiredRegistry, &mut rk, &mut journal, request);
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(String::from_utf8_lossy(resp.body()), error);
+        }
+    }
+
     // A failure after metering has begun must report the gas it metered,
     // not zero. The destination exists and runs to a failure, so real gas
     // is charged before the catchable 400.

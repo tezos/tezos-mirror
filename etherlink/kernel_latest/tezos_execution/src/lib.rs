@@ -1580,7 +1580,9 @@ where
             let dest_account = account_storage::TezosOriginatedAccount::from_kt1(kt1)?;
             // Reject a transfer to a never-originated KT1 before any write, as
             // Tezos does. Otherwise the NotFound error of `code()` aborts the block.
-            if !dest_account.exists(tc_ctx.rk.tez_accounts())? {
+            if enshrined_contracts::is_disabled(kt1, tc_ctx.stateful_accounts_enabled)
+                || !dest_account.exists(tc_ctx.rk.tez_accounts())?
+            {
                 return Err(TransferError::ContractDoesNotExist(Contract::Originated(
                     kt1.clone(),
                 ))
@@ -1828,13 +1830,19 @@ fn entrypoints_of_code(
 /// Entrypoints of the contract at `address`, reading its code **without
 /// charging**. Only for the RPC path, which bills no operation; anything
 /// reachable from one must use [`get_contract_entrypoint_metered`].
+/// `None` for an enshrined contract whose feature flag is disabled.
 pub fn get_contract_entrypoint(
     tez_accounts: &impl KeySpace,
     address: &AddressHash,
+    stateful_accounts_enabled: bool,
     gas: &mut Gas,
 ) -> Option<HashMap<mir::ast::Entrypoint, mir::ast::Type>> {
     let contract = contract_from_address(address.clone()).ok()?;
     let contract_account = context::originated_from_contract(&contract).ok()?;
+    if enshrined_contracts::is_disabled(contract_account.kt1(), stateful_accounts_enabled)
+    {
+        return None;
+    }
     // Unmetered by design: the RPC bills no operation, so there is no counter.
     #[allow(clippy::disallowed_methods)]
     let code = contract_account.code(tez_accounts).ok()?;
@@ -1848,6 +1856,7 @@ pub fn get_contract_entrypoint(
 pub fn get_contract_entrypoint_metered(
     tez_accounts: &impl KeySpace,
     address: &AddressHash,
+    stateful_accounts_enabled: bool,
     operation_gas: &mut TezlinkOperationGas,
 ) -> Result<Option<HashMap<mir::ast::Entrypoint, mir::ast::Type>>, mir::gas::OutOfGas> {
     let Ok(contract) = contract_from_address(address.clone()) else {
@@ -1856,6 +1865,10 @@ pub fn get_contract_entrypoint_metered(
     let Ok(contract_account) = context::originated_from_contract(&contract) else {
         return Ok(None);
     };
+    if enshrined_contracts::is_disabled(contract_account.kt1(), stateful_accounts_enabled)
+    {
+        return Ok(None);
+    }
     let code = match contract_account.code_metered(tez_accounts, operation_gas) {
         Ok(code) => code,
         Err(MeteredReadError::OutOfGas(err)) => return Err(err),
@@ -3808,6 +3821,7 @@ mod tests {
             get_contract_entrypoint_metered(
                 rk.tez_accounts(),
                 &AddressHash::Kt1(kt1.clone()),
+                false,
                 &mut too_poor
             ),
             Err(mir::gas::OutOfGas),
@@ -3826,6 +3840,7 @@ mod tests {
         let entrypoints = get_contract_entrypoint_metered(
             rk.tez_accounts(),
             &AddressHash::Kt1(kt1),
+            false,
             &mut rich,
         )
         .expect("an ample counter must not run out of gas")
@@ -3878,6 +3893,7 @@ mod tests {
         let entrypoints = get_contract_entrypoint(
             rk.tez_accounts(),
             &AddressHash::Kt1(kt1),
+            false,
             &mut Gas::default(),
         )
         .expect("alias entrypoints resolve to the shared implementation");
@@ -10692,6 +10708,309 @@ mod tests {
             ) if error.to_string().contains("type too large")
             )
         ), "Expected Failed Origination with MirTypecheckingError(type too large), got {:?}", receipts[0]);
+    }
+
+    mod upgrader {
+        use super::*;
+        use crate::enshrined_contracts::{
+            self, get_enshrined_contract_entrypoint, EnshrinedContracts,
+        };
+        use mir::ast::{AddressHash, ByteReprTrait, Type};
+        use pretty_assertions::assert_eq;
+        use std::collections::HashMap;
+        use tezos_tezlink::operation_result::UpgraderError;
+
+        const UPGRADER: &str = "KT1UpgradeToStatefuLAccountNow2YZN5k";
+
+        // A rescue key, a proof of possession and an acknowledgment.
+        fn upgrade_parameters() -> Parameters {
+            let signature = "edsigtXomBKi5CTRf5cjATJWSyaRvhfYNHqSUGrn4SdbYRcGwQrUGjzEfQDTuqHhuA8b2d8NarZjz8TRf65WkpQmo423BtomS8Q";
+            parameters(
+                "upgrade",
+                &format!(
+                    "Pair \"edpkuBknW28nW72KG6RoHtYW7p12T6GKc7nAbwYX5m8Wd9sDVC9yav\" \
+                     \"{signature}\" \"{signature}\""
+                ),
+            )
+        }
+
+        fn parameters(entrypoint: &str, value: &str) -> Parameters {
+            let parser = Parser::new();
+            let value = parser.parse(value).unwrap();
+            Parameters {
+                entrypoint: Entrypoint::try_from(entrypoint).unwrap(),
+                value: value.encode(&mut Gas::default()).unwrap().unwrap(),
+            }
+        }
+
+        // An account of bootstrap1, revealed.
+        fn rk_with_bootstrap1(
+            host: &mut MockKernelHost,
+        ) -> RuntimeKeyspaces<'_, MockKernelHost> {
+            let mut rk = RuntimeKeyspaces::init(host).unwrap();
+            init_account(rk.tez_accounts_mut(), &bootstrap1().pkh, 1000);
+            reveal_account(rk.tez_accounts_mut(), &bootstrap1());
+            rk
+        }
+
+        // The receipt of a transfer from bootstrap1, with stateful accounts
+        // enabled or not.
+        fn transfer(
+            rk: &mut RuntimeKeyspaces<MockKernelHost>,
+            stateful_accounts_enabled: bool,
+            amount: u64,
+            destination: Contract,
+            parameters: Parameters,
+        ) -> OperationResultSum {
+            let operation = make_transfer_operation(
+                15,
+                1,
+                100_000,
+                1000,
+                bootstrap1(),
+                amount.into(),
+                destination,
+                parameters,
+            );
+            let receipts = ProcessedOperation::into_receipts(
+                validate_and_apply_operation(
+                    rk,
+                    &NotWiredRegistry,
+                    &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                    operation,
+                    &BlockCtx {
+                        stateful_accounts_enabled,
+                        ..block_ctx!()
+                    },
+                    false,
+                    None,
+                    None,
+                )
+                .expect("no kernel error"),
+            );
+            receipts.into_iter().next().unwrap().receipt
+        }
+
+        // The receipt of a call to the upgrader, with stateful accounts
+        // enabled.
+        fn call(
+            rk: &mut RuntimeKeyspaces<MockKernelHost>,
+            amount: u64,
+            parameters: Parameters,
+        ) -> OperationResultSum {
+            transfer(rk, true, amount, upgrader(), parameters)
+        }
+
+        fn upgrader() -> Contract {
+            Contract::Originated(ContractKt1Hash::from_base58_check(UPGRADER).unwrap())
+        }
+
+        // The errors of a failed transfer.
+        fn errors(receipt: &OperationResultSum) -> Option<&Vec<ApplyOperationError>> {
+            match receipt {
+                OperationResultSum::Transfer(OperationResult {
+                    result: ContentResult::Failed(ApplyOperationErrors { errors }),
+                    ..
+                }) => Some(errors),
+                _ => None,
+            }
+        }
+
+        // The errors of the only internal transfer of a transfer, failed.
+        fn internal_errors(
+            receipt: &OperationResultSum,
+        ) -> Option<&Vec<ApplyOperationError>> {
+            match receipt {
+                OperationResultSum::Transfer(OperationResult {
+                    internal_operation_results,
+                    ..
+                }) => match internal_operation_results.as_slice() {
+                    [InternalOperationSum::Transfer(InternalContentWithMetadata {
+                        result: ContentResult::Failed(ApplyOperationErrors { errors }),
+                        ..
+                    })] => Some(errors),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+
+        fn upgrader_error(error: UpgraderError) -> Vec<ApplyOperationError> {
+            vec![ApplyOperationError::Transfer(TransferError::Upgrader(
+                error,
+            ))]
+        }
+
+        #[test]
+        fn the_upgrader_is_an_enshrined_contract() {
+            let kt1 = ContractKt1Hash::from_base58_check(UPGRADER).unwrap();
+            assert_eq!(
+                enshrined_contracts::from_kt1(&kt1),
+                Some(EnshrinedContracts::Upgrader)
+            );
+            let mut bytes = vec![];
+            AddressHash::Kt1(kt1).to_bytes(&mut bytes);
+            assert_eq!(
+                EnshrinedContracts::Upgrader.address_hash_bytes().to_vec(),
+                bytes
+            );
+            let entrypoints =
+                get_enshrined_contract_entrypoint(EnshrinedContracts::Upgrader).unwrap();
+            assert_eq!(
+                entrypoints,
+                HashMap::from([(
+                    Entrypoint::try_from("upgrade").unwrap(),
+                    Type::new_pair(
+                        Type::Key,
+                        Type::new_pair(Type::Signature, Type::Signature)
+                    )
+                )])
+            );
+        }
+
+        #[test]
+        fn the_upgrader_does_not_exist_without_stateful_accounts() {
+            let mut host = MockKernelHost::default();
+            let mut rk = rk_with_bootstrap1(&mut host);
+            let receipt = transfer(&mut rk, false, 0, upgrader(), upgrade_parameters());
+            assert_eq!(
+                errors(&receipt),
+                Some(&vec![ApplyOperationError::Transfer(
+                    TransferError::ContractDoesNotExist(upgrader())
+                )])
+            );
+        }
+
+        #[test]
+        fn the_upgrader_takes_no_tez() {
+            let mut host = MockKernelHost::default();
+            let mut rk = rk_with_bootstrap1(&mut host);
+            let receipt = call(&mut rk, 1, upgrade_parameters());
+            assert_eq!(
+                errors(&receipt),
+                Some(&upgrader_error(UpgraderError::NonZeroAmount { amount: 1 }))
+            );
+        }
+
+        #[test]
+        fn the_upgrader_has_only_the_upgrade_entrypoint() {
+            for entrypoint in ["default", "foo"] {
+                let mut host = MockKernelHost::default();
+                let mut rk = rk_with_bootstrap1(&mut host);
+                let receipt = call(&mut rk, 0, parameters(entrypoint, "Unit"));
+                assert_eq!(
+                    errors(&receipt),
+                    Some(&upgrader_error(UpgraderError::NoSuchEntrypoint(
+                        Entrypoint::try_from(entrypoint).unwrap()
+                    )))
+                );
+            }
+        }
+
+        #[test]
+        fn the_upgrader_refuses_an_ill_typed_parameter() {
+            let mut host = MockKernelHost::default();
+            let mut rk = rk_with_bootstrap1(&mut host);
+            let receipt = call(&mut rk, 0, parameters("upgrade", "Unit"));
+            assert_eq!(
+                errors(&receipt),
+                Some(&upgrader_error(UpgraderError::BadContractParameter(
+                    upgrader()
+                )))
+            );
+        }
+
+        // The checks of the call pass: the upgrade itself is not there yet.
+        #[test]
+        fn a_direct_call_reaches_the_upgrade() {
+            let mut host = MockKernelHost::default();
+            let mut rk = rk_with_bootstrap1(&mut host);
+            let receipt = call(&mut rk, 0, upgrade_parameters());
+            assert_eq!(
+                errors(&receipt),
+                Some(&upgrader_error(UpgraderError::NotImplemented))
+            );
+        }
+
+        // A proxy which calls the upgrader, or fails with `Unit` if it does
+        // not find it.
+        fn originate_proxy(rk: &mut RuntimeKeyspaces<MockKernelHost>) -> ContractKt1Hash {
+            let proxy = ContractKt1Hash::from_base58_check(
+                "KT1RJ6PbjHpwc3M5rw5s2Nbmefwbuwbdxton",
+            )
+            .unwrap();
+            let code = r#"
+                parameter (pair key (pair signature signature));
+                storage unit;
+                code { CAR;
+                       PUSH address "KT1UpgradeToStatefuLAccountNow2YZN5k%upgrade";
+                       CONTRACT (pair key (pair signature signature));
+                       IF_NONE { UNIT; FAILWITH } {};
+                       SWAP; PUSH mutez 0; SWAP; TRANSFER_TOKENS;
+                       NIL operation; SWAP; CONS; UNIT; SWAP; PAIR }
+            "#;
+            init_contract(rk, &proxy, code, &Micheline::from(()), &0.into());
+            proxy
+        }
+
+        fn call_proxy(
+            rk: &mut RuntimeKeyspaces<MockKernelHost>,
+            stateful_accounts_enabled: bool,
+            proxy: &ContractKt1Hash,
+        ) -> OperationResultSum {
+            let mut parameters = upgrade_parameters();
+            parameters.entrypoint = Entrypoint::default();
+            transfer(
+                rk,
+                stateful_accounts_enabled,
+                0,
+                Contract::Originated(proxy.clone()),
+                parameters,
+            )
+        }
+
+        #[test]
+        fn a_contract_cannot_upgrade_its_caller() {
+            let mut host = MockKernelHost::default();
+            let mut rk = rk_with_bootstrap1(&mut host);
+            let proxy = originate_proxy(&mut rk);
+            let receipt = call_proxy(&mut rk, true, &proxy);
+            assert_eq!(
+                internal_errors(&receipt),
+                Some(&upgrader_error(UpgraderError::NotDirectCall {
+                    sender: AddressHash::Kt1(proxy),
+                    source: bootstrap1().pkh,
+                }))
+            );
+        }
+
+        #[test]
+        fn a_contract_does_not_find_the_upgrader_without_stateful_accounts() {
+            let mut host = MockKernelHost::default();
+            let mut rk = rk_with_bootstrap1(&mut host);
+            let proxy = originate_proxy(&mut rk);
+            let receipt = call_proxy(&mut rk, false, &proxy);
+            // The proxy fails with `Unit`: `CONTRACT` gave `None`.
+            assert_eq!(
+                errors(&receipt),
+                Some(&vec![ApplyOperationError::Transfer(
+                    TransferError::MichelsonContractInterpretError(
+                        mir::interpreter::ContractInterpretError::InterpretError(
+                            mir::interpreter::InterpretError::FailedWith {
+                                // The type `unit` in binary Micheline.
+                                ty: mir::interpreter::MichelineBytes(vec![0x03, 0x6c]),
+                                with: mir::interpreter::MichelineBytes(
+                                    Micheline::from(())
+                                        .encode(&mut Gas::default())
+                                        .unwrap()
+                                        .unwrap(),
+                                ),
+                            }
+                        )
+                    )
+                )])
+            );
+        }
     }
 
     #[test]
