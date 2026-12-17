@@ -9,6 +9,8 @@
 use alloy_sol_types::{sol, SolCall};
 use evm_inspectors::TracerInput;
 use primitive_types::{H160, U256};
+use revm::context::result::ExecutionResult as EvmExecutionResult;
+use revm::primitives::hardfork::SpecId;
 use revm::primitives::{Address, Bytes, B256};
 use revm_etherlink::helpers::legacy::{
     access_list_to_revm, alloy_to_h160, FaDeposit, FaDepositWithProxy,
@@ -66,7 +68,14 @@ pub struct TransactionReceiptInfo {
     pub to: Option<H160>,
     pub effective_gas_price: U256,
     pub type_: TransactionType,
+    /// The gas reported in the receipt of the transaction.
     pub overall_gas_used: U256,
+    /// The gas the transaction adds to the gas used by its block, DA fee
+    /// included.
+    pub block_gas_used: U256,
+    /// The execution gas of the transaction before refunds, which counts
+    /// towards the host execution budget and the base fee backlog.
+    pub block_execution_gas_used: u64,
 }
 
 #[inline(always)]
@@ -80,6 +89,8 @@ fn make_receipt_info(
     effective_gas_price: U256,
     type_: TransactionType,
     overall_gas_used: U256,
+    block_gas_used: U256,
+    block_execution_gas_used: u64,
 ) -> TransactionReceiptInfo {
     TransactionReceiptInfo {
         tx_hash,
@@ -90,6 +101,8 @@ fn make_receipt_info(
         effective_gas_price,
         type_,
         overall_gas_used,
+        block_gas_used,
+        block_execution_gas_used,
     }
 }
 
@@ -1177,6 +1190,44 @@ pub fn push_withdrawals_to_outbox<Host: KeySpaceLoader>(
     Ok(())
 }
 
+/// The gas an Ethereum transaction adds to the gas used by its block, and
+/// to the base fee backlog.
+struct BlockGas {
+    /// Gas added to the block, DA fee included.
+    overall: U256,
+    /// Execution gas added to the backlog.
+    execution: u64,
+}
+
+impl BlockGas {
+    /// From Amsterdam on, the block accounts for the gas a transaction
+    /// consumed before refunds, never below its calldata floor. Before, it
+    /// accounts for the gas the user is charged for.
+    ///
+    /// `overall_gas_used` is the gas of the receipt, DA fee included.
+    fn of_result(
+        spec_id: SpecId,
+        result: &EvmExecutionResult,
+        overall_gas_used: U256,
+    ) -> Self {
+        let charged = result.tx_gas_used();
+        let execution = if spec_id >= SpecId::AMSTERDAM {
+            let gas = result.gas();
+            // TODO: L2-2411
+            // Revisit the block gas (state gas) with the Amsterdam gas table.
+            gas.total_gas_spent().max(gas.floor_gas())
+        } else {
+            charged
+        };
+        // The gas before refunds is never below the charged gas.
+        let refunded = U256::from(execution.saturating_sub(charged));
+        BlockGas {
+            overall: overall_gas_used.saturating_add(refunded),
+            execution,
+        }
+    }
+}
+
 #[instrument(skip_all)]
 pub fn handle_transaction_result<Host>(
     scope: &mut BlockScope<'_, '_, Host>,
@@ -1206,6 +1257,11 @@ where
             let fee_updates = transaction
                 .content
                 .fee_updates(&block_constants.block_fees, gas_used.into())?;
+            let block_gas = BlockGas::of_result(
+                block_constants.spec_id,
+                &execution_outcome.result,
+                fee_updates.overall_gas_used,
+            );
 
             log!(
                 Debug,
@@ -1237,6 +1293,8 @@ where
                 fee_updates.overall_gas_price,
                 tx_type,
                 fee_updates.overall_gas_used,
+                block_gas.overall,
+                block_gas.execution,
             );
 
             Ok(RuntimeExecutionInfo::Ethereum(EthereumExecutionInfo {
@@ -2925,5 +2983,76 @@ pub(crate) mod tests {
             super::renumber_nonces(&mut over),
             Err(ApplyOperationError::InternalOperationNonceOverflow(_))
         ));
+    }
+
+    mod block_gas {
+        use super::super::BlockGas;
+        use primitive_types::U256;
+        use revm::context::result::{ExecutionResult, Output, ResultGas, SuccessReason};
+        use revm::primitives::{hardfork::SpecId, Bytes};
+
+        fn success(total: u64, refunded: u64, floor: u64) -> ExecutionResult {
+            ExecutionResult::Success {
+                reason: SuccessReason::Stop,
+                gas: ResultGas::default()
+                    .with_total_gas_spent(total)
+                    .with_refunded(refunded)
+                    .with_floor_gas(floor),
+                logs: vec![],
+                output: Output::Call(Bytes::new()),
+            }
+        }
+
+        // A receipt gas of 70_000: 60_000 of execution and 10_000 of DA fee.
+        const OVERALL: u64 = 70_000;
+
+        #[test]
+        fn refunds_are_counted_from_amsterdam() {
+            let result = success(100_000, 40_000, 0);
+            let gas =
+                BlockGas::of_result(SpecId::AMSTERDAM, &result, U256::from(OVERALL));
+            assert_eq!(gas.execution, 100_000);
+            // 60_000 of execution after refunds became 100_000, DA unchanged.
+            assert_eq!(gas.overall, U256::from(110_000));
+        }
+
+        #[test]
+        fn refunds_are_not_counted_before_amsterdam() {
+            let result = success(100_000, 40_000, 0);
+            let gas = BlockGas::of_result(SpecId::OSAKA, &result, U256::from(OVERALL));
+            assert_eq!(gas.execution, 60_000);
+            assert_eq!(gas.overall, U256::from(OVERALL));
+        }
+
+        #[test]
+        fn floor_bounds_the_gas_from_amsterdam() {
+            // Spent 30_000 with 5_000 refunded, but the floor is 50_000: the
+            // user is charged the floor, and the block counts the floor.
+            let result = success(30_000, 5_000, 50_000);
+            let gas = BlockGas::of_result(SpecId::AMSTERDAM, &result, U256::from(60_000));
+            assert_eq!(gas.execution, 50_000);
+            assert_eq!(gas.overall, U256::from(60_000));
+        }
+
+        #[test]
+        fn floor_between_charged_and_total_gas() {
+            // Spent 100_000 with 20_000 refunded, floor 90_000: the user is
+            // charged the floor, the block counts the gas before refunds.
+            let result = success(100_000, 20_000, 90_000);
+            let gas =
+                BlockGas::of_result(SpecId::AMSTERDAM, &result, U256::from(OVERALL));
+            assert_eq!(gas.execution, 100_000);
+            assert_eq!(gas.overall, U256::from(OVERALL + 10_000));
+        }
+
+        #[test]
+        fn no_refund_means_no_difference() {
+            let result = success(100_000, 0, 0);
+            let amsterdam =
+                BlockGas::of_result(SpecId::AMSTERDAM, &result, U256::from(OVERALL));
+            let osaka = BlockGas::of_result(SpecId::OSAKA, &result, U256::from(OVERALL));
+            assert_eq!(amsterdam.execution, osaka.execution);
+            assert_eq!(amsterdam.overall, osaka.overall);
+        }
     }
 }
