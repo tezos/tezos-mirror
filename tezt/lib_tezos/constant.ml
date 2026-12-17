@@ -111,6 +111,9 @@ let _octez_baker_ushuaia2 =
 let _octez_baker_ushuaia =
   Uses.make ~tag:"baker_psgxqmsv" ~path:"./octez-baker-PsUshuai" ()
 
+let _octez_baker_vienna =
+  Uses.make ~tag:"baker_vienna" ~path:"./octez-baker-PsVienna" ()
+
 let _octez_baker_alpha =
   Uses.make ~tag:"baker_alpha" ~path:"./octez-baker-alpha" ()
 
@@ -131,6 +134,9 @@ let _octez_accuser_ushuaia2 =
 
 let _octez_accuser_ushuaia =
   Uses.make ~tag:"accuser_ushuaia" ~path:"./octez-accuser-PsUshuai" ()
+
+let _octez_accuser_vienna =
+  Uses.make ~tag:"accuser_vienna" ~path:"./octez-accuser-PsVienna" ()
 
 let _octez_accuser_alpha =
   Uses.make ~tag:"accuser_alpha" ~path:"./octez-accuser-alpha" ()
