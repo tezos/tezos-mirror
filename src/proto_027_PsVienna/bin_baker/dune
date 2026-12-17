@@ -1,0 +1,34 @@
+; This file was automatically generated, do not edit.
+; Edit file manifest/main.ml instead.
+
+(executable
+ (name main_baker_027_PsVienna)
+ (public_name octez-baker-PsVienna)
+ (package octez-baker-PsVienna)
+ (instrumentation (backend bisect_ppx))
+ (libraries
+  octez-rust-deps
+  bls12-381.archive
+  octez-libs.base
+  octez-libs.clic
+  tezos-protocol-027-PsVienna.protocol
+  octez-protocol-027-PsVienna-libs.client
+  octez-shell-libs.client-commands
+  octez-protocol-027-PsVienna-libs.baking-commands
+  octez-libs.stdlib-unix
+  octez-shell-libs.client-base-unix
+  octez-libs.octez-profiler.backends)
+ (link_flags
+  (:standard)
+  (:include %{workspace_root}/static-link-flags.sexp)
+  (:include %{workspace_root}/macos-link-flags.sexp))
+ (flags
+  (:standard)
+  -open Tezos_base.TzPervasives
+  -open Tezos_protocol_027_PsVienna
+  -open Tezos_client_027_PsVienna
+  -open Tezos_client_commands
+  -open Tezos_baking_027_PsVienna_commands
+  -open Tezos_stdlib_unix
+  -open Tezos_client_base_unix
+  -open Tezos_profiler_backends))

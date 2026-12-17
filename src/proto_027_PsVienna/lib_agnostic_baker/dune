@@ -1,0 +1,23 @@
+; This file was automatically generated, do not edit.
+; Edit file manifest/main.ml instead.
+
+(library
+ (name tezos_agnostic_baker_027_PsVienna)
+ (public_name octez-protocol-027-PsVienna-libs.agnostic-baker)
+ (instrumentation (backend bisect_ppx))
+ (libraries
+  octez-libs.base
+  octez-protocol-027-PsVienna-libs.client
+  tezos-protocol-027-PsVienna.protocol
+  octez-protocol-027-PsVienna-libs.baking
+  octez-protocol-027-PsVienna-libs.baking-commands
+  octez-baker-lib)
+ (library_flags (:standard -linkall))
+ (flags
+  (:standard)
+  -open Tezos_base.TzPervasives
+  -open Tezos_client_027_PsVienna
+  -open Tezos_protocol_027_PsVienna
+  -open Tezos_baking_027_PsVienna
+  -open Tezos_baking_027_PsVienna_commands
+  -open Octez_agnostic_baker))
