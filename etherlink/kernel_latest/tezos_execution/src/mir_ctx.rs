@@ -179,7 +179,9 @@ pub struct ExecCtx {
     pub amount: i64,
     pub self_address: AddressHash,
     pub balance: i64,
-    pub contract_account: TezosOriginatedAccount,
+    /// The contract being executed. `None` when a cross-runtime call runs a view of
+    /// an implicit account, which has no contract.
+    pub contract_account: Option<TezosOriginatedAccount>,
 }
 
 pub struct Ctx<'a, 'operation, 'host, Host: KeySpaceLoader, R: Registry> {
@@ -227,7 +229,7 @@ impl ExecCtx {
         let self_address = address_from_contract(dest_account.contract());
         let balance = dest_account.balance(tez_accounts)?;
         let balance: i64 = balance.into();
-        let contract_account = dest_account.clone();
+        let contract_account = Some(dest_account.clone());
         Ok(Self {
             sender,
             amount,
@@ -970,7 +972,7 @@ impl<'a, Host: KeySpaceLoader, R: Registry> Ctx<'_, 'a, '_, Host, R> {
 }
 
 pub trait HasContractAccount {
-    fn contract_account(&self) -> &TezosOriginatedAccount;
+    fn contract_account(&self) -> Option<&TezosOriginatedAccount>;
 }
 
 pub trait HasOperationGas {
@@ -1066,8 +1068,8 @@ pub trait HasCrossRuntime<'host, Host: KeySpaceLoader>: HasJournal + HasRegistry
 impl<'a, 'operation, 'host, Host: KeySpaceLoader, R: Registry> HasContractAccount
     for Ctx<'a, 'operation, 'host, Host, R>
 {
-    fn contract_account(&self) -> &TezosOriginatedAccount {
-        &self.exec_ctx.contract_account
+    fn contract_account(&self) -> Option<&TezosOriginatedAccount> {
+        self.exec_ctx.contract_account.as_ref()
     }
 }
 
@@ -2541,7 +2543,9 @@ pub mod tests {
             amount: 0,
             self_address: AddressHash::Kt1(placeholder_kt1.clone()),
             balance: 0,
-            contract_account: TezosOriginatedAccount::from_kt1(&placeholder_kt1).unwrap(),
+            contract_account: Some(
+                TezosOriginatedAccount::from_kt1(&placeholder_kt1).unwrap(),
+            ),
         };
 
         // The test exercises `lookup_view_storage_balance` directly,
@@ -3202,7 +3206,9 @@ pub mod tests {
             amount: 0,
             self_address: AddressHash::Kt1(placeholder_kt1.clone()),
             balance: 0,
-            contract_account: TezosOriginatedAccount::from_kt1(&placeholder_kt1).unwrap(),
+            contract_account: Some(
+                TezosOriginatedAccount::from_kt1(&placeholder_kt1).unwrap(),
+            ),
         };
 
         let mut journal = tezosx_journal::TezosXJournal::new(
@@ -3710,8 +3716,8 @@ pub(crate) mod mock {
     impl<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> HasContractAccount
         for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
-        fn contract_account(&self) -> &TezosOriginatedAccount {
-            &self.contract_account
+        fn contract_account(&self) -> Option<&TezosOriginatedAccount> {
+            Some(&self.contract_account)
         }
     }
 

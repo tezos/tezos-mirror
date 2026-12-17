@@ -2309,7 +2309,7 @@ where
             .clone()
             .map_or_else(|| self_address.clone(), AddressHash::Implicit)
     });
-    let contract_account = account.clone();
+    let contract_account = Some(account.clone());
 
     let mut counter = 0u128;
 

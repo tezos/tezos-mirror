@@ -5,12 +5,16 @@
 //! Execution of Michelson views reachable through the cross-runtime HTTP
 //! protocol.
 //!
-//! A view call is an HTTP GET on `http://tezos/<kt1>/<view_name>`. The
+//! A view call is an HTTP GET on `http://tezos/<address>/<view_name>`. The
 //! request body carries the view's input as Micheline bytes (empty body →
 //! `Unit`). The Micheline-encoded result is deposited on the dispatch
 //! slot of the CRAC journal (same slot the Michelson `%collect_result`
 //! entry fills for entrypoint calls); the outer `serve()` takes that
 //! slot to build the HTTP response body.
+//!
+//! An implicit account has no code: its only view is
+//! [`tezos_execution::authenticator::AUTHENTICATE_MANAGER`], served natively
+//! once it is stateful.
 //!
 //! Views are read-only: no value transfer is accepted, no CRAC receipt is
 //! produced, and MIR rejects side-effectful instructions inside view code
@@ -19,7 +23,9 @@
 use std::collections::BTreeMap;
 use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
 
-use mir::ast::{AddressHash, BorrowedUnparseError, Micheline, Type, TypedValue};
+use mir::ast::{
+    AddressHash, BorrowedUnparseError, Micheline, RcTypedValue, Type, TypedValue,
+};
 use mir::context::{CtxTrait, LookupViewError, TypecheckingCtx};
 use mir::gas::OutOfGas;
 use mir::interpreter::{EnshrinedViewDispatchError, InterpretError};
@@ -29,6 +35,7 @@ use mir::typechecker::{
     typecheck_value, typecheck_view, AllowForgedLazyStorageId, TcError,
 };
 use tezos_execution::account_storage::{TezosAccount, TezosOriginatedAccount};
+use tezos_execution::authenticator::implicit_view_type;
 use tezos_execution::context;
 use tezos_execution::mir_ctx::{Ctx, ExecCtx, InterpretContext, OperationCtx, TcCtx};
 use tezos_execution::TezlinkOperationGas;
@@ -68,9 +75,10 @@ fn classify_tc_error(e: TcError) -> TezosXRuntimeError {
 /// [`classify_tc_error`]: every error must map to a catchable 4XX
 /// **except** kernel-side failures surfaced via
 /// [`InterpretError::EnshrinedViewDispatch`] (alias resolution,
-/// request-build, unclassifiable peer response) and
-/// [`InterpretError::AddressRegistryError`] (durable storage I/O), which
-/// route to [`TezosXRuntimeError::Custom`] (→ 500).
+/// request-build, unclassifiable peer response),
+/// [`InterpretError::AddressRegistryError`] (durable storage I/O) and
+/// [`InterpretError::ViewLookupError`] (unreadable stored code or keyring),
+/// which route to [`TezosXRuntimeError::Custom`] (→ 500).
 /// The `InvalidDestination` arm of `EnshrinedViewDispatch` is
 /// caller-controllable (Michelson `string` allows characters that
 /// `http::Uri` rejects), so it routes to `BadRequest` instead.
@@ -97,6 +105,12 @@ fn classify_interpret_error(e: InterpretError) -> TezosXRuntimeError {
         InterpretError::AddressRegistryError(err) => {
             TezosXRuntimeError::Custom(err.to_string())
         }
+        // The stored code or keyring of an account is unreadable: a failure
+        // of the kernel, as for the lookup of the view below. Its out-of-gas
+        // arrives above.
+        InterpretError::ViewLookupError(err) => {
+            TezosXRuntimeError::Custom(err.to_string())
+        }
         other => TezosXRuntimeError::BadRequest(mir::bounded_fmt::display_bounded(
             other,
             mir::bounded_fmt::MAX_INTERPRET_ERROR_RENDER_BYTES,
@@ -104,12 +118,22 @@ fn classify_interpret_error(e: InterpretError) -> TezosXRuntimeError {
     }
 }
 
+/// The 404 of an implicit account without the view `view_name`, in particular
+/// `authenticate_manager` when it has no keyring.
+fn implicit_view_not_found(
+    view_name: &str,
+    account: &PublicKeyHash,
+) -> TezosXRuntimeError {
+    TezosXRuntimeError::NotFound(format!(
+        "view {view_name:?} not found on account {account}"
+    ))
+}
+
 /// Execute a cross-runtime view call.
 ///
-/// The URL must have the shape `http://tezos/<kt1>/<view_name>`. Views are
-/// only defined on originated (KT1) contracts; calls targeting an implicit
-/// account are rejected. `X-Tezos-Amount` must be `0` — views cannot
-/// receive value.
+/// The URL must have the shape `http://tezos/<address>/<view_name>`. An
+/// implicit account runs its native views, as `VIEW` does.
+/// `X-Tezos-Amount` must be `0` — views cannot receive value.
 ///
 /// The Micheline-encoded result is deposited on the CRAC
 /// [`TezosXJournal`]'s dispatch slot via
@@ -146,15 +170,8 @@ where
         .into());
     }
 
-    let destination_kt1 = parsed.destination;
     let view_name = parsed.view_name;
-
-    let dest_account =
-        TezosOriginatedAccount::from_kt1(&destination_kt1).map_err(|e| {
-            TezosXRuntimeError::NotFound(format!(
-                "destination contract {destination_kt1:?} not found: {e:?}"
-            ))
-        })?;
+    let destination = parsed.destination;
 
     // Read the destination's balance once (before `tc_ctx` takes a
     // mutable borrow on `host`) and feed it straight into
@@ -162,7 +179,20 @@ where
     // balance. `lookup_view_storage_balance` below re-reads balance
     // internally; the extra storage read is the price of keeping this
     // ctx initialized in one shot rather than patching a placeholder.
-    let balance: i64 = dest_account.balance(rk.tez_accounts())?.into();
+    let (self_address, contract_account, balance) = match &destination {
+        Contract::Originated(kt1) => {
+            let dest_account = TezosOriginatedAccount::from_kt1(kt1).map_err(|e| {
+                TezosXRuntimeError::NotFound(format!(
+                    "destination contract {kt1:?} not found: {e:?}"
+                ))
+            })?;
+            let balance: i64 = dest_account.balance(rk.tez_accounts())?.into();
+            (AddressHash::Kt1(kt1.clone()), Some(dest_account), balance)
+        }
+        // An implicit account runs no contract, and no view of it reads its
+        // balance.
+        Contract::Implicit(account) => (AddressHash::Implicit(account.clone()), None, 0),
+    };
 
     let source_pkh = PublicKeyHash::from_b58check(NULL_PKH).map_err(|e| {
         TezosXRuntimeError::ConversionError(format!("failed to parse null address: {e}"))
@@ -229,7 +259,8 @@ where
 
     // ExecCtx carries what MIR's VIEW semantics expect: self = dest,
     // sender = caller alias, amount = 0 (checked above), balance =
-    // destination balance just read.
+    // destination balance just read, and no contract for an implicit
+    // account.
     let sender_address = match &hdrs.sender {
         Contract::Originated(kt1) => AddressHash::Kt1(kt1.clone()),
         Contract::Implicit(pkh) => AddressHash::Implicit(pkh.clone()),
@@ -237,9 +268,9 @@ where
     let exec_ctx = ExecCtx {
         sender: sender_address,
         amount: 0,
-        self_address: AddressHash::Kt1(destination_kt1.clone()),
+        self_address,
         balance,
-        contract_account: dest_account,
+        contract_account,
     };
 
     let mut mir_ctx = Ctx {
@@ -256,106 +287,138 @@ where
     // failure the metered figure is attached to the RequestFailure below,
     // so a fault after metering reports its real gas rather than unset.
     let mir_result: Result<Vec<u8>, TezosXRuntimeError> = (|| {
-        let (view, storage_ty_mich, storage_bytes, _) = mir_ctx
-            .lookup_view_storage_balance(&destination_kt1, &view_name, &parser.arena)
-            .map_err(|e| match e {
-                // Decoding the target's script is metered against the
-                // caller's forwarded budget: exhausting it is a caller
-                // mistake (catchable 429), not a kernel fault. Every other
-                // lookup failure means an originated contract's stored
-                // code is unreadable, which is.
-                LookupViewError::OutOfGas(OutOfGas) => TezosXRuntimeError::OutOfGas,
-                e => TezosXRuntimeError::Custom(format!(
-                    "view lookup on contract {destination_kt1:?} failed: {e}"
-                )),
-            })?
-            .ok_or_else(|| {
-                TezosXRuntimeError::NotFound(format!(
-                    "view {view_name:?} not found on contract {destination_kt1:?}"
-                ))
-            })?;
+        let result_rc = match &destination {
+            Contract::Originated(destination_kt1) => {
+                let (view, storage_ty_mich, storage_bytes, _) = mir_ctx
+                    .lookup_view_storage_balance(
+                        destination_kt1,
+                        &view_name,
+                        &parser.arena,
+                    )
+                    .map_err(|e| match e {
+                        // Decoding the target's script is metered against the
+                        // caller's forwarded budget: exhausting it is a caller
+                        // mistake (catchable 429), not a kernel fault. Every other
+                        // lookup failure means an originated contract's stored
+                        // code is unreadable, which is.
+                        LookupViewError::OutOfGas(OutOfGas) => {
+                            TezosXRuntimeError::OutOfGas
+                        }
+                        e => TezosXRuntimeError::Custom(format!(
+                            "view lookup on contract {destination_kt1:?} failed: {e}"
+                        )),
+                    })?
+                    .ok_or_else(|| {
+                        TezosXRuntimeError::NotFound(format!(
+                            "view {view_name:?} not found on contract {destination_kt1:?}"
+                        ))
+                    })?;
 
-        // Type parsing runs on types declared by the target contract — an
-        // attacker-controllable surface. Route OOG here as OutOfGas so
-        // malformed type declarations cannot abort the block.
-        let storage_ty = storage_ty_mich
-            .parse_ty(mir_ctx.gas())
-            .map_err(classify_tc_error)?;
-        let input_ty = view
-            .input_type
-            .parse_ty(mir_ctx.gas())
-            .map_err(classify_tc_error)?;
-        let output_ty = view
-            .output_type
-            .parse_ty(mir_ctx.gas())
-            .map_err(classify_tc_error)?;
+                // Type parsing runs on types declared by the target contract — an
+                // attacker-controllable surface. Route OOG here as OutOfGas so
+                // malformed type declarations cannot abort the block.
+                let storage_ty = storage_ty_mich
+                    .parse_ty(mir_ctx.gas())
+                    .map_err(classify_tc_error)?;
+                let input_ty = view
+                    .input_type
+                    .parse_ty(mir_ctx.gas())
+                    .map_err(classify_tc_error)?;
+                let output_ty = view
+                    .output_type
+                    .parse_ty(mir_ctx.gas())
+                    .map_err(classify_tc_error)?;
 
-        // Typecheck the contract's stored storage against its declared type.
-        // Use the module-level `typecheck_value` that takes a `&Type` so
-        // that MIR doesn't re-parse `storage_ty` from a Micheline roundtrip
-        // on every view call (saves 3 `parse_ty` over the hot path).
-        let storage_mich =
-            Micheline::decode_raw(&parser.arena, &storage_bytes, mir_ctx.gas())
-                .map_err(|OutOfGas| TezosXRuntimeError::OutOfGas)?
-                .map_err(|e| {
-                    TezosXRuntimeError::Custom(format!("failed to decode storage: {e:?}"))
-                })?;
-        // The storage is the target contract's own committed state, so it may
-        // legitimately reference big_maps it owns by id.
-        let storage = typecheck_value(
-            &storage_mich,
-            &mut mir_ctx,
-            &storage_ty,
-            AllowForgedLazyStorageId::Yes,
-        )
-        .map_err(classify_tc_error)?;
+                // Typecheck the contract's stored storage against its declared type.
+                // Use the module-level `typecheck_value` that takes a `&Type` so
+                // that MIR doesn't re-parse `storage_ty` from a Micheline roundtrip
+                // on every view call (saves 3 `parse_ty` over the hot path).
+                let storage_mich =
+                    Micheline::decode_raw(&parser.arena, &storage_bytes, mir_ctx.gas())
+                        .map_err(|OutOfGas| TezosXRuntimeError::OutOfGas)?
+                        .map_err(|e| {
+                            TezosXRuntimeError::Custom(format!(
+                                "failed to decode storage: {e:?}"
+                            ))
+                        })?;
+                // The storage is the target contract's own committed state, so it may
+                // legitimately reference big_maps it owns by id.
+                let storage = typecheck_value(
+                    &storage_mich,
+                    &mut mir_ctx,
+                    &storage_ty,
+                    AllowForgedLazyStorageId::Yes,
+                )
+                .map_err(classify_tc_error)?;
 
-        // Typecheck the caller-supplied input against the view's declared input
-        // type. The input comes from outside the contract's own state, so
-        // forged lazy-storage ids are rejected.
-        let input = typecheck_value(
-            &input_mich,
-            &mut mir_ctx,
-            &input_ty,
-            AllowForgedLazyStorageId::No,
-        )
-        .map_err(classify_tc_error)?;
+                // Typecheck the caller-supplied input against the view's declared input
+                // type. The input comes from outside the contract's own state, so
+                // forged lazy-storage ids are rejected.
+                let input = typecheck_value(
+                    &input_mich,
+                    &mut mir_ctx,
+                    &input_ty,
+                    AllowForgedLazyStorageId::No,
+                )
+                .map_err(classify_tc_error)?;
 
-        // Typecheck the view body. `typecheck_view` sets the `in_view` flag
-        // that bars side-effectful instructions. Reaching the non-Seq
-        // branch would mean the target contract's on-chain view is
-        // structurally corrupt (L1 origination would have rejected it), so
-        // we surface it as a server-side `Custom` error rather than blaming
-        // the caller with a 400.
-        let instrs = match view.code {
-            Micheline::Seq(s) => s,
-            _ => {
-                return Err(TezosXRuntimeError::Custom(format!(
-                    "view {view_name:?} on {destination_kt1:?} has non-Seq code; \
-                     contract storage is corrupt"
-                )));
+                // Typecheck the view body. `typecheck_view` sets the `in_view` flag
+                // that bars side-effectful instructions. Reaching the non-Seq
+                // branch would mean the target contract's on-chain view is
+                // structurally corrupt (L1 origination would have rejected it), so
+                // we surface it as a server-side `Custom` error rather than blaming
+                // the caller with a 400.
+                let instrs = match view.code {
+                    Micheline::Seq(s) => s,
+                    _ => {
+                        return Err(TezosXRuntimeError::Custom(format!(
+                            "view {view_name:?} on {destination_kt1:?} has non-Seq code; \
+                             contract storage is corrupt"
+                        )));
+                    }
+                };
+                let stateful_accounts = mir_ctx.stateful_accounts();
+                let code = typecheck_view(
+                    instrs,
+                    mir_ctx.gas(),
+                    Type::new_pair(input_ty, storage_ty),
+                    output_ty,
+                    stateful_accounts,
+                )
+                .map_err(classify_tc_error)?;
+
+                let mut stk = mir::stk![TypedValue::new_pair(input, storage)];
+                for instr in code.as_ref() {
+                    instr
+                        .interpret(&mut mir_ctx, &parser.arena, &mut stk)
+                        .map_err(classify_interpret_error)?;
+                }
+
+                stk.pop().ok_or_else(|| {
+                    TezosXRuntimeError::Custom(
+                        "view execution left an empty stack".into(),
+                    )
+                })?
+            }
+            Contract::Implicit(account) => {
+                let (input_ty, output_ty) = implicit_view_type(&view_name)
+                    .ok_or_else(|| implicit_view_not_found(&view_name, account))?;
+                let input = typecheck_value(
+                    &input_mich,
+                    &mut mir_ctx,
+                    &input_ty,
+                    AllowForgedLazyStorageId::No,
+                )
+                .map_err(classify_tc_error)?;
+                // The same function as `VIEW`; `None` when the account has no
+                // keyring, which lets the EVM runtime fall back to its key.
+                let result = mir_ctx
+                    .run_implicit_view(account, &view_name, &input, &input_ty, &output_ty)
+                    .map_err(classify_interpret_error)?
+                    .ok_or_else(|| implicit_view_not_found(&view_name, account))?;
+                RcTypedValue::new(result)
             }
         };
-        let stateful_accounts = mir_ctx.stateful_accounts();
-        let code = typecheck_view(
-            instrs,
-            mir_ctx.gas(),
-            Type::new_pair(input_ty, storage_ty),
-            output_ty,
-            stateful_accounts,
-        )
-        .map_err(classify_tc_error)?;
-
-        let mut stk = mir::stk![TypedValue::new_pair(input, storage)];
-        for instr in code.as_ref() {
-            instr
-                .interpret(&mut mir_ctx, &parser.arena, &mut stk)
-                .map_err(classify_interpret_error)?;
-        }
-
-        let result_rc = stk.pop().ok_or_else(|| {
-            TezosXRuntimeError::Custom("view execution left an empty stack".into())
-        })?;
 
         result_rc
             .clone_into_micheline_optimized_legacy(
@@ -605,6 +668,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An unreadable stored code or keyring is kernel-internal → `Custom` (5xx).
+    #[test]
+    fn classify_interpret_error_view_lookup_is_custom_unless_out_of_gas() {
+        assert!(matches!(
+            classify_interpret_error(InterpretError::ViewLookupError(
+                LookupViewError::HostError("unreadable".into())
+            )),
+            TezosXRuntimeError::Custom(_)
+        ));
+        assert!(matches!(
+            classify_interpret_error(InterpretError::ViewLookupError(
+                LookupViewError::OutOfGas(OutOfGas)
+            )),
+            TezosXRuntimeError::OutOfGas
+        ));
     }
 
     /// Registry storage I/O failures are kernel-internal → `Custom` (5xx).

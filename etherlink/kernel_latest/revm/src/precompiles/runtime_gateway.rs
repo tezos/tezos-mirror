@@ -1153,7 +1153,7 @@ where
             }
 
             // Build a GET request targeting the Tezos runtime. The URL
-            // shape `http://tezos/<kt1>/<view_name>` matches the
+            // shape `http://tezos/<address>/<view_name>` matches the
             // entrypoint form; the GET method is what routes it to the
             // view-execution path on the server side.
             let url = format!("http://tezos/{destination}/{view_name}");

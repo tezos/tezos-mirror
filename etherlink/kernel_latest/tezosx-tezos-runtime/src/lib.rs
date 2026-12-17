@@ -3327,6 +3327,137 @@ mod tests {
         }
     }
 
+    // The statuses, and the message of the 404, on which the EVM runtime relies.
+    #[test]
+    fn serve_the_view_of_implicit_accounts() {
+        use crate::headers::{
+            X_TEZOS_AMOUNT, X_TEZOS_BLOCK_NUMBER, X_TEZOS_GAS_LIMIT, X_TEZOS_SENDER,
+            X_TEZOS_TIMESTAMP,
+        };
+        use mir::ast::Micheline;
+        use tezos_crypto_rs::public_key::PublicKey;
+        use tezos_execution::stateful_account::Keyring;
+
+        const STATEFUL: &str = "tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx";
+        const OTHER: &str = "tz1Ke2h7sDdakHJQh8WX4Z372du1KChsksyU";
+        const BLS: &str = "tz4J46gb6DxDFYxkex8k9sKiYZwjuiaoNSqN";
+        const GAS: u64 = 600_000_000;
+        // Made with the client of L1, by the key of `STATEFUL`.
+        const SIGNED_BYTES: &str = "0501000000046c696e34";
+        const SIGNATURE: &str = "c10c3c267d502b3ea2763c713164dc07d1ac80621f249aea3aec2d96ad3f58161823d7bbda6902bdc9cb19646067fa949aaf71157ac559131e68755e504f4d02";
+
+        let key = |b58| PublicKey::from_b58check(b58).unwrap();
+        let keyring = Keyring::new(vec![
+            (
+                "default".to_string(),
+                key("edpkuBknW28nW72KG6RoHtYW7p12T6GKc7nAbwYX5m8Wd9sDVC9yav"),
+            ),
+            (
+                "rescue_key".to_string(),
+                key("SLpk1s8JAG7bvj8qEETpaRk9VnZ4n7F3U6dht9rLaJE73TSUeVbunb"),
+            ),
+        ])
+        .unwrap();
+        let mut host = MockKernelHost::default();
+        let mut rk = test_rk(&mut host);
+        context::implicit_from_public_key_hash(
+            &PublicKeyHash::from_b58check(STATEFUL).unwrap(),
+        )
+        .unwrap()
+        .install_keyring(
+            rk.tez_accounts_mut(),
+            &mut tezos_execution::TezlinkOperationGas::start_milligas(10_000_000)
+                .unwrap(),
+            &keyring,
+        )
+        .unwrap();
+
+        let encode = |m: &Micheline| m.encode(&mut Gas::default()).unwrap().unwrap();
+        let input = |signature: &str| {
+            let args = [SIGNED_BYTES, signature]
+                .map(|bytes| Micheline::Bytes(hex::decode(bytes).unwrap()));
+            encode(&Micheline::App(
+                mir::lexer::Prim::Pair,
+                &args,
+                mir::ast::annotations::NO_ANNS,
+            ))
+        };
+        let enveloped = input(&format!("01050a00000040{SIGNATURE}"));
+        let enabled = std::cell::Cell::new(true);
+        let mut serve = |account: &str, view: &str, gas: u64, body: Vec<u8>| {
+            let request = http::Request::builder()
+                .method(http::Method::GET)
+                .uri(format!("http://tezos/{account}/{view}"))
+                .header(X_TEZOS_AMOUNT, "0")
+                .header(X_TEZOS_GAS_LIMIT, gas.to_string())
+                .header(X_TEZOS_TIMESTAMP, "1000000")
+                .header(X_TEZOS_BLOCK_NUMBER, "1")
+                .header(X_TEZOS_SENDER, "KT1GRAN26ni19mgd6xpL6tsH52LNnhKSQzP2")
+                .body(body)
+                .unwrap();
+            let response = test_runtime().with_stateful_accounts(enabled.get()).serve(
+                &NotWiredRegistry,
+                &mut rk,
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                request,
+            );
+            let consumed: u64 = response.headers()[X_TEZOS_GAS_CONSUMED]
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            (response.status(), response.into_body(), consumed)
+        };
+
+        let view = "authenticate_manager";
+        let (status, body, consumed) = serve(STATEFUL, view, GAS, enveloped.clone());
+        assert_eq!((status, body), (StatusCode::OK, encode(&().into())));
+        assert!(consumed < GAS);
+        // The same gas is needed, not one milligas less.
+        let (status, _, _) = serve(STATEFUL, view, consumed, enveloped.clone());
+        assert_eq!(status, StatusCode::OK);
+        for gas in (0..consumed).step_by(997).chain([consumed - 1]) {
+            let (status, _, _) = serve(STATEFUL, view, gas, enveloped.clone());
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{gas}");
+        }
+
+        // Every envelope that `VIEW` accepts, here the key `default` named.
+        let named_default = input(&format!(
+            "02050707010000000764656661756c740a00000040{SIGNATURE}"
+        ));
+        let (status, _, _) = serve(STATEFUL, view, GAS, named_default);
+        assert_eq!(status, StatusCode::OK);
+
+        // A signature without envelope too, as on L1.
+        for body in [
+            input(SIGNATURE),
+            input("03"),
+            input(&"00".repeat(64)),
+            encode(&().into()),
+            vec![],
+        ] {
+            let (status, _, consumed) = serve(STATEFUL, view, GAS, body);
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(consumed < GAS);
+        }
+
+        for (account, view) in [(OTHER, view), (BLS, view), (STATEFUL, "other_view")] {
+            let (status, body, consumed) = serve(account, view, GAS, enveloped.clone());
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(
+                String::from_utf8(body).unwrap(),
+                format!("view \"{view}\" not found on account {account}")
+            );
+            assert!(consumed < GAS);
+        }
+
+        // The flag of stateful accounts changes nothing, as for `VIEW` in
+        // Michelson.
+        enabled.set(false);
+        let (status, _, _) = serve(STATEFUL, view, GAS, enveloped.clone());
+        assert_eq!(status, StatusCode::OK);
+    }
+
     /// A view lookup that runs out of gas while decoding the target's
     /// script is the caller's budget problem, not a kernel fault: it must
     /// surface as the catchable 429, never as a 500 that aborts the block.

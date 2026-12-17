@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: MIT
 
 use http::Uri;
-use tezos_crypto_rs::hash::{ContractKt1Hash, HashTrait};
 use tezos_protocol::contract::Contract;
 use tezos_protocol::entrypoint::Entrypoint;
 use tezosx_interfaces::TezosXRuntimeError;
@@ -82,7 +81,7 @@ pub fn parse_tezos_url(uri: &Uri) -> Result<ParsedUrl, TezosXRuntimeError> {
 
 /// Result of parsing a Tezos runtime view URI.
 ///
-/// URI format: `http://tezos/<kt1>/<view_name>`. Unlike
+/// URI format: `http://tezos/<address>/<view_name>`. Unlike
 /// [`parse_tezos_url`], the view name is surfaced as a raw string
 /// instead of being re-parsed as a Michelson entrypoint: view names
 /// and entrypoint names share most of their charset but not all
@@ -93,17 +92,16 @@ pub fn parse_tezos_url(uri: &Uri) -> Result<ParsedUrl, TezosXRuntimeError> {
 /// view literally named `"default"` unaddressable.
 #[derive(Debug, PartialEq)]
 pub struct ParsedViewUrl {
-    /// Destination contract. Views live only on originated contracts.
-    pub destination: ContractKt1Hash,
+    /// Account whose view is called: originated or implicit.
+    pub destination: Contract,
     /// Raw view name (third path segment, always non-empty).
     pub view_name: String,
 }
 
 /// Parse a Tezos runtime URI for a view call.
 ///
-/// Expected format: `http://tezos/<kt1>/<view_name>[?<query>]`. The
-/// destination must be an originated (KT1) address and the view name
-/// must be present and non-empty. Query parameters are ignored.
+/// Expected format: `http://tezos/<address>/<view_name>[?<query>]`. The
+/// view name must be present and non-empty. Query parameters are ignored.
 pub fn parse_tezos_view_url(uri: &Uri) -> Result<ParsedViewUrl, TezosXRuntimeError> {
     if uri.host() != Some(TEZOS_RUNTIME_HOST) {
         return Err(TezosXRuntimeError::NotFound(format!(
@@ -127,17 +125,14 @@ pub fn parse_tezos_view_url(uri: &Uri) -> Result<ParsedViewUrl, TezosXRuntimeErr
         Some((addr, name)) if !name.is_empty() => (addr, name.to_owned()),
         _ => {
             return Err(TezosXRuntimeError::BadRequest(
-                "view name is required (URL: http://tezos/<kt1>/<view_name>)".into(),
+                "view name is required (URL: http://tezos/<address>/<view_name>)".into(),
             ));
         }
     };
 
-    // Views live only on originated contracts. Parse the address as
-    // KT1 directly (instead of as a generic `Contract`) so the
-    // "implicit address" path returns an informative error.
-    let destination = ContractKt1Hash::from_b58check(address_str).map_err(|e| {
+    let destination = Contract::from_b58check(address_str).map_err(|e| {
         TezosXRuntimeError::BadRequest(format!(
-            "views require an originated (KT1) destination, got {address_str}: {e}"
+            "Invalid Tezos address in URL: {address_str}: {e}"
         ))
     })?;
 
@@ -224,10 +219,7 @@ mod tests {
     #[test]
     fn view_url_parses_view_name() {
         let result = parse_view(&format!("http://tezos/{KT1}/my_view")).unwrap();
-        assert_eq!(
-            result.destination,
-            ContractKt1Hash::from_b58check(KT1).unwrap()
-        );
+        assert_eq!(result.destination, Contract::from_b58check(KT1).unwrap());
         assert_eq!(result.view_name, "my_view");
     }
 
@@ -246,8 +238,14 @@ mod tests {
     }
 
     #[test]
-    fn view_url_rejects_implicit_destination() {
-        assert!(parse_view(&format!("http://tezos/{TZ1}/any_view")).is_err());
+    fn view_url_accepts_implicit_destination() {
+        let result = parse_view(&format!("http://tezos/{TZ1}/any_view")).unwrap();
+        assert_eq!(result.destination, Contract::from_b58check(TZ1).unwrap());
+    }
+
+    #[test]
+    fn view_url_rejects_invalid_destination() {
+        assert!(parse_view("http://tezos/not_a_real_address/any_view").is_err());
     }
 
     #[test]
