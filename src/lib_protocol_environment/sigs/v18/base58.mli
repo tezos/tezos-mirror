@@ -37,12 +37,17 @@ val simple_encode : 'a encoding -> 'a -> string
     [Environment.Ed25519.Public_key_hash]. *)
 type data = ..
 
-(** Register a new encoding. The function might raise [Invalid_arg] if
-    the provided [prefix] overlaps with a previously registered
-    prefix. The [to_raw] and [of_raw] are the ad-hoc
+(** Register a new encoding. The [to_raw] and [of_raw] are the ad-hoc
     serialisation/deserialisation for the data. The [wrap] should wrap
     the deserialised value into the extensible sum-type [data] (see
-    the generic function [decode]). *)
+    the generic function [decode]).
+
+    @raise Invalid_argument if the encoded prefix of the new encoding is a
+    prefix of, or is prefixed by, the encoded prefix of an encoding already
+    registered with the same encoded length. Registering the same raw
+    [prefix] again with the same raw [length] is not ambiguous and is
+    accepted, even for another type. The check runs at registration, hence
+    when the protocol is loaded. *)
 val register_encoding :
   prefix:string ->
   length:int ->

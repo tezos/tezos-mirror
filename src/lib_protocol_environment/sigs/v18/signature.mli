@@ -30,6 +30,7 @@ type public_key_hash =
   | P256 of P256.Public_key_hash.t
   | Bls of Bls.Public_key_hash.t
   | Mldsa44 of Mldsa44.Public_key_hash.t
+  | Slhdsa of Slhdsa.Public_key_hash.t
   | Bls48 of Bls48.Public_key_hash.t
 
 type public_key =
@@ -38,6 +39,7 @@ type public_key =
   | P256 of P256.Public_key.t
   | Bls of Bls.Public_key.t
   | Mldsa44 of Mldsa44.Public_key.t
+  | Slhdsa of Slhdsa.Public_key.t
   | Bls48 of Bls48.Public_key.t
 
 type watermark =
@@ -52,12 +54,14 @@ type signature =
   | P256 of P256.t
   | Bls of Bls.t
   | Mldsa44 of Mldsa44.t
+  | Slhdsa of Slhdsa.t
   | Bls48 of Bls48.t
   | Unknown of Bytes.t
 
 type prefix =
   | Bls_prefix of Bytes.t
   | Mldsa44_prefix of Bytes.t
+  | Slhdsa_prefix of Bytes.t
   | Bls48_prefix of Bytes.t
 
 include
@@ -70,7 +74,10 @@ include
 
 val size : t -> int
 
-val pop_verify : Bls.Public_key.t -> Bytes.t -> bool
+(** [pop_verify pk ?msg proof] checks that [proof] is a BLS proof of
+    possession of the secret key of [pk] over [msg], or over [pk] itself
+    when [msg] is not given. *)
+val pop_verify : Bls.Public_key.t -> ?msg:Bytes.t -> Bytes.t -> bool
 
 (** [pop_verify_bls48 pk ?msg proof] checks that [proof] is a proof of
     possession of the secret key of the BLS48-581 public key [pk] over the

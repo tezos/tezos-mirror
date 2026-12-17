@@ -108,7 +108,7 @@ module Public_key = struct
     let title = title
 
     (* Decoded lazily, like signatures: decoding a key from an operation
-       does not check its point, which costs about 0.4 ms. *)
+       does not check its point, which costs about 0.65 ms. *)
     let raw_encoding =
       let open Data_encoding in
       conv to_bytes unsafe_pk_of_bytes (Fixed.bytes (size ()))

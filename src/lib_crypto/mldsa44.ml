@@ -247,9 +247,15 @@ let size = Ml_dsa_44.signature_size
 
 let to_bytes s = Bytes.copy s
 
+(* Comparisons of large signatures without a copy: the buffer of [s] is only
+   read, never retained. *)
+let with_bytes s f = f s
+
 let to_string s = Bytes.to_string (to_bytes s)
 
-let of_bytes_opt s = if Bytes.length s = size then Some s else None
+(* A copy: the signature must not share the buffer of its caller, which
+   may mutate it (e.g. after inserting it in an ordered collection). *)
+let of_bytes_opt s = if Bytes.length s = size then Some (Bytes.copy s) else None
 
 let of_string_opt s = of_bytes_opt (Bytes.of_string s)
 
