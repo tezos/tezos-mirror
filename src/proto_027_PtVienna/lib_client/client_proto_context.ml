@@ -903,33 +903,17 @@ let upgrade_acknowledgment cctxt ~chain ~source ~rescue_key =
    key [rescue_key]: the address of the upgrader and (if [sign_acknowledgment]
    can sign) the proof of possession of [rescue_key] and the acknowledgment, and
    the pinned block (see {!pin_block}) where it was checked. The key of
-   [source] must be revealed when [require_revealed]. The acknowledgment is signed
-   first: it fails first if the key of [source] cannot sign. *)
-let prepare_upgrade cctxt ~chain ~block ~require_revealed ~source ~rescue_key
-    ~sign_acknowledgment =
+   [source] need not be revealed. The acknowledgment is signed first: it fails
+   first if the key of [source] cannot sign. *)
+let prepare_upgrade cctxt ~chain ~block ~source ~rescue_key ~sign_acknowledgment
+    =
   let open Lwt_result_syntax in
   let*? () = check_rescue_key rescue_key in
-  (* The reveal is checked at the block where the operation is
-     simulated. *)
   let* ((block, _branch) as pinned) = pin_block cctxt ~chain ~block in
   let* () =
     match Implicit_account_repr.to_pkh_opt source with
     | Some _ -> return_unit
     | None -> failwith "a tza account is a stateful account already"
-  in
-  let* () =
-    if require_revealed then
-      let* manager_key =
-        Plugin.Alpha_services.Contract.manager_key cctxt (chain, block) source
-      in
-      match manager_key with
-      | Some _ -> return_unit
-      | None ->
-          failwith
-            "the key of %s must be revealed before it upgrades to a stateful \
-             account"
-            (Implicit_account_repr.to_b58check source)
-    else return_unit
   in
   let* upgrader =
     Plugin.Alpha_services.Contract.upgrader_contract_hash cctxt (chain, block)
@@ -1035,14 +1019,7 @@ let upgrade_parameter cctxt ~chain ~block ~source ~rescue_key
                         (Implicit_account_repr.to_b58check source))))
   in
   let* upgrader, proof_and_acknowledgment, _pinned =
-    prepare_upgrade
-      cctxt
-      ~chain
-      ~block
-      ~require_revealed:false
-      ~source
-      ~rescue_key
-      ~sign_acknowledgment
+    prepare_upgrade cctxt ~chain ~block ~source ~rescue_key ~sign_acknowledgment
   in
   return
     ( upgrader,
@@ -1057,7 +1034,9 @@ let upgrade_parameter cctxt ~chain ~block ~source ~rescue_key
 (* Upgrade the implicit account [source] to a stateful account holding its own
    key, keeping its address: a call to the upgrader, as any wallet able to call
    a smart contract can make, with the acknowledgment of the account signed by
-   its key. It is signed by its manager key, which must be revealed. *)
+   its key. It is signed by its manager key. If this key is not revealed yet
+   and no [fee] is given, the operation reveals it first, in the same
+   batch. *)
 let upgrade_account cctxt ~chain ~block ?confirmations ?dry_run ?verbose_signing
     ?simulation ?fee ~source ~rescue_key ~fee_parameter () =
   let open Lwt_result_syntax in
@@ -1081,14 +1060,7 @@ let upgrade_account cctxt ~chain ~block ?confirmations ?dry_run ?verbose_signing
         (Implicit_account_repr.to_b58check source)
   in
   let* upgrader, proof_and_acknowledgment, (block, branch) =
-    prepare_upgrade
-      cctxt
-      ~chain
-      ~block
-      ~require_revealed:true
-      ~source
-      ~rescue_key
-      ~sign_acknowledgment
+    prepare_upgrade cctxt ~chain ~block ~source ~rescue_key ~sign_acknowledgment
   in
   let* rescue_proof, acknowledgment =
     match proof_and_acknowledgment with

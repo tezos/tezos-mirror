@@ -376,12 +376,13 @@ val upgrade_parameter :
   (Contract_hash.t * string option) tzresult Lwt.t
 
 (** [upgrade_account ... ~source ~rescue_key ()] upgrades the implicit
-    account [source], whose key must be revealed, to a stateful account
+    account [source] to a stateful account
     holding its key (as [default]), with the SLH-DSA rescue key
     [rescue_key],
     keeping its address: it calls the [%upgrade] entrypoint of the
     upgrader (see {!upgrade_parameter}), with the acknowledgment signed by its
-    key. *)
+    key. If the key of [source] is not revealed and no [fee] is given, the
+    operation reveals it first, in the same batch. *)
 val upgrade_account :
   #Protocol_client_context.full ->
   chain:Shell_services.chain ->
