@@ -10744,7 +10744,6 @@ mod tests {
         use std::collections::HashMap;
         use tezos_crypto_rs::hash::ChainId;
         use tezos_crypto_rs::signature::Signature;
-        use tezos_data_encoding::enc::BinWriter;
         use tezos_tezlink::operation_result::{StatefulAccountError, UpgraderError};
 
         const UPGRADER: &str = "KT1UpgradeToStatefuLAccountNow2YZN5k";
@@ -10987,8 +10986,7 @@ mod tests {
             pkh: &PublicKeyHash,
             rescue_key: &PublicKey,
         ) -> String {
-            let statement =
-                consent_statement(pkh, &chain_id(), &rescue_key.to_bytes().unwrap());
+            let statement = consent_statement(pkh, &chain_id(), rescue_key);
             Signature::from(signer.sk.sign(consent_bytes(&statement).unwrap()).unwrap())
                 .to_base58_check()
         }
@@ -11123,6 +11121,22 @@ mod tests {
                 .balance(rk.tez_accounts())
                 .unwrap();
             assert_eq!(balance.as_u64(), 1000 - 15 - KEYRING_BYTES);
+        }
+
+        // The call of the test vector of L1, with the acknowledgment that its
+        // client signed.
+        #[test]
+        fn an_upgrade_signed_for_l1_is_applied() {
+            let mut host = MockKernelHost::default();
+            let mut rk = rk_with(&mut host, account());
+            let call = upgrade_call(
+                &rescue_key(),
+                RESCUE_KEY_PROOF,
+                "edsigtfgR3muf1cEePNoy8UehqHegR6HP7ApNfT4jmuZuvZruQxbbca9VMwgcv7kXeQoMwdBnk5hxytKnuZFWNDD8KWUMG5n6M2",
+            );
+            let receipt = apply_call(&mut rk, account(), call);
+            assert!(success(&receipt).is_some(), "{receipt:?}");
+            assert!(keyring(&rk, &account()).is_some());
         }
 
         #[test]

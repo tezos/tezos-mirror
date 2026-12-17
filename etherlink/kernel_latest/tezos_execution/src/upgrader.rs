@@ -13,7 +13,6 @@ use mir::ast::{AddressHash, TypedValue};
 use mir::context::CtxTrait;
 use tezos_crypto_rs::public_key::PublicKey;
 use tezos_crypto_rs::signature::Signature;
-use tezos_data_encoding::enc::{BinError, BinWriter};
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezos_tezlink::key_name::{DEFAULT_KEY_NAME, RESCUE_KEY_NAME};
 use tezos_tezlink::operation_result::{
@@ -75,10 +74,6 @@ fn check_call<'a>(ctx: &impl CtxTrait<'a>) -> Result<(), UpgraderError> {
     Ok(())
 }
 
-fn encoding_error(error: BinError) -> TransferError {
-    TransferError::MichelineSerializationError(error.to_string())
-}
-
 /// Returns the revealed key of `account`, which has no keyring.
 fn upgradable_key<'host, Host: KeySpaceLoader + 'host>(
     ctx: &mut impl HasCrossRuntime<'host, Host>,
@@ -132,7 +127,6 @@ pub(crate) fn upgrade<'a, 'host, Host: KeySpaceLoader + 'host>(
     let account = implicit_from_public_key_hash(&source)?;
     let key = upgradable_key(ctx, &account)?;
 
-    let rescue_key_bytes = rescue_key.to_bytes().map_err(encoding_error)?;
     let operation_gas = ctx.operation_gas();
     if !check_consent(
         operation_gas,
@@ -140,7 +134,7 @@ pub(crate) fn upgrade<'a, 'host, Host: KeySpaceLoader + 'host>(
         &acknowledgment,
         &source,
         &chain_id,
-        &rescue_key_bytes,
+        &rescue_key,
     )? {
         return Err(UpgraderError::InvalidAcknowledgmentSignature { source }.into());
     }
