@@ -3,7 +3,7 @@
   "info": {
     "title": "Octez RPC",
     "description": "The RPC API served by the Octez node.",
-    "version": "Octez 24.0~rc1+dev (build: 0) (991d8266)"
+    "version": "Octez 2222.0+dev (build: 0) (34418d23)"
   },
   "paths": {
     "/bls/aggregate_proofs": {
@@ -1340,6 +1340,14 @@
                             }
                           ]
                         },
+                        "max-request-body-size": {
+                          "description": "The maximum size, in bytes, of an RPC request body the server will read into memory. Requests whose body exceeds this size are rejected with HTTP 413 before routing or ACL checks are performed. This bounds request-ingestion memory use regardless of what the client declares or sends.",
+                          "oneOf": [
+                            {
+                              "$ref": "#/components/schemas/int64"
+                            }
+                          ]
+                        },
                         "enable-http-cache-headers": {
                           "description": "Enables HTTP cache headers in the RPC response. When enabled, 'Cache-control' will be present with 'max-age' in the response header of relative queries (eg. head, head-n, head~n). The 'max-age' value indicates the duration of which the returned response is cacheable. It is an estimate of the remaining duration of the current round based on when the block was forged. Enabling this feature adds a performance overhead to all queries hence you should only do so if you are running the RPC server behind a caching server. The feature is implemented based on RFC9111 hence useful for reverse proxies with auto-caching mechanism.",
                           "type": "boolean"
@@ -1955,6 +1963,41 @@
                       "type": "array",
                       "items": {
                         "$ref": "#/components/schemas/unistring"
+                      }
+                    },
+                    "profiling": {
+                      "description": "Configuration of profiling output",
+                      "type": "object",
+                      "properties": {
+                        "days-kept": {
+                          "description": "Number of days of profiling results to keep. Older profiling files are automatically deleted during daily rotation.",
+                          "type": "integer",
+                          "minimum": -1073741824,
+                          "maximum": 1073741823
+                        },
+                        "verbosity": {
+                          "description": "Per-profiler verbosity rules. Same format as the PROFILING environment variable, e.g. \"chain_validator->debug;rpc_server->notice\". When set, overrides the PROFILING environment variable.",
+                          "oneOf": [
+                            {
+                              "$ref": "#/components/schemas/unistring"
+                            }
+                          ]
+                        },
+                        "backends": {
+                          "description": "List of profiling backends to enable, e.g. [\"txt\", \"json\"]. When set, overrides the PROFILING_BACKENDS environment variable.",
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/unistring"
+                          }
+                        },
+                        "output-dir": {
+                          "description": "Override the profiling output directory. When set, overrides the PROFILING_OUTPUT_DIR environment variable.",
+                          "oneOf": [
+                            {
+                              "$ref": "#/components/schemas/unistring"
+                            }
+                          ]
+                        }
                       }
                     }
                   }
@@ -9246,6 +9289,34 @@
                               },
                               "required": [
                                 "beta_dev"
+                              ]
+                            },
+                            {
+                              "title": "Pre",
+                              "type": "object",
+                              "properties": {
+                                "pre": {
+                                  "type": "integer",
+                                  "minimum": -1073741824,
+                                  "maximum": 1073741823
+                                }
+                              },
+                              "required": [
+                                "pre"
+                              ]
+                            },
+                            {
+                              "title": "Pre_dev",
+                              "type": "object",
+                              "properties": {
+                                "pre_dev": {
+                                  "type": "integer",
+                                  "minimum": -1073741824,
+                                  "maximum": 1073741823
+                                }
+                              },
+                              "required": [
+                                "pre_dev"
                               ]
                             }
                           ]

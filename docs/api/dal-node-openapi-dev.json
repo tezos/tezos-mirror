@@ -3,7 +3,7 @@
   "info": {
     "title": "Octez DAL Node RPC",
     "description": "The RPC API for the Octez DAL node.",
-    "version": "Octez 24.0~rc1+dev (build: 0) (991d8266)"
+    "version": "Octez 2222.0+dev (build: 0) (34418d23)"
   },
   "paths": {
     "/health": {
@@ -2686,6 +2686,21 @@
                         "kind",
                         "backfill_payload"
                       ]
+                    },
+                    {
+                      "title": "heartbeat",
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "heartbeat"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ]
                     }
                   ]
                 }
@@ -3246,7 +3261,7 @@
         ]
       },
       "Signature.Public_key_hash": {
-        "title": "A Ed25519, Secp256k1, P256, BLS or Mldsa44 public key hash (Base58Check-encoded)",
+        "title": "A Ed25519, Secp256k1, P256, BLS, Mldsa44, SLH-DSA or BLS48 public key hash (Base58Check-encoded)",
         "oneOf": [
           {
             "$ref": "#/components/schemas/unistring"
