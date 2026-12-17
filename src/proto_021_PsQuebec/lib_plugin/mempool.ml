@@ -808,7 +808,13 @@ let sources_from_operation ctxt
     ({shell = _; protocol_data = Operation_data {contents; _}} : Main.operation)
     =
   let open Lwt_syntax in
-  let map_pkh_env = List.map Tezos_crypto.Signature.Of_V1.public_key_hash in
+  (* The shell identifies sources by account hash: this protocol has no
+     tza accounts, so every source is a public key hash. *)
+  let map_pkh_env =
+    List.map (fun pkh ->
+        Tezos_crypto.Hashed.Account_hash.of_pkh
+          (Tezos_crypto.Signature.Of_V1.public_key_hash pkh))
+  in
   match contents with
   | Single (Failing_noop _) -> return_nil
   | Single (Preattestation consensus_content)

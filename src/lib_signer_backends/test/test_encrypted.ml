@@ -12,7 +12,7 @@
     Component:    Remote-signature Backends
     Invocation:   dune exec src/lib_signer_backends/test/main.exe \
                   -- --file test_encrypted.ml
-    Subject:      On secret keys and URIs.
+    Subject:      On secret keys and URIs, and signing with them.
 *)
 
 open Error_monad
@@ -98,6 +98,14 @@ let fake_ctx () : Client_context.io_wallet =
     method with_lock : 'a. (unit -> 'a Lwt.t) -> 'a Lwt.t = fun f -> f ()
 
     method write :
+        'a.
+        string ->
+        'a ->
+        'a Data_encoding.t ->
+        unit Tezos_base.TzPervasives.tzresult Lwt.t =
+      fun _ _ _ -> Lwt.return_ok ()
+
+    method write_durable :
         'a.
         string ->
         'a ->
@@ -246,10 +254,188 @@ let test_vectors _switch () =
   | Ok _ -> Lwt.return_unit
   | Error _ -> Lwt.fail_with "test_vectors"
 
+(* A context which answers password prompts from [answers] (and counts
+   them), with the passwords [file_passwords] of a password file. *)
+let counting_ctx ?(file_passwords = []) ~multiple ~answers () =
+  let prompts = ref 0 in
+  let answers = ref answers in
+  let ctx : Client_context.io_wallet =
+    object
+      inherit Client_context.simple_printer (fun _ _ -> Lwt.return_unit)
+
+      method prompt : type a.
+          (a, string tzresult) Client_context.lwt_format -> a =
+        Format.kasprintf (fun _ -> Lwt.return_ok "")
+
+      method prompt_password : type a.
+          (a, Bytes.t tzresult) Client_context.lwt_format -> a =
+        Format.kasprintf (fun _ ->
+            incr prompts ;
+            match !answers with
+            | answer :: rest ->
+                answers := rest ;
+                Lwt.return_ok (Bytes.of_string answer)
+            | [] -> Lwt.return (error_with "no password left"))
+
+      method multiple_password_retries = multiple
+
+      method get_base_dir = ""
+
+      method load :
+          'a.
+          string ->
+          default:'a ->
+          'a Data_encoding.t ->
+          'a Tezos_base.TzPervasives.tzresult Lwt.t =
+        fun _ ~default _ -> Lwt.return_ok default
+
+      method load_passwords =
+        match file_passwords with
+        | [] -> None
+        | passwords -> Some (Lwt_stream.of_list passwords)
+
+      method read_file _ = Lwt.return_ok ""
+
+      method with_lock : 'a. (unit -> 'a Lwt.t) -> 'a Lwt.t = fun f -> f ()
+
+      method write :
+          'a.
+          string ->
+          'a ->
+          'a Data_encoding.t ->
+          unit Tezos_base.TzPervasives.tzresult Lwt.t =
+        fun _ _ _ -> Lwt.return_ok ()
+
+      method write_durable :
+          'a.
+          string ->
+          'a ->
+          'a Data_encoding.t ->
+          unit Tezos_base.TzPervasives.tzresult Lwt.t =
+        fun _ _ _ -> Lwt.return_ok ()
+
+      method last_modification_time : string -> float option tzresult Lwt.t =
+        fun _ -> Lwt_result_syntax.return_none
+    end
+  in
+  (ctx, prompts)
+
+(* [Encrypted.decrypt_bytes] (for the seeds of rescue keys) uses the
+   passwords of the password file, remembers the passwords entered, and
+   asks at most three times, or once without [multiple_password_retries].
+   Each case uses its own password: known passwords are kept for the
+   process. *)
+let test_decrypt_bytes _switch () =
+  let open Lwt_syntax in
+  let secret = Bytes.of_string "a 32-byte seed of a rescue key.." in
+  let encrypt password =
+    let ctx, _ = counting_ctx ~multiple:true ~answers:[password; password] () in
+    let* r = Encrypted.encrypt_bytes ctx secret in
+    match r with
+    | Ok payload -> return payload
+    | Error _ -> Lwt.fail_with "encrypt_bytes"
+  in
+  let decrypt ?file_passwords ~multiple ~answers payload =
+    let ctx, prompts = counting_ctx ?file_passwords ~multiple ~answers () in
+    let+ r = Encrypted.decrypt_bytes ctx ~name:"test" payload in
+    (r, !prompts)
+  in
+  (* The password file: no prompt. *)
+  let* payload = encrypt "file-password" in
+  let* r, prompts =
+    decrypt ~file_passwords:["file-password"] ~multiple:true ~answers:[] payload
+  in
+  let* () =
+    match r with
+    | Ok s when Bytes.equal s secret && prompts = 0 -> return_unit
+    | _ -> Lwt.fail_with "the password file was not used"
+  in
+  (* Loading the same password file again adds no password. *)
+  let known = Encrypted.Internal_for_tests.known_passwords_count () in
+  let* r, _ =
+    decrypt ~file_passwords:["file-password"] ~multiple:true ~answers:[] payload
+  in
+  let* () =
+    match r with
+    | Ok _ when Encrypted.Internal_for_tests.known_passwords_count () = known ->
+        return_unit
+    | _ -> Lwt.fail_with "a password of the password file was duplicated"
+  in
+  (* With multiple retries: three attempts at most, the third may succeed. *)
+  let* payload3 = encrypt "third-password" in
+  let* r, prompts =
+    decrypt ~multiple:true ~answers:["a"; "b"; "c"; "third-password"] payload3
+  in
+  let* () =
+    match r with
+    | Error _ when prompts = 3 -> return_unit
+    | _ -> Lwt.fail_with "more than three attempts"
+  in
+  let* r, prompts =
+    decrypt ~multiple:true ~answers:["a"; "b"; "third-password"] payload3
+  in
+  let* () =
+    match r with
+    | Ok s when Bytes.equal s secret && prompts = 3 -> return_unit
+    | _ -> Lwt.fail_with "the third attempt did not succeed"
+  in
+  (* A single attempt without multiple retries. *)
+  let* payload = encrypt "single-password" in
+  let* r, prompts =
+    decrypt ~multiple:false ~answers:["wrong"; "single-password"] payload
+  in
+  let* () =
+    match r with
+    | Error _ when prompts = 1 -> return_unit
+    | _ -> Lwt.fail_with "more than one attempt without retries"
+  in
+  (* Three attempts with multiple retries; the password is then known. *)
+  let* r, prompts =
+    decrypt ~multiple:true ~answers:["wrong"; "single-password"] payload
+  in
+  let* () =
+    match r with
+    | Ok s when Bytes.equal s secret && prompts = 2 -> return_unit
+    | _ -> Lwt.fail_with "the password was not retried"
+  in
+  let* other = encrypt "single-password" in
+  let* r, prompts = decrypt ~multiple:true ~answers:[] other in
+  match r with
+  | Ok s when Bytes.equal s secret && prompts = 0 -> return_unit
+  | _ -> Lwt.fail_with "the password entered was not remembered"
+
+(* [Client_keys.sign] signs with the keys of every scheme, including the
+   schemes which signature version 3 does not support (SLH-DSA): they are
+   signed with version 4. *)
+let test_sign_all_algos _switch () =
+  let open Lwt_syntax in
+  Client_keys.register_signer (module Unencrypted) ;
+  let ctx, _ = counting_ctx ~multiple:false ~answers:[] () in
+  let msg = Bytes.of_string "a message" in
+  let* r =
+    List.iter_es
+      (fun algo ->
+        let open Lwt_result_syntax in
+        let _, pk, sk = Tezos_crypto.Signature.generate_key ~algo () in
+        let*? sk_uri = Unencrypted.make_sk sk in
+        let* signature = Client_keys.sign ctx sk_uri msg in
+        if Tezos_crypto.Signature.check pk signature msg then return_unit
+        else
+          failwith
+            "invalid signature of a %s key"
+            (Tezos_crypto.Signature.Public_key.to_b58check pk))
+      Tezos_crypto.Signature.algos
+  in
+  match r with
+  | Ok () -> return_unit
+  | Error e -> Lwt.fail_with (Format.asprintf "%a" pp_print_trace e)
+
 let tests =
   [
     Alcotest_lwt.test_case "random_roundtrip" `Quick test_random;
     Alcotest_lwt.test_case "vectors_decrypt" `Quick test_vectors;
+    Alcotest_lwt.test_case "decrypt_bytes" `Quick test_decrypt_bytes;
+    Alcotest_lwt.test_case "sign_all_algos" `Quick test_sign_all_algos;
   ]
 
 let () =

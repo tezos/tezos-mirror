@@ -73,6 +73,8 @@ module Signer_implementation : Client_keys.SIGNER = struct
 
   let list_known_keys _ = Lwt_result_syntax.tzfail NoLedgerSupport
 
+  let key_proof ~subject:_ _sk_uri = Lwt_result_syntax.tzfail NoLedgerSupport
+
   let bls_prove_possession ?override_pk:_ _sk_uri =
     Lwt_result_syntax.tzfail NoLedgerSupport
 

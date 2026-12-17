@@ -36,6 +36,8 @@ type Tezos_crypto.Base58.data += Encrypted_bls12_381 of Bytes.t
 
 type Tezos_crypto.Base58.data += Encrypted_mldsa44 of Bytes.t
 
+type Tezos_crypto.Base58.data += Encrypted_slhdsa of Bytes.t
+
 type Tezos_crypto.Base58.data += Encrypted_bls48_581 of Bytes.t
 
 type encrypted_sk = Encrypted_sk of Signature.algo
@@ -73,6 +75,8 @@ module Raw = struct
     | Encrypted_sk Signature.Mldsa44 ->
         Tezos_crypto.Crypto_box.tag_length
         + Octez_ml_dsa.Ml_dsa_44.(signing_key_size + verification_key_size)
+    | Encrypted_sk Signature.Slhdsa ->
+        Tezos_crypto.Crypto_box.tag_length + Signature.Slhdsa.secret_key_size
 
   let pbkdf ~salt ~password =
     Pbkdf.SHA512.pbkdf2 ~count:32768 ~dk_len:32l ~salt ~password
@@ -105,6 +109,10 @@ module Raw = struct
       | Decrypted_sk (Mldsa44 sk) ->
           Data_encoding.Binary.to_bytes_exn
             Signature.Mldsa44.Secret_key.encoding
+            sk
+      | Decrypted_sk (Slhdsa sk) ->
+          Data_encoding.Binary.to_bytes_exn
+            Signature.Slhdsa.Secret_key.encoding
             sk
     in
     Bytes.cat salt (Tezos_crypto.Crypto_box.Secretbox.secretbox key msg nonce)
@@ -196,6 +204,19 @@ module Raw = struct
             failwith
               "Corrupted wallet, deciphered key is not a valid ML-DSA-44 \
                secret key")
+    | Some bytes, Encrypted_sk Signature.Slhdsa -> (
+        match
+          Data_encoding.Binary.of_bytes_opt
+            Signature.Slhdsa.Secret_key.encoding
+            bytes
+        with
+        | Some sk ->
+            return_some
+              (Decrypted_sk (Slhdsa sk : Tezos_crypto.Signature.Secret_key.t))
+        | None ->
+            failwith
+              "Corrupted wallet, deciphered key is not a valid SLH-DSA secret \
+               key")
 end
 
 module Encodings = struct
@@ -289,6 +310,19 @@ module Encodings = struct
         if String.length buf <> length then None else Some (Bytes.of_string buf))
       ~wrap:(fun sk -> Encrypted_mldsa44 sk)
 
+  let slhdsa =
+    let length =
+      Signature.Slhdsa.secret_key_size + Tezos_crypto.Crypto_box.tag_length
+      + Raw.salt_len
+    in
+    Tezos_crypto.Base58.register_encoding
+      ~prefix:Tezos_crypto.Base58.Prefix.slhdsa_encrypted_secret_key
+      ~length
+      ~to_raw:(fun sk -> Bytes.to_string sk)
+      ~of_raw:(fun buf ->
+        if String.length buf <> length then None else Some (Bytes.of_string buf))
+      ~wrap:(fun sk -> Encrypted_slhdsa sk)
+
   let () =
     Tezos_crypto.Base58.check_encoded_prefix ed25519 "edesk" 88 ;
     Tezos_crypto.Base58.check_encoded_prefix secp256k1 "spesk" 88 ;
@@ -296,6 +330,7 @@ module Encodings = struct
     Tezos_crypto.Base58.check_encoded_prefix bls12_381 "BLesk" 88 ;
     Tezos_crypto.Base58.check_encoded_prefix secp256k1_scalar "seesk" 93 ;
     Tezos_crypto.Base58.check_encoded_prefix mldsa44 "mdesk" 5332 ;
+    Tezos_crypto.Base58.check_encoded_prefix slhdsa "SLesk" 131 ;
     Tezos_crypto.Base58.check_encoded_prefix bls48_581 "B8esk" 133
 end
 
@@ -353,7 +388,10 @@ let password_file_load ctxt =
   | Some stream ->
       let* () =
         Lwt_stream.iter
-          (fun p -> passwords := Bytes.of_string p :: !passwords)
+          (fun p ->
+            let p = Bytes.of_string p in
+            if not (List.mem ~equal:Bytes.equal p !passwords) then
+              passwords := p :: !passwords)
           stream
       in
       return_ok_unit
@@ -383,6 +421,8 @@ let decrypt_payload cctxt ?name encrypted_sk =
         return (Encrypted_sk Signature.Bls, encrypted_sk)
     | Some (Encrypted_mldsa44 encrypted_sk) ->
         return (Encrypted_sk Signature.Mldsa44, encrypted_sk)
+    | Some (Encrypted_slhdsa encrypted_sk) ->
+        return (Encrypted_sk Signature.Slhdsa, encrypted_sk)
     | Some (Encrypted_bls48_581 encrypted_sk) ->
         return (Encrypted_sk Signature.Bls48, encrypted_sk)
     | _ -> failwith "Not a Base58Check-encoded encrypted key"
@@ -452,6 +492,7 @@ let common_encrypt sk password =
     | Decrypted_sk (P256 _) -> Encodings.p256
     | Decrypted_sk (Bls _) -> Encodings.bls12_381
     | Decrypted_sk (Mldsa44 _) -> Encodings.mldsa44
+    | Decrypted_sk (Slhdsa _) -> Encodings.slhdsa
     | Decrypted_sk (Bls48 _) -> Encodings.bls48_581
   in
   Tezos_crypto.Base58.simple_encode encoding payload
@@ -512,6 +553,70 @@ module Sapling_raw = struct
       ~of_raw:(decrypt ~password)
       ~wrap:(fun x -> Data x)
 end
+
+(* Password encryption of arbitrary secrets (e.g. the seeds of rescue
+   keys), with the same scheme as secret keys: a random salt, a key derived
+   from the password by PBKDF2, and a secret box. *)
+module Bytes_raw = struct
+  let salt_len = 8
+
+  let nonce = Tezos_crypto.Crypto_box.zero_nonce
+
+  let pbkdf ~salt ~password =
+    Pbkdf.SHA512.pbkdf2 ~count:32768 ~dk_len:32l ~salt ~password
+
+  let encrypt ~password msg =
+    let salt = Tezos_crypto.Hacl.Rand.gen salt_len in
+    let key =
+      Tezos_crypto.Crypto_box.Secretbox.unsafe_of_bytes (pbkdf ~salt ~password)
+    in
+    Bytes.cat salt (Tezos_crypto.Crypto_box.Secretbox.secretbox key msg nonce)
+
+  let decrypt ~password payload =
+    let len = Bytes.length payload in
+    if len < salt_len + Tezos_crypto.Crypto_box.tag_length then None
+    else
+      let salt = Bytes.sub payload 0 salt_len in
+      let box = Bytes.sub payload salt_len (len - salt_len) in
+      let key =
+        Tezos_crypto.Crypto_box.Secretbox.unsafe_of_bytes
+          (pbkdf ~salt ~password)
+      in
+      Tezos_crypto.Crypto_box.Secretbox.secretbox_open key box nonce
+end
+
+let encrypt_bytes cctxt msg =
+  let open Lwt_result_syntax in
+  let* password = read_password cctxt in
+  return (Bytes_raw.encrypt ~password msg)
+
+(* As for secret keys: the passwords of the password file, and those already
+   entered, are tried first; then the password is asked (three times at most
+   if [multiple_password_retries]), and remembered. *)
+let decrypt_bytes (cctxt : #Client_context.io_wallet) ~name payload =
+  let open Lwt_result_syntax in
+  let* () = password_file_load cctxt in
+  match
+    List.find_map
+      (fun password -> Bytes_raw.decrypt ~password payload)
+      !passwords
+  with
+  | Some msg -> return msg
+  | None ->
+      let rec loop retries =
+        let* password =
+          cctxt#prompt_password "Enter password to decrypt %s: " name
+        in
+        match Bytes_raw.decrypt ~password payload with
+        | Some msg ->
+            passwords := password :: !passwords ;
+            return msg
+        | None when retries > 1 ->
+            let*! () = cctxt#message "Wrong password." in
+            loop (retries - 1)
+        | None -> failwith "Could not decrypt %s: wrong password." name
+      in
+      loop (if cctxt#multiple_password_retries then 3 else 1)
 
 let encrypt_sapling_key cctxt sk =
   let open Lwt_result_syntax in
@@ -640,6 +745,11 @@ struct
 
   let supports_deterministic_nonces _ = Lwt_result_syntax.return_true
 
+  let key_proof ~subject sk_uri =
+    let open Lwt_result_syntax in
+    let+ sk = decrypt C.cctxt sk_uri in
+    Client_keys.sign_key_proof ~subject sk
+
   let bls_prove_possession ?override_pk sk_uri =
     let open Lwt_result_syntax in
     let* sk = decrypt C.cctxt sk_uri in
@@ -658,8 +768,12 @@ struct
     match sk with
     | Bls48 sk ->
         return @@ Signature.Bls48.of_bytes_exn (Signature.Bls48.pop_prove sk)
-    | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ ->
+    | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Slhdsa _ ->
         Error_monad.failwith
           "A BLS48-581 proof of possession can only be requested for BLS48-581 \
            keys."
+end
+
+module Internal_for_tests = struct
+  let known_passwords_count () = List.length !passwords
 end

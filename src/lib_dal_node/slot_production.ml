@@ -220,8 +220,8 @@ let check_publish_crosses_migration ctxt ~published_level =
       else return_false
 
 module Tests = struct
-  let publish_slot_using_client ctxt cctxt block_level slot_index secret_key
-      slot_content (module Plugin : Dal_plugin.T) =
+  let publish_slot_using_client ?source ctxt cctxt block_level slot_index
+      secret_key slot_content (module Plugin : Dal_plugin.T) =
     let open Lwt_result_syntax in
     (* [block_level] is the finalized block level (L1 head - 2). The injected
        operation will appear on chain at L1 head + 1 = block_level + 3. *)
@@ -236,8 +236,11 @@ module Tests = struct
         produce_commitment_and_proof ctxt '\000' slot_content
       in
       let source =
-        Signature.Public_key.hash
-        @@ Signature.Secret_key.to_public_key secret_key
+        match source with
+        | Some source -> source
+        | None ->
+            Signature.Public_key.hash
+            @@ Signature.Secret_key.to_public_key secret_key
       in
       let*! res =
         Plugin.publish

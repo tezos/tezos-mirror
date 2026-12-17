@@ -35,7 +35,8 @@ let algo_param () =
   let open Lwt_result_syntax in
   Tezos_clic.parameter
     ~autocomplete:(fun _ ->
-      return ["ed25519"; "secp256k1"; "p256"; "bls"; "mldsa44"; "bls48"])
+      return
+        ["ed25519"; "secp256k1"; "p256"; "bls"; "mldsa44"; "slhdsa"; "bls48"])
     (fun _ name ->
       match name with
       | "ed25519" -> return Signature.Ed25519
@@ -43,11 +44,12 @@ let algo_param () =
       | "p256" -> return Signature.P256
       | "bls" -> return Signature.Bls
       | "mldsa44" -> return Signature.Mldsa44
+      | "slhdsa" -> return Signature.Slhdsa
       | "bls48" -> return Signature.Bls48
       | name ->
           failwith
             "Unknown signature algorithm (%s). Available: 'ed25519', \
-             'secp256k1', 'p256', 'bls', 'mldsa44' or 'bls48'"
+             'secp256k1', 'p256', 'bls', 'mldsa44', 'slhdsa' or 'bls48'"
             name)
 
 let sig_algo_arg =
@@ -55,9 +57,28 @@ let sig_algo_arg =
     ~doc:"use custom signature algorithm"
     ~long:"sig"
     ~short:'s'
-    ~placeholder:"ed25519|secp256k1|p256|bls|mldsa44|bls48"
+    ~placeholder:"ed25519|secp256k1|p256|bls|mldsa44|slhdsa|bls48"
     ~default:"ed25519"
     (algo_param ())
+
+let seed_arg =
+  Tezos_clic.arg
+    ~doc:
+      ("hexadecimal seed from which the keys are derived (exactly 32 bytes; \
+        random if omitted). Anyone who knows the seed knows the secret key. "
+     ^ Client_keys.seed_parameter_doc)
+    ~long:"seed"
+    ~placeholder:"file:<path>|-|hex"
+    (Client_keys.seed_parameter ~size:32 ())
+
+(* Some seeds yield no key for some schemes (e.g. an ECDSA scalar out of
+   range): report it instead of raising. *)
+let generate_key ~algo ?seed () =
+  let open Lwt_result_syntax in
+  match Signature.generate_key ~algo ?seed () with
+  | key -> return key
+  | exception (Invalid_argument _ | Failure _) ->
+      failwith "this seed does not yield a valid key: use another seed"
 
 let algo_to_prefix algo =
   let open Signature in
@@ -67,6 +88,7 @@ let algo_to_prefix algo =
   | P256 -> "tz3"
   | Bls -> "tz4"
   | Mldsa44 -> "tz5"
+  | Slhdsa -> "tz6"
   | Bls48 -> "tz7"
 
 let gen_keys_containing ?(encrypted = false) ?(prefix = false)
@@ -455,16 +477,20 @@ let commands network : Client_context.full Tezos_clic.command list =
         command
           ~group
           ~desc:"Generate a pair of keys."
-          (args3
+          (args4
              (Secret_key.force_switch ())
              sig_algo_arg
-             (unencrypted_switch ()))
+             (unencrypted_switch ())
+             seed_arg)
           (prefixes ["gen"; "keys"] @@ Secret_key.fresh_alias_param @@ stop)
-          (fun (force, algo, unencrypted) name (cctxt : Client_context.full) ->
+          (fun (force, algo, unencrypted, seed)
+               name
+               (cctxt : Client_context.full)
+             ->
             let* name =
               Secret_key.of_fresh ~show_existing_key:false cctxt force name
             in
-            let pkh, pk, sk = Signature.generate_key ~algo () in
+            let* pkh, pk, sk = generate_key ~algo ?seed () in
             let*? pk_uri = Tezos_signer_backends.Unencrypted.make_pk pk in
             let* sk_uri =
               if unencrypted then
@@ -479,16 +505,20 @@ let commands network : Client_context.full Tezos_clic.command list =
         command
           ~group
           ~desc:"Generate a pair of keys."
-          (args3
+          (args4
              (Secret_key.force_switch ())
              sig_algo_arg
-             (encrypted_switch ()))
+             (encrypted_switch ())
+             seed_arg)
           (prefixes ["gen"; "keys"] @@ Secret_key.fresh_alias_param @@ stop)
-          (fun (force, algo, encrypted) name (cctxt : Client_context.full) ->
+          (fun (force, algo, encrypted, seed)
+               name
+               (cctxt : Client_context.full)
+             ->
             let* name =
               Secret_key.of_fresh ~show_existing_key:false cctxt force name
             in
-            let pkh, pk, sk = Signature.generate_key ~algo () in
+            let* pkh, pk, sk = generate_key ~algo ?seed () in
             let*? pk_uri = Tezos_signer_backends.Unencrypted.make_pk pk in
             let* sk_uri =
               if encrypted then
@@ -788,9 +818,11 @@ let commands network : Client_context.full Tezos_clic.command list =
               force
               (error_of_fmt "this can only be used with option --force")
           in
-          let* () = Public_key.set cctxt [] in
-          let* () = Secret_key.set cctxt [] in
-          Public_key_hash.set cctxt []);
+          (* Also the keys this client cannot read (e.g. of a newer
+             signature scheme). *)
+          let* () = Public_key.clear cctxt in
+          let* () = Secret_key.clear cctxt in
+          Public_key_hash.clear cctxt);
       command
         ~group
         ~desc:"Compute deterministic nonce."

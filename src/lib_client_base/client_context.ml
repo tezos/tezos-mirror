@@ -82,6 +82,9 @@ class type wallet = object
   method write :
     string -> 'a -> 'a Data_encoding.encoding -> unit tzresult Lwt.t
 
+  method write_durable :
+    string -> 'a -> 'a Data_encoding.encoding -> unit tzresult Lwt.t
+
   method last_modification_time : string -> float option tzresult Lwt.t
 
   method get_base_dir : string
@@ -198,6 +201,10 @@ class proxy_context (obj : full) =
     method write : type a.
         string -> a -> a Data_encoding.encoding -> unit tzresult Lwt.t =
       obj#write
+
+    method write_durable : type a.
+        string -> a -> a Data_encoding.encoding -> unit tzresult Lwt.t =
+      obj#write_durable
 
     method last_modification_time : string -> float option tzresult Lwt.t =
       obj#last_modification_time

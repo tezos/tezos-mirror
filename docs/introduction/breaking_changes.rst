@@ -16,6 +16,7 @@ calendar of RPCs planned to be removed.
 This page contains the breaking changes and deprecated features of
 current or recent protocols, protocol proposals, and Octez versions:
 
+- :ref:`vienna_breaking_changes`
 - :ref:`ushuaia2_breaking_changes`
 - :ref:`ushuaia_breaking_changes`
 - :ref:`tallinn_breaking_changes`
@@ -39,6 +40,38 @@ versions, see :doc:`past_breaking_changes`.
    :hidden:
 
    past_breaking_changes
+
+.. _vienna_breaking_changes:
+
+Protocol Vienna
+---------------
+
+:doc:`Full Protocol Vienna Changelog<../protocols/027_v027>`
+
+Proof of possession for all consensus keys
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Setting a consensus or companion key of any scheme requires a proof of
+possession of the new key, bound to the delegate and to the chain (see
+:ref:`consensus key <consensus_key_v027>`), so its secret key is
+needed once. For a tz4 key, the proof made by ``octez-client create
+bls proof`` is no longer accepted: use ``octez-client create consensus
+key proof for <key> and delegate <mgr>``. Remote signers for all four schemes
+must support the new proof request and enable ``--allow-to-prove-possession``. See :ref:`consensus_key_details`.
+
+Removal of the ``Drain_delegate`` operation
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The active consensus key of a delegate can no longer transfer the spendable
+balance of the delegate to another account. The ``drain delegate`` commands
+of ``octez-client`` are removed.
+
+Operations of up to 64 KiB
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The maximal size of an operation (``max_operation_data_length``) is raised
+from 32768 to 65536 bytes, to make room for large post-quantum signatures.
+
 
 .. _ushuaia2_breaking_changes:
 

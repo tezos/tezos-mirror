@@ -117,10 +117,26 @@ module type INJECTOR_OPERATION = sig
     operation : operation;
     scope : Opentelemetry.Scope.t option;
     mutable errors : errors;
+    split_path : int list;
+        (** For a part of an operation split by the injector (see
+            {!PARAMETERS.split_operation}), the positions of its ancestors'
+            parts in their parents, from the original operation (e.g. [[0;
+            1]] is the second part of the first part); [[]] for an operation
+            which was not split. *)
   }
 
   (** [make op] returns an L1 operation with the corresponding hash. *)
   val make : ?order:Z.t -> ?scope:Opentelemetry.Scope.t -> operation -> t
+
+  (** [split_part op position operation] is the part [operation] of [op], at
+      [position] ([0] for the first part, [1] for the second one), once
+      [op] is split. Its id is derived from the id of [op] and [position]
+      (two parts with the same contents have distinct ids). It has the order
+      and counter of [op], and its split path extends that of [op] with
+      [position]: it is injected where [op] would have been, after the parts
+      of [op] before it (even when these are split again), and before the
+      operations queued after [op]. *)
+  val split_part : t -> int -> operation -> t
 
   (** Encoding for L1 operations *)
   val encoding : t Data_encoding.t
@@ -185,6 +201,12 @@ module type PARAMETERS = sig
   (** Indicate which operations should be persisted on disk to be reinjected
       upon restart.  *)
   val persist_operation : Operation.t -> bool
+
+  (** [split_operation op] splits [op] in two smaller operations, in order,
+      when [op] alone exceeds the quotas of an L1 operation (e.g. a batch
+      packed before the signature of its signer grew), or is [None] if [op]
+      cannot be split. *)
+  val split_operation : Operation.t -> (Operation.t * Operation.t) option
 
   val metrics_registry : Prometheus.CollectorRegistry.t
 end
@@ -269,6 +291,19 @@ module type PROTOCOL_CLIENT = sig
     ?block:Block_hash.t ->
     Signature.public_key_hash ->
     int64 tzresult Lwt.t
+
+  (** [operator_signing_keys cctxt pkh] are the keys, other than the key of
+      the address [pkh], which sign the operations of the operator [pkh] at
+      the head: for a stateful account, the active (default) key of its
+      keyring when it was rotated away from the key of the address (empty
+      for protocols without stateful accounts). The injector checks at
+      startup that their secret keys are in the wallet and usable
+      (decrypted, or their remote signer reachable), as for the keys of the
+      operators. *)
+  val operator_signing_keys :
+    #Client_context.full ->
+    Signature.public_key_hash ->
+    Signature.public_key_hash list tzresult Lwt.t
 end
 
 (** Output signature for functor {!Injector_functor.Make}. *)
@@ -370,6 +405,20 @@ module type S = sig
 
   (** The status of an operation in the injector. *)
   val operation_status : Id.t -> status option
+
+  (** [split_parts id] are the ids of the first and second parts of the
+      operation [id], if the injector split it (see
+      {!PARAMETERS.split_operation}). The injector remembers the last
+      {!max_split_parts} splits only. *)
+  val split_parts : Id.t -> (Id.t * Id.t) option
+
+  (** The number of splits {!split_parts} remembers. The splits of an
+      operation which carries [n] items (e.g. a batch of [n] L2 messages,
+      split between its items) are at most [n - 1]: a user which follows at
+      most [max_split_parts] items (e.g. the batcher of the rollup node,
+      which follows the last 100_000 messages) never misses a split of the
+      operations of the items it follows. *)
+  val max_split_parts : int
 
   (** Returns the total operations per worker queue and in total. This function
       is constant time excepted for the injectors iteration.  *)

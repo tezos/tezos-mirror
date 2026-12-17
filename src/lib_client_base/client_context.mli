@@ -99,6 +99,13 @@ class type wallet = object
   method write :
     string -> 'a -> 'a Data_encoding.encoding -> unit tzresult Lwt.t
 
+  (** [write_durable alias x encoding] is [write alias x encoding], but the
+      file is on stable storage when it returns (it survives a crash): for
+      state whose loss would be unsafe, such as the record of the one-time
+      signatures of a stateful key. *)
+  method write_durable :
+    string -> 'a -> 'a Data_encoding.encoding -> unit tzresult Lwt.t
+
   (** [last_modification_time alias] returns the last modification
         time of the file corresponding to the [alias], if the file exists;
         otherwise [None]. *)

@@ -251,7 +251,40 @@ module Make (Parameters : PARAMETERS) = struct
       ~retention_period ~allowed_attempts ~injection_ttl ~signers strategy tags
       =
     let open Lwt_result_syntax in
-    let* signers = List.map_ep (get_signer cctxt) signers in
+    let proto_client =
+      Inj_proto.proto_client_for_protocol head_protocols.next_protocol
+    in
+    let module Proto_client = (val proto_client) in
+    (* The signer of an operator: the key of its address, or, for a
+       stateful operator whose [default] key was rotated away from it, the
+       active key of its keyring (its secret key signs, chosen again when
+       signing; the operator keeps its address). The active key is resolved
+       first: the retired key of the address is then neither required nor
+       decrypted nor reached, as it may have been dropped from the wallet or
+       its remote signer taken offline. *)
+    let operator_signer pkh =
+      let* active = Proto_client.operator_signing_keys cctxt pkh in
+      match active with
+      | [] -> get_signer cctxt pkh
+      | active :: _ ->
+          let* signer =
+            trace_eval
+              (fun () ->
+                error_of_fmt
+                  "The active key %a of the keyring of the operator %a is not \
+                   in the wallet."
+                  Signature.Public_key_hash.pp
+                  active
+                  Signature.Public_key_hash.pp
+                  pkh)
+              (get_signer cctxt active)
+          in
+          return {signer with pkh}
+    in
+    let* signers = List.map_ep operator_signer signers in
+    (* The secret keys which will sign are checked (and decrypted) now, as
+       the keys of the operators, rather than when signing in the
+       background. *)
     let* () =
       Tezos_signer_backends.Encrypted.decrypt_list
         cctxt
@@ -324,9 +357,6 @@ module Make (Parameters : PARAMETERS) = struct
       @@ Included_in_blocks.length included_in_blocks
     in
     let*! last_seen_head = read_last_head ~data_dir ~warn in
-    let proto_client =
-      Inj_proto.proto_client_for_protocol head_protocols.next_protocol
-    in
     return
       {
         cctxt = injector_context (cctxt :> #Client_context.full);
@@ -516,6 +546,17 @@ module Make (Parameters : PARAMETERS) = struct
     let total = List.length ops in
     if total <= 1 then None else Some (List.take_n (total / 2) ops)
 
+  let max_split_parts = 100_000
+
+  (* The ids of the parts of the operations split by the injector, so that
+     their users can follow them (see {!split_parts}): the last
+     [max_split_parts] splits (a few megabytes). *)
+  module Split_table =
+    Aches.Vache.Map (Aches.Vache.LRU_Precise) (Aches.Vache.Strong) (Id)
+
+  let split_operations : (Id.t * Id.t) Split_table.t =
+    Split_table.create max_split_parts
+
   let available_signers state =
     let used_signers =
       Injected_ophs.fold
@@ -598,11 +639,43 @@ module Make (Parameters : PARAMETERS) = struct
            re-queued here to be reconsidered in a subsequent injection round
            instead of being lost. *)
         match keep_half operations with
-        | None ->
-            fail
-            @@ TzTrace.cons
-                 (Exn (Failure "Quotas exceeded when simulating one operation"))
-                 trace
+        | None -> (
+            let quotas_exceeded () =
+              fail
+              @@ TzTrace.cons
+                   (Exn
+                      (Failure "Quotas exceeded when simulating one operation"))
+                   trace
+            in
+            match operations with
+            | [op] -> (
+                (* An operation which no longer fits alone (e.g. a batch
+                   packed before the signature of its signer grew) is split.
+                   Both parts are queued, hence persisted, before [op] is
+                   retired: [op] may itself be a part still in the queue
+                   (persisted operations are removed from the queue when
+                   their injection is recorded), and a restart then finds
+                   its parts. The parts take the place of [op] in the queue,
+                   in order, before the operations queued after it. The
+                   first part is simulated now: it stays in the queue until
+                   its injection is recorded. *)
+                match Parameters.split_operation op.operation with
+                | None -> quotas_exceeded ()
+                | Some (first, second) ->
+                    let first = Inj_operation.split_part op 0 first in
+                    let second = Inj_operation.split_part op 1 second in
+                    let* () = add_pending_operation ~retry:true state first in
+                    let* () = add_pending_operation ~retry:true state second in
+                    Split_table.replace
+                      split_operations
+                      op.id
+                      (first.id, second.id) ;
+                    let* () = Op_heap.remove state.heap op.id in
+                    let*! () =
+                      Event.(emit2 batch_too_large_splitting) state 1 2
+                    in
+                    simulate_operations state signer [first])
+            | _ -> quotas_exceeded ())
         | Some new_operations ->
             let dropped_operations =
               let kept = List.length new_operations in
@@ -1754,6 +1827,8 @@ module Make (Parameters : PARAMETERS) = struct
     List.find_map
       (fun (_signer, w) -> op_status_in_worker (Worker.state w) l1_hash)
       workers
+
+  let split_parts id = Split_table.find_opt split_operations id
 
   let total_queued_operations () =
     let workers = Worker.list table in

@@ -31,7 +31,12 @@ module Batcher_events = Batcher_events.Declare (struct
 end)
 
 module L2_batched_message = struct
-  type t = {content : string; l1_id : Injector.Inj_operation.id}
+  type t = {
+    content : string;
+    l1_id : Injector.Inj_operation.id;
+    position : int;  (** The position of the message in [l1_id]. *)
+    length : int;  (** The number of messages of [l1_id]. *)
+  }
 end
 
 module Batched_messages = Hash_queue.Make (L2_message.Id) (L2_batched_message)
@@ -43,6 +48,11 @@ type state = {
   messages_heap : Message_heap.t;
   batched : Batched_messages.t;
   mutable plugin : (module Protocol_plugin_sig.S);
+  reserve : Batcher_signature_reserve.t;
+      (** The room for the signatures of the batching operators beyond the 64
+          bytes reserved for them: that of the signatures of their current
+          signing keys (for a stateful operator, the [default] key of its
+          keyring). *)
 }
 
 let message_size s =
@@ -116,11 +126,15 @@ let inject_batch ?order state (l2_messages : L2_message.t list) =
         let op = Injector.Inj_operation.make operation in
         return op.id
   in
-  List.iter
-    (fun msg ->
+  let length = List.length l2_messages in
+  List.iteri
+    (fun position msg ->
       let content = L2_message.content msg in
       let id = L2_message.id msg in
-      Batched_messages.replace state.batched id {content; l1_id})
+      Batched_messages.replace
+        state.batched
+        id
+        {content; l1_id; position; length})
     l2_messages
 
 let inject_batches state =
@@ -135,8 +149,57 @@ let max_batch_size {node_ctxt; plugin; _} =
     node_ctxt.config.batcher.max_batch_size
     ~default:Plugin.Batcher_constants.protocol_max_batch_size
 
-let get_batches state ~only_full =
-  let max_batch_size = max_batch_size state in
+(* The plugin of the current protocol, which changes at migrations: a local
+   lookup. With a new plugin, the size of the signatures of the operators is
+   the largest one until it is read again. *)
+let refresh_plugin ({node_ctxt; plugin; _} as state) =
+  let module Current = (val plugin) in
+  let protocol = (Reference.get node_ctxt.current_protocol).hash in
+  if not (Protocol_hash.equal Current.protocol protocol) then
+    match Protocol_plugins.proto_plugin_for_protocol protocol with
+    | Ok plugin ->
+        let module Plugin = (val plugin) in
+        state.plugin <- plugin ;
+        Batcher_signature_reserve.reset
+          state.reserve
+          ~max:Plugin.Batcher_constants.max_extra_signature_size
+    | Error _ -> ()
+
+(* Reads the room for the signatures of the batching operators in the
+   background (batching does not wait for the L1 node), at every head (see
+   {!Batcher_signature_reserve}). A few RPCs per operator: a read which takes
+   more than a minute is given up, and retried at the next head. A batch
+   packed before the room grew (the key of an operator was rotated to a
+   larger one, e.g. at the head which includes the rotation, whose batches
+   are made before the room is read again) may not fit in an operation once
+   signed: the injector splits it (see
+   {!Injector.PARAMETERS.split_operation}). *)
+let maybe_refresh_signature_size ({node_ctxt; plugin; reserve; _} : state) =
+  let module Plugin = (val plugin) in
+  let operators =
+    match Node_context.get_operator node_ctxt Purpose.Batching with
+    | Some (Purpose.Multiple operators) -> operators
+    | None -> []
+  in
+  Batcher_signature_reserve.refresh
+    reserve
+    ~timeout:60.
+    ~read:(fun () ->
+      Plugin.Batcher_constants.extra_signature_size node_ctxt.cctxt operators)
+    ~on_success:Batcher_events.(emit signature_size)
+    ~on_failure:Batcher_events.(emit signature_size_unknown)
+
+(* The size of the batches, minus what the signatures of the batching
+   operators need beyond the 64 bytes the protocol size reserves (e.g. for
+   stateful accounts with large keys). *)
+let batch_size_for_operators state =
+  let module Plugin = (val state.plugin) in
+  min
+    (max_batch_size state)
+    (Plugin.Batcher_constants.protocol_max_batch_size
+    - Batcher_signature_reserve.extra state.reserve)
+
+let get_batches state ~max_batch_size ~only_full =
   let max_batch_elements = state.node_ctxt.config.batcher.max_batch_elements in
   let heap = state.messages_heap in
   let add_batch ~min_order rev_batch rev_batches =
@@ -190,7 +253,11 @@ let produce_batches state ~only_full =
   Octez_telemetry.Trace.with_tzresult ~service_name:"Batcher" "produce_batches"
   @@ fun _ ->
   let start_timestamp = Time.System.now () in
-  let batches = get_batches state ~only_full in
+  (* The protocol may have changed (a migration): read right before the
+     batches are made, without yielding in between. *)
+  refresh_plugin state ;
+  let max_batch_size = batch_size_for_operators state in
+  let batches = get_batches state ~max_batch_size ~only_full in
   let get_timestamp = Time.System.now () in
   let nb_messages_batched =
     List.fold_left (fun len (_min_order, l) -> len + List.length l) 0 batches
@@ -225,8 +292,28 @@ let produce_batches state ~only_full =
         @@ Ptime.diff inject_timestamp get_timestamp) ;
     return_unit
 
+(* The L1 operation which carries a batched message: the injector may have
+   split the operation of its batch (see
+   {!Injector.PARAMETERS.split_operation}), in which case the message is in
+   one of its parts, found by its position (see {!Injector.message_part}),
+   recorded as its new L1 operation. *)
+let resolve_batched state msg_id =
+  match Batched_messages.find_opt state.batched msg_id with
+  | None -> None
+  | Some ({content; l1_id; position; length} as batched) ->
+      let l1_id', position, length =
+        Injector.message_part l1_id ~position ~length
+      in
+      if Injector_sigs.Id.equal l1_id' l1_id then Some batched
+      else
+        let batched =
+          L2_batched_message.{content; l1_id = l1_id'; position; length}
+        in
+        Batched_messages.replace state.batched msg_id batched ;
+        Some batched
+
 let message_already_batched state msg =
-  match Batched_messages.find_opt state.batched (L2_message.id msg) with
+  match resolve_batched state (L2_message.id msg) with
   | None -> false (* check is done in insertion in the heap *)
   | Some {l1_id; _} ->
       (* If injector know about the operation then it's either
@@ -285,17 +372,39 @@ let add_messages_into_heap ~drop_duplicate state =
 
 let on_register ?order ~drop_duplicate state (messages : string list) =
   let open Lwt_result_syntax in
-  let module Plugin = (val state.plugin) in
+  (* The messages are checked against the limits of the current protocol
+     (the plugin is read again before batching, as registration yields). *)
+  refresh_plugin state ;
   add_etherlink_attrs state order ;
   let*? messages =
     make_l2_messages ?order ~unique:(not drop_duplicate) state messages
   in
   let*! () = Batcher_events.(emit queue) (List.length messages) in
   let* ids = add_messages_into_heap ~drop_duplicate state messages in
-  let+ () = produce_batches state ~only_full:true in
+  (* While the room for the signatures of the operators must be read again,
+     it may be wrong: at launch and after a protocol change, it is the
+     largest one of the protocol (full batches could be much smaller than
+     needed); after a failed read, it is the last room read. Full batches
+     are then made at the next head instead, when the room is usually read
+     (the injector only injects at heads anyway). *)
+  let+ () =
+    if
+      Batcher_signature_reserve.needs_refresh state.reserve
+      && Batcher_signature_reserve.extra state.reserve > 0
+    then return_unit
+    else produce_batches state ~only_full:true
+  in
   ids
 
-let on_new_head state = produce_batches state ~only_full:false
+let on_new_head state =
+  let open Lwt_result_syntax in
+  let* () = produce_batches state ~only_full:false in
+  (* The room changes when an operator becomes a stateful account or
+     rotates the default key of its keyring (the room is that of the
+     signatures of its signing key): it is read again at every head. *)
+  Batcher_signature_reserve.new_head state.reserve ;
+  maybe_refresh_signature_size state ;
+  return_unit
 
 let clear_queues {messages_heap; batched; _} =
   Message_heap.clear messages_heap ;
@@ -314,11 +423,15 @@ let remove_messages
   ()
 
 let init_batcher_state plugin node_ctxt =
+  let module Plugin = (val plugin : Protocol_plugin_sig.S) in
   {
     node_ctxt;
     messages_heap = Message_heap.create 100_000 (* ~ 400MB *);
     batched = Batched_messages.create 100_000 (* ~ 400MB *);
     plugin;
+    reserve =
+      Batcher_signature_reserve.create
+        ~max:Plugin.Batcher_constants.max_extra_signature_size;
   }
 
 module Types = struct
@@ -373,6 +486,8 @@ module Handlers = struct
   let on_launch _w () Types.{node_ctxt; plugin} =
     let open Lwt_result_syntax in
     let state = init_batcher_state plugin node_ctxt in
+    (* In the background: the largest size is reserved until it is read. *)
+    maybe_refresh_signature_size state ;
     return state
 
   let on_error (type a b) _w st (r : (a, b) Request.t) (errs : b) :
@@ -528,8 +643,8 @@ let message_status state msg_id =
   match Message_heap.find_opt msg_id state.messages_heap with
   | Some msg -> Some (Pending_batch, L2_message.content msg)
   | None -> (
-      match Batched_messages.find_opt state.batched msg_id with
-      | Some {content; l1_id} -> Some (Batched l1_id, content)
+      match resolve_batched state msg_id with
+      | Some {content; l1_id; _} -> Some (Batched l1_id, content)
       | None -> None)
 
 let message_status msg_id =

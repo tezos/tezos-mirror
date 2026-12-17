@@ -107,8 +107,8 @@ let allow_list_known_keys_switch =
 let allow_to_prove_possession_switch =
   Tezos_clic.switch
     ~doc:
-      "allow remote request for the proof of possession of a known public key \
-       hash"
+      "allow remote proof requests, including consensus proofs for tz1 to tz4 \
+       and tz7. Proof requests bypass magic-byte and high-watermark checks"
     ~long:"allow-to-prove-possession"
     ()
 

@@ -73,6 +73,29 @@ module Logging : sig
   val tag : string Tag.def
 end
 
+(** Signer wire tags 0 and 1 select distinct signing domains. *)
+type proof_purpose = Consensus | Keyring
+
+(** The proposed public key may be a BLS group key. *)
+type key_proof_subject = {
+  purpose : proof_purpose;
+  chain_id : Chain_id.t;
+  account : Tezos_crypto.Hashed.Account_hash.t;
+  public_key : Tezos_crypto.Signature.Public_key.t;
+}
+
+(** Shared by the request and its authentication payload. *)
+val key_proof_subject_encoding : key_proof_subject Data_encoding.t
+
+(** Reconstruct the protocol message locally from the request fields. *)
+val key_proof_message : key_proof_subject -> bytes
+
+(** Construct the proof locally from the structured subject. *)
+val sign_key_proof :
+  subject:key_proof_subject ->
+  Tezos_crypto.Signature.Secret_key.t ->
+  Tezos_crypto.Signature.t
+
 (** {2 Interface for external signing modules.} *)
 
 module type COMMON_SIGNER = sig
@@ -169,6 +192,11 @@ module type SIGNER = sig
       BLS48-581 ([tz7]) key [sk_uri], over its public key. *)
   val bls48_prove_possession :
     sk_uri -> Tezos_crypto.Signature.Bls48.t tzresult Lwt.t
+
+  (** Build the message from the typed subject, or forward the subject
+      to the remote signer. *)
+  val key_proof :
+    subject:key_proof_subject -> sk_uri -> signature tzresult Lwt.t
 end
 
 type signer = (module SIGNER)
@@ -246,6 +274,8 @@ module type S = sig
     Bytes.t ->
     bool tzresult Lwt.t
 
+  (** Prove possession over the given BLS public key or the signing key's
+      own public key. The proof is checked before it is returned. *)
   val bls_prove_possession :
     #Client_context.wallet ->
     ?override_pk:Tezos_crypto.Signature.Bls.Public_key.t ->
@@ -259,6 +289,13 @@ module type S = sig
     #Client_context.wallet ->
     sk_uri ->
     Tezos_crypto.Signature.Bls48.t tzresult Lwt.t
+
+  (** Request a proof and verify it against the wallet key. *)
+  val key_proof :
+    #Client_context.wallet ->
+    subject:key_proof_subject ->
+    sk_uri ->
+    signature tzresult Lwt.t
 
   val deterministic_nonce : sk_uri -> Bytes.t -> Bytes.t tzresult Lwt.t
 
@@ -373,6 +410,18 @@ val make_pk_uri : Uri.t -> pk_uri tzresult
 val make_sk_uri : Uri.t -> sk_uri tzresult
 
 val make_sapling_uri : Uri.t -> sapling_uri tzresult
+
+(** [seed_parameter ~size ()] is a command-line parameter for a secret seed
+    of [size] bytes, given in hexadecimal: as [file:<path>] (read from the
+    file [path]), as [-] (prompted for, without echo), or else inline. An
+    inline seed is unsafe (visible in the list of processes and in the
+    shell history): it is meant for tests. *)
+val seed_parameter :
+  size:int -> unit -> (bytes, #Client_context.io_wallet) Tezos_clic.parameter
+
+(** The documentation of the ways of giving a seed of {!seed_parameter}, to
+    append to the documentation of an argument. *)
+val seed_parameter_doc : string
 
 (** Mnemonic of 24 common english words from which a key can be derived.
     The mnemonic follows the BIP-39 spec. *)

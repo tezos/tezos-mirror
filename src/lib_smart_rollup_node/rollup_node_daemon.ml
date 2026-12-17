@@ -1001,8 +1001,20 @@ let run ~data_dir ~irmin_cache_size (configuration : Configuration.t)
         in
         List.iter_es
           (fun operator ->
-            let* _alias, _pk, _sk_uri = Client_keys.get_key cctxt operator in
-            return_unit)
+            let*! key = Client_keys.get_key cctxt operator in
+            match key with
+            | Ok _ -> return_unit
+            | Error trace -> (
+                (* A stateful operator whose default key was rotated away
+                   from the key of its address signs with the active key
+                   of its keyring, which the injector checks when it
+                   starts: the wallet may only know its address. *)
+                let* alias =
+                  Client_keys.Public_key_hash.rev_find cctxt operator
+                in
+                match alias with
+                | Some _ -> return_unit
+                | None -> Lwt.return_error trace))
           operator_list)
       (Purpose.operators_bindings configuration.operators)
   in

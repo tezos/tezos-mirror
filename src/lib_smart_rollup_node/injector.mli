@@ -48,3 +48,24 @@ val check_and_add_pending_operation :
   ?order:Z.t ->
   L1_operation.t ->
   Inj_operation.id option tzresult Lwt.t
+
+(** [split_point n] is the number of messages of the first part of a batch
+    of [n] messages which the injector splits. *)
+val split_point : int -> int
+
+(** [message_part l1_id ~position ~length] is [(l1_id', position',
+    length')], where [l1_id'] is the L1 operation which carries the message
+    at [position] in the batch of [length] messages of the operation
+    [l1_id], [position'] its position in [l1_id'] and [length'] the number
+    of messages of [l1_id']: [l1_id] itself if the injector did not split
+    it, or its part (or the part of its part, etc.) which carries the
+    message. The message is found by its position, not its contents: a
+    batch may carry the same message twice. [split_parts] is
+    {!split_parts} by default. *)
+val message_part :
+  ?split_parts:
+    (Inj_operation.id -> (Inj_operation.id * Inj_operation.id) option) ->
+  Inj_operation.id ->
+  position:int ->
+  length:int ->
+  Inj_operation.id * int * int

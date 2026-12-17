@@ -106,6 +106,14 @@ let handle_client_step ?signing_version ?magic_bytes ?timeout
         else failwith "Request to prove possession is not allowed"
       in
       Tezos_base_unix.Socket.send fd encoding res
+  | Key_proof req ->
+      let encoding = result_encoding Sign.Response.encoding in
+      let*! res =
+        if allow_to_prove_possession then
+          Handler.key_proof cctxt ~require_auth req
+        else failwith "Request to prove possession is not allowed"
+      in
+      Tezos_base_unix.Socket.send fd encoding res
 
 let handle_client_loop ?signing_version ?magic_bytes ?timeout
     ?allow_list_known_keys ?allow_to_prove_possession ~check_high_watermark

@@ -639,6 +639,7 @@ let signature_size_of_algo : Tezos_crypto.Signature.algo -> int = function
          prefix and a tag [03]. *)
       Tezos_crypto.Signature.Bls.size + 2
   | Mldsa44 -> Tezos_crypto.Signature.Mldsa44.size
+  | Slhdsa -> Tezos_crypto.Signature.Slhdsa.size
   | Bls48 -> Tezos_crypto.Signature.Bls48.size
 
 (* This value is used as a safety guard for gas limit. *)

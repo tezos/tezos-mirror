@@ -66,6 +66,9 @@ let fake_sk_of_pk (pk_s : string) : string =
     | Mldsa44 _ ->
         let _pkh, _pk, sk = Signature.Mldsa44.generate_key () in
         Mldsa44 sk
+    | Slhdsa _ ->
+        let _pkh, _pk, sk = Signature.Slhdsa.generate_key () in
+        Slhdsa sk
     | Bls48 _ ->
         let _pkh, _pk, sk = Signature.Bls48.generate_key () in
         Bls48 sk

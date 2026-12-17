@@ -943,7 +943,13 @@ let sources_from_operation ctxt
     | Single (Manager_operation {source; _}) -> return [source]
     | Cons (Manager_operation {source; _}, _) -> return [source]
   in
-  let map_pkh_env = List.map Tezos_crypto.Signature.Of_V2.public_key_hash in
+  (* The shell identifies sources by account hash: this protocol has no
+     tza accounts, so every source is a public key hash. *)
+  let map_pkh_env =
+    List.map (fun pkh ->
+        Tezos_crypto.Hashed.Account_hash.of_pkh
+          (Tezos_crypto.Signature.Of_V2.public_key_hash pkh))
+  in
   return @@ map_pkh_env sources
 
 module Internal_for_tests = struct

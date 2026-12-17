@@ -35,6 +35,10 @@ type state = {
 
 let registry = Prometheus.CollectorRegistry.create ()
 
+(* The number of messages of the first part of a batch of [n] messages
+   which the injector splits. *)
+let split_point n = n / 2
+
 module Parameters :
   PARAMETERS
     with type state = state
@@ -110,6 +114,21 @@ module Parameters :
 
   let max_batch_length state = state.max_batch_length
 
+  (* A batch of L2 messages which no longer fits alone in an L1 operation is
+     split in two halves, in order (see {!split_point}). *)
+  let split_operation (op : Operation.t) =
+    match op with
+    | Add_messages {messages} -> (
+        let n = List.length messages in
+        if n < 2 then None
+        else
+          match List.split_n (split_point n) messages with
+          | first, second ->
+              Some
+                ( Operation.Add_messages {messages = first},
+                  Operation.Add_messages {messages = second} ))
+    | _ -> None
+
   let persist_operation (op : Operation.t) =
     match op with
     | Cement _ | Publish _
@@ -170,6 +189,20 @@ module Parameters :
 end
 
 include Injector_functor.Make (Parameters)
+
+let rec message_part ?(split_parts = split_parts) l1_id ~position ~length =
+  match split_parts l1_id with
+  | None -> (l1_id, position, length)
+  | Some (first, second) ->
+      let first_length = split_point length in
+      if position < first_length then
+        message_part ~split_parts first ~position ~length:first_length
+      else
+        message_part
+          ~split_parts
+          second
+          ~position:(position - first_length)
+          ~length:(length - first_length)
 
 let check_and_add_pending_operation (mode : Configuration.mode) ?order
     (operation : L1_operation.t) =

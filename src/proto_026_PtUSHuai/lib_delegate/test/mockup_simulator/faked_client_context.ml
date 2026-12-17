@@ -140,6 +140,10 @@ class faked_wallet ~base_dir ~filesystem : Client_context.wallet =
           (str, Some (Ptime.to_float_s (Ptime_clock.now ()))) ;
         return_unit
 
+    method write_durable : type a.
+        string -> a -> a Data_encoding.encoding -> unit tzresult Lwt.t =
+      fun alias_name x encoding -> self#write alias_name x encoding
+
     method last_modification_time : string -> float option tzresult Lwt.t =
       let open Lwt_result_syntax in
       fun alias_name ->
