@@ -57,6 +57,17 @@ val prompt_twice_and_encrypt :
   Tezos_crypto.Signature.secret_key ->
   Client_keys.sk_uri tzresult Lwt.t
 
+(** [encrypt_bytes cctxt secret] prompts twice for a password and encrypts
+    [secret] with it (PBKDF2 key derivation and a secret box, as for
+    secret keys). *)
+val encrypt_bytes : #Client_context.io -> bytes -> bytes tzresult Lwt.t
+
+(** [decrypt_bytes cctxt ~name payload] decrypts [payload], encrypted by
+    {!encrypt_bytes}, with a password of the password file or already
+    entered, or else asked for (as for encrypted secret keys). *)
+val decrypt_bytes :
+  #Client_context.io_wallet -> name:string -> bytes -> bytes tzresult Lwt.t
+
 val encrypt_sapling_key :
   #Client_context.io ->
   Tezos_sapling.Core.Wallet.Spending_key.t ->
@@ -66,3 +77,9 @@ val decrypt_sapling_key :
   #Client_context.io ->
   Client_keys.sapling_uri ->
   Tezos_sapling.Core.Wallet.Spending_key.t tzresult Lwt.t
+
+module Internal_for_tests : sig
+  (** The number of passwords known to the process (from password files and
+      prompts). *)
+  val known_passwords_count : unit -> int
+end

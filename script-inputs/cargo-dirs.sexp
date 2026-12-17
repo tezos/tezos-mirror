@@ -675,6 +675,8 @@
 
 (subdir src/rust_libcrux (dirs :standard .cargo \ target))
 
+(subdir src/rust_slh_dsa (dirs :standard .cargo \ target))
+
 (subdir src/rustzcash_deps (dirs :standard .cargo \ target))
 
 (subdir vendors/http (dirs :standard .cargo \ target))

@@ -749,32 +749,49 @@ module Term = struct
 
   let publish_slots_regularly_arg =
     let open Configuration_file in
-    let pp fmt {frequency; slot_index; secret_key} =
+    let pp fmt {frequency; slot_index; secret_key; source} =
       Format.fprintf
         fmt
-        "%d-%d-%a"
+        "%d-%d-%a%a"
         frequency
         slot_index
         Signature.Secret_key.pp
         secret_key
+        (Format.pp_print_option (fun fmt ->
+             Format.fprintf fmt "-%a" Signature.Public_key_hash.pp))
+        source
     in
     let parse str =
+      let make frequency slot_index secret_key source =
+        match
+          ( int_of_string_opt frequency,
+            int_of_string_opt slot_index,
+            Signature.Secret_key.of_b58check_opt secret_key )
+        with
+        | Some frequency, Some slot_index, Some secret_key
+          when 1 <= frequency && frequency <= 0xffff && 0 <= slot_index
+               && slot_index <= 0xffff ->
+            Ok {frequency; slot_index; secret_key; source}
+        | _ -> Error "Unrecognized argument"
+      in
       match String.split_on_char '-' str with
       | [frequency; slot_index; secret_key] ->
-          Ok
-            {
-              frequency = int_of_string frequency;
-              slot_index = int_of_string slot_index;
-              secret_key = Signature.Secret_key.of_b58check_exn secret_key;
-            }
+          make frequency slot_index secret_key None
+      | [frequency; slot_index; secret_key; source] -> (
+          match Signature.Public_key_hash.of_b58check_opt source with
+          | Some source -> make frequency slot_index secret_key (Some source)
+          | None -> Error "Invalid publishing account")
       | _ -> Error "Unrecognized argument"
     in
     make_arg
       ~parse
       ~doc:
         "The frequency of the publication of blocks, the slot on which blocks \
-         are published and the secret key used to publish those blocks."
-      ~placeholder:"INT-INT-STR"
+         are published, the secret key used to publish those blocks and, \
+         optionally, the publishing account (by default, the account of the \
+         secret key; for a stateful account, the secret key is that of the \
+         default key of its keyring)."
+      ~placeholder:"INT-INT-STR[-PKH]"
       ~pp
       "publish-slots-regularly"
 

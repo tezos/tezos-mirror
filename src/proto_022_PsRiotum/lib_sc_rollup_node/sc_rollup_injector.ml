@@ -542,6 +542,9 @@ module Proto_client = struct
         (Implicit pkh)
     in
     Protocol.Alpha_context.Tez.to_mutez balance
+
+  (* No stateful accounts in this protocol. *)
+  let operator_signing_keys _cctxt _pkh = Lwt_result_syntax.return_nil
 end
 
 let () = Injector.register_proto_client Protocol.hash (module Proto_client)

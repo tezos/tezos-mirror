@@ -175,6 +175,18 @@ module V4 = struct
     Make_p_finite_key_pool (Tezos_crypto.Signature.V4)
 end
 
+(* The keys of [V4] but the SLH-DSA ones, for the protocols with the
+   environment of [V4] which do not support SLH-DSA keys. *)
+module V4_without_slhdsa = struct
+  module type Finite_key_pool_S = V4.Finite_key_pool_S
+
+  module Make_finite_key_pool = Make_p_finite_key_pool (struct
+    include Tezos_crypto.Signature.V4
+
+    let algos = List.filter (function Slhdsa -> false | _ -> true) algos
+  end)
+end
+
 module V_latest = struct
   module type Finite_key_pool_S =
     P_Finite_key_pool_S

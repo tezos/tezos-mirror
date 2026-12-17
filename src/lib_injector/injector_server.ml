@@ -88,6 +88,8 @@ module Parameters :
 
   let persist_operation _ = true
 
+  let split_operation _ = None
+
   let retry_unsuccessful_operation _node_ctxt (_op : Operation.t) ?reason:_
       status =
     let open Lwt_syntax in

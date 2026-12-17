@@ -54,7 +54,13 @@ type publish_slots_regularly = {
   frequency : int;
   slot_index : int;
   secret_key : Signature.Secret_key.t;
+  source : Signature.Public_key_hash.t option;
+      (** The publishing account (default: the account of [secret_key]): a
+          stateful account whose keyring's [default] key is [secret_key]'s
+          may have another address. *)
 }
+
+val publish_slots_regularly_encoding : publish_slots_regularly Data_encoding.t
 
 type t = {
   data_dir : string;  (** The path to the DAL node data directory. *)

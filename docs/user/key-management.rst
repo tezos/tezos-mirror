@@ -279,7 +279,11 @@ All ``launch`` subcommands share a set of additional options for production depl
   default so that the signer does not advertise which keys it holds.
 
 ``--allow-to-prove-possession``
-  Allow remote clients to request a proof of possession for a given key. Disabled by default.
+  Allow remote clients to request proofs of possession. Disabled by default.
+  For consensus proofs (tz1 to tz4 and tz7), the caller selects the chain ID and
+  delegate. The signer constructs the message and checks authorization
+  when authentication is enabled. The magic-byte filter and high watermark
+  do not apply to these requests. Restrict access to trusted clients.
   See :doc:`../active/native_multisig` as a use case where this option may be useful.
 
 The ``launch socket signer`` subcommand has one additional option:
@@ -501,10 +505,29 @@ However, it is also possible to register as a delegate and immediately set the c
 There can be multiple pending updates: it is possible to have multiple pending consensus keys for multiple future cycles.
 A subsequent update within the same cycle takes precedence over the initial one.
 
-Note that registering a tz4 consensus key, just like revealing a tz4 public key, requires a proof of
-possession. This is the signature of the consensus public key using the consensus private key, and it
-ensures ownership of the key. This process is done automatically by the client, and the proof is included in
-the receipt of the update operation.
+.. note::
+
+   In protocol Vienna, a proof of possession is required for a consensus key of any type
+   and for a companion key. It is only valid for one delegate and one chain, and is made
+   automatically if the client has the private key of the new key, in its wallet or through a
+   remote signer. Otherwise, make it where the key is, and pass it to the client that holds the
+   manager key::
+
+      octez-client create consensus key proof for <consensus_key> and delegate <manager_key_hash>
+      octez-client set consensus key for <manager_key> to <consensus_key> --consensus-key-pop <proof>
+
+   To create the proof offline, supply the chain ID and select the protocol
+   explicitly so the client can build the message without querying a node::
+
+      octez-client --protocol <protocol_hash> --chain <chain_id> create consensus key proof for <consensus_key> and delegate <manager_key_hash>
+
+   For all supported schemes, upgrade the remote signer and enable
+   ``--allow-to-prove-possession`` before requesting a proof. The signer
+   builds the message from the chain ID, delegate and proposed public key.
+   Keep the baking magic-byte filter unchanged. Older signers can continue
+   baking with an existing key but cannot answer the new proof request.
+   For a hardware wallet, check that its app supports signing this message
+   before scheduling a key change.
 
 .. _baking_consensus_key:
 

@@ -193,8 +193,57 @@ let test_versioned_case_rejects_non_bls () =
             inner_tag)
     [0; 1; 2; 4]
 
+let test_key_proof_request purpose label () =
+  let pkh = pkh_of_algo S.Bls in
+  let subject : Tezos_client_base.Client_keys.key_proof_subject =
+    {
+      purpose;
+      chain_id = Chain_id.of_b58check_exn "NetXdQprcVkpaWU";
+      account =
+        Tezos_crypto.Hashed.Account_hash.of_pkh
+          (S.Public_key_hash.of_b58check_exn
+             "tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx");
+      public_key =
+        S.Public_key.of_b58check_exn
+          "BLpk1rciwAhpbenX3MCrA3ZbTVYmbrPW1NdKYBLP557NBemGHeQDoug6X7xEGVcgbznnjHaSQy61";
+    }
+  in
+  let request = Request.Key_proof {pkh; subject; signature = None} in
+  let bytes = Data_encoding.Binary.to_bytes_exn Request.encoding request in
+  Alcotest.(check int) "socket tag" 8 (tag bytes) ;
+  match Data_encoding.Binary.of_bytes_exn Request.encoding bytes with
+  | Key_proof decoded ->
+      (* Same mainnet vector as the protocol's test_operation_repr. *)
+      let expected =
+        Bytes.concat
+          Bytes.empty
+          [
+            Bytes.of_string "\x04\x05";
+            S.Public_key_hash.to_bytes pkh;
+            Bytes.of_string label;
+            Hex.to_bytes_exn
+              (`Hex
+                 ("7a06a7700002298c03ed7d454a101eb7022bc95f7e5f41ac78"
+                ^ "0398e1de1ad777c350f5b3668aa18f5c97435fb23fa238561bf05cc75aa71436da"
+                ^ "cd639401e41f622eac205ff701fed55c"));
+          ]
+      in
+      Alcotest.(check bytes)
+        "authenticated payload"
+        expected
+        (Key_proof.Request.to_sign ~pkh:decoded.pkh ~subject:decoded.subject)
+  | _ -> Alcotest.fail "unexpected signer request"
+
 let tests =
   [
+    Alcotest.test_case
+      "consensus key request"
+      `Quick
+      (test_key_proof_request Consensus "Tezos consensus key");
+    Alcotest.test_case
+      "keyring key request"
+      `Quick
+      (test_key_proof_request Keyring "Tezos proof of possession");
     Alcotest.test_case "tags" `Quick test_tags;
     Alcotest.test_case "roundtrip" `Quick test_roundtrip;
     Alcotest.test_case "bls_version_roundtrip" `Quick test_bls_version_roundtrip;

@@ -274,6 +274,91 @@ module Sapling_key = Client_aliases.Alias (struct
     Lwt.return_ok @@ Json.to_string (Json.construct encoding k)
 end)
 
+type proof_purpose = Consensus | Keyring
+
+type key_proof_subject = {
+  purpose : proof_purpose;
+  chain_id : Chain_id.t;
+  account : Tezos_crypto.Hashed.Account_hash.t;
+  public_key : Tezos_crypto.Signature.Public_key.t;
+}
+
+let key_proof_subject_encoding =
+  let open Data_encoding in
+  let purpose_encoding =
+    string_enum [("consensus", Consensus); ("keyring", Keyring)]
+  in
+  conv
+    (fun {purpose; chain_id; account; public_key} ->
+      (purpose, chain_id, account, public_key))
+    (fun (purpose, chain_id, account, public_key) ->
+      {purpose; chain_id; account; public_key})
+    (obj4
+       (req "purpose" purpose_encoding)
+       (req "chain_id" Chain_id.encoding)
+       (req "account" Tezos_crypto.Hashed.Account_hash.encoding)
+       (req "public_key" Tezos_crypto.Signature.Public_key.encoding))
+
+let key_proof_message {purpose; chain_id; account; public_key} =
+  Bytes.concat
+    Bytes.empty
+    [
+      Bytes.of_string
+        (match purpose with
+        | Consensus -> "Tezos consensus key"
+        | Keyring -> "Tezos proof of possession");
+      Chain_id.to_bytes chain_id;
+      Data_encoding.Binary.to_bytes_exn
+        Data_encoding.(
+          tup2
+            Tezos_crypto.Hashed.Account_hash.encoding
+            Tezos_crypto.Signature.Public_key.encoding)
+        (account, public_key);
+    ]
+
+let sign_key_proof ~subject (sk : Tezos_crypto.Signature.Secret_key.t) =
+  let open Tezos_crypto.Signature in
+  let msg = key_proof_message subject in
+  match sk with
+  | Bls48 sk -> of_bls48 (Bls48.of_bytes_exn (Bls48.pop_prove ~msg sk))
+  | Bls sk -> of_bls (Bls.of_bytes_exn (Bls.pop_prove_message ~msg sk))
+  | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Slhdsa _ -> sign sk msg
+
+let valid_key_proof_subject ~signer {purpose; public_key; _} =
+  let open Tezos_crypto.Signature in
+  match (purpose, (public_key : Public_key.t)) with
+  | Consensus, Bls _ -> (
+      (* A member may prove possession for a group key. *)
+      match (signer : Public_key.t) with
+      | Bls _ -> true
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Slhdsa _ | Bls48 _ ->
+          false)
+  | Consensus, (Mldsa44 _ | Slhdsa _) -> false
+  | Consensus, (Ed25519 _ | Secp256k1 _ | P256 _ | Bls48 _)
+  | ( Keyring,
+      (Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Slhdsa _ | Bls48 _)
+    ) ->
+      Public_key.equal signer public_key
+
+let verify_key_proof ~signer ~subject proof =
+  let open Tezos_crypto.Signature in
+  let msg = key_proof_message subject in
+  match (signer : Public_key.t) with
+  | Bls pk -> (
+      match (proof : t) with
+      | Bls signature -> Bls.pop_verify_message pk ~msg (Bls.to_bytes signature)
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Unknown _ | Mldsa44 _ | Slhdsa _
+      | Bls48 _ ->
+          false)
+  | Bls48 pk -> (
+      match (proof : t) with
+      | Bls48 signature -> Bls48.pop_verify pk ~msg (Bls48.to_bytes signature)
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Unknown _ | Mldsa44 _ | Slhdsa _
+      | Bls _ ->
+          false)
+  | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Slhdsa _ ->
+      check signer proof msg
+
 module type COMMON_SIGNER = sig
   val scheme : string
 
@@ -456,6 +541,13 @@ module type S = sig
     sk_uri ->
     Tezos_crypto.Signature.Bls48.t tzresult Lwt.t
 
+  (** Request a proof and verify it against the wallet key. *)
+  val key_proof :
+    #Client_context.wallet ->
+    subject:key_proof_subject ->
+    sk_uri ->
+    signature tzresult Lwt.t
+
   val deterministic_nonce : sk_uri -> Bytes.t -> Bytes.t tzresult Lwt.t
 
   val deterministic_nonce_hash : sk_uri -> Bytes.t -> Bytes.t tzresult Lwt.t
@@ -505,12 +597,17 @@ module type S = sig
   val force_switch : unit -> (bool, 'ctx) Tezos_clic.arg
 end
 
-module type SIGNER =
-  SIMPLE_SIGNER
-    with type public_key_hash = Tezos_crypto.Signature.Public_key_hash.t
-     and type public_key = Tezos_crypto.Signature.Public_key.t
-     and type secret_key = Tezos_crypto.Signature.Secret_key.t
-     and type signature = Tezos_crypto.Signature.t
+module type SIGNER = sig
+  include
+    SIMPLE_SIGNER
+      with type public_key_hash = Tezos_crypto.Signature.Public_key_hash.t
+       and type public_key = Tezos_crypto.Signature.Public_key.t
+       and type secret_key = Tezos_crypto.Signature.Secret_key.t
+       and type signature = Tezos_crypto.Signature.t
+
+  val key_proof :
+    subject:key_proof_subject -> sk_uri -> signature tzresult Lwt.t
+end
 
 type signer = (module SIGNER)
 
@@ -757,24 +854,18 @@ module Make (Signature : Signature_S) :
     let open Lwt_result_syntax in
     with_scheme_simple_signer sk_uri (fun (module Signer) ->
         let* pubkey = public_key_of_sk_uri cctxt (module Signer) sk_uri in
-        (* Version 4 has the schemes of version 3, and BLS48-581 (tz7):
-           request version 3, which signers predating version 4 also
-           accept, unless the key is a tz7 key. *)
-        let is_tz7 =
-          match
-            Tezos_crypto.Signature.Public_key.of_b58check_opt
-              (Signature.Public_key.to_b58check pubkey)
-          with
-          | Some (Bls48 _) -> true
-          | Some (Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _) | None
-            ->
-              false
-        in
+        (* Request the oldest signature version which supports the scheme of
+           the key, so that remote signers which predate version 4 keep
+           working for the schemes they support: version 3 for the keys it
+           can represent, version 4 for the others (SLH-DSA and BLS48-581). *)
         let version : Tezos_crypto.Signature.version =
           match Signature.version with
-          | Version_4 -> if is_tz7 then Version_4 else Version_3
-          | (Version_0 | Version_1 | Version_2 | Version_3) as version ->
-              version
+          | Version_4
+            when Option.is_some
+                   (Tezos_crypto.Signature.V3.Public_key.of_b58check_opt
+                      (Signature.Public_key.to_b58check pubkey)) ->
+              Version_3
+          | version -> version
         in
         let* signature = Signer.sign ~version ?watermark sk_uri buf in
         let* () =
@@ -812,6 +903,30 @@ module Make (Signature : Signature_S) :
             (Signer_output_mismatch (Proof_of_possession, sk_uri))
         in
         return proof)
+
+  let key_proof cctxt ~subject sk_uri =
+    let open Lwt_result_syntax in
+    with_scheme_signer sk_uri (fun (module Signer : SIGNER) ->
+        let* pk =
+          public_key_of_sk_uri cctxt (adapt_signer (module Signer)) sk_uri
+        in
+        let*? signer =
+          Tezos_crypto.Signature.Public_key.of_b58check
+            (Signature.Public_key.to_b58check pk)
+        in
+        let* () =
+          if valid_key_proof_subject ~signer subject then return_unit
+          else
+            failwith "Invalid public key for the requested proof of possession"
+        in
+        let* proof = Signer.key_proof ~subject sk_uri in
+        let* () =
+          fail_unless
+            (verify_key_proof ~signer ~subject proof)
+            (Signer_output_mismatch (Proof_of_possession, sk_uri))
+        in
+        let*? signature = Signature.Adapter.signature proof in
+        return signature)
 
   let append cctxt ?watermark loc buf =
     let open Lwt_result_syntax in
@@ -1014,6 +1129,8 @@ module V0 = Make (struct
           tzfail (Exn (Failure "BLS public key hash not supported by V0"))
       | Mldsa44 _ ->
           tzfail (Exn (Failure "ML-DSA-44 public key hash not supported by V0"))
+      | Slhdsa _ ->
+          tzfail (Exn (Failure "SLH-DSA public key hash not supported by V0"))
       | Bls48 _ ->
           tzfail (Exn (Failure "BLS48-581 public key hash not supported by V0"))
       | Ed25519 k -> return (Ed25519 k : Public_key_hash.t)
@@ -1027,6 +1144,8 @@ module V0 = Make (struct
       | Bls _ -> tzfail (Exn (Failure "BLS public key not supported by V0"))
       | Mldsa44 _ ->
           tzfail (Exn (Failure "ML-DSA-44 public key not supported by V0"))
+      | Slhdsa _ ->
+          tzfail (Exn (Failure "SLH-DSA public key not supported by V0"))
       | Bls48 _ ->
           tzfail (Exn (Failure "BLS48-581 public key not supported by V0"))
       | Ed25519 k -> return (Ed25519 k : Public_key.t)
@@ -1039,6 +1158,8 @@ module V0 = Make (struct
       | Bls _ -> tzfail (Exn (Failure "BLS signature not supported by V0"))
       | Mldsa44 _ ->
           tzfail (Exn (Failure "ML-DSA-44 signature not supported by V0"))
+      | Slhdsa _ ->
+          tzfail (Exn (Failure "SLH-DSA signature not supported by V0"))
       | Bls48 _ ->
           tzfail (Exn (Failure "BLS48-581 signature not supported by V0"))
       | Ed25519 k -> return (Ed25519 k : t)
@@ -1060,6 +1181,8 @@ module V1 = Make (struct
       function
       | Mldsa44 _ ->
           tzfail (Exn (Failure "ML-DSA-44 public key hash not supported by V1"))
+      | Slhdsa _ ->
+          tzfail (Exn (Failure "SLH-DSA public key hash not supported by V1"))
       | Bls48 _ ->
           tzfail (Exn (Failure "BLS48-581 public key hash not supported by V1"))
       | Bls k -> return (Bls k : Public_key_hash.t)
@@ -1073,6 +1196,8 @@ module V1 = Make (struct
       function
       | Mldsa44 _ ->
           tzfail (Exn (Failure "ML-DSA-44 public key not supported by V1"))
+      | Slhdsa _ ->
+          tzfail (Exn (Failure "SLH-DSA public key not supported by V1"))
       | Bls48 _ ->
           tzfail (Exn (Failure "BLS48-581 public key not supported by V1"))
       | Bls k -> return (Bls k : Public_key.t)
@@ -1085,6 +1210,8 @@ module V1 = Make (struct
       function
       | Mldsa44 _ ->
           tzfail (Exn (Failure "ML-DSA-44 signature not supported by V1"))
+      | Slhdsa _ ->
+          tzfail (Exn (Failure "SLH-DSA signature not supported by V1"))
       | Bls48 _ ->
           tzfail (Exn (Failure "BLS48-581 signature not supported by V1"))
       | Bls k -> return (Bls k : t)
@@ -1107,6 +1234,8 @@ module V2 = Make (struct
       function
       | Mldsa44 _ ->
           tzfail (Exn (Failure "ML-DSA-44 public key hash not supported by V2"))
+      | Slhdsa _ ->
+          tzfail (Exn (Failure "SLH-DSA public key hash not supported by V2"))
       | Bls48 _ ->
           tzfail (Exn (Failure "BLS48-581 public key hash not supported by V2"))
       | Bls k -> return (Bls k : Public_key_hash.t)
@@ -1120,6 +1249,8 @@ module V2 = Make (struct
       function
       | Mldsa44 _ ->
           tzfail (Exn (Failure "ML-DSA-44 public key not supported by V2"))
+      | Slhdsa _ ->
+          tzfail (Exn (Failure "SLH-DSA public key not supported by V2"))
       | Bls48 _ ->
           tzfail (Exn (Failure "BLS48-581 public key not supported by V2"))
       | Bls k -> return (Bls k : Public_key.t)
@@ -1132,6 +1263,8 @@ module V2 = Make (struct
       function
       | Mldsa44 _ ->
           tzfail (Exn (Failure "ML-DSA-44 signature not supported by V2"))
+      | Slhdsa _ ->
+          tzfail (Exn (Failure "SLH-DSA signature not supported by V2"))
       | Bls48 _ ->
           tzfail (Exn (Failure "BLS48-581 signature not supported by V2"))
       | Bls k -> return (Bls k : t)
@@ -1157,6 +1290,8 @@ module V3 = Make (struct
       | P256 k -> return (P256 k : Public_key_hash.t)
       | Bls k -> return (Bls k : Public_key_hash.t)
       | Mldsa44 k -> return (Mldsa44 k : Public_key_hash.t)
+      | Slhdsa _ ->
+          tzfail (Exn (Failure "SLH-DSA public key hash not supported by V3"))
       | Bls48 _ ->
           tzfail (Exn (Failure "BLS48-581 public key hash not supported by V3"))
 
@@ -1169,6 +1304,8 @@ module V3 = Make (struct
       | P256 k -> return (P256 k : Public_key.t)
       | Bls k -> return (Bls k : Public_key.t)
       | Mldsa44 k -> return (Mldsa44 k : Public_key.t)
+      | Slhdsa _ ->
+          tzfail (Exn (Failure "SLH-DSA public key not supported by V3"))
       | Bls48 _ ->
           tzfail (Exn (Failure "BLS48-581 public key not supported by V3"))
 
@@ -1181,6 +1318,8 @@ module V3 = Make (struct
       | Bls k -> return (Bls k : t)
       | Unknown k -> return (Unknown k : t)
       | Mldsa44 k -> return (Mldsa44 k : t)
+      | Slhdsa _ ->
+          tzfail (Exn (Failure "SLH-DSA signature not supported by V3"))
       | Bls48 _ ->
           tzfail (Exn (Failure "BLS48-581 signature not supported by V3"))
   end
@@ -1228,3 +1367,36 @@ module Mnemonic = struct
 
   let words_pp = Format.(pp_print_list ~pp_sep:pp_print_space pp_print_string)
 end
+
+let seed_parameter ~size () =
+  Tezos_clic.parameter (fun (cctxt : #Client_context.io_wallet) arg ->
+      let open Lwt_result_syntax in
+      let of_hex s =
+        let s = String.trim s in
+        let s =
+          Option.value (TzString.remove_prefix ~prefix:"0x" s) ~default:s
+        in
+        match Hex.to_bytes (`Hex s) with
+        | Some b when Compare.Int.(Bytes.length b = size) -> return b
+        | Some _ -> failwith "the seed must be exactly %d bytes long" size
+        | None -> failwith "invalid hexadecimal seed"
+      in
+      if String.equal arg "-" then
+        let* seed =
+          cctxt#prompt_password
+            "Enter the seed (%d bytes, in hexadecimal): "
+            size
+        in
+        of_hex (Bytes.to_string seed)
+      else
+        match TzString.remove_prefix ~prefix:"file:" arg with
+        | Some path ->
+            let* content = cctxt#read_file path in
+            of_hex content
+        | None -> of_hex arg)
+
+let seed_parameter_doc =
+  "Give it as [file:<path>] (a file holding the seed in hexadecimal) or as [-] \
+   (prompted for, without echo). A seed given in hexadecimal on the command \
+   line is unsafe: it is visible to the other users of the machine (in the \
+   list of processes) and stays in the shell history."

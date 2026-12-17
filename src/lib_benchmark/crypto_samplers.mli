@@ -126,6 +126,18 @@ module V4 : sig
     Finite_key_pool_S
 end
 
+(** The key pools of {!V4} without SLH-DSA keys, for the protocols with the
+    environment of {!V4} which do not support them. *)
+module V4_without_slhdsa : sig
+  module type Finite_key_pool_S = V4.Finite_key_pool_S
+
+  (** Create a finite key pool. With [`Default], the scheme of each key is
+      drawn among the schemes of {!V4} but SLH-DSA. *)
+  module Make_finite_key_pool
+      (Arg : Param_S with type algo := Tezos_crypto.Signature.V4.algo) :
+    Finite_key_pool_S
+end
+
 module V_latest : sig
   module type Finite_key_pool_S =
     P_Finite_key_pool_S

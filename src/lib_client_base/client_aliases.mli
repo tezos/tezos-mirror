@@ -61,7 +61,17 @@ module type Alias = sig
 
   val load : #Client_context.wallet -> (string * t) list tzresult Lwt.t
 
+  (** [set wallet entries] replaces the entries of the file which this
+      client can read by [entries]. The entries it cannot read (e.g. keys
+      of a newer signature scheme, written by a newer client) are kept,
+      except those which [entries] replace. *)
   val set : #Client_context.wallet -> (string * t) list -> unit tzresult Lwt.t
+
+  (** [set_durable wallet entries] is [set wallet entries], written with
+      [wallet#write_durable]: the file is on stable storage when it
+      returns. *)
+  val set_durable :
+    #Client_context.wallet -> (string * t) list -> unit tzresult Lwt.t
 
   val find : #Client_context.wallet -> string -> t tzresult Lwt.t
 
@@ -84,6 +94,10 @@ module type Alias = sig
     #Client_context.wallet -> (string * t) list -> unit tzresult Lwt.t
 
   val del : #Client_context.wallet -> string -> unit tzresult Lwt.t
+
+  (** [clear wallet] removes all the entries of the file, also those which
+      this client cannot read. *)
+  val clear : #Client_context.wallet -> unit tzresult Lwt.t
 
   val update : #Client_context.wallet -> string -> t -> unit tzresult Lwt.t
 

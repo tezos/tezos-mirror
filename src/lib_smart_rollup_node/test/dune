@@ -38,8 +38,10 @@
   -open Octez_alcotezt)
  (modules
   canary
+  test_batcher_signature_reserve
   test_context_gc
   test_loser_mode
+  test_injector_split
   test_operation_priority
   test_store
   test_wasm_2_0_0_dual_state))

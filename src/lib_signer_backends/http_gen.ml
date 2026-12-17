@@ -239,6 +239,24 @@ struct
       | Error (Tezos_rpc.Context.Not_found _ :: _) -> return_false
       | Error _ as res -> Lwt.return res
 
+    let key_proof ~subject uri =
+      let open Lwt_result_syntax in
+      let* base, pkh = parse (uri : sk_uri :> Uri.t) in
+      let* signature =
+        authenticate
+          base
+          (Signer_messages.Key_proof.Request.to_sign ~pkh ~subject)
+      in
+      RPC_client.call_service
+        ~logger:P.logger
+        ?headers
+        Media_type.all_media_types
+        ~base
+        Signer_services.key_proof
+        ((), pkh)
+        signature
+        subject
+
     let bls_prove_possession ?override_pk uri =
       let open Lwt_result_syntax in
       let* base, pkh = parse (uri : sk_uri :> Uri.t) in

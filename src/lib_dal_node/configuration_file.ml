@@ -53,6 +53,7 @@ type publish_slots_regularly = {
   frequency : int;
   slot_index : int;
   secret_key : Signature.Secret_key.t;
+  source : Signature.Public_key_hash.t option;
 }
 
 let history_mode_encoding =
@@ -116,15 +117,18 @@ let batching_configuration_encoding =
 
 let publish_slots_regularly_encoding =
   let open Data_encoding in
-  conv
-    (fun {frequency; slot_index; secret_key} ->
-      (frequency, slot_index, secret_key))
-    (fun (frequency, slot_index, secret_key) ->
-      {frequency; slot_index; secret_key})
-    (obj3
+  conv_with_guard
+    (fun {frequency; slot_index; secret_key; source} ->
+      (frequency, slot_index, secret_key, source))
+    (fun (frequency, slot_index, secret_key, source) ->
+      (* Slots are published every [frequency] blocks. *)
+      if frequency = 0 then Error "the frequency must be positive"
+      else Ok {frequency; slot_index; secret_key; source})
+    (obj4
        (req "frequency" uint16)
        (req "slot_index" uint16)
-       (req "secret_key" Signature.Secret_key.encoding))
+       (req "secret_key" Signature.Secret_key.encoding)
+       (opt "source" Signature.Public_key_hash.encoding))
 
 type t = {
   data_dir : string;

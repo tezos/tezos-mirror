@@ -18,7 +18,8 @@ finished), and projects the activation date/time:
 "Best case" assumes the candidate passes every remaining governance vote; the
 tool projects timing, it does not predict the vote outcome.
 
-Governance order: Proposal -> Exploration -> Cooldown -> Promotion -> Adoption.
+Full governance: Proposal -> Exploration -> Cooldown -> Promotion -> Adoption.
+Compact governance: Proposal -> Promotion -> Adoption.
 Activation happens at the end of the Adoption period.
 """
 
@@ -40,7 +41,7 @@ EXIT_NODE_ERROR = 3
 # last one (Adoption). Confirmed in src/proto_alpha/lib_protocol:
 #   voting_period_repr.mli (kind variant) and amendment.ml (Adoption -> activate).
 PERIOD_ORDER = ["proposal", "exploration", "cooldown", "promotion", "adoption"]
-ADOPTION_INDEX = len(PERIOD_ORDER) - 1
+COMPACT_PERIOD_ORDER = ["proposal", "promotion", "adoption"]
 
 DEFAULT_ENDPOINT = "http://localhost:8732"
 RPC_TIMEOUT_SECONDS = 10
@@ -117,12 +118,18 @@ def load_constants(endpoint):
     if mbd <= 0 or incr < 0 or blocks_per_cycle <= 0 or blocks_per_voting_period <= 0:
         raise NodeError("constants out of range (non-positive timing values)")
 
+    # Protocols without ``governance_model`` use the full model.
+    model = c.get("governance_model", "full")
+    if model not in ("full", "compact"):
+        raise NodeError(f"unknown governance model: {model!r}")
+
     return {
         "minimal_block_delay": mbd,
         "delay_increment_per_round": incr,
         "blocks_per_cycle": blocks_per_cycle,
         "cycles_per_voting_period": cycles_per_voting_period,
         "blocks_per_voting_period": blocks_per_voting_period,
+        "period_order": COMPACT_PERIOD_ORDER if model == "compact" else PERIOD_ORDER,
     }
 
 
@@ -145,7 +152,7 @@ def _proposal_hash(entry):
     return entry
 
 
-def load_voting_state(endpoint):
+def load_voting_state(endpoint, period_order):
     """Read the current voting period, candidate proposal and informational tallies."""
     period = rpc_get(endpoint, "/chains/main/blocks/head/votes/current_period")
     current_proposal = rpc_get(
@@ -171,7 +178,7 @@ def load_voting_state(endpoint):
     except (KeyError, ValueError, TypeError) as exc:
         raise NodeError(f"unexpected voting period payload: {exc}") from exc
 
-    if kind not in PERIOD_ORDER:
+    if kind not in period_order:
         raise NodeError(f"unknown governance period kind: {kind!r}")
     if remaining < 0:
         raise NodeError(f"negative blocks remaining in period: {remaining}")
@@ -179,7 +186,7 @@ def load_voting_state(endpoint):
     candidates = [_proposal_hash(p) for p in proposals] if proposals else []
     return {
         "kind": kind,
-        "index": PERIOD_ORDER.index(kind),
+        "index": period_order.index(kind),
         "start_position": start_position,
         "position": position,
         "remaining": remaining,
@@ -216,12 +223,16 @@ def avg_block_time(round_pcts, minimal_block_delay, delay_increment_per_round):
     return avg
 
 
-def blocks_to_activation(voting_state, head_level, blocks_per_voting_period):
+def blocks_to_activation(
+    voting_state, head_level, blocks_per_voting_period, period_order=PERIOD_ORDER
+):
     """Blocks from head to activation, plus the relevant levels.
 
-    blocks = remaining(current period) + (ADOPTION_INDEX - index) * blocks_per_voting_period
+    blocks = remaining(current period)
+             + (adoption_index - index) * blocks_per_voting_period
     """
-    subsequent_full = ADOPTION_INDEX - voting_state["index"]
+    adoption_index = len(period_order) - 1
+    subsequent_full = adoption_index - voting_state["index"]
     blocks = voting_state["remaining"] + subsequent_full * blocks_per_voting_period
     last_adoption_level = head_level + blocks
     return {
@@ -383,6 +394,11 @@ def selftest():
     assert res["blocks"] == 7682 + 201600
     assert res["last_adoption_level"] == 100 + 7682 + 201600
     assert res["new_protocol_level"] == res["last_adoption_level"] + 1
+    # Compact model: Promotion is followed by Adoption only, Proposal by both.
+    vs = {"index": COMPACT_PERIOD_ORDER.index("promotion"), "remaining": 7}
+    assert blocks_to_activation(vs, 100, 20, COMPACT_PERIOD_ORDER)["blocks"] == 27
+    vs = {"index": COMPACT_PERIOD_ORDER.index("proposal"), "remaining": 7}
+    assert blocks_to_activation(vs, 100, 20, COMPACT_PERIOD_ORDER)["blocks"] == 47
     # 0% drift equals best case (SC-004): an empty drift list yields {}.
     assert avg_block_time({}, 6, 3) == avg_block_time(parse_drift_list("[]"), 6, 3)
 
@@ -451,7 +467,8 @@ def report(constants, head, voting, candidate, activation, scenarios):
     print("=" * 60)
     print(
         f"Current period : {voting['kind']} (index {voting['index']} of "
-        f"{ADOPTION_INDEX}), starts at level {voting['start_position']}"
+        f"{len(constants['period_order']) - 1}), starts at level "
+        f"{voting['start_position']}"
     )
     print(
         f"  position {voting['position']}, {voting['remaining']} blocks "
@@ -514,7 +531,7 @@ def main(argv=None):
     try:
         constants = load_constants(args.endpoint)
         head = load_head(args.endpoint)
-        voting = load_voting_state(args.endpoint)
+        voting = load_voting_state(args.endpoint, constants["period_order"])
     except NodeError as exc:
         print(f"node error: {exc}", file=sys.stderr)
         return EXIT_NODE_ERROR
@@ -528,7 +545,10 @@ def main(argv=None):
         return EXIT_NO_CANDIDATE
 
     activation = blocks_to_activation(
-        voting, head["level"], constants["blocks_per_voting_period"]
+        voting,
+        head["level"],
+        constants["blocks_per_voting_period"],
+        constants["period_order"],
     )
 
     mbd = constants["minimal_block_delay"]

@@ -75,8 +75,7 @@ module type T = sig
       operation ->
       block_validation_state tzresult Lwt.t
 
-    val sources_from_operation :
-      ctxt -> operation -> Signature.public_key_hash list Lwt.t
+    val sources_from_operation : ctxt -> operation -> Account_hash.t list Lwt.t
   end
 end
 

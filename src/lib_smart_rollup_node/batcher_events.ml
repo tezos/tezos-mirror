@@ -39,6 +39,27 @@ struct
       ~level:Info
       ("nb_messages", Data_encoding.int31)
 
+  let signature_size =
+    declare_1
+      ~section
+      ~name:"signature_size"
+      ~msg:
+        "The signatures of the batching operators need {extra} bytes beyond \
+         the 64 bytes reserved in batches"
+      ~level:Info
+      ("extra", Data_encoding.int31)
+
+  let signature_size_unknown =
+    declare_1
+      ~section
+      ~name:"signature_size_unknown"
+      ~msg:
+        "Could not read the signature size of the batching operators (the \
+         previous one is used): {error}"
+      ~level:Warning
+      ("error", Error_monad.trace_encoding)
+      ~pp1:Error_monad.pp_print_trace
+
   let dropped_msg =
     declare_1
       ~section

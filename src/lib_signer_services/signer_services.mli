@@ -113,3 +113,13 @@ val bls48_prove_possession :
     unit,
     Tezos_crypto.Signature.Bls48.t )
   Tezos_rpc.Service.t
+
+(** Prove possession for the supplied key subject. *)
+val key_proof :
+  ( [`POST],
+    unit,
+    unit * Tezos_crypto.Signature.Public_key_hash.t,
+    Tezos_crypto.Signature.t option,
+    Client_keys.key_proof_subject,
+    Tezos_crypto.Signature.t )
+  Tezos_rpc.Service.t

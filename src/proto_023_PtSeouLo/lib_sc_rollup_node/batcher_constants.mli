@@ -30,3 +30,13 @@ val message_size_limit : int
 (** Maximum size in bytes of an batch of L2 messages that can fit in an
     operation on L1. It is protocol dependent. *)
 val protocol_max_batch_size : int
+
+(** The extra size of the signatures of the batching operators, see
+    {!Protocol_plugin_sig.BATCHER_CONSTANTS.extra_signature_size}. *)
+val extra_signature_size :
+  Client_context.full ->
+  Tezos_crypto.Signature.public_key_hash list ->
+  int tzresult Lwt.t
+
+(** The largest extra size of the signatures of the batching operators. *)
+val max_extra_signature_size : int

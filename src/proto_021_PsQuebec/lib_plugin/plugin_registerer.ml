@@ -71,6 +71,8 @@ module Delegators_contribution_plugin = struct
     | Mldsa44 x ->
         Tezos_crypto.Signature.V1.Of_V_latest.get_public_key_hash_exn
           (Mldsa44 x)
+    | Slhdsa x ->
+        Tezos_crypto.Signature.V1.Of_V_latest.get_public_key_hash_exn (Slhdsa x)
     | Bls48 x ->
         Tezos_crypto.Signature.V1.Of_V_latest.get_public_key_hash_exn (Bls48 x)
 

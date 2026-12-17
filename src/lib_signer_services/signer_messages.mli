@@ -198,6 +198,24 @@ module Bls48_prove_possession : sig
   end
 end
 
+(** A proof bound to the chain, account and proposed key. *)
+module Key_proof : sig
+  module Request : sig
+    type t = {
+      pkh : Tezos_crypto.Signature.Public_key_hash.t;
+      subject : Client_keys.key_proof_subject;
+      signature : Tezos_crypto.Signature.t option;
+    }
+
+    val encoding : t Data_encoding.t
+
+    val to_sign :
+      pkh:Tezos_crypto.Signature.Public_key_hash.t ->
+      subject:Client_keys.key_proof_subject ->
+      bytes
+  end
+end
+
 module Request : sig
   type t =
     | Sign of Sign.Request.t
@@ -209,6 +227,7 @@ module Request : sig
     | Known_keys
     | Bls_prove_possession of Bls_prove_possession.Request.t
     | Bls48_prove_possession of Bls48_prove_possession.Request.t
+    | Key_proof of Key_proof.Request.t
 
   val encoding : t Data_encoding.t
 end

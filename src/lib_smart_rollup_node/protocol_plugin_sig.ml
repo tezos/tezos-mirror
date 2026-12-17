@@ -118,6 +118,18 @@ module type BATCHER_CONSTANTS = sig
   (** Maximum size in bytes of an batch of L2 messages that can fit in an
       operation on L1. It is protocol dependent. *)
   val protocol_max_batch_size : int
+
+  (** [extra_signature_size cctxt operators] is the largest number of bytes
+      by which the signature of an operation of one of the batching
+      [operators] exceeds the 64 bytes {!protocol_max_batch_size} reserves
+      for it (e.g. the named-key signature of a stateful account by a large
+      post-quantum key): batches are that much smaller. *)
+  val extra_signature_size :
+    Client_context.full -> Signature.public_key_hash list -> int tzresult Lwt.t
+
+  (** The largest value of {!extra_signature_size}, whatever the operators:
+      reserved until it is known. *)
+  val max_extra_signature_size : int
 end
 
 (** Protocol specific functions to interact with the L1 node. *)
