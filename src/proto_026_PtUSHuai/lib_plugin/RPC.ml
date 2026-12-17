@@ -1324,6 +1324,14 @@ module Scripts = struct
       | Some trace -> Error trace
       | None -> Ok ()
     in
+    let*! ill_formed =
+      Block_validation.find_ill_formed_pvm_proof context packed_operation
+    in
+    let*? () =
+      match ill_formed with
+      | Some error -> Environment.Error_monad.Result_syntax.tzfail error
+      | None -> Ok ()
+    in
     let oph = Operation.hash_packed packed_operation in
     let validity_state = Validate.begin_no_predecessor_info context chain_id in
     let* _validate_operation_state =

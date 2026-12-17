@@ -6766,6 +6766,11 @@ end = struct
     let number = Name.number name in
     N.(number == 025) || N.(number == 026)
 
+  (* The protocols whose plugin refuses ill-formed PVM proofs. *)
+  let has_ill_formed_pvm_proof_filter name =
+    let number = Name.number name in
+    N.(number == 026)
+
   let conditional_list =
     List.filter_map (fun (x, b) -> if b then Some x else None)
 
@@ -7777,6 +7782,8 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
             |> error_monad_module N.(number <= 018);
             main |> open_;
             octez_sc_rollup |> if_some |> if_ N.(number >= 016) |> open_;
+            octez_merkle_proof_encoding
+            |> if_ (has_ill_formed_pvm_proof_filter name);
           ]
         ~all_modules_except:["Plugin_registerer"]
         ~bisect_ppx:(if N.(number >= 008) then Yes else No)
@@ -7911,8 +7918,11 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
            "test_fee_needed_to_overtake";
            "test_fee_needed_to_replace_by_fee";
          ]
+        @ (if has_inbox_index_proof name then ["test_relabelled_inbox_proof"]
+           else [])
         @
-        if has_inbox_index_proof name then ["test_relabelled_inbox_proof"]
+        if has_ill_formed_pvm_proof_filter name then
+          ["test_ill_formed_pvm_proof"]
         else [])
         ~path:(path // "lib_plugin/test")
         ~with_macos_security_framework:true

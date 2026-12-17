@@ -48,6 +48,11 @@ module V2 : sig
 
     val tree_proof_compact :
       Proof_types.tree Proof_types.t Data_encoding.Compact.t
+
+    (** [well_formed_tree_proof p] rejects known forms of poisoned proofs
+        crafted to mislead the verifier. Decoding does not perform this
+        check. *)
+    val well_formed_tree_proof : Proof_types.tree Proof_types.t -> bool
   end
 
   (** Encoding for 32-tree proofs *)
