@@ -2892,7 +2892,7 @@ function docs_commit_08_generate_rpc_rst() {
 
 # DOCS COMMIT 09: Update breaking_changes.rst
 #
-# MODE: stabilise/copy
+# MODE: stabilise/copy (stabilise from alpha moves the section of alpha)
 # MODIFIES: docs/introduction/breaking_changes.rst
 #
 # DESCRIPTION:
@@ -2900,6 +2900,11 @@ function docs_commit_08_generate_rpc_rst() {
 #   docs/introduction/breaking_changes.rst. Inserts the anchor, section
 #   header, and changelog link before the first existing protocol section.
 #   Also adds a ref link in the table of contents near the top.
+#   When stabilising from alpha, the breaking changes listed in the section
+#   of alpha are those of the new protocol: they move to its section, with
+#   alpha renamed as in its changelog page, and the section of alpha is
+#   emptied, except for its leading comment for editors. Otherwise, the new
+#   section says that there are no breaking changes yet.
 #
 # CREATES: 0-1 commits — "docs: add <protocol_name> to breaking_changes.rst"
 #          (conditional)
@@ -2910,10 +2915,70 @@ function docs_commit_09_update_breaking_changes() {
   fi
   local capitalized_full_label
   capitalized_full_label=$(tr '[:lower:]' '[:upper:]' <<< "${full_label:0:1}")${full_label:1}
-  # Add ref link before the first existing _breaking_changes ref in the TOC
-  sed -i "0,/^- :ref:\`.*_breaking_changes\`/s//- :ref:\`${full_label}_breaking_changes\`\n&/" "${breaking_file}"
-  # Add anchor and section before the first existing protocol anchor
-  sed -i "0,/^\.\. _.*_breaking_changes:/s//.. _${full_label}_breaking_changes:\n\nProtocol ${capitalized_full_label}\n$(printf '%0.s-' $(seq 1 $((${#capitalized_full_label} + 9))))\n\n:doc:\`Full Protocol ${capitalized_full_label} Changelog<..\/protocols\/${new_versioned_name}>\`\n\n(No breaking changes yet.)\n\n\n&/" "${breaking_file}"
+  local move_alpha=false
+  if [[ ${command} == "stabilise" ]] && [[ ${source_is_snapshotted} == false ]] &&
+    [[ ${protocol_source} == "alpha" ]]; then
+    move_alpha=true
+  fi
+  # Only replace the file once both the TOC and the sections are updated.
+  local updated
+  updated=$(mktemp "${breaking_file}.XXXXXX")
+  if ! MOVE_ALPHA="${move_alpha}" \
+    NEW_PROTOCOL_NAME="${new_protocol_name}" \
+    FULL_LABEL="${full_label}" \
+    CAPITALIZED_FULL_LABEL="${capitalized_full_label}" \
+    LABEL="${label}" \
+    CAPITALIZED_LABEL="${capitalized_label}" \
+    NEW_VERSIONED_NAME="${new_versioned_name}" \
+    perl -0777 -pe '
+      s/^(?=- :ref:`\w+_breaking_changes`)/- :ref:`$ENV{FULL_LABEL}_breaking_changes`\n/m
+        or die "Cannot find the breaking changes table of contents\n";
+      my $body = "(No breaking changes yet.)\n";
+      if ($ENV{MOVE_ALPHA} eq "true") {
+        # The section of alpha: its anchor, title, changelog link and the
+        # comment that follows, which stay, then its breaking changes, up to
+        # the next protocol anchor or the end of the file.
+        my $next = qr/^\.\. _\w+_breaking_changes:|\z/m;
+        if (s{
+          ( ^\.\.\ _alpha_breaking_changes:\n
+            (?:(?!$next).)*?
+            ^:doc:`[^`]*<\.\./protocols/alpha>`\n\n
+            (?:\.\.\ (?!_)[^\n]*\n(?:(?:[ \t][^\n]*)?\n)*)?
+          )
+          (.*?) (?=$next)
+        }{$1(No breaking changes yet.)\n\n\n}msx) {
+          my $alpha_body = $2;
+          $alpha_body =~ s/\s+\z/\n/;
+          if ($alpha_body =~ /\S/ && $alpha_body !~ /\A\(No breaking changes yet\.\)\n\z/) {
+            $alpha_body =~ s{\bsrc/proto_alpha/}{src/proto_$ENV{NEW_PROTOCOL_NAME}/}g;
+            $alpha_body =~ s{\.\./alpha/}{../$ENV{LABEL}/}g;
+            $alpha_body =~ s/\bAlpha\b/$ENV{CAPITALIZED_LABEL}/g;
+            # Restrict label changes to RST anchors and reference targets.
+            $alpha_body =~ s{(\.\. _|:ref:`|<)([\w.-]+)}{
+              my ($prefix, $target) = ($1, $2);
+              $target =~ s/(^|_)alpha(?=_|$)/$1$ENV{LABEL}/g;
+              $prefix . $target
+            }ge;
+            $body = $alpha_body;
+          }
+        } else {
+          die "Cannot locate the Alpha breaking changes under its changelog link\n";
+        }
+      }
+      my $title = "Protocol $ENV{CAPITALIZED_FULL_LABEL}";
+      my $section = ".. _$ENV{FULL_LABEL}_breaking_changes:\n\n$title\n"
+        . ("-" x length($title)) . "\n\n"
+        . ":doc:`Full Protocol $ENV{CAPITALIZED_FULL_LABEL} Changelog<../protocols/$ENV{NEW_VERSIONED_NAME}>`\n\n"
+        . $body . "\n\n";
+      s/^(?=\.\. _\w+_breaking_changes:)/$section/m
+        or die "Cannot find the first breaking changes section\n";
+      s/\n+\z/\n/;
+    ' "${breaking_file}" > "${updated}" || [[ ! -s ${updated} ]]; then
+    rm -f "${updated}"
+    return 1
+  fi
+  chmod --reference="${breaking_file}" "${updated}"
+  mv "${updated}" "${breaking_file}"
   commit_if_changes "docs: add ${full_label} to breaking_changes.rst"
 }
 
