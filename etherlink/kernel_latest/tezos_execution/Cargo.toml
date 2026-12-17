@@ -45,6 +45,7 @@ tezosx-journal.workspace = true
 
 [dev-dependencies]
 pretty_assertions = "1.4.0"
+serde_json = "1.0"
 http.workspace = true
 tezosx-interfaces = { workspace = true, features = ["testing"] }
 mir = { workspace = true, features = ["text-parser"] }

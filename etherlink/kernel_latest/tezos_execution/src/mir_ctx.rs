@@ -8,6 +8,7 @@ use crate::account_storage::{
     read_all_metered, Code, MeteredReadError, TezosAccount, TezosImplicitAccount,
     TezosOriginatedAccount,
 };
+use crate::authenticator;
 use crate::context::{address_registry, big_maps::*, OriginReadError};
 use crate::get_contract_entrypoint_metered;
 use crate::{
@@ -605,6 +606,24 @@ impl<'a, Host: KeySpaceLoader, R: Registry> CtxTrait<'a> for Ctx<'_, 'a, '_, Hos
         }
     }
 
+    /// Dispatches the views of implicit accounts. A name without view costs no
+    /// storage read.
+    fn run_implicit_view(
+        &mut self,
+        account: &PublicKeyHash,
+        name: &str,
+        input: &TypedValue<'a>,
+        arg_type: &Type,
+        return_type: &Type,
+    ) -> Result<Option<TypedValue<'a>>, mir::interpreter::InterpretError> {
+        match name {
+            authenticator::AUTHENTICATE_MANAGER => {
+                self.run_authenticate_manager(account, input, arg_type, return_type)
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Register an address or return its existing index. The entry and
     /// counter writes are not individually atomic, but the safe copy of the
     /// batch is reverted on error, so partial writes cannot persist.
@@ -717,6 +736,53 @@ pub fn enshrined_synthetic_views(
 }
 
 impl<'a, Host: KeySpaceLoader, R: Registry> Ctx<'_, 'a, '_, Host, R> {
+    /// The view `%authenticate_manager` of stateful accounts. `Ok(None)` when
+    /// `account` has no keyring, or for other types.
+    fn run_authenticate_manager(
+        &mut self,
+        account: &PublicKeyHash,
+        input: &TypedValue<'a>,
+        arg_type: &Type,
+        return_type: &Type,
+    ) -> Result<Option<TypedValue<'a>>, mir::interpreter::InterpretError> {
+        use mir::interpreter::{view_ty_eq, InterpretError, InterpretInvariant};
+        // The lookup is charged even when there is no keyring.
+        consume_storage_read_milligas(self.tc_ctx.operation_gas, 1, 0)?;
+        let Some(record) = TezosImplicitAccount::from_pkh(account)
+            .map_err(|e| mir::context::LookupViewError::HostError(e.to_string()))?
+            .keyring_metered(self.tc_ctx.rk.tez_accounts(), self.tc_ctx.operation_gas)
+            .map_err(metered_read_to_lookup_view)?
+        else {
+            return Ok(None);
+        };
+        let (input_type, output_type) = authenticator::authenticate_manager_type();
+        if !view_ty_eq(self.gas(), &output_type, return_type)?
+            || !view_ty_eq(self.gas(), arg_type, &input_type)?
+        {
+            return Ok(None);
+        }
+        let mismatch = || {
+            InterpretError::InternalError(InterpretInvariant::TypeMismatch {
+                expected: "pair bytes bytes",
+            })
+        };
+        let TypedValue::Pair(signed_bytes, envelope) = input else {
+            return Err(mismatch());
+        };
+        let (TypedValue::Bytes(signed_bytes), TypedValue::Bytes(envelope)) =
+            (signed_bytes.as_ref(), envelope.as_ref())
+        else {
+            return Err(mismatch());
+        };
+        authenticator::authenticate_manager(
+            &record.keyring,
+            signed_bytes,
+            envelope,
+            self.gas(),
+        )?;
+        Ok(Some(TypedValue::Unit))
+    }
+
     /// Body of the `originOf` arm of
     /// [`try_dispatch_enshrined_view`](CtxTrait::try_dispatch_enshrined_view).
     ///
