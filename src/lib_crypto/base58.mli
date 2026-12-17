@@ -57,6 +57,8 @@ module Prefix : sig
 
   val mldsa44_public_key_hash : string
 
+  val tza_account_hash : string
+
   val smart_rollup_address : string
 
   val smart_rollup_commitment : string
@@ -139,6 +141,16 @@ module Prefix : sig
 
   val bls48_581_signature : string
 
+  val slhdsa_public_key_hash : string
+
+  val slhdsa_public_key : string
+
+  val slhdsa_secret_key : string
+
+  val slhdsa_encrypted_secret_key : string
+
+  val slhdsa_signature : string
+
   val slot_header : string
 end
 
@@ -157,11 +169,16 @@ type 'a encoding = private {
   to_raw : 'a -> string;
   of_raw : string -> 'a option;
   wrap : 'a -> data;
+  multipart : multipart option;
 }
 
-(** Register a new encoding. The function might raise [Invalid_arg] if
-    the provided [prefix] overlaps with a previously registered
-    prefix. The [to_raw] and [of_raw] are the ad-hoc
+(** See {!register_multipart_encoding}. *)
+and multipart = private {
+  chunk_sizes : int list;
+  chunk_max_encoded_lengths : int list;
+}
+
+(** Register a new encoding. The [to_raw] and [of_raw] are the ad-hoc
     serialisation/deserialisation for the data. The [wrap] should wrap
     the deserialised value into the extensible sum-type [data] (see
     the generic function [decode]).
@@ -169,9 +186,53 @@ type 'a encoding = private {
     The registered [of_raw] returns [None], without calling the provided
     one, on a raw payload whose length is not [length]: decoding a
     checksum-valid string with the right prefix but a payload of the wrong
-    length fails instead of raising. *)
+    length fails instead of raising.
+
+    @raise Invalid_argument if the encoded prefix of the new encoding is a
+    prefix of, or is prefixed by, the encoded prefix of an encoding already
+    registered (multipart encodings included) with the same encoded length.
+    Registering the same raw [prefix] again with the same raw [length] is
+    not ambiguous and is accepted, even for another type. The check runs at
+    registration, hence when the module that registers the encoding is
+    loaded. *)
 val register_encoding :
   prefix:string ->
+  length:int ->
+  to_raw:('a -> string) ->
+  of_raw:(string -> 'a option) ->
+  wrap:('a -> data) ->
+  'a encoding
+
+(** [register_multipart_encoding ~prefix ~chunk_length ...] is like
+    {!register_encoding} for values too long to be Base58Check-encoded in
+    one piece: [prefix ^ to_raw v], followed by its 4-byte Base58Check
+    checksum, is split into chunks of [chunk_length] bytes (the last one
+    possibly shorter), each chunk is Base58Check-encoded separately (with its
+    own checksum), and the chunks are joined with ['.']. Only the first chunk
+    carries [prefix], whose version bytes must be computed for a payload of
+    [chunk_length - String.length prefix] bytes, so that the text starts with
+    the expected human-readable prefix.
+
+    The checksum of a chunk does not cover its position: the checksum of the
+    whole value is what rejects chunks which are swapped or come from the text
+    of another value.
+
+    Decoding is linear in the total length. Multipart encodings are only
+    decoded by {!simple_decode}: they are not part of the generic {!decode}
+    and do not count towards {!max_encoded_size}. For a multipart encoding,
+    [encoded_prefix] is the prefix of the first chunk and [encoded_length]
+    an upper bound on the length of the text.
+
+    @raise Invalid_argument if the value does not span several chunks, if
+    the first chunk does not extend past [prefix], if a chunk is too long to
+    be Base58Check-encoded, or if the prefix is ambiguous, as for
+    {!register_encoding}, with that of an encoding of the same encoded
+    length (of the first chunk, or of the text). Registering the same raw
+    [prefix] again with the same raw [length] and [chunk_length] is not
+    ambiguous and is accepted. *)
+val register_multipart_encoding :
+  prefix:string ->
+  chunk_length:int ->
   length:int ->
   to_raw:('a -> string) ->
   of_raw:(string -> 'a option) ->
@@ -225,7 +286,10 @@ val decode : ?alphabet:Alphabet.t -> string -> data option
 (** {2 Completion of partial Base58Check value} *)
 
 (** Register a (global) resolver for a previously
-    registered kind of data. *)
+    registered kind of data.
+
+    @raise Invalid_argument for a multipart encoding, which cannot be
+    completed. *)
 val register_resolver : 'a encoding -> (string -> 'a list Lwt.t) -> unit
 
 (** Try to complete a prefix of a Base58Check encoded data, by using
@@ -241,6 +305,9 @@ val complete : ?alphabet:Alphabet.t -> string -> string list Lwt.t
 module Make (C : sig
   type context
 end) : sig
+  (** As the top-level {!register_encoding}, [Invalid_argument] included:
+      the prefix is checked against the encodings of this instance, and
+      those registered at the top level before it was created. *)
   val register_encoding :
     prefix:string ->
     length:int ->

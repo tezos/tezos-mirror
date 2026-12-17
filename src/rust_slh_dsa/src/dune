@@ -1,0 +1,31 @@
+; This file was automatically generated, do not edit.
+; Edit file manifest/main.ml instead.
+
+(library
+ (name octez_rust_slh_dsa)
+ (public_name octez-rust-slh-dsa)
+ (instrumentation (backend bisect_ppx))
+ (flags
+  (:standard)
+  -w -9-27-66)
+ (foreign_archives octez_rust_slh_dsa))
+
+(rule
+ (targets liboctez_rust_slh_dsa.a dlloctez_rust_slh_dsa.so)
+ (deps
+  (sandbox none)
+  (file build.sh)
+  (glob_files *.rs)
+  (file ../Cargo.toml)
+  (file ../Cargo.lock)
+  (file ../../../rust-toolchain)
+  (source_tree ../.cargo))
+ (action
+  (no-infer
+   (run
+    ./build.sh
+    %{workspace_root}/../.cargo-target/%{context_name}/slh-dsa
+    sh
+    %{dep:../../../scripts/cargo-build.sh}
+    %{profile}
+    %{env:OCTEZ_RUST_INCREMENTAL=0}))))

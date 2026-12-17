@@ -150,6 +150,303 @@ let test_register_encoding_guard () =
           "register_encoding rejected the encoding for an unexpected reason: %s"
           msg
 
+(** Multipart encodings: values are split into chunks, each Base58Check-encoded
+    separately; they are only decoded by [simple_decode] and never extend the
+    generic decoder. *)
+let test_multipart_encoding () =
+  let length = 3000 and chunk_length = 1024 in
+  let max_before = Base58.max_encoded_size () in
+  let enc =
+    Base58.register_multipart_encoding
+      ~prefix:"\042\042\042"
+      ~chunk_length
+      ~length
+      ~to_raw:(fun s -> s)
+      ~of_raw:(fun s -> Some s)
+      ~wrap:(fun _ -> assert false)
+  in
+  let other =
+    Base58.register_multipart_encoding
+      ~prefix:"\046\046\046"
+      ~chunk_length
+      ~length
+      ~to_raw:(fun s -> s)
+      ~of_raw:(fun s -> Some s)
+      ~wrap:(fun _ -> assert false)
+  in
+  Alcotest.(check int)
+    "max_encoded_size is unchanged"
+    max_before
+    (Base58.max_encoded_size ()) ;
+  (* A multipart value is not completed: its resolver is refused. *)
+  (match Base58.register_resolver enc (fun _ -> Lwt.return_nil) with
+  | () -> Alcotest.fail "a resolver of a multipart encoding was registered"
+  | exception Invalid_argument _ -> ()) ;
+  let values =
+    [
+      String.make length '\000';
+      String.make length '\255';
+      String.init length (fun i -> Char.chr (i * 7 mod 256));
+    ]
+  in
+  List.iter
+    (fun v ->
+      let text = Base58.simple_encode enc v in
+      let raw = "\042\042\042" ^ v in
+      let checksum =
+        let open Tezos_hacl.Hacl.Hash.SHA256 in
+        Bytes.sub_string (digest (digest (Bytes.of_string raw))) 0 4
+      in
+      let raw = raw ^ checksum in
+      let encoded_chunk pos len = Base58.safe_encode (String.sub raw pos len) in
+      let chunks = String.split_on_char '.' text in
+      Alcotest.(check (list string))
+        "canonical chunks in wire order"
+        [encoded_chunk 0 1024; encoded_chunk 1024 1024; encoded_chunk 2048 959]
+        chunks ;
+      Alcotest.(check bool)
+        "within the encoded length bound"
+        true
+        (String.length text <= enc.encoded_length) ;
+      Alcotest.(check bool)
+        "starts with the encoded prefix"
+        true
+        (String.starts_with ~prefix:enc.encoded_prefix text) ;
+      Alcotest.(check (option string))
+        "round trip"
+        (Some v)
+        (Base58.simple_decode enc text) ;
+      Alcotest.(check bool)
+        "not decoded by the generic decoder"
+        true
+        (Option.is_none (Base58.decode text)) ;
+      let set_chunks l = String.concat "." l in
+      (match chunks with
+      | first :: second :: rest ->
+          Alcotest.(check (option string))
+            "first two chunks swapped rejected"
+            None
+            (Base58.simple_decode enc (set_chunks (second :: first :: rest))) ;
+          Alcotest.(check (option string))
+            "missing chunk rejected"
+            None
+            (Base58.simple_decode enc (set_chunks (first :: rest))) ;
+          Alcotest.(check (option string))
+            "extra chunk rejected"
+            None
+            (Base58.simple_decode enc (set_chunks (chunks @ [second]))) ;
+          Alcotest.(check (option string))
+            "empty part rejected"
+            None
+            (Base58.simple_decode enc (set_chunks (first :: "" :: rest)))
+      | _ -> Alcotest.fail "expected several chunks") ;
+      List.iter
+        (fun (name, text) ->
+          Alcotest.(check (option string))
+            name
+            None
+            (Base58.simple_decode enc text))
+        [
+          ("trailing separator rejected", text ^ ".");
+          ("leading separator rejected", "." ^ text);
+          ( "text without separators rejected",
+            String.concat "" (String.split_on_char '.' text) );
+        ] ;
+      Alcotest.(check (option string))
+        "text of another encoding with the same layout rejected"
+        None
+        (Base58.simple_decode other text) ;
+      let corrupted =
+        String.mapi
+          (fun i c ->
+            if i = String.length text - 1 then if c = 'z' then 'y' else 'z'
+            else c)
+          text
+      in
+      Alcotest.(check (option string))
+        "corrupted chunk rejected"
+        None
+        (Base58.simple_decode enc corrupted))
+    values ;
+  Alcotest.(check (option string))
+    "oversized input rejected"
+    None
+    (Base58.simple_decode enc (String.make (enc.encoded_length + 1) 'z'))
+
+(** Round trip of random values of a multipart encoding. *)
+let test_multipart_random_roundtrip =
+  let enc =
+    lazy
+      (Base58.register_multipart_encoding
+         ~prefix:"\047\047\047"
+         ~chunk_length:1024
+         ~length:3000
+         ~to_raw:(fun s -> s)
+         ~of_raw:(fun s -> Some s)
+         ~wrap:(fun _ -> assert false))
+  in
+  QCheck_alcotest.to_alcotest
+    (QCheck2.Test.make
+       ~count:100
+       ~name:"multipart encodings round trip random values"
+       QCheck2.Gen.(string_size (return 3000))
+       (fun v ->
+         let enc = Lazy.force enc in
+         Option.equal
+           String.equal
+           (Base58.simple_decode enc (Base58.simple_encode enc v))
+           (Some v)))
+
+(** The checksum of the whole value binds the chunks of a multipart text:
+    chunks which are swapped, or come from the text of another value, each
+    pass their own checksum but are rejected. *)
+let test_multipart_bound_chunks () =
+  let length = 4000 in
+  let enc =
+    Base58.register_multipart_encoding
+      ~prefix:"\045\045\045"
+      ~chunk_length:1024
+      ~length
+      ~to_raw:(fun s -> s)
+      ~of_raw:(fun s -> Some s)
+      ~wrap:(fun _ -> assert false)
+  in
+  let value k =
+    String.init length (fun i -> Char.chr (((k * i) + (i / 256)) mod 256))
+  in
+  let v = value 1 and w = value 3 in
+  let chunks v = String.split_on_char '.' (Base58.simple_encode enc v) in
+  let check name expected parts =
+    Alcotest.(check (option string))
+      name
+      expected
+      (Base58.simple_decode enc (String.concat "." parts))
+  in
+  match (chunks v, chunks w) with
+  | [c0; c1; c2; c3], [_; d1; _; _] ->
+      check "round trip" (Some v) [c0; c1; c2; c3] ;
+      check "swapped middle chunks rejected" None [c0; c2; c1; c3] ;
+      check "chunk of another value rejected" None [c0; d1; c2; c3]
+  | _ -> Alcotest.fail "expected four chunks"
+
+(** As [register_encoding], [register_multipart_encoding] rejects a prefix
+    ambiguous with that of an encoding already registered, but accepts the
+    same encoding registered again. *)
+let test_multipart_ambiguous_prefix () =
+  let register () =
+    Base58.register_multipart_encoding
+      ~prefix:"\043\043\043"
+      ~chunk_length:1024
+      ~length:3000
+      ~to_raw:(fun s -> s)
+      ~of_raw:(fun s -> Some s)
+      ~wrap:(fun _ -> assert false)
+  in
+  let (_ : string Base58.encoding) = register () in
+  (* The same multipart encoding registered again is not ambiguous. *)
+  let (_ : string Base58.encoding) = register () in
+  (* The raw prefix one byte shorter, with the same chunks: another encoding,
+     whose texts start as those of the first. *)
+  (match
+     Base58.register_multipart_encoding
+       ~prefix:"\043\043"
+       ~chunk_length:1024
+       ~length:3001
+       ~to_raw:(fun s -> s)
+       ~of_raw:(fun s -> Some s)
+       ~wrap:(fun _ -> assert false)
+   with
+  | _ -> Alcotest.fail "an ambiguous multipart prefix was accepted"
+  | exception Invalid_argument msg ->
+      if not (msg =~ rex "register_multipart_encoding: duplicate prefix") then
+        Alcotest.failf "unexpected rejection: %s" msg) ;
+  (* A [Base58.Make] instance knows the multipart prefixes registered
+     before it: an encoding as long as the first chunk, with the same
+     prefix, is ambiguous. *)
+  let module M = Base58.Make (struct
+    type context = unit
+  end) in
+  match
+    M.register_encoding
+      ~prefix:"\043\043\043"
+      ~length:(1024 - 3)
+      ~to_raw:(fun s -> s)
+      ~of_raw:(fun s -> Some s)
+      ~wrap:(fun _ -> assert false)
+  with
+  | _ -> Alcotest.fail "a prefix ambiguous with a multipart one was accepted"
+  | exception Invalid_argument msg ->
+      if not (msg =~ rex "duplicate prefix") then
+        Alcotest.failf "unexpected rejection: %s" msg
+
+(** [register_encoding] rejects a prefix ambiguous with that of an encoding
+    already registered with the same encoded length (it used to compare the
+    encoded length of the new encoding with the raw length of the others,
+    so that it never saw one), but accepts the same encoding (same raw
+    prefix and length) registered again, as each version of [Signature]
+    registers the generic signatures and their placeholder. *)
+let test_ambiguous_prefix () =
+  let module M = Base58.Make (struct
+    type context = unit
+  end) in
+  let register ~prefix ~length =
+    M.register_encoding
+      ~prefix
+      ~length
+      ~to_raw:(fun s -> s)
+      ~of_raw:(fun s -> Some s)
+      ~wrap:(fun _ -> assert false)
+  in
+  List.iter
+    (fun (name, prefix, length) ->
+      match register ~prefix ~length with
+      | (_ : string Base58.encoding) ->
+          Alcotest.failf "a prefix ambiguous with %s was accepted" name
+      | exception Invalid_argument msg ->
+          if not (msg =~ rex "duplicate prefix") then
+            Alcotest.failf "%s: unexpected rejection: %s" name msg)
+    [
+      (* Between the raw prefixes of tz1 and tz2: its texts start with
+         one of them. *)
+      ("tz1 and tz2", "\006\161\160", 20);
+      (* The raw prefix of edpk, one byte shorter: its texts start with
+         "edp", as those of edpk. *)
+      ("edpk", "\013\015\037", 33);
+    ] ;
+  (* The same encoding registered again. *)
+  List.iter
+    (fun (prefix, length) ->
+      let (_ : string Base58.encoding) = register ~prefix ~length in
+      ())
+    Base58.Prefix.
+      [(ed25519_public_key_hash, 20); (generic_signature, 64); ("\255\255", 64)]
+
+(** The chunks of a multipart encoding are separated by ['.']: an alphabet
+    containing it is rejected (it would make the split ambiguous). *)
+let test_multipart_alphabet_with_separator () =
+  let enc =
+    Base58.register_multipart_encoding
+      ~prefix:"\044\044\044"
+      ~chunk_length:1024
+      ~length:3000
+      ~to_raw:(fun s -> s)
+      ~of_raw:(fun s -> Some s)
+      ~wrap:(fun _ -> assert false)
+  in
+  (* The default alphabet with its last character replaced by '.'. *)
+  let alphabet =
+    Base58.Alphabet.make
+      "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxy."
+  in
+  let value = String.make 3000 '\001' in
+  (match Base58.simple_encode ~alphabet enc value with
+  | _ -> Alcotest.fail "encoded with an alphabet containing '.'"
+  | exception Invalid_argument _ -> ()) ;
+  Alcotest.(check (option string))
+    "not decoded with an alphabet containing '.'"
+    None
+    (Base58.simple_decode ~alphabet enc (Base58.simple_encode enc value))
+
 (** Documents the worst-case wall-clock of a single decode at the default bound:
     [raw_decode] is O(n^2), so this is the ceiling a caller pays on
     attacker-controlled input. The assertion is a loose regression guard. *)
@@ -383,6 +680,18 @@ let tests : unit Alcotest.test list =
         ("raw encoding/decoding", `Quick, test_roundtrip_raws);
         ("default bound", `Quick, test_default_bound);
         ("register_encoding length guard", `Quick, test_register_encoding_guard);
+        ("multipart encodings", `Quick, test_multipart_encoding);
+        test_multipart_random_roundtrip;
+        ( "multipart encodings bind their chunks",
+          `Quick,
+          test_multipart_bound_chunks );
+        ( "multipart encodings reject ambiguous prefixes",
+          `Quick,
+          test_multipart_ambiguous_prefix );
+        ("ambiguous prefixes are rejected", `Quick, test_ambiguous_prefix);
+        ( "multipart encodings reject an alphabet containing '.'",
+          `Quick,
+          test_multipart_alphabet_with_separator );
         ("decode cost at default bound", `Quick, test_decode_cost_at_bound);
         ( "registered encodings roundtrip",
           `Quick,

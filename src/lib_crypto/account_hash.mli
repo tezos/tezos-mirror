@@ -43,6 +43,29 @@ val is_tz5 : t -> bool
     key. *)
 val is_tz7 : t -> bool
 
+(** [is_tza h] is [true] iff [h] identifies a tza (counterfactual)
+    account rather than a tz1..tz7 (public-key-hash-backed) one. *)
+val is_tza : t -> bool
+
+(** [to_pkh_opt h] is the underlying public key hash for tz1..tz7
+    accounts and [None] for tza accounts. The blessed class dispatcher
+    for code paths that genuinely behave differently on the two classes
+    (e.g. Michelson's [IS_IMPLICIT_ACCOUNT], whose [key_hash] result
+    type cannot represent a tza account); prefer it over
+    {!Forbidden.to_pkh} wherever a [None] case makes sense. *)
+val to_pkh_opt : t -> Signature.Public_key_hash.t option
+
+(** [of_tza_hash h] is the account hash of the tza account identified by
+    [h]. *)
+val of_tza_hash : Tza_hash.t -> t
+
+(** [hash_tza bytes_list] is the account hash of the tza account whose
+    authentication-policy commitment is the concatenation of
+    [bytes_list]: a 20-byte Blake2b digest, as for tz1..tz7 public key
+    hashes. The protocol passes
+    [[keyring_code_hash; initial_storage_bytes; salt]]. *)
+val hash_tza : bytes list -> t
+
 type error += Invalid_notation of string (* `Permanent *)
 
 module Map : sig
@@ -57,11 +80,17 @@ module Set : sig
   val encoding : t Data_encoding.t
 end
 
+(** [of_pkh pkh] is the implicit account whose manager key hashes to [pkh].
+    Total: every public key hash is an account hash. *)
+val of_pkh : Signature.Public_key_hash.t -> t
+
 (* Usage of the functions in the [Forbidden] module SHOULD be avoided.
    If it seems unavoidable, their use MUST be indicated with a
    comment starting with "FIXME-PA", followed by a very brief justification.
    Test files are exempt from this. *)
 module Forbidden : sig
+  (** @raise Invalid_argument on tza account hashes, which have no
+      underlying public key hash. *)
   val to_pkh : t -> Signature.Public_key_hash.t
 
   val of_pkh : Signature.Public_key_hash.t -> t

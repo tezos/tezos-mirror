@@ -138,6 +138,7 @@ module V0 = struct
       | V_latest.P256 k -> Some (P256 k)
       | V_latest.Bls _ -> None
       | V_latest.Mldsa44 _ -> None
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let public_key : V_latest.Public_key.t -> Public_key.t option = function
@@ -146,6 +147,7 @@ module V0 = struct
       | V_latest.P256 k -> Some (P256 k)
       | V_latest.Bls _ -> None
       | V_latest.Mldsa44 _ -> None
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let secret_key : V_latest.Secret_key.t -> Secret_key.t option = function
@@ -154,6 +156,7 @@ module V0 = struct
       | V_latest.P256 k -> Some (P256 k)
       | V_latest.Bls _ -> None
       | V_latest.Mldsa44 _ -> None
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let signature : V_latest.t -> t option = function
@@ -163,6 +166,7 @@ module V0 = struct
       | V_latest.Unknown k -> Some (Unknown k)
       | V_latest.Bls _ -> None
       | V_latest.Mldsa44 _ -> None
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let get_public_key pk =
@@ -246,6 +250,7 @@ module V1 = struct
       | V_latest.P256 k -> Some (P256 k)
       | V_latest.Bls k -> Some (Bls k)
       | V_latest.Mldsa44 _ -> None
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let public_key : V_latest.Public_key.t -> Public_key.t option = function
@@ -254,6 +259,7 @@ module V1 = struct
       | V_latest.P256 k -> Some (P256 k)
       | V_latest.Bls k -> Some (Bls k)
       | V_latest.Mldsa44 _ -> None
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let secret_key : V_latest.Secret_key.t -> Secret_key.t option = function
@@ -262,6 +268,7 @@ module V1 = struct
       | V_latest.P256 k -> Some (P256 k)
       | V_latest.Bls k -> Some (Bls k)
       | V_latest.Mldsa44 _ -> None
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let signature : V_latest.t -> t option = function
@@ -271,6 +278,7 @@ module V1 = struct
       | V_latest.Unknown k -> Some (Unknown k)
       | V_latest.Bls k -> Some (Bls k)
       | V_latest.Mldsa44 _ -> None
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let get_public_key pk =
@@ -354,6 +362,7 @@ module V2 = struct
       | V_latest.P256 k -> Some (P256 k)
       | V_latest.Bls k -> Some (Bls k)
       | V_latest.Mldsa44 _ -> None
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let public_key : V_latest.Public_key.t -> Public_key.t option = function
@@ -362,6 +371,7 @@ module V2 = struct
       | V_latest.P256 k -> Some (P256 k)
       | V_latest.Bls k -> Some (Bls k)
       | V_latest.Mldsa44 _ -> None
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let secret_key : V_latest.Secret_key.t -> Secret_key.t option = function
@@ -370,6 +380,7 @@ module V2 = struct
       | V_latest.P256 k -> Some (P256 k)
       | V_latest.Bls k -> Some (Bls k)
       | V_latest.Mldsa44 _ -> None
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let signature : V_latest.t -> t option = function
@@ -379,6 +390,7 @@ module V2 = struct
       | V_latest.Unknown k -> Some (Unknown k)
       | V_latest.Bls k -> Some (Bls k)
       | V_latest.Mldsa44 _ -> None
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let get_public_key pk =
@@ -462,6 +474,7 @@ module V3 = struct
       | V_latest.P256 k -> Some (P256 k)
       | V_latest.Bls k -> Some (Bls k)
       | V_latest.Mldsa44 k -> Some (Mldsa44 k)
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let public_key : V_latest.Public_key.t -> Public_key.t option = function
@@ -470,6 +483,7 @@ module V3 = struct
       | V_latest.P256 k -> Some (P256 k)
       | V_latest.Bls k -> Some (Bls k)
       | V_latest.Mldsa44 k -> Some (Mldsa44 k)
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let secret_key : V_latest.Secret_key.t -> Secret_key.t option = function
@@ -478,6 +492,7 @@ module V3 = struct
       | V_latest.P256 k -> Some (P256 k)
       | V_latest.Bls k -> Some (Bls k)
       | V_latest.Mldsa44 k -> Some (Mldsa44 k)
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let signature : V_latest.t -> t option = function
@@ -487,6 +502,7 @@ module V3 = struct
       | V_latest.Unknown k -> Some (Unknown k)
       | V_latest.Bls k -> Some (Bls k)
       | V_latest.Mldsa44 k -> Some (Mldsa44 k)
+      | V_latest.Slhdsa _ -> None
       | V_latest.Bls48 _ -> None
 
     let get_public_key pk =

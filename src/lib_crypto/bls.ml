@@ -350,9 +350,21 @@ let check ?watermark pk signature msg =
   in
   Bls12_381_signature.MinPk.Pop.verify pk msg signature
 
-let pop_prove = Bls12_381_signature.MinPk.Pop.pop_prove
+let pop_prove ?msg sk =
+  Bls12_381_signature.MinPk.Pop.pop_prove
+    ?msg:(Option.map Bls12_381_signature.MinPk.pk_to_bytes msg)
+    sk
 
-let pop_verify = Bls12_381_signature.MinPk.Pop.pop_verify
+let pop_verify pk ?msg proof =
+  Bls12_381_signature.MinPk.Pop.pop_verify
+    pk
+    ?msg:(Option.map Bls12_381_signature.MinPk.pk_to_bytes msg)
+    proof
+
+let pop_prove_message ~msg sk = Bls12_381_signature.MinPk.Pop.pop_prove ~msg sk
+
+let pop_verify_message pk ~msg proof =
+  Bls12_381_signature.MinPk.Pop.pop_verify pk ~msg proof
 
 (* [seed] must be at least of 32 bytes or [Bls12_381_signature.generate_sk] will
    throw an error. *)

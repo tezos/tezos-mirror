@@ -162,9 +162,11 @@ let raw_decode_bounded ?(alphabet = Alphabet.default) ~max_size s =
 
 let raw_decode ?alphabet s = raw_decode_bounded ?alphabet ~max_size:None s
 
+let checksum_length = 4
+
 let checksum s =
   let hash = Hacl.Hash.SHA256.(digest (digest (Bytes.of_string s))) in
-  Bytes.sub_string hash 0 4
+  Bytes.sub_string hash 0 checksum_length
 
 (* Append a 4-bytes cryptographic checksum before encoding string s *)
 let safe_encode ?alphabet s = raw_encode ?alphabet (s ^ checksum s)
@@ -173,11 +175,11 @@ let checked decoded =
   let open Tezos_lwt_result_stdlib.Lwtreslib.Bare.Monad.Option_syntax in
   let* s = decoded in
   let len = String.length s in
-  if len < 4 then fail
+  if len < checksum_length then fail
   else
     (* only if the string is long enough to extract a checksum do we check it *)
-    let msg = String.sub s 0 (len - 4) in
-    let msg_hash = String.sub s (len - 4) 4 in
+    let msg = String.sub s 0 (len - checksum_length) in
+    let msg_hash = String.sub s (len - checksum_length) checksum_length in
     if msg_hash <> checksum msg then fail else return msg
 
 let safe_decode_bounded ?alphabet ~max_size s =
@@ -195,46 +197,194 @@ type 'a encoding = {
   to_raw : 'a -> string;
   of_raw : string -> 'a option;
   wrap : 'a -> data;
+  multipart : multipart option;
 }
+
+(* A multipart encoding appends its checksum to [prefix ^ to_raw v], splits
+   the result into chunks of [chunk_length] bytes (the last one possibly
+   shorter), Base58Check-encodes each chunk separately and joins them with
+   [multipart_separator]. Only the first chunk carries the version prefix, so
+   the text starts with the usual human-readable prefix. The checksum of the
+   whole value binds the chunks together: the checksum of a chunk does not
+   cover its position. Decoding is linear in the total length (each chunk is
+   quadratic only in [chunk_length]), which keeps very long values (e.g.
+   post-quantum signatures) out of the quadratic decoder and below
+   [encoded_max_length] per chunk. *)
+and multipart = {
+  chunk_sizes : int list;
+      (** Raw size of each chunk, including the prefix and the checksum of the
+          value. *)
+  chunk_max_encoded_lengths : int list;
+}
+
+let multipart_separator = '.'
+
+(* The chunks of a multipart encoding are separated by
+   [multipart_separator]: an alphabet containing it would make the split
+   ambiguous. *)
+let alphabet_allows_multipart = function
+  | None -> true
+  | Some {Alphabet.encode; _} ->
+      not (String.contains encode multipart_separator)
 
 let prefix {prefix; _} = prefix
 
-let simple_decode ?alphabet {prefix; of_raw; encoded_length; _} s =
+let split_chunks sizes s =
+  let rec go offset acc = function
+    | [] -> List.rev acc
+    | size :: sizes ->
+        go (offset + size) (String.sub s offset size :: acc) sizes
+  in
+  go 0 [] sizes
+
+(* The number of parts, then the prefix of the first chunk, are checked
+   before the other chunks are decoded: a text which is not of this encoding
+   costs at most the decoding of one chunk. *)
+let decode_multipart ?alphabet ~prefix
+    {chunk_sizes; chunk_max_encoded_lengths; _} s =
   let open Tezos_lwt_result_stdlib.Lwtreslib.Bare.Monad.Option_syntax in
-  (* A valid input for this specific encoding is always exactly
-     [encoded_length] characters long (see [make_encoded_prefix]); reject
-     anything longer upfront rather than relying only on the generic
-     [encoded_max_length] cap, so callers that decode a single known
-     encoding fail fast on oversized garbage. *)
-  let* s = safe_decode_bounded ?alphabet ~max_size:(Some encoded_length) s in
+  let rec go acc parts sizes bounds =
+    match (parts, sizes, bounds) with
+    | [], [], [] -> checked (return (String.concat "" (List.rev acc)))
+    | part :: parts, size :: sizes, bound :: bounds ->
+        let* chunk =
+          safe_decode_bounded ?alphabet ~max_size:(Some bound) part
+        in
+        let is_first = match acc with [] -> true | _ :: _ -> false in
+        if String.length chunk <> size then fail
+        else if is_first && not (TzString.has_prefix ~prefix chunk) then fail
+        else go (chunk :: acc) parts sizes bounds
+    | _ -> fail
+  in
+  let separators =
+    String.fold_left
+      (fun n c -> if Char.equal c multipart_separator then n + 1 else n)
+      0
+      s
+  in
+  if List.compare_length_with chunk_sizes (separators + 1) <> 0 then fail
+  else
+    go
+      []
+      (String.split_on_char multipart_separator s)
+      chunk_sizes
+      chunk_max_encoded_lengths
+
+let simple_decode ?alphabet {prefix; of_raw; encoded_length; multipart; _} s =
+  let open Tezos_lwt_result_stdlib.Lwtreslib.Bare.Monad.Option_syntax in
+  (* A valid input for this specific encoding is never longer than
+     [encoded_length] characters (exactly that long for single-part
+     encodings, see [make_encoded_prefix]); reject anything longer upfront
+     rather than relying only on the generic [encoded_max_length] cap, so
+     callers that decode a single known encoding fail fast on oversized
+     garbage. *)
+  let* s =
+    match multipart with
+    | None -> safe_decode_bounded ?alphabet ~max_size:(Some encoded_length) s
+    | Some multipart ->
+        if
+          String.length s > encoded_length
+          || not (alphabet_allows_multipart alphabet)
+        then fail
+        else decode_multipart ?alphabet ~prefix multipart s
+  in
   let* s = TzString.remove_prefix ~prefix s in
   of_raw s
 
-let simple_encode ?alphabet {prefix; to_raw; _} d =
-  safe_encode ?alphabet (prefix ^ to_raw d)
+let simple_encode ?alphabet {prefix; to_raw; multipart; _} d =
+  let raw = prefix ^ to_raw d in
+  match multipart with
+  | None -> safe_encode ?alphabet raw
+  | Some {chunk_sizes; _} ->
+      if not (alphabet_allows_multipart alphabet) then
+        invalid_arg
+          "Base58.simple_encode: the alphabet of a multipart encoding cannot \
+           contain the chunk separator '.'" ;
+      String.concat
+        (String.make 1 multipart_separator)
+        (List.map
+           (safe_encode ?alphabet)
+           (split_chunks chunk_sizes (raw ^ checksum raw)))
 
 type registered_encoding = Encoding : 'a encoding -> registered_encoding
 
+(* A registered multipart encoding: its raw prefix, raw length and chunk
+   length, which identify it, the encoded prefix of its first chunk, the
+   encoded length of its first chunk and its total encoded length. *)
+type multipart_prefix = {
+  raw_prefix : string;
+  raw_length : int;
+  chunk_length : int;
+  first_chunk_prefix : string;
+  first_chunk_length : int;
+  text_length : int;
+}
+
 module MakeEncodings (E : sig
   val encodings : registered_encoding list
+
+  val multipart_prefixes : multipart_prefix list
 end) =
 struct
   let encodings = ref E.encodings
 
-  let check_ambiguous_prefix prefix length encodings =
+  (* The multipart encodings are not in [encodings] (see
+     [register_multipart_encoding]), but their prefixes must not be
+     ambiguous either. *)
+  let multipart_prefixes = ref E.multipart_prefixes
+
+  let fail_if_ambiguous ~caller ~prefix ~length (s, l) =
+    if
+      length = l
+      && (TzString.remove_prefix ~prefix:s prefix <> None
+         || TzString.remove_prefix ~prefix s <> None)
+    then
+      Format.ksprintf
+        invalid_arg
+        "Base58.%s: duplicate prefix: %S, %S."
+        caller
+        s
+        prefix
+
+  (* [prefix] and [length] are encoded: they are compared with the encoded
+     prefix and length of the registered encodings, except those with the
+     same raw prefix and raw length, which are not ambiguous but the same
+     encoding registered again, possibly for another type: the generic
+     signatures (prefix ["sig"]), and their placeholders (raw prefix
+     ["\255\255"]), registered by each version of [Signature] for its own
+     type, or the hashes and keys which the protocols register again in the
+     encodings of their environment (e.g. ["B"], ["tz4"], ["sr1"]). *)
+  let check_ambiguous_prefix ~raw_prefix ~raw_length prefix length encodings =
     List.iter
-      (fun (Encoding {encoded_prefix = s; length = l; _}) ->
-        if
-          length = l
-          && (TzString.remove_prefix ~prefix:s prefix <> None
-             || TzString.remove_prefix ~prefix s <> None)
-        then
-          Format.ksprintf
-            invalid_arg
-            "Base58.register_encoding: duplicate prefix: %S, %S."
-            s
-            prefix)
+      (fun (Encoding
+              {
+                prefix = p;
+                length = l0;
+                encoded_prefix = s;
+                encoded_length = l;
+                _;
+              })
+         ->
+        if not (String.equal p raw_prefix && l0 = raw_length) then
+          fail_if_ambiguous ~caller:"register_encoding" ~prefix ~length (s, l))
       encodings
+
+  (* The prefix [prefix] of an encoding whose texts are [length] characters
+     long (at most) must not be ambiguous with that of a multipart encoding.
+     Only the length of its first chunk is exact: a single-part text cannot
+     be taken for it. Its total length is an upper bound, and the separator
+     already tells its texts from single-part ones: that comparison only
+     keeps the human-readable prefixes apart. Those for which [is_same]
+     holds are skipped. *)
+  let check_ambiguous_multipart_prefix ~caller ?(is_same = fun _ -> false)
+      prefix length =
+    List.iter
+      (fun ({first_chunk_prefix = s; first_chunk_length; text_length; _} as m)
+         ->
+        if not (is_same m) then (
+          fail_if_ambiguous ~caller ~prefix ~length (s, first_chunk_length) ;
+          fail_if_ambiguous ~caller ~prefix ~length (s, text_length)))
+      !multipart_prefixes
 
   let make_encoded_prefix prefix len =
     let zeros = safe_encode (prefix ^ String.make len '\000')
@@ -275,12 +425,121 @@ struct
         encoded_length
         encoded_prefix
         encoded_max_length ;
-    check_ambiguous_prefix encoded_prefix encoded_length !encodings ;
+    check_ambiguous_prefix
+      ~raw_prefix:prefix
+      ~raw_length:length
+      encoded_prefix
+      encoded_length
+      !encodings ;
+    check_ambiguous_multipart_prefix
+      ~caller:"register_encoding"
+      encoded_prefix
+      encoded_length ;
     let encoding =
-      {prefix; length; encoded_prefix; encoded_length; to_raw; of_raw; wrap}
+      {
+        prefix;
+        length;
+        encoded_prefix;
+        encoded_length;
+        to_raw;
+        of_raw;
+        wrap;
+        multipart = None;
+      }
     in
     encodings := Encoding encoding :: !encodings ;
     encoding
+
+  let register_multipart_encoding ~prefix ~chunk_length ~length ~to_raw ~of_raw
+      ~wrap =
+    let total = String.length prefix + length in
+    if chunk_length <= String.length prefix || total <= chunk_length then
+      invalid_arg
+        "Base58.register_multipart_encoding: the value must span several \
+         chunks, and the first chunk must extend past the prefix." ;
+    let to_raw x =
+      let s = to_raw x in
+      assert (String.length s = length) ;
+      s
+    in
+    let of_raw s = if String.length s <> length then None else of_raw s in
+    let chunk_sizes =
+      let rec go remaining acc =
+        if remaining <= 0 then List.rev acc
+        else
+          let size = min chunk_length remaining in
+          go (remaining - size) (size :: acc)
+      in
+      go (total + checksum_length) []
+    in
+    (* The first chunk starts with the version prefix, which pins its encoded
+       length and its human-readable prefix; the other chunks are bounded by
+       the encoding of their maximal value. *)
+    let encoded_prefix, first_encoded_length =
+      make_encoded_prefix prefix (chunk_length - String.length prefix)
+    in
+    let chunk_max_encoded_lengths =
+      match chunk_sizes with
+      | [] -> []
+      | _first :: others ->
+          first_encoded_length
+          :: List.map
+               (fun size ->
+                 String.length (safe_encode (String.make size '\255')))
+               others
+    in
+    List.iter
+      (fun l ->
+        if l > encoded_max_length then
+          invalid_arg
+            "Base58.register_multipart_encoding: chunk_length is too large.")
+      chunk_max_encoded_lengths ;
+    let encoded_length =
+      List.fold_left ( + ) 0 chunk_max_encoded_lengths
+      + List.length chunk_sizes - 1
+    in
+    (* As for [register_encoding]: its prefix must not be ambiguous with
+       that of another encoding of the same (first chunk or total) encoded
+       length, except the same multipart encoding registered again (same raw
+       prefix, raw length and chunk length). A single-part encoding is never
+       the same encoding. *)
+    let caller = "register_multipart_encoding" in
+    let is_same m =
+      String.equal m.raw_prefix prefix
+      && m.raw_length = length
+      && m.chunk_length = chunk_length
+    in
+    List.iter
+      (fun length ->
+        List.iter
+          (fun (Encoding {encoded_prefix = s; encoded_length = l; _}) ->
+            fail_if_ambiguous ~caller ~prefix:encoded_prefix ~length (s, l))
+          !encodings ;
+        check_ambiguous_multipart_prefix ~caller ~is_same encoded_prefix length)
+      [first_encoded_length; encoded_length] ;
+    multipart_prefixes :=
+      {
+        raw_prefix = prefix;
+        raw_length = length;
+        chunk_length;
+        first_chunk_prefix = encoded_prefix;
+        first_chunk_length = first_encoded_length;
+        text_length = encoded_length;
+      }
+      :: !multipart_prefixes ;
+    (* Multipart encodings are not added to [encodings]: they are only
+       decoded through [simple_decode], so they neither extend the generic
+       [decode] nor raise [max_encoded_size]. *)
+    {
+      prefix;
+      length;
+      encoded_prefix;
+      encoded_length;
+      to_raw;
+      of_raw;
+      wrap;
+      multipart = Some {chunk_sizes; chunk_max_encoded_lengths};
+    }
 
   let check_encoded_prefix enc p l =
     if enc.encoded_prefix <> p then
@@ -339,6 +598,11 @@ struct
 
   let register_resolver (type a) (encoding : a encoding)
       (resolver : R.context -> string -> a list Lwt.t) =
+    (* The completion decodes the request as a single Base58 number: it
+       cannot complete the chunks of a multipart encoding. *)
+    if Option.is_some encoding.multipart then
+      invalid_arg
+        "Base58.register_resolver: multipart encodings cannot be completed" ;
     resolvers := Resolver {encoding; resolver} :: !resolvers
 
   let partial_decode ?(alphabet = Alphabet.default) request len =
@@ -384,6 +648,8 @@ end
 
 include MakeEncodings (struct
   let encodings = []
+
+  let multipart_prefixes = []
 end)
 
 include MakeResolvers (struct
@@ -400,6 +666,8 @@ end) =
 struct
   include MakeEncodings (struct
     let encodings = !encodings
+
+    let multipart_prefixes = !multipart_prefixes
   end)
 
   include MakeResolvers (struct
@@ -455,6 +723,8 @@ module Prefix = struct
   let bls12_381_public_key_hash = "\006\161\166" (* tz4(36) *)
 
   let mldsa44_public_key_hash = "\006\161\169" (* tz5(36) *)
+
+  let tza_account_hash = "\006\161\241" (* tza(36) *)
 
   let smart_rollup_address = "\006\124\117" (* sr1(36) *)
 
@@ -566,4 +836,20 @@ module Prefix = struct
 
   (* 584 *)
   let bls48_581_signature = "\001\129\089\184\154" (* B8sig(809) *)
+
+  (* SLH-DSA-SHA2-128s (FIPS 205) *)
+  let slhdsa_public_key_hash = "\006\161\171" (* tz6(36) *)
+
+  (* 32 *)
+  let slhdsa_public_key = "\008\203\035\064" (* SLpk(54) *)
+
+  (* 64 *)
+  let slhdsa_secret_key = "\130\168\237" (* SLsk(97) *)
+
+  (* 88 *)
+  let slhdsa_encrypted_secret_key = "\073\142\210\003" (* SLesk(131) *)
+
+  (* 7856, multipart: version bytes for the first 1024-byte chunk, i.e. a
+     1019-byte payload. *)
+  let slhdsa_signature = "\002\239\024\075\137" (* SLsig *)
 end

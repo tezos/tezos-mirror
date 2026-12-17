@@ -87,6 +87,8 @@ module type T = sig
 
   module Mldsa44 : [%sig "v18/mldsa44.mli"]
 
+  module Slhdsa : [%sig "v18/slhdsa.mli"]
+
   module Bls : [%sig "v18/bls.mli"]
 
   module Bls48 : [%sig "v18/bls48.mli"]

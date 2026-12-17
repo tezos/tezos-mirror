@@ -1016,7 +1016,7 @@ let deterministic_nonce_hash sk msg =
 
 let pop_verify pubkey ?msg proof =
   match pubkey with
-  | Public_key.Bls pk -> Bls12_381_signature.MinPk.Pop.pop_verify pk ?msg proof
+  | Public_key.Bls pk -> Bls.pop_verify pk ?msg proof
   | _ -> false
 
 module Of_V0 = struct

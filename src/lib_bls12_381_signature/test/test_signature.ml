@@ -509,8 +509,8 @@ struct
     let ikm' = generate_random_bytes 32 in
     let sk' = Bls12_381_signature.generate_sk ikm' in
     let pk' = SignatureM.derive_pk sk' in
-    let proof = SignatureM.Pop.pop_prove sk ~msg:pk' in
-    assert (SignatureM.Pop.pop_verify pk ~msg:pk' proof)
+    let proof = SignatureM.Pop.pop_prove sk ~msg:(SignatureM.pk_to_bytes pk') in
+    assert (SignatureM.Pop.pop_verify pk ~msg:(SignatureM.pk_to_bytes pk') proof)
 
   let test_pop_verify_with_incorrect_override_pk () =
     let ikm = generate_random_bytes 32 in
@@ -519,7 +519,7 @@ struct
     let ikm' = generate_random_bytes 32 in
     let sk' = Bls12_381_signature.generate_sk ikm' in
     let pk' = SignatureM.derive_pk sk' in
-    let proof = SignatureM.Pop.pop_prove sk ~msg:pk' in
+    let proof = SignatureM.Pop.pop_prove sk ~msg:(SignatureM.pk_to_bytes pk') in
     assert (not (SignatureM.Pop.pop_verify pk proof))
 
   let test_pop_sig_verify_does_not_accept_aug_signature () =
@@ -562,6 +562,57 @@ struct
         (SignatureM.Pop.pop_verify
            pk
            (Bytes.cat proof (Bytes.of_string "junk"))))
+
+  (* A message that contains the public key and some context, as a proof of
+     possession bound to that context would. *)
+  let random_bound_message pk =
+    Bytes.cat
+      (SignatureM.pk_to_bytes pk)
+      (generate_random_bytes (1 + Random.int 128))
+
+  let test_pop_message_prove_verify () =
+    let sk = Bls12_381_signature.generate_sk (generate_random_bytes 32) in
+    let pk = SignatureM.derive_pk sk in
+    let msg = random_bound_message pk in
+    let proof = SignatureM.Pop.pop_prove ~msg sk in
+    assert (SignatureM.Pop.pop_verify pk ~msg proof) ;
+    let other_msg = random_bound_message pk in
+    assert (not (SignatureM.Pop.pop_verify pk ~msg:other_msg proof)) ;
+    let other_pk =
+      SignatureM.derive_pk
+        (Bls12_381_signature.generate_sk (generate_random_bytes 32))
+    in
+    assert (not (SignatureM.Pop.pop_verify other_pk ~msg proof))
+
+  let test_pop_message_of_pk_is_pop () =
+    let sk = Bls12_381_signature.generate_sk (generate_random_bytes 32) in
+    let pk = SignatureM.derive_pk sk in
+    let msg = SignatureM.pk_to_bytes pk in
+    let proof = SignatureM.Pop.pop_prove sk in
+    assert (Bytes.equal proof (SignatureM.Pop.pop_prove ~msg sk)) ;
+    assert (SignatureM.Pop.pop_verify pk ~msg proof)
+
+  let test_pop_message_is_not_pop_of_pk () =
+    let sk = Bls12_381_signature.generate_sk (generate_random_bytes 32) in
+    let pk = SignatureM.derive_pk sk in
+    let msg = random_bound_message pk in
+    let bound_proof = SignatureM.Pop.pop_prove ~msg sk in
+    assert (not (SignatureM.Pop.pop_verify pk bound_proof)) ;
+    let proof = SignatureM.Pop.pop_prove sk in
+    assert (not (SignatureM.Pop.pop_verify pk ~msg proof))
+
+  let test_pop_message_does_not_accept_signature () =
+    let sk = Bls12_381_signature.generate_sk (generate_random_bytes 32) in
+    let pk = SignatureM.derive_pk sk in
+    let msg = random_bound_message pk in
+    let signature =
+      SignatureM.Pop.sign sk msg |> SignatureM.signature_to_bytes
+    in
+    assert (not (SignatureM.Pop.pop_verify pk ~msg signature)) ;
+    let proof = SignatureM.Pop.pop_prove ~msg sk in
+    assert (
+      not
+        (SignatureM.Pop.verify pk msg (SignatureM.signature_of_bytes_exn proof)))
 
   let test_pk_of_bytes_opt_rejects_wrong_length () =
     let pk_bytes =
@@ -1084,6 +1135,22 @@ struct
             "Verify rejects proof of wrong length"
             `Quick
             (Utils.repeat 3 test_pop_verify_rejects_proof_of_wrong_length);
+          test_case
+            "Prove and verify over a message"
+            `Quick
+            (Utils.repeat 10 test_pop_message_prove_verify);
+          test_case
+            "Proof over the public key is the proof of possession"
+            `Quick
+            (Utils.repeat 10 test_pop_message_of_pk_is_pop);
+          test_case
+            "Proof over a message is not the proof of possession"
+            `Quick
+            (Utils.repeat 10 test_pop_message_is_not_pop_of_pk);
+          test_case
+            "Proof over a message is not a signature"
+            `Quick
+            (Utils.repeat 10 test_pop_message_does_not_accept_signature);
           test_case
             "pk_of_bytes_opt rejects wrong length"
             `Quick
