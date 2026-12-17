@@ -220,9 +220,17 @@ let find_relabelled_inbox_proof
       | _ -> None)
     (Operation.to_list (Contents_list contents))
 
-(* The PVM proofs of an operation: the PVM step of every refutation Proof
-   move, and the output proof of every outbox execution. *)
-type pvm_proof = Pvm_step of Proof.serialized | Output_proof of string
+(* The PVM proofs of an operation: the proof of every refutation [Proof] move,
+   with the stakers of the game it plays, and the output proof of every outbox
+   execution. A single pass feeds both the ill-formed-proof check and the
+   blinded-read check of [check_block_operation]. *)
+type pvm_proof =
+  | Refutation_proof of {
+      proof : Proof.serialized Proof.t;
+      player : Sr.Staker.t;
+      opponent : Sr.Staker.t;
+    }
+  | Output_proof of string
 
 let pvm_proofs_of_operation
     ({protocol_data = Operation_data {contents; _}; _} : packed_operation) =
@@ -231,16 +239,18 @@ let pvm_proofs_of_operation
       | Contents
           (Manager_operation
              {
+               source;
                operation =
                  Sc_rollup_refute
                    {
                      rollup;
-                     refutation = Game.Move {step = Game.Proof {pvm_step; _}; _};
+                     opponent;
+                     refutation = Game.Move {step = Game.Proof proof; _};
                      _;
                    };
                _;
              }) ->
-          Some (rollup, Pvm_step pvm_step)
+          Some (rollup, Refutation_proof {proof; player = source; opponent})
       | Contents
           (Manager_operation
              {
@@ -261,7 +271,7 @@ module Tree_proof =
 let ill_formed_tree_proof proof =
   let bytes =
     match proof with
-    | Pvm_step pvm_step -> (pvm_step :> string)
+    | Refutation_proof {proof = p; _} -> (p.Proof.pvm_step :> string)
     | Output_proof output_proof -> output_proof
   in
   match
@@ -281,8 +291,8 @@ let decodes_as_riscv proof =
     Sr.Kind.pvm_of ~config:[] Sr.Kind.Riscv
   in
   match proof with
-  | Pvm_step pvm_step -> (
-      match Proof.unserialize_pvm_step ~pvm pvm_step with
+  | Refutation_proof {proof = p; _} -> (
+      match Proof.unserialize_pvm_step ~pvm p.Proof.pvm_step with
       | Ok _ -> true
       | Error _ -> false)
   | Output_proof output_proof -> (
@@ -305,10 +315,10 @@ let find_ill_formed_pvm_proof_any_kind op =
       else None)
     (pvm_proofs_of_operation op)
 
-(* The error of the first PVM proof of [op] that is an ill-formed tree proof
+(* The error of the first proof in [pvm_proofs] that is an ill-formed tree proof
    while its rollup, read from [context], uses tree proofs. A rollup missing
    from [context] is left to the protocol to reject. *)
-let find_ill_formed_pvm_proof context op =
+let find_ill_formed_in_proofs context pvm_proofs =
   let open Lwt_syntax in
   let+ found =
     List.find_s
@@ -317,9 +327,12 @@ let find_ill_formed_pvm_proof context op =
         match kind with
         | Ok (_, (Example_arith | Wasm_2_0_0)) -> ill_formed_tree_proof proof
         | Ok (_, Riscv) | Error _ -> false)
-      (pvm_proofs_of_operation op)
+      pvm_proofs
   in
   Option.map (fun (rollup, _) -> Sc_rollup_ill_formed_pvm_proof {rollup}) found
+
+let find_ill_formed_pvm_proof context op =
+  find_ill_formed_in_proofs context (pvm_proofs_of_operation op)
 
 (* Reject a refutation [Proof] move whose PVM proof leaves out durable storage
    the disputed tick reads (a node the proof blinds).
@@ -354,9 +367,9 @@ let find_ill_formed_pvm_proof context op =
 let check_proof_not_blinded context ~player ~opponent rollup
     (proof : Proof.serialized Proof.t) =
   let open Environment.Error_monad.Lwt_result_syntax in
-  let* _ctxt, kind = Sr.kind context rollup in
+  let*! kind = Sr.kind context rollup in
   match kind with
-  | Sr.Kind.Wasm_2_0_0 -> (
+  | Ok (_ctxt, Sr.Kind.Wasm_2_0_0) -> (
       let* signals = Sr.signals context in
       let config =
         List.map (fun (name, level) -> (name, Raw_level.to_int32 level)) signals
@@ -426,32 +439,21 @@ let check_proof_not_blinded context ~player ~opponent rollup
                  "Refutation proof leaves out durable storage the disputed \
                   tick reads")
           else return_unit)
-  | _ -> return_unit
+  (* A rollup of another PVM kind, or one missing from the context, is left to
+     the protocol. *)
+  | Ok (_, _) | Error _ -> return_unit
 
-(* Reject every refutation [Proof] move in [op] whose PVM proof blinds a
-   durable value its disputed tick reads. *)
-let reject_blinded_refutation_proofs context
-    ({protocol_data = Operation_data {contents; _}; _} : packed_operation) =
+(* Reject every refutation [Proof] move in [pvm_proofs] whose PVM proof blinds
+   a durable value its disputed tick reads. *)
+let reject_blinded_in_proofs context pvm_proofs =
   let open Environment.Error_monad.Lwt_result_syntax in
   List.iter_es
-    (function
-      | Contents
-          (Manager_operation
-             {
-               source;
-               operation =
-                 Sc_rollup_refute
-                   {
-                     rollup;
-                     opponent;
-                     refutation = Game.Move {step = Game.Proof proof; _};
-                     _;
-                   };
-               _;
-             }) ->
-          check_proof_not_blinded context ~player:source ~opponent rollup proof
-      | _ -> return_unit)
-    (Operation.to_list (Contents_list contents))
+    (fun (rollup, proof) ->
+      match proof with
+      | Refutation_proof {proof; player; opponent} ->
+          check_proof_not_blinded context ~player ~opponent rollup proof
+      | Output_proof _ -> return_unit)
+    pvm_proofs
 
 let check_block_operation {context} (packed_op : packed_operation) :
     block_validation_state Environment.Error_monad.shell_tzresult Lwt.t =
@@ -461,14 +463,16 @@ let check_block_operation {context} (packed_op : packed_operation) :
     | Some trace -> Lwt.return_error (Environment.wrap_tztrace trace)
     | None -> return_unit
   in
-  let*! ill_formed = find_ill_formed_pvm_proof context packed_op in
+  (* One pass over the operation's PVM proofs feeds both checks below. *)
+  let pvm_proofs = pvm_proofs_of_operation packed_op in
+  let*! ill_formed = find_ill_formed_in_proofs context pvm_proofs in
   let* () =
     match ill_formed with
     | Some error -> tzfail (Environment.wrap_tzerror error)
     | None -> return_unit
   in
   let* () =
-    reject_blinded_refutation_proofs context packed_op
+    reject_blinded_in_proofs context pvm_proofs
     |> Lwt.map Environment.wrap_tzresult
   in
   return {context}
