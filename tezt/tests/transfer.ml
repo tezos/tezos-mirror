@@ -40,6 +40,9 @@ let test_zero_transfer_to_implicit_contract =
     ~uses_node:false
   @@ fun protocol ->
   let* client = Client.init_mockup ~protocol () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts ~protocol client [Constant.bootstrap3]
+  in
   let pubkey = Account.Bootstrap.keys.(2).public_key_hash in
   let err =
     rexf
@@ -62,6 +65,9 @@ let test_zero_transfer_to_nonexistent_contract =
     ~uses_node:false
   @@ fun protocol ->
   let* client = Client.init_mockup ~protocol () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts ~protocol client [Constant.bootstrap3]
+  in
   let nonexistent = "KT1Fcq4inD44aMhmUiTEHR1QMQwJT7p2u641" in
   let err = rexf "Contract %s does not exist" nonexistent in
   Client.spawn_transfer
@@ -82,6 +88,9 @@ let test_encrypted_source_stop_loop_password =
   @@ fun protocol ->
   Log.info "Import an encrypted account with some tez" ;
   let* client = Client.init_mockup ~protocol () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts ~protocol client [Constant.bootstrap1]
+  in
   let encrypted_account =
     {
       alias = "encrypted_account";

@@ -2226,14 +2226,18 @@ let test_swrr_method_activation ~migrate_from ~migrate_to =
     Test.fail
       "SWRR: swrr_new_baker_lottery_enable should still be set after the \
        migration" ;
-  (* Credits have not been used yet *)
+  (* Up to protocol 026 the credits are stored per delegate, where the new
+     protocol does not read them: after a migration from such a protocol,
+     the credits have not been used yet. From protocol 027 on, the credits
+     of the previous protocol are kept. *)
   Log.info ~color:Log.Color.FG.green "Checking SWRR credits" ;
   let* credits_json =
     Client.RPC.call client @@ RPC.get_chain_block_helpers_swrr_credits ()
   in
-  (match JSON.as_list credits_json with
-  | [] -> ()
-  | _ :: _ -> Test.fail "SWRR: the credits list should be empty") ;
+  (match (JSON.as_list credits_json, Protocol.number migrate_from <= 026) with
+  | [], true | _ :: _, false -> ()
+  | _ :: _, true -> Test.fail "SWRR: the credits list should be empty"
+  | [], false -> Test.fail "SWRR: the credits list should not be empty") ;
   (* The stored selection determines the baking rights. Checked right away,
      on the first block of the new protocol, so that the selection carried over
      the migration is covered and not only the ones recomputed afterwards. *)
@@ -2275,9 +2279,212 @@ let test_swrr_method_activation ~migrate_from ~migrate_to =
   let* () = Client.bake_for_and_wait client in
   check_baking_rights_against_swrr ~blocks_per_cycle client
 
+(* The migration to a protocol with stateful accounts leaves implicit
+   accounts unchanged: they have no keyring, and keep emitting operations
+   signed by their manager key. *)
+let test_keyrings_migration ~migrate_from ~migrate_to =
+  Test.register
+    ~__FILE__
+    ~title:"protocol migration leaves implicit accounts unchanged"
+    ~tags:[team; "protocol"; "migration"; "authenticator"; "keyring"]
+  @@ fun () ->
+  let parameters = JSON.parse_file (Protocol.parameter_file migrate_to) in
+  let blocks_per_cycle = JSON.(get "blocks_per_cycle" parameters |> as_int) in
+  let* client, _node =
+    perform_protocol_migration
+      ~blocks_per_cycle
+      ~migration_level:blocks_per_cycle
+      ~migrate_from
+      ~migrate_to
+      ~baked_blocks_after_migration:1
+      ()
+  in
+  let* keys =
+    Client.rpc
+      Client.GET
+      [
+        "chains";
+        "main";
+        "blocks";
+        "head";
+        "context";
+        "contracts";
+        Constant.bootstrap1.public_key_hash;
+        "authenticator_keys";
+      ]
+      client
+  in
+  Check.is_true
+    (JSON.is_null keys)
+    ~__LOC__
+    ~error_msg:"expected bootstrap1 to have no keyring after the migration" ;
+  let* () =
+    Client.transfer
+      ~amount:Tez.one
+      ~giver:Constant.bootstrap1.alias
+      ~receiver:Constant.bootstrap2.alias
+      ~burn_cap:Tez.one
+      client
+  in
+  Client.bake_for_and_wait client
+
+(* Consensus keys set under [migrate_from], one active and one pending at the
+   migration, are kept by the migration to [migrate_to], although they were
+   set without the proof of possession that [migrate_to] may require, and the
+   delegates bake with them. *)
+let test_consensus_keys_migration ~migrate_from ~migrate_to =
+  Test.register
+    ~__FILE__
+    ~title:"protocol migration keeps active and pending consensus keys"
+    ~tags:[team; "protocol"; "migration"; "consensus_key"]
+  @@ fun () ->
+  let* parameter_file =
+    Protocol.write_parameter_file
+      ~base:(Left (Protocol.parameter_file migrate_from))
+      []
+  in
+  let parameters = JSON.parse_file parameter_file in
+  let blocks_per_cycle = JSON.(get "blocks_per_cycle" parameters |> as_int) in
+  let delay = JSON.(get "consensus_rights_delay" parameters |> as_int) in
+  (* A key set in cycle [c] is active from cycle [c + delay + 1]. The active
+     key is set in cycle 0, the pending one in the cycle of the migration,
+     which is the first cycle where the active key is active. *)
+  let migration_cycle = delay + 1 in
+  let pending_activation_cycle = migration_cycle + delay + 1 in
+  let migration_level = (migration_cycle + 1) * blocks_per_cycle in
+  let* client, _node =
+    user_migratable_node_init ~migration_level ~migrate_to ()
+  in
+  let* () =
+    Client.activate_protocol ~protocol:migrate_from ~parameter_file client
+  in
+  let active_delegate = Constant.bootstrap1 in
+  let pending_delegate = Constant.bootstrap2 in
+  let* active_key = Client.gen_and_show_keys ~alias:"active_key" client in
+  let* pending_key =
+    Client.gen_and_show_keys ~alias:"pending_key" ~sig_alg:"bls" client
+  in
+  let* companion_key =
+    Client.gen_and_show_keys ~alias:"companion_key" ~sig_alg:"bls" client
+  in
+  let keys = active_key.alias :: pending_key.alias :: all_bootstrap_keys in
+  Log.info "Set the consensus keys under %s" (Protocol.name migrate_from) ;
+  let* () =
+    Client.update_consensus_key
+      ~src:active_delegate.alias
+      ~pk:active_key.alias
+      client
+  in
+  let* () =
+    Client.update_companion_key
+      ~src:pending_delegate.alias
+      ~pk:companion_key.alias
+      client
+  in
+  let* () =
+    Client.bake_until_cycle ~keys ~target_cycle:migration_cycle client
+  in
+  let* () =
+    Client.update_consensus_key
+      ~src:pending_delegate.alias
+      ~pk:pending_key.alias
+      client
+  in
+  let* () = Client.bake_for_and_wait ~keys client in
+  let check_keys () =
+    let* () =
+      Consensus_key.check_consensus_key
+        ~__LOC__
+        active_delegate
+        ~expected_active:active_key
+        client
+    in
+    let* () =
+      Consensus_key.check_consensus_key
+        ~__LOC__
+        pending_delegate
+        ~expected_pending:[(pending_activation_cycle, pending_key)]
+        client
+    in
+    Companion_key.check_companion_key
+      ~__LOC__
+      pending_delegate
+      ~expected_active:companion_key
+      client
+  in
+  let* () = check_keys () in
+  Log.info "Migrate to %s" (Protocol.name migrate_to) ;
+  let* () =
+    Client.bake_until_level ~keys ~target_level:migration_level client
+  in
+  let* () =
+    block_check
+      ~expected_block_type:`Migration
+      client
+      ~migrate_from
+      ~migrate_to
+      ~level:migration_level
+  in
+  let* () = Client.bake_for_and_wait ~keys client in
+  let* () =
+    block_check
+      ~expected_block_type:`Non_migration
+      client
+      ~migrate_from
+      ~migrate_to
+      ~level:(migration_level + 1)
+  in
+  let* metadata = Client.RPC.call client @@ RPC.get_chain_block_metadata () in
+  Check.((metadata.protocol = Protocol.hash migrate_to) string)
+    ~error_msg:"Expected the protocol %R after the migration, got %L" ;
+  let* () = check_keys () in
+  Log.info
+    "After the migration, the active delegate bakes with its key only, and the \
+     pending one with its manager key until the activation of its key" ;
+  let* () = Client.bake_for_and_wait ~keys:[active_key.alias] client in
+  let* () =
+    Consensus_key.check_baker
+      ~__LOC__
+      client
+      ~delegate:active_delegate
+      ~key:active_key
+  in
+  let* () =
+    Client.bake_for ~expect_failure:true ~keys:[active_delegate.alias] client
+  in
+  let* () =
+    Client.bake_for ~expect_failure:true ~keys:[pending_key.alias] client
+  in
+  let* () = Client.bake_for_and_wait ~keys:[pending_delegate.alias] client in
+  let* () =
+    Consensus_key.check_baker
+      ~__LOC__
+      client
+      ~delegate:pending_delegate
+      ~key:pending_delegate
+  in
+  let* () =
+    Client.bake_until_cycle ~keys ~target_cycle:pending_activation_cycle client
+  in
+  let* () = Client.bake_for_and_wait ~keys:[pending_key.alias] client in
+  let* () =
+    Consensus_key.check_baker
+      ~__LOC__
+      client
+      ~delegate:pending_delegate
+      ~key:pending_key
+  in
+  Client.bake_for ~expect_failure:true ~keys:[pending_delegate.alias] client
+
+(* The migration from U026 to V027 removes [Drain_delegate], and only
+   protocol 027 has stateful accounts: these tests are about this migration,
+   not about the one to protocol Alpha. *)
+let register_026_to_027 () =
+  let migrate_from = Protocol.U026 and migrate_to = Protocol.V027 in
+  test_pending_drain_delegate ~migrate_from ~migrate_to ;
+  test_keyrings_migration ~migrate_from ~migrate_to
+
 let register ~migrate_from ~migrate_to =
-  if migrate_from = Protocol.U026 then
-    test_pending_drain_delegate ~migrate_from ~migrate_to ;
   test_migration_for_whole_cycle ~migrate_from ~migrate_to ;
   test_migration_with_bakers ~migrate_from ~migrate_to () ;
   test_forked_migration_bakers ~migrate_from ~migrate_to ;
@@ -2288,4 +2495,5 @@ let register ~migrate_from ~migrate_to =
   test_reveal_migration () ;
   test_tz4_manager_operation ~with_empty_mempool:true ;
   test_tz4_manager_operation ~with_empty_mempool:false ;
-  test_swrr_method_activation ~migrate_from ~migrate_to
+  test_swrr_method_activation ~migrate_from ~migrate_to ;
+  test_consensus_keys_migration ~migrate_from ~migrate_to

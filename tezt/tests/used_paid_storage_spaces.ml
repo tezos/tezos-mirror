@@ -103,6 +103,9 @@ let test_increase_paid_storage =
   @@ fun protocol ->
   (* 1. Originate the smart contract. We arbitrarily picked an existing file. *)
   let* _, client = Client.init_with_protocol ~protocol `Client () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts ~protocol client [Constant.bootstrap1]
+  in
   let* _alias, contract =
     Client.originate_contract_at
       ~amount:Tez.zero

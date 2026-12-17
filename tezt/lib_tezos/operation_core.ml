@@ -1018,6 +1018,39 @@ module Manager = struct
         |> Tezos_crypto.Signature.to_b58check |> Option.some
     | _ -> None
 
+  let create_consensus_key_proof_of_possession ~chain_id
+      ~(delegate : Account.key) ~public_key ~(signer : Account.key) () =
+    let open Tezos_crypto in
+    let b58_secret_key =
+      Account.require_unencrypted_secret_key ~__LOC__ signer.secret_key
+    in
+    (* An independent construction of the message of
+       [Operation_repr.consensus_key_proof_message]. *)
+    let msg =
+      Bytes.concat
+        Bytes.empty
+        [
+          Bytes.of_string "Tezos consensus key";
+          Hashed.Chain_id.(to_bytes (of_b58check_exn chain_id));
+          Data_encoding.Binary.to_bytes_exn
+            Data_encoding.(
+              tup2
+                Signature.Public_key_hash.encoding
+                Signature.Public_key.encoding)
+            ( Signature.Public_key_hash.of_b58check_exn delegate.public_key_hash,
+              Signature.Public_key.of_b58check_exn public_key );
+        ]
+    in
+    let proof =
+      match Signature.Secret_key.of_b58check_exn b58_secret_key with
+      | Bls sk ->
+          Signature.of_bytes_exn (Signature.Bls.pop_prove_message ~msg sk)
+      | Bls48 sk -> Signature.of_bytes_exn (Signature.Bls48.pop_prove ~msg sk)
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Slhdsa _ ->
+          Account.sign_bytes ~signer msg
+    in
+    Signature.to_b58check proof
+
   let update_consensus_key ~public_key ?proof () =
     Update_consensus_key {public_key; proof}
 

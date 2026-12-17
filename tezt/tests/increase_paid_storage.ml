@@ -32,6 +32,42 @@
 
 let team = Tag.layer1
 
+(* The lines of the output which depend on the signature of the account, hence
+   on the algorithm of its key: the gas and the fee follow the size of the
+   signature and the cost of its verification, the counter follows the
+   operations of the switch, and the hashes follow the signed bytes. The
+   destination of the increase is the contract the test originated, whose
+   address derives from the hash of its origination. *)
+let scrub output =
+  let replace regex by output = replace_string (rex regex) ~by output in
+  let lines = Array.of_list (String.split_on_char '\n' output) in
+  (* The fee balance update, followed by the payload fees of the block. *)
+  Array.iteri
+    (fun i line ->
+      if
+        i + 1 < Array.length lines
+        && line =~ rex "-ꜩ[0-9.]+$"
+        && lines.(i + 1) =~ rex "payload fees\\(the block proposer\\)"
+      then (
+        lines.(i) <- replace "-ꜩ[0-9.]+$" "-ꜩ[FEE]" line ;
+        lines.(i + 1) <- replace "\\+ꜩ[0-9.]+$" "+ꜩ[FEE]" lines.(i + 1)))
+    lines ;
+  String.concat "\n" (Array.to_list lines)
+  |> replace "Estimated gas: [0-9.]+ units" "Estimated gas: [GAS] units"
+  |> replace
+       "Operation hash is '[a-zA-Z0-9]+'"
+       "Operation hash is '[OPERATION_HASH]'"
+  |> replace
+       "wait for [a-zA-Z0-9]+ to be included --confirmations 1 --branch \
+        [a-zA-Z0-9]+"
+       "wait for [OPERATION_HASH] to be included --confirmations 1 --branch \
+        [BRANCH]"
+  |> replace "Fee to the baker: ꜩ[0-9.]+" "Fee to the baker: ꜩ[FEE]"
+  |> replace "Expected counter: [0-9]+" "Expected counter: [COUNTER]"
+  |> replace "Gas limit: [0-9]+" "Gas limit: [GAS_LIMIT]"
+  |> replace "To: KT1[a-zA-Z0-9]+" "To: [CONTRACT]"
+  |> replace "Consumed gas: [0-9.]+" "Consumed gas: [GAS]"
+
 let test_increase_paid_storage =
   Protocol.register_regression_test
     ~__FILE__
@@ -39,6 +75,12 @@ let test_increase_paid_storage =
     ~tags:[team; "storage"; "paid_storage"; "increase_paid_storage"]
   @@ fun protocol ->
   let* _, client = Client.init_with_protocol ~protocol `Client () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts
+      ~protocol
+      client
+      [Constant.bootstrap1; Constant.bootstrap2]
+  in
   let* _alias, contract =
     Client.originate_contract_at
       ~amount:Tez.zero
@@ -54,7 +96,7 @@ let test_increase_paid_storage =
   let* result =
     Client.increase_paid_storage ~contract ~amount:(Z.of_int 1000) ~payer client
   in
-  Regression.capture result ;
+  Regression.capture (scrub result) ;
   unit
 
 let test_increase_paid_storage_z =
@@ -64,6 +106,12 @@ let test_increase_paid_storage_z =
     ~tags:[team; "client"; "increase_paid_storage"]
   @@ fun protocol ->
   let* _node, client = Client.init_with_protocol ~protocol `Client () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts
+      ~protocol
+      client
+      [Constant.bootstrap1; Constant.bootstrap2]
+  in
   let* _alias, contract =
     Client.originate_contract_at
       ~amount:Tez.zero

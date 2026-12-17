@@ -917,7 +917,11 @@ let test_update_consensus_key_with_external_pop =
     Client.gen_and_show_keys ~alias:"consensus_key" ~sig_alg:"bls" client2
   in
   let* consensus_key_pop =
-    Client.create_bls_proof ~signer:consensus_key_bls.alias client2
+    Client.create_consensus_key_pop
+      ~protocol
+      ~signer:consensus_key_bls.alias
+      ~delegate:delegate.public_key_hash
+      client2
   in
 
   Log.info "Import the key on the first client" ;
@@ -946,6 +950,297 @@ let test_update_consensus_key_with_external_pop =
       client
   in
   unit
+
+(* A node and a client for the tests of proofs of possession of consensus
+   keys, with an activation delay of [consensus_rights_delay]. *)
+let init_for_consensus_key_proofs protocol =
+  let parameters =
+    [
+      (["blocks_per_cycle"], `Int blocks_per_cycle);
+      (["nonce_revelation_threshold"], `Int 2);
+    ]
+    |> Protocol.parameters_with_custom_consensus_rights_delay
+         ~protocol
+         ~consensus_rights_delay
+  in
+  let* parameter_file =
+    Protocol.write_parameter_file ~base:(Right (protocol, None)) parameters
+  in
+  let* _node, client =
+    Client.init_with_protocol ~parameter_file ~protocol `Client ()
+  in
+  return client
+
+(* Check that the head was baked by [delegate] with its consensus key
+   [key]. *)
+let check_baker ~__LOC__ client ~(delegate : Account.key) ~(key : Account.key) =
+  let* metadata =
+    Client.RPC.call client @@ RPC.get_chain_block_metadata_raw ()
+  in
+  Check.(
+    (JSON.(metadata |-> "baker" |> as_string) = delegate.public_key_hash)
+      string
+      ~__LOC__)
+    ~error_msg:"Expected the block to be baked by %R, got %L" ;
+  Check.(
+    (JSON.(metadata |-> "baker_consensus_key" |> as_string)
+    = key.public_key_hash)
+      string
+      ~__LOC__)
+    ~error_msg:"Expected the block to be signed by %R, got %L" ;
+  unit
+
+(* The error of an update of the key of the given [kind] ("consensus" or
+   "companion") of [src] to [public_key] with an incorrect proof. *)
+let incorrect_proof_error ~kind ~public_key ~(src : Account.key) =
+  rex
+    (String.concat
+       "\\s+"
+       (String.split_on_char
+          ' '
+          (sf
+             "Update to the %s key %s from %s contains an incorrect proof of \
+              possession"
+             kind
+             public_key
+             src.public_key_hash)))
+
+(* A delegate cannot take the public key of another account as its consensus
+   or companion key, since it cannot prove that it owns the key; the owners
+   of the keys then register as delegates with them. The protocol tests cover
+   the other wrong proofs. *)
+let test_consensus_key_squat_is_refused =
+  Protocol.register_test
+    ~__FILE__
+    ~title:"consensus key squat is refused"
+    ~tags:[team; "consensus_key"; "pop"; "squat"]
+    ~supports:
+      (Protocol.Between_protocols
+         ( Client.consensus_key_proof_protocol,
+           Client.consensus_key_proof_protocol ))
+  @@ fun protocol ->
+  let* client = init_for_consensus_key_proofs protocol in
+  let mallory = Constant.bootstrap2 in
+  let* alice = Client.gen_and_show_keys ~alias:"alice" client in
+  let* bob = Client.gen_and_show_keys ~alias:"bob" ~sig_alg:"bls" client in
+  let* () =
+    Lwt_list.iter_s
+      (fun ((giver : Account.key), (receiver : Account.key)) ->
+        Client.transfer
+          ~burn_cap:Tez.one
+          ~amount:(Tez.of_int 1_000_000)
+          ~giver:giver.alias
+          ~receiver:receiver.alias
+          client)
+      [(Constant.bootstrap3, alice); (Constant.bootstrap4, bob)]
+  in
+  let* () = Client.bake_for_and_wait client in
+  let* () = Client.reveal ~src:bob.alias client |> Runnable.run in
+  let* () = Client.bake_for_and_wait client in
+
+  Log.info "Squat without proof: the operation is refused at injection." ;
+  let* (`OpHash _) =
+    Operation.Manager.(
+      inject
+        ~error:(rex "should contain a proof of\\s+possession")
+        [
+          make ~source:mallory
+          @@ update_consensus_key ~public_key:alice.public_key ();
+        ]
+        client)
+  in
+
+  Log.info
+    "Squat of the tz4 key of Bob with the proof of possession of his Reveal." ;
+  (* The proof of a Reveal is a deterministic BLS proof over the public key
+     alone: this is the proof that the Reveal of Bob above carried. *)
+  let reveal_pop =
+    match Operation.Manager.create_proof_of_possession ~signer:bob with
+    | Some pop -> pop
+    | None -> Test.fail "Expected a proof of possession for a tz4 key"
+  in
+  let* () =
+    Client.spawn_update_consensus_key
+      ~src:mallory.alias
+      ~pk:bob.alias
+      ~consensus_key_pop:reveal_pop
+      client
+    |> Process.check_error
+         ~msg:
+           (incorrect_proof_error
+              ~kind:"consensus"
+              ~public_key:bob.public_key
+              ~src:mallory)
+  in
+  let* () =
+    Client.spawn_update_companion_key
+      ~src:mallory.alias
+      ~pk:bob.alias
+      ~companion_key_pop:reveal_pop
+      client
+    |> Process.check_error
+         ~msg:
+           (incorrect_proof_error
+              ~kind:"companion"
+              ~public_key:bob.public_key
+              ~src:mallory)
+  in
+
+  Log.info
+    "A squat with a proof made by Mallory can be included in a block, but it \
+     fails and does not register the key." ;
+  let* chain_id = Client.RPC.call client @@ RPC.get_chain_chain_id () in
+  let pop_by_mallory =
+    Operation.Manager.create_consensus_key_proof_of_possession
+      ~chain_id
+      ~delegate:mallory
+      ~public_key:alice.public_key
+      ~signer:mallory
+      ()
+  in
+  let* (`OpHash oph) =
+    Operation.Manager.(
+      inject
+        [
+          make ~source:mallory
+          @@ update_consensus_key
+               ~public_key:alice.public_key
+               ~proof:pop_by_mallory
+               ();
+        ]
+        client)
+  in
+  let* () = Client.bake_for_and_wait client in
+  let* operation =
+    Client.RPC.call client
+    @@ RPC.get_chain_block_operations_validation_pass
+         ~validation_pass:3
+         ~operation_offset:0
+         ()
+  in
+  Check.((JSON.(operation |-> "hash" |> as_string) = oph) string ~__LOC__)
+    ~error_msg:"Expected the operation %R in the head, got %L" ;
+  let result =
+    JSON.(operation |-> "contents" |=> 0 |-> "metadata" |-> "operation_result")
+  in
+  let failure =
+    let first_error = JSON.(result |-> "errors" |=> 0) in
+    List.map
+      (fun field -> JSON.(first_error |-> field |> as_string))
+      ["id"; "source"; "public_key"]
+  in
+  Check.(
+    (failure
+    = [
+        sf
+          "proto.%s.validate.operation.incorrect_consensus_key_proof"
+          (Protocol.encoding_prefix protocol);
+        mallory.public_key_hash;
+        alice.public_key;
+      ])
+      (list string)
+      ~__LOC__)
+    ~error_msg:"Expected the failure %R, got %L" ;
+  let* () = check_consensus_key ~__LOC__ mallory client in
+
+  Log.info "Alice and Bob register as delegates with their keys." ;
+  let* () = Client.register_key alice.alias client in
+  let* () = Client.register_key bob.alias client in
+  let* () = Client.bake_for_and_wait client in
+  let* () = check_consensus_key ~__LOC__ alice client in
+  check_consensus_key ~__LOC__ bob client
+
+(* Delegates rotate their consensus keys with the proofs made by the client,
+   from the wallet or beforehand, and with a proof built independently from
+   the documented bytes ([Operation.Manager.create_consensus_key_proof_of_possession]);
+   after the activation delay, they bake with the new keys only. *)
+let test_consensus_key_rotation_with_proofs =
+  Protocol.register_test
+    ~__FILE__
+    ~title:"consensus key rotation with proofs of possession"
+    ~tags:[team; "consensus_key"; "pop"; "rotation"]
+    ~supports:
+      (Protocol.Between_protocols
+         ( Client.consensus_key_proof_protocol,
+           Client.consensus_key_proof_protocol ))
+  @@ fun protocol ->
+  let* client = init_for_consensus_key_proofs protocol in
+  let baker = Constant.bootstrap5 in
+
+  Log.info "Rotation to a key of the wallet: the client makes the proof." ;
+  let delegate_1 = Constant.bootstrap1 in
+  let* key_1 = Client.gen_and_show_keys ~alias:"consensus_1" client in
+  let* () =
+    Client.update_consensus_key ~src:delegate_1.alias ~pk:key_1.alias client
+  in
+
+  Log.info "Rotation with a proof made beforehand by the client." ;
+  let delegate_2 = Constant.bootstrap4 in
+  let* key_2 =
+    Client.gen_and_show_keys ~alias:"consensus_2" ~sig_alg:"p256" client
+  in
+  let* pop =
+    Client.create_consensus_key_proof
+      ~signer:key_2.alias
+      ~delegate:delegate_2.alias
+      client
+  in
+  let* () =
+    Client.update_consensus_key
+      ~src:delegate_2.alias
+      ~pk:key_2.alias
+      ~consensus_key_pop:pop
+      client
+  in
+
+  Log.info "Rotation with a proof built from the documented bytes." ;
+  let delegate_3 = Constant.bootstrap3 in
+  let* key_3 =
+    Client.gen_and_show_keys ~alias:"consensus_3" ~sig_alg:"secp256k1" client
+  in
+  let* chain_id = Client.RPC.call client @@ RPC.get_chain_chain_id () in
+  let pop =
+    Operation.Manager.create_consensus_key_proof_of_possession
+      ~chain_id
+      ~delegate:delegate_3
+      ~public_key:key_3.public_key
+      ~signer:key_3
+      ()
+  in
+  let* () =
+    Client.update_consensus_key
+      ~src:delegate_3.alias
+      ~pk:key_3.alias
+      ~consensus_key_pop:pop
+      client
+  in
+  let* () = Client.bake_for_and_wait ~keys:[baker.alias] client in
+  let rotations =
+    [(delegate_1, key_1); (delegate_2, key_2); (delegate_3, key_3)]
+  in
+  let* () =
+    Lwt_list.iter_s
+      (fun (delegate, (key : Account.key)) ->
+        check_consensus_key
+          ~__LOC__
+          delegate
+          ~expected_pending:[(consensus_rights_delay + 1, key)]
+          client)
+      rotations
+  in
+
+  Log.info "After the activation delay, the delegates bake with the new keys." ;
+  let* () =
+    bake_n_cycles (consensus_rights_delay + 1) ~keys:[baker.alias] client
+  in
+  Lwt_list.iter_s
+    (fun ((delegate : Account.key), (key : Account.key)) ->
+      let* () =
+        Client.bake_for ~expect_failure:true ~keys:[delegate.alias] client
+      in
+      let* () = Client.bake_for_and_wait ~keys:[key.alias] client in
+      check_baker ~__LOC__ client ~delegate ~key)
+    rotations
 
 (* Guards the removal of the [Drain_delegate] operation: protocols after
    [drain_delegate_max_protocol] must reject it, both as the JSON kind
@@ -1043,6 +1338,8 @@ let register ~protocols =
   let () =
     test_update_consensus_key protocols ;
     test_update_consensus_key_with_external_pop protocols ;
+    test_consensus_key_squat_is_refused protocols ;
+    test_consensus_key_rotation_with_proofs protocols ;
     test_drain_delegate_is_rejected protocols
   in
   let () =

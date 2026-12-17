@@ -1,0 +1,33 @@
+{
+  "_comment": "Stable, sorted set of source-level protocol error ids the authenticator subsystem can emit. Includes (a) ids registered in authenticator.ml, authenticator_repr.ml, authenticator_contract.ml and upgrader.ml, and (b) cross-cutting ids registered in validate_errors.ml (reveal, Init_account, upgrader and stateful-account errors) and contract_manager_storage.ml (previously_revealed_key, duplicate_key_name, rescue_key.missing, rescue_key.invalid_scheme), and signature_policy.ml (forbidden_tza_account). Pinned so that adding/removing/renaming any error becomes a deliberate two-line MR change. The shell prefixes these with 'proto.alpha.' on the wire. See test_protocol_error_ids_pin in tezt/tests/authenticator_contract.ml.",
+  "version": 12,
+  "error_ids": [
+    "authenticator.admin_not_self_call",
+    "authenticator.invalid_initial_storage",
+    "authenticator.invalid_key_name",
+    "authenticator_contract.authenticator_hash_mismatch",
+    "authenticator_contract.tza_account_not_initialized",
+    "authenticator_contract.unknown_key_name",
+    "contract.manager.duplicate_key_name",
+    "contract.previously_revealed_key",
+    "rescue_key.cannot_sign",
+    "rescue_key.invalid_scheme",
+    "rescue_key.missing",
+    "signature_policy.forbidden_tza_account",
+    "validate.operation.init_account_address_mismatch",
+    "validate.operation.init_account_already_initialized",
+    "validate.operation.invalid_keyring_proof",
+    "validate.operation.init_account_requires_tza",
+    "validate.operation.init_account_unknown_authenticator_code_hash",
+    "validate.operation.reveal_with_tza_source",
+    "validate.operation.upgrader_call_not_last",
+    "validate.operation.keyring_change_requires_named_key_signature",
+    "validate.operation.insufficient_gas_for_keyring_access",
+    "upgrader.already_stateful",
+    "upgrader.invalid_acknowledgment_signature",
+    "upgrader.non_zero_amount",
+    "upgrader.not_direct_call",
+    "upgrader.tza_source",
+    "upgrader.unrevealed_key"
+  ]
+}

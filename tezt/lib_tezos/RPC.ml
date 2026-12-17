@@ -1099,6 +1099,13 @@ let get_chain_block_context_contract_manager_key ?(chain = "main")
     ]
     Fun.id
 
+let get_chain_block_context_contract_rescue_key ?(chain = "main")
+    ?(block = "head") ~id () =
+  make
+    GET
+    ["chains"; chain; "blocks"; block; "context"; "contracts"; id; "rescue_key"]
+    Fun.id
+
 let get_chain_block_context_contract_script ?(chain = "main") ?(block = "head")
     ~id () =
   make
