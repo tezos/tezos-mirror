@@ -7941,7 +7941,17 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
              ["test_ill_formed_pvm_proof"]
            else [])
         @
-        if N.(Name.number name == 026) then ["test_blinded_proof_replay"]
+        if N.(Name.number name == 026) then
+          [
+            "test_blinded_proof_replay";
+            "plugin_bench";
+            "bench_env";
+            "cases_honest";
+            "cases_rejected";
+            "cases_proofs";
+            "cases_blinded";
+            "test_plugin_bench";
+          ]
         else [])
         ~path:(path // "lib_plugin/test")
         ~with_macos_security_framework:true
