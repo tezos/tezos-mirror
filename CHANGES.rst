@@ -70,6 +70,14 @@ General
 Node
 ----
 
+- The Ushuaia (026) block-validation plugin now rejects a smart-rollup
+  refutation ``Proof`` move whose PVM proof leaves out durable storage the
+  disputed tick reads (a blinded node of the storage proof). The plugin
+  replays the proof with blinded-read detection enabled and keeps such an
+  operation out of blocks, so an incomplete proof can no longer resolve a
+  refutation game on a node running the plugin. The protocol and its PVM are
+  unchanged. (!631)
+
 - **Breaking change** The node ``/metrics`` endpoint is no longer served
   on the ``--rpc-addr`` (or ``--external-rpc-addr``) listener; querying
   ``/metrics`` on the RPC port now returns ``404``. Metrics are served

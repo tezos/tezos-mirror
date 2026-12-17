@@ -7796,6 +7796,7 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
           [
             octez_base |> open_ ~m:"TzPervasives"
             |> error_monad_module N.(number <= 018);
+            octez_context_sigs |> if_ N.(number >= 026);
             main |> open_;
             octez_sc_rollup |> if_some |> if_ N.(number >= 016) |> open_;
             octez_merkle_proof_encoding

@@ -321,6 +321,84 @@ let find_ill_formed_pvm_proof context op =
   in
   Option.map (fun (rollup, _) -> Sc_rollup_ill_formed_pvm_proof {rollup}) found
 
+(* Reject a refutation [Proof] move whose PVM proof leaves out durable storage
+   the disputed tick reads (a node the proof blinds).
+
+   The protocol's WASM PVM is unchanged: on such a proof it still swallows the
+   pruned read and commits a [Stuck], and [Proof.valid] still accepts it -- so
+   this is NOT a consensus change. It is a node-side replay of the proof with
+   blinded-read detection enabled ([with_blinded_read_detection]): the detector
+   observes the pruned read in the context backend, and the operation is kept
+   out of blocks. Only whether a pruned node was read matters; the verification
+   result is discarded (proof correctness is asserted by the protocol).
+   Replaying the proof here is a deliberate cost, accepted for this check. *)
+let check_proof_not_blinded context rollup (proof : Proof.serialized Proof.t) =
+  let open Environment.Error_monad.Lwt_result_syntax in
+  let* _ctxt, kind = Sr.kind context rollup in
+  match kind with
+  | Sr.Kind.Wasm_2_0_0 -> (
+      (* An empty signal set suffices: the detection observes reads of pruned
+         nodes in the Irmin storage proof, which do not depend on the NDS
+         signals the config gates. *)
+      let (module PVM) = Sr.Wasm_2_0_0PVM.protocol_implementation ~config:[] in
+      match
+        Data_encoding.Binary.of_string_opt
+          PVM.proof_encoding
+          (proof.Proof.pvm_step :> string)
+      with
+      | None ->
+          (* Malformed PVM proof: its rejection is the protocol's job. *)
+          return_unit
+      | Some pvm_step ->
+          let is_reveal_enabled =
+            Sr.is_reveal_enabled_predicate
+              (Constants.sc_rollup_reveal_activation_level context)
+          in
+          let*! (_ : unit), blinded =
+            Tezos_context_sigs.Context.with_blinded_read_detection (fun () ->
+                Lwt.catch
+                  (fun () ->
+                    let open Lwt_syntax in
+                    let* _ =
+                      PVM.verify_proof ~is_reveal_enabled None pvm_step
+                    in
+                    return_unit)
+                  (function
+                    | (Stack_overflow | Out_of_memory | Lwt.Canceled) as exn ->
+                        Lwt.reraise exn
+                    | _exn -> Lwt.return_unit))
+          in
+          if blinded then
+            tzfail
+              (Proof.Sc_rollup_proof_check
+                 "Refutation proof leaves out durable storage the disputed \
+                  tick reads")
+          else return_unit)
+  | _ -> return_unit
+
+(* Reject every refutation [Proof] move in [op] whose PVM proof blinds a
+   durable value its disputed tick reads. *)
+let reject_blinded_refutation_proofs context
+    ({protocol_data = Operation_data {contents; _}; _} : packed_operation) =
+  let open Environment.Error_monad.Lwt_result_syntax in
+  List.iter_es
+    (function
+      | Contents
+          (Manager_operation
+             {
+               operation =
+                 Sc_rollup_refute
+                   {
+                     rollup;
+                     refutation = Game.Move {step = Game.Proof proof; _};
+                     _;
+                   };
+               _;
+             }) ->
+          check_proof_not_blinded context rollup proof
+      | _ -> return_unit)
+    (Operation.to_list (Contents_list contents))
+
 let check_block_operation {context} (packed_op : packed_operation) :
     block_validation_state Environment.Error_monad.shell_tzresult Lwt.t =
   let open Lwt_result_syntax in
@@ -334,5 +412,9 @@ let check_block_operation {context} (packed_op : packed_operation) :
     match ill_formed with
     | Some error -> tzfail (Environment.wrap_tzerror error)
     | None -> return_unit
+  in
+  let* () =
+    reject_blinded_refutation_proofs context packed_op
+    |> Lwt.map Environment.wrap_tzresult
   in
   return {context}
