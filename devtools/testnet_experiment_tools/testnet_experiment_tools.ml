@@ -115,6 +115,11 @@ let network_activation_parameters_templates protocol_hash =
         (Filename.concat
            network_parameters_templates_dir
            "proto_026_PtUSHuai_mainnet.json")
+  | Tezt_tezos.Protocol.V027 ->
+      Some
+        (Filename.concat
+           network_parameters_templates_dir
+           "proto_027_PtVienna_mainnet.json")
   | Tezt_tezos.Protocol.Alpha ->
       (* Fetching the network parameters from the src/proto_alpha directory,
          to be sure that we are in synch with current protocl parameters. *)
