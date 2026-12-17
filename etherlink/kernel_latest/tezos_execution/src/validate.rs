@@ -149,6 +149,10 @@ fn validate_source(
         }
     }
 
+    if !mir::ast::implicit_account_allowed(source) {
+        return Err(ValidityError::ForbiddenImplicitAccount((*source).clone()));
+    }
+
     let account = context::implicit_from_public_key_hash(source)?;
 
     // Account must exist in the durable storage
@@ -189,8 +193,15 @@ fn validate_individual_operation(
     let fee = Mutez::try_from(&content.fee)
         .map_err(|_| ValidityError::AmountOutOfDomain(content.fee.clone()))?;
     let amount = match &content.operation {
-        OperationContent::Transfer(transfer) => Mutez::try_from(&transfer.amount)
-            .map_err(|_| ValidityError::AmountOutOfDomain(transfer.amount.clone()))?,
+        OperationContent::Transfer(transfer) => {
+            if let Contract::Implicit(pkh) = &transfer.destination {
+                if !mir::ast::implicit_account_allowed(pkh) {
+                    return Err(ValidityError::ForbiddenImplicitAccount(pkh.clone()));
+                }
+            }
+            Mutez::try_from(&transfer.amount)
+                .map_err(|_| ValidityError::AmountOutOfDomain(transfer.amount.clone()))?
+        }
         OperationContent::Origination(origination) => {
             Mutez::try_from(&origination.balance).map_err(|_| {
                 ValidityError::AmountOutOfDomain(origination.balance.clone())

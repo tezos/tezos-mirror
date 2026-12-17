@@ -67,7 +67,12 @@ fn main() {
     let contract_typechecked = contract_micheline
         .split_script(ctx.gas())
         .unwrap()
-        .typecheck_script(ctx.gas(), true, true)
+        .typecheck_script(
+            ctx.gas(),
+            true,
+            true,
+            mir::context::StatefulAccounts::Enabled,
+        )
         .unwrap();
     run_contract(
         30.into(),

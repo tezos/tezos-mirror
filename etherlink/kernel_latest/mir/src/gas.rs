@@ -5,6 +5,7 @@
 //! Gas accounting and costs.
 
 use num_bigint::{BigInt, BigUint};
+use tezos_crypto_rs::slh_dsa::SlhDsaSignature;
 
 /// Structure carrying the remaining gas amount.
 #[derive(Debug)]
@@ -179,7 +180,10 @@ impl Log2i for u64 {
 pub mod tc_cost {
     use checked::Checked;
 
-    use super::{AsGasCost, CostOverflow, Log2i};
+    use super::{AsGasCost, CostOverflow, Log2i, SlhDsaSignature};
+
+    /// The prefix of the readable SLH-DSA-SHA2-128s signatures.
+    const SLH_DSA_SIGNATURE_PREFIX: &str = "SLsig";
 
     // Due to the quirk of the Tezos protocol implementation, step gas is
     // charged twice as often as in MIR.
@@ -244,6 +248,32 @@ pub mod tc_cost {
     // validated (subgroup check) instead of decoding cheaply as `Unknown`.
     pub const SIGNATURE_READABLE: u32 = 2700;
     pub const SIGNATURE_OPTIMIZED: u32 = 42;
+
+    /// The parts of the readable form of an SLH-DSA-SHA2-128s signature.
+    const SLH_DSA_SIGNATURE_PARTS: u32 = 8;
+
+    // SLH-DSA-SHA2-128s signatures, as L1: per byte in binary form, per
+    // 1024-byte part in readable form, instead of the costs above.
+    pub const SLH_DSA_SIGNATURE_READABLE: u32 = 153_001 * SLH_DSA_SIGNATURE_PARTS;
+    pub const SLH_DSA_SIGNATURE_OPTIMIZED: u32 = SlhDsaSignature::SIZE as u32;
+
+    /// The cost of decoding the readable signature `s`, from its prefix.
+    pub fn signature_readable(s: &str) -> u32 {
+        if s.starts_with(SLH_DSA_SIGNATURE_PREFIX) {
+            SLH_DSA_SIGNATURE_READABLE
+        } else {
+            SIGNATURE_READABLE
+        }
+    }
+
+    /// The cost of decoding the binary signature `bs`, from its length.
+    pub fn signature_optimized(bs: &[u8]) -> u32 {
+        if bs.len() == SlhDsaSignature::SIZE {
+            SLH_DSA_SIGNATURE_OPTIMIZED
+        } else {
+            SIGNATURE_OPTIMIZED
+        }
+    }
 
     // corresponds to cost_B58CHECK_DECODING_CHAIN_ID in the protocol
     pub const CHAIN_ID_READABLE: u32 = 1600;
@@ -375,7 +405,9 @@ pub mod interpret_cost {
     use tezos_crypto_rs::public_key::PublicKey;
     use tezos_crypto_rs::CryptoError;
 
-    use super::{AsGasCost, BigIntByteSize, CompareError, CostOverflow, Gas};
+    use super::{
+        AsGasCost, BigIntByteSize, CompareError, CostOverflow, Gas, SlhDsaSignature,
+    };
     use crate::ast::{Micheline, Or, Ticket, TypedValue};
 
     pub const DIP: u32 = 10;
@@ -999,7 +1031,15 @@ pub mod interpret_cost {
                 (V::Key(_), V::Key(_)) => CMP_KEY,
                 (V::Key(_), _) => return Err(CompareError::Incomparable),
 
-                (V::Signature(_), V::Signature(_)) => CMP_SIGNATURE,
+                // As L1: signatures beyond 96 bytes are also compared as bytes.
+                (V::Signature(l), V::Signature(r)) => {
+                    let (l, r) = (l.as_ref().len() as u64, r.as_ref().len() as u64);
+                    if l <= 96 && r <= 96 {
+                        CMP_SIGNATURE
+                    } else {
+                        CMP_SIGNATURE.saturating_add(cmp_bytes(l, r)?)
+                    }
+                }
                 (V::Signature(_), _) => return Err(CompareError::Incomparable),
 
                 (V::KeyHash(_), V::KeyHash(_)) => cmp_bytes(20u64, 20u64)?,
@@ -1139,10 +1179,12 @@ pub mod interpret_cost {
                     PublicKey::Secp256k1(..) | PublicKey::P256(..) => 34,
                     #[cfg(feature = "bls")]
                     PublicKey::Bls(..) => 49,
+                    PublicKey::SlhDsa(..) => 33,
                 },
                 V::Signature(s) => match s {
                     #[cfg(feature = "bls")]
                     crate::ast::Signature::Bls(..) => 96,
+                    crate::ast::Signature::SlhDsa(..) => SlhDsaSignature::SIZE as u64,
                     _ => 64,
                 },
                 V::KeyHash(_) => 21,
@@ -1300,6 +1342,14 @@ pub mod interpret_cost {
         }
     }
 
+    /// The worst-case hash calls of an SLH-DSA-SHA2-128s verification (FIPS
+    /// 205, n=16, d=7, h'=9, a=12, k=14, w=16), 290 milligas each, as L1.
+    const SLH_DSA_CHECK_SIGNATURE: u32 = {
+        let (n, d, h, a, k) = (16, 7, 9, 12, 14);
+        let len = 2 * n + 3;
+        (2 + k * (a + 1) + d * (15 * len + 1 + h)) * 290
+    };
+
     // correspond to cost_N_ICheck_signature_{ed25519,secp256k1,p256} in the
     // Tezos protocol. BLS is not part of the re-benchmarked set; its arm
     // keeps the previous total (including the former 32 * len serialization
@@ -1322,6 +1372,9 @@ pub mod interpret_cost {
             }
             #[cfg(feature = "bls")]
             PublicKey::Bls(..) => 1_570_000_u32.saturating_add(len.saturating_mul(35)),
+            PublicKey::SlhDsa(..) => SLH_DSA_CHECK_SIGNATURE
+                .saturating_add(len >> 3)
+                .saturating_add(len),
         };
 
         Ok(cost)
@@ -1585,6 +1638,20 @@ mod tree_update_cost_tests {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    // As L1: signatures beyond 96 bytes are compared as bytes too.
+    #[test]
+    fn slh_dsa_signatures_are_compared_as_bytes() {
+        use crate::ast::TypedValue as V;
+        let slh = V::Signature(crate::slh_dsa_vector::signature());
+        let mut gas = Gas::default();
+        let before = gas.milligas().unwrap();
+        interpret_cost::compare(&mut gas, &slh, &slh).unwrap();
+        assert_eq!(
+            before - gas.milligas().unwrap(),
+            92 + (7855 >> 5) + (7855 >> 6) + (7855 >> 8) + 85
+        );
+    }
 
     #[test]
     fn gas_consumption() {

@@ -1398,6 +1398,21 @@ mod test {
             .unwrap()
     }
 
+    /// `{default: keyring_key1, rescue_key: <an SLH-DSA key>}`.
+    fn base_keyring() -> Keyring {
+        Keyring::new(vec![
+            ("default".to_string(), keyring_key1()),
+            (
+                "rescue_key".to_string(),
+                PublicKey::from_b58check(
+                    "SLpk1s8JAG7bvj8qEETpaRk9VnZ4n7F3U6dht9rLaJE73TSUeVbunb",
+                )
+                .unwrap(),
+            ),
+        ])
+        .unwrap()
+    }
+
     #[test]
     fn a_written_keyring_is_read() {
         let mut host = MockKernelHost::default();
@@ -1407,7 +1422,7 @@ mod test {
                 .unwrap(),
         );
         assert_eq!(account.keyring(rk.tez_accounts()).unwrap(), None);
-        let mut changed = Keyring::of_default_key(keyring_key1()).unwrap();
+        let mut changed = base_keyring();
         changed
             .add_key(
                 "k2",
@@ -1418,7 +1433,7 @@ mod test {
             )
             .unwrap();
         // The second keyring is written over the first.
-        for keyring in [Keyring::of_default_key(keyring_key1()).unwrap(), changed] {
+        for keyring in [base_keyring(), changed] {
             account
                 .write_keyring(rk.tez_accounts_mut(), &keyring, 0)
                 .unwrap();
@@ -1454,9 +1469,9 @@ mod test {
         }
     }
 
-    /// The keyring `default` and, after it, the keys `k2`, ... in `others`.
+    /// [`base_keyring`] and, before it, the keys `k2`, ... in `others`.
     fn keyring_of(others: &[&str]) -> Keyring {
-        let mut keyring = Keyring::of_default_key(keyring_key1()).unwrap();
+        let mut keyring = base_keyring();
         for (i, key) in others.iter().enumerate() {
             keyring
                 .add_key(
@@ -1497,22 +1512,23 @@ mod test {
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let account = account();
         let keyring = keyring_of(&[]);
-        // `{ Pair "default" 0x00<32 bytes> }`: the sequence (5 bytes), the
-        // pair (2), the name (12) and the key (38), with a 4-byte length
-        // prefix.
-        let size = Zarith(BigInt::from(61));
+        // The sequence (5 bytes); `Pair "default" 0x00<32 bytes>`: the pair
+        // (2), the name (12) and the key (38); `Pair "rescue_key"
+        // 0x05<32 bytes>`: the pair (2), the name (15) and the key (38); with
+        // a 4-byte length prefix.
+        let size = Zarith(BigInt::from(116));
         assert_eq!(used(&keyring), size);
         assert_eq!(
             account
                 .install_keyring(rk.tez_accounts_mut(), &keyring)
                 .unwrap(),
-            space(&size, 61)
+            space(&size, 116)
         );
         assert_eq!(
             account.keyring_record(rk.tez_accounts()).unwrap(),
             Some(KeyringRecord {
                 keyring,
-                paid_bytes: 61
+                paid_bytes: 116
             })
         );
     }

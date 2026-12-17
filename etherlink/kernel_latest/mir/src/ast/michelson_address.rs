@@ -6,7 +6,7 @@
 
 pub mod address_hash;
 
-pub use self::address_hash::AddressHash;
+pub use self::address_hash::{implicit_account_allowed, AddressHash};
 pub use tezos_protocol::entrypoint::Entrypoint;
 
 use address_hash::check_size;
@@ -120,6 +120,26 @@ impl TryFrom<&str> for Address {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // No account has a tz6 address, as on L1: the hash of an SLH-DSA key is
+    // refused in both forms.
+    #[test]
+    fn tz6_addresses_are_refused() {
+        use tezos_crypto_rs::PublicKeyWithHash;
+        use tezos_data_encoding::enc::BinWriter;
+        let pkh = crate::slh_dsa_vector::key().pk_hash();
+        assert!(!implicit_account_allowed(&pkh));
+        assert!(matches!(
+            Address::from_base58_check(&pkh.to_b58check()),
+            Err(ByteReprError::WrongFormat(_)),
+        ));
+        let mut bytes = vec![0];
+        pkh.bin_write(&mut bytes).unwrap();
+        assert!(matches!(
+            Address::from_bytes(&bytes),
+            Err(ByteReprError::WrongFormat(_)),
+        ));
+    }
 
     #[test]
     fn test_base58_to_bin() {

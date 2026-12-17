@@ -9,6 +9,7 @@ use std::fmt::Display;
 
 use alloy_sol_types::SolEvent;
 use evm_inspectors::TracerInput;
+use mir::ast::implicit_account_allowed;
 use primitive_types::{H160, H256, U256};
 use revm::primitives::{Address, Log, LogData, B256};
 use revm_etherlink::helpers::legacy::{alloy_to_h160, h160_to_alloy, u256_to_alloy};
@@ -174,12 +175,16 @@ impl rlp::Decodable for DepositReceiver {
                         )
                     })?;
 
-                    if contract.is_implicit() {
-                        Ok(Self::Tezos(contract))
-                    } else {
-                        Err(DecoderError::Custom(
+                    match &contract {
+                        Contract::Implicit(pkh) if implicit_account_allowed(pkh) => {
+                            Ok(Self::Tezos(contract))
+                        }
+                        Contract::Implicit(_) => {
+                            Err(DecoderError::Custom("No account can have this address"))
+                        }
+                        Contract::Originated(_) => Err(DecoderError::Custom(
                             "Deposit to smart contracts are disabled",
-                        ))
+                        )),
                     }
                 }
                 _ => Err(DecoderError::Custom("Unknown receiver tag.")),
@@ -1042,6 +1047,23 @@ mod tests {
             DepositReceiver::decode(&rlp::Rlp::new(&encoded)),
             Err(rlp::DecoderError::Custom(
                 "Deposit to smart contracts are disabled"
+            ))
+        ));
+    }
+
+    #[test]
+    fn deposit_receiver_decoding_rejects_a_tz6_address() {
+        use tezos_crypto_rs::PublicKeyWithHash;
+        let pkh = tezos_crypto_rs::public_key::PublicKey::from_b58check(
+            "SLpk1s8JAG7bvj8qEETpaRk9VnZ4n7F3U6dht9rLaJE73TSUeVbunb",
+        )
+        .unwrap()
+        .pk_hash();
+        let encoded = rlp::encode(&DepositReceiver::Tezos(Contract::Implicit(pkh)));
+        assert!(matches!(
+            DepositReceiver::decode(&rlp::Rlp::new(&encoded)),
+            Err(rlp::DecoderError::Custom(
+                "No account can have this address"
             ))
         ));
     }

@@ -38,7 +38,12 @@ fn run_contract(parameter: Micheline, storage: Micheline) {
     let contract_typechecked = contract_micheline
         .split_script(ctx.gas())
         .unwrap()
-        .typecheck_script(ctx.gas(), true, true)
+        .typecheck_script(
+            ctx.gas(),
+            true,
+            true,
+            mir::context::StatefulAccounts::Enabled,
+        )
         .unwrap();
 
     let (_, new_storage) = contract_typechecked

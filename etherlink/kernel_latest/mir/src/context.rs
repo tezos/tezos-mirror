@@ -99,9 +99,22 @@ pub enum AddressRegistryError {
     AlreadySeeded(BigUint),
 }
 
+/// Whether the features of stateful accounts are enabled. A distinct type (not
+/// a bare `bool`) so it cannot be transposed with an adjacent flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatefulAccounts {
+    /// Scripts can use SLH-DSA keys, key hashes and signatures.
+    Enabled,
+    /// They are refused, and so is `CHECK_SIGNATURE` on them.
+    Disabled,
+}
+
 #[allow(missing_docs)]
 pub trait TypecheckingCtx<'a> {
     fn gas(&mut self) -> &mut Gas;
+
+    /// Whether the features of stateful accounts are enabled.
+    fn stateful_accounts(&self) -> StatefulAccounts;
 
     /// Entrypoints of the contract at `address`, `None` when there is none.
     /// Fallible because a host-backed context reads the contract's code to
@@ -126,11 +139,17 @@ pub trait TypecheckingCtx<'a> {
 pub struct PushableTypecheckingContext<'a> {
     /// Gas counter
     pub gas: &'a mut Gas,
+    /// Whether the features of stateful accounts are enabled.
+    pub stateful_accounts: StatefulAccounts,
 }
 
 impl<'a, 'b> TypecheckingCtx<'a> for PushableTypecheckingContext<'b> {
     fn gas(&mut self) -> &mut Gas {
         self.gas
+    }
+
+    fn stateful_accounts(&self) -> StatefulAccounts {
+        self.stateful_accounts
     }
 
     fn lookup_entrypoints(
@@ -267,6 +286,8 @@ pub trait CtxTrait<'a>: TypecheckingCtx<'a> {
 pub struct Ctx<'a> {
     /// [Gas] counter. Defaults to [`Gas::default()`]
     pub gas: Gas,
+    /// Whether the features of stateful accounts are enabled. Defaults to [`StatefulAccounts::Enabled`].
+    pub stateful_accounts: StatefulAccounts,
     /// Transfer amount that initiated this execution. Defaults to `0`
     pub amount: i64,
     /// Contract balance. Defaults to `0`.
@@ -390,6 +411,7 @@ impl Default for Ctx<'_> {
     fn default() -> Self {
         Ctx {
             gas: Gas::default(),
+            stateful_accounts: StatefulAccounts::Enabled,
             balance: 0,
             amount: 0,
             level: 0u32.into(),
@@ -428,6 +450,10 @@ impl Default for Ctx<'_> {
 impl<'a> TypecheckingCtx<'a> for Ctx<'a> {
     fn gas(&mut self) -> &mut Gas {
         &mut self.gas
+    }
+
+    fn stateful_accounts(&self) -> StatefulAccounts {
+        self.stateful_accounts
     }
 
     fn lookup_entrypoints(

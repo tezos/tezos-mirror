@@ -126,7 +126,7 @@ fn classify_interpret_error(e: InterpretError) -> TezosXRuntimeError {
 /// typechecking and interpretation, and [`RequestFailure`] does the same
 /// on failure, so the caller can report it to the gateway.
 pub(crate) fn execute_view_call<Host>(
-    chain_id: &tezos_crypto_rs::hash::ChainId,
+    runtime: &crate::TezosRuntime,
     registry: &impl tezosx_interfaces::Registry<Journal = tezosx_journal::TezosXJournal>,
     rk: &mut RuntimeKeyspaces<'_, Host>,
     journal: &mut TezosXJournal,
@@ -185,6 +185,7 @@ where
         temporary_big_map_id_allocator: journal
             .michelson
             .temporary_big_map_id_allocator(),
+        stateful_accounts_enabled: runtime.stateful_accounts_enabled,
     };
     // Views have no notion of origination or of a running batch: no
     // internal operations are produced (typechecked away by `in_view`)
@@ -201,7 +202,7 @@ where
         applied_counters: std::collections::BTreeSet::new(),
         level: &hdrs.block_number,
         now: &hdrs.timestamp,
-        chain_id,
+        chain_id: &runtime.chain_id,
         source_public_key: &[],
         crac_chain_depth: hdrs.crac_depth,
         crac_origin: hdrs.crac_origin_contract.clone(),
@@ -334,11 +335,13 @@ where
                 )));
             }
         };
+        let stateful_accounts = mir_ctx.stateful_accounts();
         let code = typecheck_view(
             instrs,
             mir_ctx.gas(),
             Type::new_pair(input_ty, storage_ty),
             output_ty,
+            stateful_accounts,
         )
         .map_err(classify_tc_error)?;
 

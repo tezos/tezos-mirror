@@ -9,7 +9,8 @@
 //! authorized by a *keyring* of named keys instead of its manager key.
 //!
 //! The keyring holds keys of any scheme of [`PublicKey`]: BLS keys exist
-//! only with the `bls` feature.
+//! only with the `bls` feature. One of them is the rescue key of the
+//! account.
 //!
 //! The keyring is encoded as L1 encodes it: the binary Micheline of a
 //! sequence of `Pair <name> <key bytes>`. The account stores it after the
@@ -25,15 +26,15 @@ use nom::error::{ErrorKind, ParseError};
 use tezos_crypto_rs::public_key::PublicKey;
 use tezos_data_encoding::enc::{BinError, BinResult, BinWriter};
 use tezos_data_encoding::nom::{error::DecodeError, NomReader, NomResult};
-use tezos_tezlink::key_name::{KeyName, DEFAULT_KEY_NAME};
+use tezos_tezlink::key_name::{KeyName, DEFAULT_KEY_NAME, RESCUE_KEY_NAME};
 use tezos_tezlink::operation_result::StatefulAccountError;
 use typed_arena::Arena;
 
 /// The maximal number of keys of a keyring.
 pub const MAX_KEYS: usize = 10;
 
-/// A keyring: 1 to [`MAX_KEYS`] keys with distinct [`KeyName`]s, one of
-/// them [`DEFAULT_KEY_NAME`].
+/// A keyring: 2 to [`MAX_KEYS`] keys with distinct [`KeyName`]s, one of
+/// them [`DEFAULT_KEY_NAME`] and one [`RESCUE_KEY_NAME`], an SLH-DSA key.
 ///
 /// [`Keyring::new`] and the changes of a keyring check these rules.
 /// They are enforced whenever a keyring checks its inputs
@@ -60,6 +61,8 @@ impl Keyring {
     /// 4. [`StatefulAccountError::DuplicateKeyName`], for the first name given
     ///    twice
     /// 5. [`StatefulAccountError::MissingDefaultKey`]
+    /// 6. [`StatefulAccountError::MissingRescueKey`]
+    /// 7. [`StatefulAccountError::RescueKeyNotSlhDsa`]
     pub fn new(keys: Vec<(String, PublicKey)>) -> Result<Self, StatefulAccountError> {
         if keys.is_empty() {
             return Err(StatefulAccountError::EmptyKeyList);
@@ -88,15 +91,14 @@ impl Keyring {
         if !keys.iter().any(|(name, _)| name == DEFAULT_KEY_NAME) {
             return Err(StatefulAccountError::MissingDefaultKey);
         }
+        match keys.iter().find(|(name, _)| name == RESCUE_KEY_NAME) {
+            None => return Err(StatefulAccountError::MissingRescueKey),
+            Some((_, PublicKey::SlhDsa(_))) => (),
+            Some(_) => return Err(StatefulAccountError::RescueKeyNotSlhDsa),
+        }
         Ok(Self {
             keys: VecDeque::from(keys),
         })
-    }
-
-    /// Returns the keyring `{default: key}`.
-    ///
-    pub fn of_default_key(key: PublicKey) -> Result<Self, StatefulAccountError> {
-        Self::new(vec![(DEFAULT_KEY_NAME.to_string(), key)])
     }
 
     /// The named keys of the keyring, in their order.
@@ -153,7 +155,8 @@ impl Keyring {
     /// named `name`, [`StatefulAccountError::LastKey`] when it is the only
     /// key, then the rules on the set of [`Self::new`]
     /// ([`StatefulAccountError::MissingDefaultKey`] when `name` is
-    /// [`DEFAULT_KEY_NAME`]). The keyring is unchanged on error.
+    /// [`DEFAULT_KEY_NAME`], [`StatefulAccountError::MissingRescueKey`] when
+    /// it is [`RESCUE_KEY_NAME`]). The keyring is unchanged on error.
     pub fn remove_key(&mut self, name: &str) -> Result<(), StatefulAccountError> {
         let name = KeyName::try_from(name)?;
         let Some(index) = self.keys.iter().position(|(n, _)| *n == name) else {
@@ -167,6 +170,9 @@ impl Keyring {
         }
         if name == DEFAULT_KEY_NAME {
             return Err(StatefulAccountError::MissingDefaultKey);
+        }
+        if name == RESCUE_KEY_NAME {
+            return Err(StatefulAccountError::MissingRescueKey);
         }
         self.keys.remove(index);
         Ok(())
@@ -287,6 +293,11 @@ mod tests {
         .unwrap()
     }
 
+    fn rescue() -> PublicKey {
+        PublicKey::from_b58check("SLpk1s8JAG7bvj8qEETpaRk9VnZ4n7F3U6dht9rLaJE73TSUeVbunb")
+            .unwrap()
+    }
+
     fn named(name: &str, key: PublicKey) -> (String, PublicKey) {
         (name.to_string(), key)
     }
@@ -296,10 +307,33 @@ mod tests {
         keyring.keys().map(|(n, k)| (n.as_str(), k)).collect()
     }
 
-    /// A keyring of `default` and `n - 1` other keys.
+    /// `{default: key1, rescue_key: rescue}`, the smallest keyring.
+    fn base() -> Keyring {
+        Keyring::new(vec![
+            named(DEFAULT_KEY_NAME, key1()),
+            named(RESCUE_KEY_NAME, rescue()),
+        ])
+        .unwrap()
+    }
+
+    /// The keyring of `entries`, without its rules: for the checks that a
+    /// keyring following them never reaches.
+    fn unchecked(entries: &[(&str, PublicKey)]) -> Keyring {
+        Keyring {
+            keys: entries
+                .iter()
+                .map(|(n, k)| (KeyName::new_unchecked(n.to_string()), k.clone()))
+                .collect(),
+        }
+    }
+
+    /// A keyring of `default`, `rescue_key` and `n - 2` other keys.
     fn keys_of_len(n: usize) -> Vec<(String, PublicKey)> {
-        let mut keys = vec![named(DEFAULT_KEY_NAME, key1())];
-        for i in 1..n {
+        let mut keys = vec![
+            named(DEFAULT_KEY_NAME, key1()),
+            named(RESCUE_KEY_NAME, rescue()),
+        ];
+        for i in 2..n {
             keys.push(named(&format!("k{i}"), key2()));
         }
         keys
@@ -307,35 +341,34 @@ mod tests {
 
     #[test]
     fn a_keyring_keeps_its_keys_in_order() {
-        let keyring =
-            Keyring::new(vec![named("k2", key3()), named("default", key1())]).unwrap();
+        let keyring = Keyring::new(vec![
+            named("k2", key3()),
+            named("default", key1()),
+            named("rescue_key", rescue()),
+        ])
+        .unwrap();
         assert_eq!(
             entries(&keyring),
-            vec![("k2", &key3()), ("default", &key1())]
+            vec![
+                ("k2", &key3()),
+                ("default", &key1()),
+                ("rescue_key", &rescue())
+            ]
         );
         assert_eq!(keyring.find("k2"), Some(&key3()));
         assert_eq!(keyring.find("default"), Some(&key1()));
+        assert_eq!(keyring.find("rescue_key"), Some(&rescue()));
         assert_eq!(keyring.find("k3"), None);
         assert_eq!(keyring.default_key(), Some(&key1()));
     }
 
     #[test]
-    fn of_default_key_is_the_keyring_of_its_key_named_default() {
-        let keyring = Keyring::of_default_key(key3()).unwrap();
-        assert_eq!(entries(&keyring), vec![("default", &key3())]);
-        assert_eq!(
-            keyring,
-            Keyring::new(vec![named(DEFAULT_KEY_NAME, key3())]).unwrap()
-        );
-    }
-
-    #[test]
-    fn a_keyring_has_one_to_ten_keys() {
+    fn a_keyring_has_two_to_ten_keys() {
         assert_eq!(
             Keyring::new(vec![]),
             Err(StatefulAccountError::EmptyKeyList)
         );
-        assert_eq!(Keyring::new(keys_of_len(1)).unwrap().keys().len(), 1);
+        assert_eq!(Keyring::new(keys_of_len(2)).unwrap().keys().len(), 2);
         assert_eq!(
             Keyring::new(keys_of_len(MAX_KEYS)).unwrap().keys().len(),
             MAX_KEYS
@@ -359,8 +392,10 @@ mod tests {
                 InvalidKeyNameReason::TooLong(MAX_KEY_NAME_BYTES + 1),
             ),
         ] {
+            let mut keys = keys_of_len(2);
+            keys.push(named(bad, key2()));
             assert_eq!(
-                Keyring::new(vec![named("default", key1()), named(bad, key2())]),
+                Keyring::new(keys),
                 Err(StatefulAccountError::InvalidKeyName {
                     name: bad.into(),
                     reason,
@@ -371,19 +406,22 @@ mod tests {
 
     #[test]
     fn a_keyring_has_distinct_names() {
+        let mut keys = keys_of_len(2);
+        keys.push(named("default", key2()));
         assert_eq!(
-            Keyring::new(vec![named("default", key1()), named("default", key2())]),
+            Keyring::new(keys),
             Err(StatefulAccountError::DuplicateKeyName("default".into()))
         );
         // As L1: the first name which comes again.
+        let mut keys = keys_of_len(2);
+        keys.extend([
+            named("a", key2()),
+            named("b", key2()),
+            named("b", key2()),
+            named("a", key2()),
+        ]);
         assert_eq!(
-            Keyring::new(vec![
-                named("default", key1()),
-                named("a", key2()),
-                named("b", key2()),
-                named("b", key2()),
-                named("a", key2())
-            ]),
+            Keyring::new(keys),
             Err(StatefulAccountError::DuplicateKeyName("a".into()))
         );
     }
@@ -391,34 +429,67 @@ mod tests {
     #[test]
     fn a_keyring_has_a_default_key() {
         assert_eq!(
-            Keyring::new(vec![named("k1", key1())]),
+            Keyring::new(vec![named("k1", key1()), named("rescue_key", rescue())]),
             Err(StatefulAccountError::MissingDefaultKey)
         );
+    }
+
+    #[test]
+    fn a_keyring_has_a_rescue_key() {
+        assert_eq!(
+            Keyring::new(vec![named("default", key1())]),
+            Err(StatefulAccountError::MissingRescueKey)
+        );
+        assert_eq!(
+            Keyring::new(vec![named("default", key1()), named("k2", rescue())]),
+            Err(StatefulAccountError::MissingRescueKey)
+        );
+    }
+
+    #[test]
+    fn a_keyring_has_an_slh_dsa_rescue_key() {
+        for key in [key1(), key2(), key3()] {
+            assert_eq!(
+                Keyring::new(vec![named("default", key1()), named("rescue_key", key)]),
+                Err(StatefulAccountError::RescueKeyNotSlhDsa)
+            );
+        }
+        // Other keys may be SLH-DSA keys.
+        let mut keys = keys_of_len(2);
+        keys.push(named("k2", rescue()));
+        assert!(Keyring::new(keys).is_ok());
     }
 
     #[cfg(feature = "bls")]
     #[test]
     fn a_keyring_has_bls_keys_with_the_bls_feature() {
-        let keys = vec![named("default", key1()), named("k2", bls_key())];
+        let mut keys = keys_of_len(2);
+        keys.push(named("k2", bls_key()));
         let keyring = Keyring::new(keys).unwrap();
-        assert_eq!(
-            entries(&keyring),
-            vec![("default", &key1()), ("k2", &bls_key())]
-        );
+        assert_eq!(keyring.find("k2"), Some(&bls_key()));
     }
 
     #[test]
     fn add_key_puts_the_key_first() {
-        let mut keyring = Keyring::of_default_key(key1()).unwrap();
+        let mut keyring = base();
         keyring.add_key("k2", key2()).unwrap();
         assert_eq!(
             entries(&keyring),
-            vec![("k2", &key2()), ("default", &key1())]
+            vec![
+                ("k2", &key2()),
+                ("default", &key1()),
+                ("rescue_key", &rescue())
+            ]
         );
         keyring.add_key("k3", key3()).unwrap();
         assert_eq!(
             entries(&keyring),
-            vec![("k3", &key3()), ("k2", &key2()), ("default", &key1())]
+            vec![
+                ("k3", &key3()),
+                ("k2", &key2()),
+                ("default", &key1()),
+                ("rescue_key", &rescue())
+            ]
         );
     }
 
@@ -430,7 +501,7 @@ mod tests {
             Err(StatefulAccountError::TooManyKeys)
         );
         assert_eq!(full, Keyring::new(keys_of_len(MAX_KEYS)).unwrap());
-        let mut keyring = Keyring::of_default_key(key1()).unwrap();
+        let mut keyring = base();
         for (name, key, error) in [
             (
                 "a.b",
@@ -445,21 +516,23 @@ mod tests {
                 key2(),
                 StatefulAccountError::DuplicateKeyName("default".into()),
             ),
+            (
+                "rescue_key",
+                key2(),
+                StatefulAccountError::DuplicateKeyName("rescue_key".into()),
+            ),
         ] {
             assert_eq!(keyring.add_key(name, key), Err(error));
-            assert_eq!(entries(&keyring), vec![("default", &key1())]);
+            assert_eq!(keyring, base());
         }
     }
 
     #[cfg(feature = "bls")]
     #[test]
     fn add_key_adds_bls_keys_with_the_bls_feature() {
-        let mut keyring = Keyring::of_default_key(key1()).unwrap();
+        let mut keyring = base();
         keyring.add_key("k2", bls_key()).unwrap();
-        assert_eq!(
-            entries(&keyring),
-            vec![("k2", &bls_key()), ("default", &key1())]
-        );
+        assert_eq!(keyring.find("k2"), Some(&bls_key()));
     }
 
     // As L1's `%add_key`: the number of keys, the name, then the set.
@@ -470,7 +543,7 @@ mod tests {
             full.add_key("a.b", key2()),
             Err(StatefulAccountError::TooManyKeys)
         );
-        let mut keyring = Keyring::of_default_key(key1()).unwrap();
+        let mut keyring = base();
         assert_eq!(
             keyring.add_key("default", key2()),
             Err(StatefulAccountError::DuplicateKeyName("default".into()))
@@ -479,23 +552,25 @@ mod tests {
 
     #[test]
     fn remove_key_removes_the_key_named() {
-        let mut keyring = Keyring::of_default_key(key1()).unwrap();
+        let mut keyring = base();
         keyring.add_key("k2", key2()).unwrap();
         keyring.add_key("k3", key3()).unwrap();
         keyring.remove_key("k2").unwrap();
         assert_eq!(
             entries(&keyring),
-            vec![("k3", &key3()), ("default", &key1())]
+            vec![
+                ("k3", &key3()),
+                ("default", &key1()),
+                ("rescue_key", &rescue())
+            ]
         );
         keyring.remove_key("k3").unwrap();
-        assert_eq!(keyring, Keyring::of_default_key(key1()).unwrap());
+        assert_eq!(keyring, base());
     }
 
     #[test]
     fn remove_key_keeps_the_rules_of_keyrings() {
-        let mut two = Keyring::of_default_key(key1()).unwrap();
-        two.add_key("k2", key2()).unwrap();
-        let before = two.clone();
+        let mut keyring = base();
         for (name, error) in [
             (
                 "a.b",
@@ -508,36 +583,37 @@ mod tests {
                 "k3",
                 StatefulAccountError::UnknownKeyName {
                     name: "k3".into(),
-                    known: vec!["k2".into(), "default".into()],
+                    known: vec!["default".into(), "rescue_key".into()],
                 },
             ),
             ("default", StatefulAccountError::MissingDefaultKey),
+            ("rescue_key", StatefulAccountError::MissingRescueKey),
         ] {
-            assert_eq!(two.remove_key(name), Err(error));
-            assert_eq!(two, before);
+            assert_eq!(keyring.remove_key(name), Err(error));
+            assert_eq!(keyring, base());
         }
-        let mut one = Keyring::of_default_key(key1()).unwrap();
-        assert_eq!(
-            one.remove_key("default"),
-            Err(StatefulAccountError::LastKey)
-        );
-        assert_eq!(one, Keyring::of_default_key(key1()).unwrap());
     }
 
-    // As L1: the name, its presence, the last key, then the set.
+    // As L1: the name, its presence, the last key, then the set. A keyring
+    // has two keys at least: only a stored one breaking the rules has one.
     #[test]
     fn remove_key_checks_in_the_order_of_l1() {
-        let mut keyring = Keyring::of_default_key(key1()).unwrap();
+        let mut one = unchecked(&[("rescue_key", rescue())]);
         assert_eq!(
-            keyring.remove_key("k2"),
+            one.remove_key("k2"),
             Err(StatefulAccountError::UnknownKeyName {
                 name: "k2".into(),
-                known: vec!["default".into()],
+                known: vec!["rescue_key".into()],
             })
+        );
+        assert_eq!(
+            one.remove_key("rescue_key"),
+            Err(StatefulAccountError::LastKey)
         );
     }
 
-    // The rules are checked in the order of L1's `%set_keys`.
+    // The rules are checked in the order of L1's `%set_keys`, then the
+    // rescue key.
     #[test]
     fn the_rules_are_checked_in_the_order_of_l1() {
         // The number of keys before their names.
@@ -561,6 +637,16 @@ mod tests {
             Keyring::new(vec![named("a", key1()), named("a", key2())]),
             Err(StatefulAccountError::DuplicateKeyName("a".into()))
         );
+        // The default key before the rescue key, and before its scheme.
+        for keys in [
+            vec![named("a", key1())],
+            vec![named("a", key1()), named("rescue_key", key2())],
+        ] {
+            assert_eq!(
+                Keyring::new(keys),
+                Err(StatefulAccountError::MissingDefaultKey)
+            );
+        }
     }
 
     // Micheline binary tags.
@@ -598,9 +684,17 @@ mod tests {
 
     #[test]
     fn a_keyring_is_stored_as_the_micheline_of_l1() {
-        let keyring =
-            Keyring::new(vec![named("k2", key3()), named("default", key1())]).unwrap();
-        let expected = raw_storage(&[("k2", &key3()), ("default", &key1())]);
+        let keyring = Keyring::new(vec![
+            named("k2", key3()),
+            named("default", key1()),
+            named("rescue_key", rescue()),
+        ])
+        .unwrap();
+        let expected = raw_storage(&[
+            ("k2", &key3()),
+            ("default", &key1()),
+            ("rescue_key", &rescue()),
+        ]);
         assert_eq!(keyring.to_bytes().unwrap(), expected);
         assert_eq!(decode(&expected), Some(keyring));
     }
@@ -610,7 +704,8 @@ mod tests {
     // value; annotations are refused.
     #[test]
     fn a_stored_keyring_is_read_in_any_binary_form() {
-        let keyring = Keyring::of_default_key(key1()).unwrap();
+        // One entry, to write its binary forms by hand.
+        let keyring = unchecked(&[("default", key1())]);
         let canonical = keyring.to_bytes().unwrap();
         let key = key1().to_bytes().unwrap();
         let mut args = vec![MICHELINE_STRING, 0, 0, 0, 7];

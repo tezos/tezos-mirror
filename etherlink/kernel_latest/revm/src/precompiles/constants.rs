@@ -213,6 +213,7 @@ pub(crate) const DEBUGS: [Address; 1] = [PANIC_PRECOMPILE_ADDRESS];
 //
 // TODO: benchmark to confirm
 // TODO: when integrating BLS (tz4), this value should be significantly increased
+// SLH-DSA keys are refused: they are only rescue keys in keyrings.
 pub(crate) const VERIFY_TEZOS_SIGNATURE_BASE_COST: EvmGas = EvmGas::new(20_000);
 
 // Rationale regarding the cost:

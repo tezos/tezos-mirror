@@ -56,7 +56,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # install Rust toolchain
-ARG RUST_VERSION=1.83.0
+ARG RUST_VERSION=1.94.0
 RUN curl https://sh.rustup.rs --silent --show-error --fail | \
     sh -s -- --default-toolchain ${RUST_VERSION} -y
 ENV PATH=/root/.cargo/bin:$PATH

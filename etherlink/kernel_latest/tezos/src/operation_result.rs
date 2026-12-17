@@ -4,7 +4,7 @@
 
 //! Tezos operations
 
-use crate::key_name::{InvalidKeyNameReason, DEFAULT_KEY_NAME};
+use crate::key_name::{InvalidKeyNameReason, DEFAULT_KEY_NAME, RESCUE_KEY_NAME};
 use crate::lazy_storage_diff::LazyStorageDiffList;
 use crate::operation::{
     ManagerOperation, ManagerOperationContent, ManagerOperationContentConv,
@@ -109,6 +109,10 @@ pub enum ValidityError {
     InsufficientFee,
     #[error("The public key hash {0} is inconsistent with the public key provided.")]
     InconsistentPublicKey(PublicKeyHash),
+    /// No account can have this address (tz6): the source or the destination
+    /// of a transfer.
+    #[error("{0} cannot be the address of an account")]
+    ForbiddenImplicitAccount(PublicKeyHash),
     /// A `fee`, `amount` (Transaction) or `balance` (Origination) quantity
     /// exceeds the mutez domain (`i64::MAX`).
     #[error("Amount is out of the mutez domain.")]
@@ -205,6 +209,13 @@ pub enum StatefulAccountError {
     DuplicateKeyName(String),
     #[error("A keyring must have a key named {}.", DEFAULT_KEY_NAME)]
     MissingDefaultKey,
+    #[error("A keyring must have a key named {}.", RESCUE_KEY_NAME)]
+    MissingRescueKey,
+    #[error(
+        "The key {} of a keyring must be an SLH-DSA-SHA2-128s key.",
+        RESCUE_KEY_NAME
+    )]
+    RescueKeyNotSlhDsa,
     #[error("The keyring has no key named {name:?}; its keys are {known:?}.")]
     UnknownKeyName { name: String, known: Vec<String> },
     #[error("A keyring must keep at least one key.")]
@@ -267,6 +278,9 @@ pub enum TransferError {
     GatewayError(String),
     #[error("Contract {0} does not exist.")]
     ContractDoesNotExist(Contract),
+    /// No account can have this address (tz6).
+    #[error("{0} cannot be the address of an account")]
+    ForbiddenImplicitAccount(PublicKeyHash),
     /// MIR's `VIEW` opcode reached a synthetic enshrined-view dispatch
     /// (today: the gateway's `staticcall_evm`) and the peer runtime
     /// returned a 5xx or could not be reached. Distinct from the
@@ -710,6 +724,28 @@ impl L1Error {
     }
 }
 
+impl L1Error {
+    /// The error of L1 for an implicit account of a scheme that cannot have
+    /// one.
+    fn forbidden_implicit_account(pkh: &PublicKeyHash) -> Self {
+        let scheme = match pkh {
+            PublicKeyHash::Ed25519(_) => "ed25519",
+            PublicKeyHash::Secp256k1(_) => "secp256k1",
+            PublicKeyHash::P256(_) => "p256",
+            PublicKeyHash::Bls(_) => "bls",
+            PublicKeyHash::SlhDsa(_) => "slhdsa",
+        };
+        Self::new(
+            ErrorKind::Permanent,
+            "signature_policy.forbidden_signature_scheme",
+            vec![
+                ("scheme", scheme.to_string()),
+                ("role", "implicit_account".to_string()),
+            ],
+        )
+    }
+}
+
 impl RevealError {
     pub fn to_l1_error(&self) -> L1Error {
         use ErrorKind::*;
@@ -777,6 +813,14 @@ impl TransferError {
                 "contract.non_existing_contract",
                 vec![("contract", contract.to_string())],
             ),
+            TransferError::ForbiddenImplicitAccount(pkh) => {
+                L1Error::forbidden_implicit_account(pkh)
+            }
+            TransferError::MichelsonContractInterpretError(
+                mir::interpreter::ContractInterpretError::InterpretError(
+                    mir::interpreter::InterpretError::ForbiddenImplicitAccount(pkh),
+                ),
+            ) => L1Error::forbidden_implicit_account(pkh),
             TransferError::OutOfGas(_) => L1Error::gas_exhausted(),
             TransferError::MichelineSerializationError(_) => fallback(
                 ErrorKind::Permanent,
@@ -1696,6 +1740,38 @@ mod tests {
     use std::borrow::Cow;
     use tezos_smart_rollup_keyspace::{Key, Name, ReadKind, WriteKind};
     use typed_arena::Arena;
+
+    // As L1, which names the scheme and the role.
+    #[test]
+    fn a_tz6_account_is_refused_with_the_error_of_l1() {
+        use tezos_crypto_rs::PublicKeyWithHash;
+        let pkh = PublicKey::from_b58check(
+            "SLpk1s8JAG7bvj8qEETpaRk9VnZ4n7F3U6dht9rLaJE73TSUeVbunb",
+        )
+        .unwrap()
+        .pk_hash();
+        let expected = L1Error::new(
+            ErrorKind::Permanent,
+            "signature_policy.forbidden_signature_scheme",
+            vec![
+                ("scheme", "slhdsa".to_string()),
+                ("role", "implicit_account".to_string()),
+            ],
+        );
+        assert_eq!(
+            TransferError::ForbiddenImplicitAccount(pkh.clone()).to_l1_error(),
+            expected
+        );
+        assert_eq!(
+            TransferError::MichelsonContractInterpretError(
+                mir::interpreter::ContractInterpretError::InterpretError(
+                    mir::interpreter::InterpretError::ForbiddenImplicitAccount(pkh),
+                ),
+            )
+            .to_l1_error(),
+            expected
+        );
+    }
 
     fn dummy_failed_operation() -> OperationDataAndMetadata {
         OperationDataAndMetadata::OperationWithMetadata (

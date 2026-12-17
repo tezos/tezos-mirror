@@ -53,7 +53,7 @@ fn initcode_hash(implementation: &Address, pkh: &[u8; 20]) -> [u8; 32] {
 
 /// The recoverable alias of `native_address`, the UTF-8 b58check of a
 /// Tezos address, or `None` when no rescue account covers it (originated
-/// contracts, tz4, or anything that is not an implicit account).
+/// contracts, tz4, tz6, or anything that is not an implicit account).
 pub(crate) fn recoverable_alias(native_address: &[u8]) -> Option<Address> {
     let native_address = core::str::from_utf8(native_address).ok()?;
     let (implementation, pkh): (Address, [u8; 20]) =
@@ -62,8 +62,8 @@ pub(crate) fn recoverable_alias(native_address: &[u8]) -> Option<Address> {
             PublicKeyHash::Secp256k1(pkh) => (RESCUE_IMPL_TZ2, *pkh),
             PublicKeyHash::P256(pkh) => (RESCUE_IMPL_TZ3, *pkh),
             // The Michelson runtime does not support tz4 accounts yet, and no
-            // rescue account exists for them.
-            PublicKeyHash::Bls(_) => return None,
+            // rescue account exists for tz4 and tz6 accounts.
+            PublicKeyHash::Bls(_) | PublicKeyHash::SlhDsa(_) => return None,
         };
     Some(RESCUE_SAFE_FACTORY.create2(RESCUE_SALT, initcode_hash(&implementation, &pkh)))
 }
