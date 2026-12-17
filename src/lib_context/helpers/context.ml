@@ -106,7 +106,28 @@ module Make_tree (Conf : Conf) (Store : DB) = struct
 
   let hash t = Hash.to_context_hash (Store.Tree.hash t)
 
-  let add t k v = Store.Tree.add t k v
+  (* A read that reaches a node a Merkle proof blinds raises the backend's
+     pruned-node exception, and only ever while replaying a proof the read is
+     not covered by. Record it when a detector is installed (see
+     [Tezos_context_sigs.Context.with_blinded_read_detection]; a no-op
+     otherwise), and re-raise the backend exception UNCHANGED either way -- so
+     the committed PVM transition is exactly what it was, and the detection is
+     a purely observational node-side check, never a consensus change. *)
+  let record_pruned_read exn =
+    (match exn with
+    | Store.Tree.Pruned_hash _ ->
+        Tezos_context_sigs.Context.note_blinded_read ()
+    | _ -> ()) ;
+    Lwt.reraise exn
+
+  let add t k v = Lwt.catch (fun () -> Store.Tree.add t k v) record_pruned_read
+
+  let find t k = Lwt.catch (fun () -> Store.Tree.find t k) record_pruned_read
+
+  let mem t k = Lwt.catch (fun () -> Store.Tree.mem t k) record_pruned_read
+
+  let mem_tree t k =
+    Lwt.catch (fun () -> Store.Tree.mem_tree t k) record_pruned_read
 
   let kind t =
     match Store.Tree.destruct t with `Contents _ -> `Value | `Node _ -> `Tree
@@ -218,9 +239,14 @@ module Make_tree (Conf : Conf) (Store : DB) = struct
     | `Node (`Map | `Value | `Portable_dirty | `Pruned) | `Contents -> false
 
   let list tree ?offset ?length key =
-    Store.Tree.list ~cache:true tree ?offset ?length key
+    Lwt.catch
+      (fun () -> Store.Tree.list ~cache:true tree ?offset ?length key)
+      record_pruned_read
 
-  let length tree key = Store.Tree.length ~cache:true tree key
+  let length tree key =
+    Lwt.catch
+      (fun () -> Store.Tree.length ~cache:true tree key)
+      record_pruned_read
 
   exception Context_dangling_hash of string
 
@@ -238,7 +264,7 @@ module Make_tree (Conf : Conf) (Store : DB) = struct
                 hash
             in
             raise (Context_dangling_hash str)
-        | exn -> Lwt.reraise exn)
+        | exn -> record_pruned_read exn)
 
   let add_tree tree key value =
     Lwt.catch
@@ -254,7 +280,7 @@ module Make_tree (Conf : Conf) (Store : DB) = struct
                 hash
             in
             raise (Context_dangling_hash str)
-        | exn -> Lwt.reraise exn)
+        | exn -> record_pruned_read exn)
 end
 
 module Proof_encoding = Tezos_context_merkle_proof_encoding

@@ -27,6 +27,31 @@
 (** The tree depth of a fold. See the [fold] function for more information. *)
 type depth = [`Eq of int | `Le of int | `Lt of int | `Ge of int | `Gt of int]
 
+(* Blinded-read detection.
+
+   A tree read that reaches a node a Merkle proof blinds raises the backend's
+   pruned-node exception, and only ever while replaying a proof the read is
+   not covered by. The tree backend ([Tezos_context_helpers.Context.Make_tree])
+   records such a read when a detector is installed, and re-raises the backend
+   exception UNCHANGED either way -- so the committed PVM transition is exactly
+   what it was, and the detection is a purely observational, node-side check
+   (used by the smart-rollup block-validation plugin), never a consensus
+   change. The Lwt key stays internal: callers use
+   [with_blinded_read_detection]. *)
+let blinded_read_key : bool ref Lwt.key = Lwt.new_key ()
+
+(** [note_blinded_read ()] records, if a detector is installed for the current
+    Lwt promise, that a read reached a blinded node. A no-op otherwise. *)
+let note_blinded_read () =
+  match Lwt.get blinded_read_key with Some r -> r := true | None -> ()
+
+(** [with_blinded_read_detection f] runs [f] and returns its result together
+    with whether [f] read through a node blinded in a Merkle proof. *)
+let with_blinded_read_detection f =
+  let r = ref false in
+  Lwt.bind (Lwt.with_value blinded_read_key (Some r) f) (fun x ->
+      Lwt.return (x, !r))
+
 module type VIEW = sig
   (** The type for context views. *)
   type t

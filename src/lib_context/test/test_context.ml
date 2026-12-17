@@ -667,6 +667,44 @@ struct
     in
     return_unit
 
+  (* Blinded-read detection propagates to [Make_tree]: the detector installed
+     by [with_blinded_read_detection] must be visible inside the context
+     backend during proof verification, i.e. the Lwt sequence-local reaches
+     [Make_tree] through the verifier's call stack. This is the load-bearing
+     assumption of the smart-rollup plugin's incomplete-proof check. *)
+  let test_blinded_read_detection {idx; block2; _} =
+    let open Lwt_syntax in
+    let* o = checkout idx block2 in
+    let ctxt =
+      match o with Some c -> c | None -> Assert.fail_msg "checkout block2"
+    in
+    let* subtree = find_tree ctxt ["a"] in
+    let tree =
+      match subtree with
+      | Some t -> t
+      | None -> Assert.fail_msg "subtree [a] not found"
+    in
+    let key =
+      match Tree.kinded_key tree with
+      | Some k -> k
+      | None -> Assert.fail_msg "subtree [a] has no key"
+    in
+    (* A proof over [tree] that reads nothing: the whole subtree is blinded. *)
+    let* proof, () = produce_tree_proof idx key (fun t -> Lwt.return (t, ())) in
+    (* Verify while reading a key the proof blinds: the read reaches a pruned
+       node in [Make_tree], recorded iff the detector propagated. *)
+    let* _r, detected =
+      Tezos_context_sigs.Context.with_blinded_read_detection (fun () ->
+          Context.verify_tree_proof proof (fun t ->
+              let* _ = Tree.find_tree t ["b"] in
+              Lwt.return (t, ())))
+    in
+    if detected then return_unit
+    else
+      Assert.fail_msg
+        "blinded-read detector did NOT reach Make_tree during \
+         verify_tree_proof: the Lwt sequence-local did not propagate"
+
   (******************************************************************************)
 
   let tests : (string * (t -> unit Lwt.t)) list =
@@ -688,6 +726,7 @@ struct
       test "set_hash_version_tzresult" test_set_version_hash_tzresult;
       test "to_memory_tree" test_to_memory_tree;
       test "proof exn" test_proof_exn;
+      test "blinded read detection" test_blinded_read_detection;
     ]
 
   let tests = List.map (fun (title, f) -> (title, wrap_context_init f ())) tests
