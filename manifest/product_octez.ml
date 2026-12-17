@@ -7937,9 +7937,11 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
          ]
         @ (if has_inbox_index_proof name then ["test_relabelled_inbox_proof"]
            else [])
+        @ (if has_ill_formed_pvm_proof_filter name then
+             ["test_ill_formed_pvm_proof"]
+           else [])
         @
-        if has_ill_formed_pvm_proof_filter name then
-          ["test_ill_formed_pvm_proof"]
+        if N.(Name.number name == 026) then ["test_blinded_proof_replay"]
         else [])
         ~path:(path // "lib_plugin/test")
         ~with_macos_security_framework:true
@@ -7962,6 +7964,10 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
             (* [test_relabelled_inbox_proof] builds the index proofs of
                [Inbox_index_proof], which only 025 and 026 define. *)
             octez_sc_rollup |> if_some |> if_ (has_inbox_index_proof name);
+            (* [test_blinded_proof_replay] blinds nodes of in-memory WASM
+               proofs. *)
+            octez_context_memory |> if_ N.(Name.number name == 026);
+            octez_context_sigs |> if_ N.(Name.number name == 026);
           ]
     in
     let _client_tests =
