@@ -106,28 +106,36 @@ module Make_tree (Conf : Conf) (Store : DB) = struct
 
   let hash t = Hash.to_context_hash (Store.Tree.hash t)
 
-  (* A read that reaches a node a Merkle proof blinds raises the backend's
-     pruned-node exception, and only ever while replaying a proof the read is
-     not covered by. Record it when a detector is installed (see
-     [Tezos_context_sigs.Context.with_blinded_read_detection]; a no-op
-     otherwise), and re-raise the backend exception UNCHANGED either way -- so
-     the committed PVM transition is exactly what it was, and the detection is
-     a purely observational node-side check, never a consensus change. *)
-  let record_pruned_read exn =
-    (match exn with
-    | Store.Tree.Pruned_hash _ ->
-        Tezos_context_sigs.Context.note_blinded_read ()
-    | _ -> ()) ;
-    Lwt.reraise exn
+  (* A proof blinds a subtree (pruned hash) or a bucket (dangling hash). *)
+  let is_blinded_read = function
+    | Store.Tree.Pruned_hash _ | Store.Tree.Dangling_hash _
+    | Store.Backend.Node.Val.Dangling_hash _ ->
+        true
+    | _ -> false
 
-  let add t k v = Lwt.catch (fun () -> Store.Tree.add t k v) record_pruned_read
+  (* A no-op when no detector is installed. *)
+  let note_if_blinded exn =
+    if is_blinded_read exn then Tezos_context_sigs.Context.note_blinded_read ()
 
-  let find t k = Lwt.catch (fun () -> Store.Tree.find t k) record_pruned_read
+  (* [observe f] is [f ()]: the same promise, or the same raised exception. *)
+  let observe f =
+    match f () with
+    | promise ->
+        Lwt.on_failure promise note_if_blinded ;
+        promise
+    | exception exn when is_blinded_read exn ->
+        Tezos_context_sigs.Context.note_blinded_read () ;
+        Lwt.reraise exn
 
-  let mem t k = Lwt.catch (fun () -> Store.Tree.mem t k) record_pruned_read
+  let add t k v = observe (fun () -> Store.Tree.add t k v)
 
-  let mem_tree t k =
-    Lwt.catch (fun () -> Store.Tree.mem_tree t k) record_pruned_read
+  let find t k = observe (fun () -> Store.Tree.find t k)
+
+  let mem t k = observe (fun () -> Store.Tree.mem t k)
+
+  let mem_tree t k = observe (fun () -> Store.Tree.mem_tree t k)
+
+  let remove t k = observe (fun () -> Store.Tree.remove t k)
 
   let kind t =
     match Store.Tree.destruct t with `Contents _ -> `Value | `Node _ -> `Tree
@@ -136,7 +144,7 @@ module Make_tree (Conf : Conf) (Store : DB) = struct
     let open Lwt_syntax in
     match Store.Tree.destruct t with
     | `Contents (c, _) ->
-        let+ v = Store.Tree.Contents.force_exn c in
+        let+ v = observe (fun () -> Store.Tree.Contents.force_exn c) in
         Some v
     | `Node _ -> Lwt.return_none
 
@@ -144,25 +152,26 @@ module Make_tree (Conf : Conf) (Store : DB) = struct
 
   let fold ?depth t k ~(order : [`Sorted | `Undefined]) ~init ~f =
     let open Lwt_syntax in
-    let* o = find_tree t k in
-    match o with
-    | None -> Lwt.return init
-    | Some t ->
-        let order =
-          (order :> [`Random of Random.State.t | `Sorted | `Undefined])
-        in
-        Store.Tree.fold
-          ?depth
-          ~force:`True
-          ~cache:false
-          ~uniq:`False
-          ~order
-          ~tree:(fun k t acc ->
-            match kind t with
-            | `Value -> if k = [] then Lwt.return acc else f k t acc
-            | `Tree -> f k t acc)
-          t
-          init
+    observe (fun () ->
+        let* o = find_tree t k in
+        match o with
+        | None -> Lwt.return init
+        | Some t ->
+            let order =
+              (order :> [`Random of Random.State.t | `Sorted | `Undefined])
+            in
+            Store.Tree.fold
+              ?depth
+              ~force:`True
+              ~cache:false
+              ~uniq:`False
+              ~order
+              ~tree:(fun k t acc ->
+                match kind t with
+                | `Value -> if k = [] then Lwt.return acc else f k t acc
+                | `Tree -> f k t acc)
+              t
+              init)
 
   type raw = [`Value of bytes | `Tree of raw String.Map.t]
 
@@ -239,14 +248,10 @@ module Make_tree (Conf : Conf) (Store : DB) = struct
     | `Node (`Map | `Value | `Portable_dirty | `Pruned) | `Contents -> false
 
   let list tree ?offset ?length key =
-    Lwt.catch
-      (fun () -> Store.Tree.list ~cache:true tree ?offset ?length key)
-      record_pruned_read
+    observe (fun () -> Store.Tree.list ~cache:true tree ?offset ?length key)
 
   let length tree key =
-    Lwt.catch
-      (fun () -> Store.Tree.length ~cache:true tree key)
-      record_pruned_read
+    observe (fun () -> Store.Tree.length ~cache:true tree key)
 
   exception Context_dangling_hash of string
 
@@ -263,8 +268,11 @@ module Make_tree (Conf : Conf) (Store : DB) = struct
                 (Irmin.Type.pp Hash.t)
                 hash
             in
+            Tezos_context_sigs.Context.note_blinded_read () ;
             raise (Context_dangling_hash str)
-        | exn -> record_pruned_read exn)
+        | exn ->
+            note_if_blinded exn ;
+            Lwt.reraise exn)
 
   let add_tree tree key value =
     Lwt.catch
@@ -279,8 +287,11 @@ module Make_tree (Conf : Conf) (Store : DB) = struct
                 (Irmin.Type.pp Hash.t)
                 hash
             in
+            Tezos_context_sigs.Context.note_blinded_read () ;
             raise (Context_dangling_hash str)
-        | exn -> record_pruned_read exn)
+        | exn ->
+            note_if_blinded exn ;
+            Lwt.reraise exn)
 end
 
 module Proof_encoding = Tezos_context_merkle_proof_encoding
