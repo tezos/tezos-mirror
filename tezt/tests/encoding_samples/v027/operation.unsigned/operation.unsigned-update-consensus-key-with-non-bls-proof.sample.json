@@ -1,0 +1,13 @@
+{
+  "branch": "BKpbfCvh777DQHnXjU2sqHvVUNZ7dBAdqEfKkdw8EGSkD9LSYXb",
+  "contents": [{
+    "kind": "update_consensus_key",
+    "source": "tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx",
+    "fee": "33",
+    "counter": "732",
+    "gas_limit": "9451117",
+    "storage_limit": "57024931117",
+    "pk": "p2pk65qyYdCtf4K6MEgXY7qc6gF3zULyzVm5z8F8Xzu3Ex2LZGKLiEF",
+    "proof": "sigpAiC1Z58Ym9hbvf27WUxHKcmtgJJFMqYe7X6n5EuLnHwYdJXgKwvMirfYzW9cFcFBpvfDccottYh7LNMMu1f3yf63gmxS"
+  }]
+}
