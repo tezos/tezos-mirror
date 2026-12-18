@@ -3,6 +3,28 @@
 Changelog
 '''''''''
 
+Version 26.1
+============
+
+Node
+----
+
+- **Security**: The block-validation plugin of protocol Ushuaia2 (026) now
+  rejects a smart rollup refutation ``Proof`` move whose PVM proof leaves out
+  durable storage the disputed tick reads (a blinded node of the storage
+  proof). The plugin replays the proof with blinded-read detection enabled and
+  keeps such an operation out of blocks, so an incomplete proof can no longer
+  resolve a refutation game on a node running the plugin. The protocol and its
+  PVM are unchanged. (!631)
+
+- **Security**: The plugin of protocol Ushuaia2 (026) now refuses smart rollup
+  refutation moves and outbox message executions whose PVM proof is ill-formed,
+  that is, it encodes a node of the storage tree in a form that an honest
+  prover never produces and that the hash of this node does not cover. The
+  mempool no longer propagates these operations, bakers no longer include them,
+  and the node rejects blocks that contain them. Honest proofs are not
+  affected. (!626, !634)
+
 Version 26.0
 ============
 

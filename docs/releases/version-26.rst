@@ -89,4 +89,5 @@ If you are using Docker instead, use the ``octez-v26.1`` Docker images of Octez.
 Changelog
 ---------
 
+- `Version 26.1 <../CHANGES.html#version-26-1>`_
 - `Version 26.0 <../CHANGES.html#version-26-0>`_
