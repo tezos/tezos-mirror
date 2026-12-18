@@ -46,6 +46,7 @@ module Hashed = struct
   module Injector_operations_hash = Injector_operations_hash
   module Account_hash = Account_hash
   module Account_hash_v0 = Account_hash_v0
+  module Tza_hash = Tza_hash
 end
 
 module Signature = struct
@@ -55,6 +56,7 @@ module Signature = struct
   module P256 = P256
   module Secp256k1 = Secp256k1
   module Mldsa44 = Mldsa44
+  module Slhdsa = Slhdsa
   include Signature
 end
 

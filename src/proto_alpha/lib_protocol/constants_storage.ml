@@ -68,6 +68,8 @@ let nonce_revelation_threshold c =
   let constants = Raw_context.constants c in
   constants.nonce_revelation_threshold
 
+let governance_model c = (Raw_context.constants c).governance_model
+
 let cycles_per_voting_period c =
   let constants = Raw_context.constants c in
   constants.cycles_per_voting_period

@@ -45,6 +45,7 @@ module type T = sig
        and type ('a, 'b) Pervasives.result = ('a, 'b) result
        and type Chain_id.t = Chain_id.t
        and type Block_hash.t = Block_hash.t
+       and type Account_hash.t = Account_hash.t
        and type Operation_hash.t = Operation_hash.t
        and type Operation_list_hash.t = Operation_list_hash.t
        and type Operation_list_list_hash.t = Operation_list_list_hash.t
@@ -87,6 +88,10 @@ module type T = sig
        and type Mldsa44.Public_key.t =
         Tezos_crypto.Signature.Mldsa44.Public_key.t
        and type Mldsa44.t = Tezos_crypto.Signature.Mldsa44.t
+       and type Slhdsa.Public_key_hash.t =
+        Tezos_crypto.Signature.Slhdsa.Public_key_hash.t
+       and type Slhdsa.Public_key.t = Tezos_crypto.Signature.Slhdsa.Public_key.t
+       and type Slhdsa.t = Tezos_crypto.Signature.Slhdsa.t
        and type Bls48.Public_key_hash.t =
         Tezos_crypto.Signature.Bls48.Public_key_hash.t
        and type Bls48.Public_key.t = Tezos_crypto.Signature.Bls48.Public_key.t

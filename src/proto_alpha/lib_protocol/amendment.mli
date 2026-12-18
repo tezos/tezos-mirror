@@ -32,8 +32,9 @@
    - Proposal period: delegates can submit protocol amendment
    proposals using the proposal operation. At the end of a proposal
    period, the proposal with most supporters is selected and we move
-   to an exploration period. If there are no proposals, or a tie
-   between proposals, a new proposal period starts.
+   to an exploration period ([Full] governance model) or directly to a
+   promotion period ([Compact] governance model). If there are no
+   proposals, or a tie between proposals, a new proposal period starts.
 
    - Exploration period: delegates can cast votes to test or not the
    winning proposal using the ballot operation.  At the end of an

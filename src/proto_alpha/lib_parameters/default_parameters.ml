@@ -316,6 +316,9 @@ let constants_mainnet : Constants.Parametric.t =
        phase).
        Last updated in protocol T. *)
     nonce_revelation_threshold = 400l;
+    (* Networks migrating to this protocol, including mainnet, switch to
+       [Compact] (see [Raw_context.prepare_first_block]). *)
+    governance_model = Full;
     (* [cycles_per_voting_period] is the duration of any voting period.
        Last updated in protocol R. *)
     cycles_per_voting_period = 14l;

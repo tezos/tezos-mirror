@@ -1334,8 +1334,7 @@ module Make
     | Some ctxt, sources ->
         let+ op_sources = Proto.Plugin.sources_from_operation ctxt op in
         List.exists
-          (fun source ->
-            List.mem ~equal:Signature.Public_key_hash.equal source sources)
+          (fun source -> List.mem ~equal:Account_hash.equal source sources)
           op_sources
 
   let filter_operation_hashes ophs oph =
@@ -1421,9 +1420,7 @@ module Make
               Tezos_rpc.Path.open_root)
            (fun pv params () ->
              let open Lwt_syntax in
-             let sources =
-               List.map_e Signature.Public_key_hash.of_b58check params#sources
-             in
+             let sources = List.map_e Account_hash.of_b58check params#sources in
              let ophs =
                List.map_e Operation_hash.of_b58check params#operation_hash
              in
@@ -1539,9 +1536,7 @@ module Make
            (fun pv params () ->
              Lwt_mutex.with_lock pv.lock @@ fun () ->
              let open Lwt_syntax in
-             let sources =
-               List.map_e Signature.Public_key_hash.of_b58check params#sources
-             in
+             let sources = List.map_e Account_hash.of_b58check params#sources in
              match sources with
              | Error errs -> Tezos_rpc.Answer.fail errs
              | Ok sources ->

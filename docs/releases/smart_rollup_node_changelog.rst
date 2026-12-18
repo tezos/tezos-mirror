@@ -8,6 +8,26 @@ first release that contains it.
 
 See :doc:`smart_rollup_node` for the release procedure.
 
+Unreleased
+==========
+
+- An operator may be a stateful account (an implicit account upgraded to a
+  keyring of named keys, in protocol Alpha): the node signs its
+  operations with the ``default`` key of its keyring. Once that key is
+  rotated, its secret key must be in the wallet, while the key of the
+  address of the operator is no longer needed: the wallet may know the
+  operator by its address alone. At startup, the node checks that it can
+  sign with the active key (decrypting it, or reaching its remote signer).
+
+- The batcher makes its batches smaller by the size beyond 64 bytes of the
+  signatures of the current signing key of each batching operator (for a
+  stateful account, the ``default`` key of its keyring), read at startup and
+  at every block, so that a batch signed by that key fits in an operation.
+  A batch queued before a change of key of its operator (e.g. before it
+  became stateful), which no longer fits once signed, is split in two by the
+  injector; the parts keep the order of the messages in the inbox and
+  survive a restart of the node.
+
 Version 20261113 (2026-11-13)
 =============================
 

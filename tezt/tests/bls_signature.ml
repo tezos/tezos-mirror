@@ -55,22 +55,25 @@ module Local_helpers = struct
     in
     unit
 
-  (* [bake_for_consensus_rights_delay_and_wait] bakes full
-     [consensus_rights_delay] cycles. Baking 1 extra cycle can be
-     replaced by baking until the end of the current cycle. *)
-  let bake_for_consensus_rights_delay_and_wait ~baker ~parameters
-      ~(delegate : Account.key) client =
+  (* [bake_until_keys_active] bakes full [consensus_rights_delay]
+     cycles, so that the keys set now are active. Baking 1 extra cycle
+     can be replaced by baking until the end of the current cycle. *)
+  let bake_until_keys_active ~baker ~parameters client =
     let blocks_per_cycle = JSON.(get "blocks_per_cycle" parameters |> as_int) in
     let consensus_rights_delay =
       JSON.(get "consensus_rights_delay" parameters |> as_int)
     in
-    let* () =
-      bake_for_n_cycles_and_wait
-        ~baker
-        ~blocks_per_cycle
-        ~n:(consensus_rights_delay + 1)
-        client
-    in
+    bake_for_n_cycles_and_wait
+      ~baker
+      ~blocks_per_cycle
+      ~n:(consensus_rights_delay + 1)
+      client
+
+  (* [bake_for_consensus_rights_delay_and_wait] runs
+     [bake_until_keys_active], then bakes a block with [delegate]. *)
+  let bake_for_consensus_rights_delay_and_wait ~baker ~parameters
+      ~(delegate : Account.key) client =
+    let* () = bake_until_keys_active ~baker ~parameters client in
     Log.info ~color:Log.Color.FG.green "Bake with %s." delegate.alias ;
     let* () = Client.bake_for_and_wait ~keys:[delegate.alias] client in
     unit
@@ -775,8 +778,21 @@ let test_single_staker_sign_staking_operation_consensus_key_op_core =
       client
   in
   (* create a proof for a consensus key *)
-  let proof_ck =
-    Operation.Manager.create_proof_of_possession ~signer:delegate_consensus_key
+  let* proof_ck =
+    if Protocol.number protocol = Client.consensus_key_proof_protocol then
+      let* chain_id = Client.RPC.call client @@ RPC.get_chain_chain_id () in
+      return
+        (Some
+           (Operation.Manager.create_consensus_key_proof_of_possession
+              ~chain_id
+              ~delegate
+              ~public_key:delegate_consensus_key.public_key
+              ~signer:delegate_consensus_key
+              ()))
+    else
+      return
+        (Operation.Manager.create_proof_of_possession
+           ~signer:delegate_consensus_key)
   in
   (* set consensus key for delegate to delegate_consensus_key *)
   let* op_update_consensus_key =
@@ -1020,7 +1036,11 @@ let test_all_stakers_sign_staking_operation_consensus_key ~kind =
   in
   (* create a proof for a consensus key *)
   let* proof_ck =
-    Client.create_bls_proof ~signer:delegate_consensus_key.alias client
+    Client.create_consensus_key_pop
+      ~protocol
+      ~signer:delegate_consensus_key.alias
+      ~delegate:group_staker.public_key_hash
+      client
   in
   (* set consensus key for group_staker to delegate_consensus_key *)
   let* op_update_consensus_key =
@@ -1110,7 +1130,11 @@ let test_all_stakers_sign_staking_operation_consensus_key_batch ~kind =
   in
   (* create a proof for a consensus key *)
   let* proof_ck =
-    Client.create_bls_proof ~signer:delegate_consensus_key.alias client
+    Client.create_consensus_key_pop
+      ~protocol
+      ~signer:delegate_consensus_key.alias
+      ~delegate:group_staker.public_key_hash
+      client
   in
   (* create a proof for revealing a public key *)
   let* group_mk_proof =
@@ -1343,7 +1367,11 @@ let test_threshold_number_stakers_sign_staking_operation_consensus_key ~kind =
   in
   (* create a proof for a consensus key *)
   let* proof_ck =
-    Client.create_bls_proof ~signer:delegate_consensus_key.alias client
+    Client.create_consensus_key_pop
+      ~protocol
+      ~signer:delegate_consensus_key.alias
+      ~delegate:group_staker.public_key_hash
+      client
   in
   (* set consensus key for group_staker to delegate_consensus_key *)
   let* op_update_consensus_key =
@@ -1428,7 +1456,11 @@ let test_threshold_number_stakers_sign_staking_operation_consensus_key_batch
   in
   (* create a proof for a consensus key *)
   let* proof_ck =
-    Client.create_bls_proof ~signer:delegate_consensus_key.alias client
+    Client.create_consensus_key_pop
+      ~protocol
+      ~signer:delegate_consensus_key.alias
+      ~delegate:group_staker.public_key_hash
+      client
   in
 
   (* reveal key for group_staker *)
@@ -1468,6 +1500,240 @@ let test_threshold_number_stakers_sign_staking_operation_consensus_key_batch
   in
   unit
 
+(* [check_update_key_refused ~kind ~src ~alias ~public_key ~proof client]
+   checks that [src] cannot set the key [alias], of public key
+   [public_key], as its [kind] key with [proof]. *)
+let check_update_key_refused ~(kind : [`Consensus | `Companion])
+    ~(src : Account.key) ~alias ~public_key ~proof client =
+  Log.info ~color:Log.Color.FG.green "A proof over %s alone is refused." alias ;
+  let process, kind_name =
+    match kind with
+    | `Consensus ->
+        ( Client.spawn_update_consensus_key
+            ~src:src.alias
+            ~pk:alias
+            ~consensus_key_pop:proof
+            client,
+          "consensus" )
+    | `Companion ->
+        ( Client.spawn_update_companion_key
+            ~src:src.alias
+            ~pk:alias
+            ~companion_key_pop:proof
+            client,
+          "companion" )
+  in
+  Process.check_error
+    ~msg:(Consensus_key.incorrect_proof_error ~kind:kind_name ~public_key ~src)
+    process
+
+(* The proofs that [members] of [group_pk] make for [delegate]. *)
+let member_proofs ~(delegate : Account.key) ~group_pk members client =
+  Lwt_list.map_s
+    (fun (member : Account.key) ->
+      Client.create_consensus_key_proof
+        ~override_pk:group_pk
+        ~signer:member.alias
+        ~delegate:delegate.public_key_hash
+        client)
+    members
+
+(* The members of an aggregated key make the proofs that a delegate needs to
+   set it as its consensus key. The proofs that they make over the group key
+   alone, as for a [Reveal], are refused, by the client and by the
+   protocol; so are the proofs of the members for another delegate. *)
+let test_aggregated_key_as_consensus_key =
+  Protocol.register_test
+    ~__FILE__
+    ~title:"aggregated key as consensus key with members' proofs"
+    ~tags:(threshold_bls_tags @ ["multiple"; "consensus_key"])
+    ~supports:
+      (Protocol.Between_protocols
+         ( Client.consensus_key_proof_protocol,
+           Client.consensus_key_proof_protocol ))
+  @@ fun protocol ->
+  let* parameters, client, default_baker, _funder =
+    Local_helpers.init_node_and_client ~protocol
+  in
+  let delegate = Constant.bootstrap3 in
+  let* members =
+    Lwt_list.map_s
+      (fun i ->
+        Local_helpers.gen_and_show_keys
+          ~alias:("member_" ^ string_of_int i)
+          ~sig_alg:"bls"
+          client)
+      [1; 2; 3]
+  in
+  let* pks_with_proofs =
+    Local_helpers.create_bls_proofs ~signers:members client
+  in
+  let* aggregated_pk, aggregated_pkh =
+    Local_helpers.aggregate_bls_public_keys ~kind:Client client pks_with_proofs
+  in
+  let* () =
+    Client.import_public_key
+      client
+      ~public_key:aggregated_pk
+      ~alias:"aggregated"
+  in
+  let* old_proofs =
+    Local_helpers.create_bls_proofs
+      ~override_pk:aggregated_pk
+      ~signers:members
+      client
+  in
+  let old_proofs = List.map snd old_proofs in
+  let* () =
+    Client.spawn_aggregate_bls_proofs
+      ~delegate:delegate.public_key_hash
+      ~pk:aggregated_pk
+      client
+      old_proofs
+    |> Process.check_error ~msg:(rex "Aggregated proof is invalid")
+  in
+  let* old_proof =
+    Client.aggregate_bls_proofs ~pk:aggregated_pk client old_proofs
+  in
+  let* () =
+    check_update_key_refused
+      ~kind:`Consensus
+      ~src:delegate
+      ~alias:"aggregated"
+      ~public_key:aggregated_pk
+      ~proof:old_proof
+      client
+  in
+  let* proofs =
+    member_proofs ~delegate ~group_pk:aggregated_pk members client
+  in
+  let* () =
+    Client.spawn_aggregate_bls_proofs
+      ~delegate:Constant.bootstrap4.public_key_hash
+      ~pk:aggregated_pk
+      client
+      proofs
+    |> Process.check_error ~msg:(rex "Aggregated proof is invalid")
+  in
+  let* proof =
+    Client.aggregate_bls_proofs
+      ~delegate:delegate.public_key_hash
+      ~pk:aggregated_pk
+      client
+      proofs
+  in
+  let* () =
+    Client.update_consensus_key
+      ~src:delegate.alias
+      ~pk:"aggregated"
+      ~consensus_key_pop:proof
+      client
+  in
+  let* () =
+    Local_helpers.bake_until_keys_active ~baker:default_baker ~parameters client
+  in
+  let* {active_consensus_key; _} =
+    Consensus_key.get_consensus_key client delegate
+  in
+  Check.((active_consensus_key = aggregated_pkh) string ~__LOC__)
+    ~error_msg:"Expected the active consensus key %R, got %L" ;
+  unit
+
+(* The members of a threshold key make the proofs that a delegate needs to
+   set it as its companion key. Without [--delegate], their proofs over the
+   group key alone make the proof of the dealer. That proof is refused, and
+   so are the proofs of the members for another delegate. *)
+let test_threshold_key_as_companion_key =
+  Protocol.register_test
+    ~__FILE__
+    ~title:"threshold key as companion key with members' proofs"
+    ~tags:(threshold_bls_tags @ ["threshold"; "companion_key"])
+    ~supports:
+      (Protocol.Between_protocols
+         ( Client.consensus_key_proof_protocol,
+           Client.consensus_key_proof_protocol ))
+  @@ fun protocol ->
+  let* parameters, client, default_baker, _funder =
+    Local_helpers.init_node_and_client ~protocol
+  in
+  let delegate = Constant.bootstrap3 in
+  let master_sk =
+    Bls12_381_signature.generate_sk @@ Tezos_hacl.Hacl.Rand.gen 32
+    |> Local_helpers.bls_sk_to_b58_string
+  in
+  let* threshold_pk, threshold_pkh, dealer_proof, shares =
+    Local_helpers.create_accounts_from_master_sk ~sk:master_sk ~m:3 ~n:5 client
+  in
+  let* () =
+    Client.import_public_key client ~public_key:threshold_pk ~alias:"threshold"
+  in
+  let* () =
+    check_update_key_refused
+      ~kind:`Companion
+      ~src:delegate
+      ~alias:"threshold"
+      ~public_key:threshold_pk
+      ~proof:dealer_proof
+      client
+  in
+  let signers = List.filteri (fun i _ -> i mod 2 = 0) shares in
+  let* () =
+    Lwt_list.iter_s
+      (fun (_, (share : Account.key)) ->
+        Client.import_secret_key client share.secret_key ~alias:share.alias)
+      signers
+  in
+  let ids = List.map fst signers in
+  let* reveal_proofs =
+    Local_helpers.create_bls_proofs
+      ~override_pk:threshold_pk
+      ~signers:(List.map snd signers)
+      client
+  in
+  let* reveal_proof =
+    Client.threshold_bls_proofs
+      ~pk:threshold_pk
+      client
+      (List.combine ids (List.map snd reveal_proofs))
+  in
+  Check.((reveal_proof = dealer_proof) string ~__LOC__)
+    ~error_msg:"Expected the members' proof over the key to be %R, got %L" ;
+  let* proofs =
+    member_proofs ~delegate ~group_pk:threshold_pk (List.map snd signers) client
+  in
+  let proofs_with_ids = List.combine ids proofs in
+  let* () =
+    Client.spawn_threshold_bls_proofs
+      ~delegate:Constant.bootstrap4.public_key_hash
+      ~pk:threshold_pk
+      client
+      proofs_with_ids
+    |> Process.check_error ~msg:(rex "Threshold proof is invalid")
+  in
+  let* proof =
+    Client.threshold_bls_proofs
+      ~delegate:delegate.public_key_hash
+      ~pk:threshold_pk
+      client
+      proofs_with_ids
+  in
+  let* () =
+    Client.update_companion_key
+      ~src:delegate.alias
+      ~pk:"threshold"
+      ~companion_key_pop:proof
+      client
+  in
+  let* () =
+    Local_helpers.bake_until_keys_active ~baker:default_baker ~parameters client
+  in
+  let* {active_companion_key; _} =
+    Companion_key.get_companion_key client delegate
+  in
+  Check.((active_companion_key = Some threshold_pkh) (option string) ~__LOC__)
+    ~error_msg:"Expected the active companion key %R, got %L" ;
+  unit
+
 let register ~protocols =
   test_single_staker_sign_staking_operation_self_delegate protocols ;
   test_single_staker_sign_staking_operation_external_delegate protocols ;
@@ -1496,4 +1762,6 @@ let register ~protocols =
     protocols ;
   test_threshold_number_stakers_sign_staking_operation_consensus_key_batch
     ~kind:Client
-    protocols
+    protocols ;
+  test_aggregated_key_as_consensus_key protocols ;
+  test_threshold_key_as_companion_key protocols

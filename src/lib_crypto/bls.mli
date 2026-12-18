@@ -59,3 +59,14 @@ val check_aug : ?watermark:watermark -> Public_key.t -> t -> watermark -> bool
 val pop_prove : ?msg:Public_key.t -> Bls12_381_signature.sk -> Bytes.t
 
 val pop_verify : Public_key.t -> ?msg:Public_key.t -> Bytes.t -> bool
+
+(** [pop_prove_message ~msg sk] is a proof of possession of [sk] over the
+    bytes [msg] instead of over a public key, under the same ciphersuite as
+    {!pop_prove}. A caller binds the proof to a context by putting the context
+    in [msg]. *)
+val pop_prove_message : msg:Bytes.t -> Bls12_381_signature.sk -> Bytes.t
+
+(** [pop_verify_message pk ~msg proof] checks that [proof] is a proof of
+    possession of the secret key of [pk] over the bytes [msg] (see
+    {!pop_prove_message}). *)
+val pop_verify_message : Public_key.t -> msg:Bytes.t -> Bytes.t -> bool

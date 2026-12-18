@@ -40,6 +40,7 @@ module Make (O : PARAM_OPERATION) :
     operation : O.t;
     scope : Opentelemetry.Scope.t option;
     mutable errors : errors;
+    split_path : int list;
   }
 
   let hash_inner_operation nonce op =
@@ -59,10 +60,29 @@ module Make (O : PARAM_OPERATION) :
     in
     let id = hash_inner_operation nonce_for_hash_id operation in
     let op =
-      {id; order; counter = !counter; operation; scope; errors = no_errors}
+      {
+        id;
+        order;
+        counter = !counter;
+        operation;
+        scope;
+        errors = no_errors;
+        split_path = [];
+      }
     in
     counter := Z.succ !counter ;
     op
+
+  let split_part op position operation =
+    {
+      op with
+      id =
+        Id.hash_string
+          ["injector-split-part"; Id.to_string op.id; string_of_int position];
+      operation;
+      errors = no_errors;
+      split_path = op.split_path @ [position];
+    }
 
   let errors_encoding =
     let open Data_encoding in
@@ -90,17 +110,24 @@ module Make (O : PARAM_OPERATION) :
   let encoding =
     let open Data_encoding in
     conv
-      (fun {id; order; counter; operation; scope; errors} ->
-        (id, order, counter, operation, scope, errors))
-      (fun (id, order, counter, operation, scope, errors) ->
-        {id; order; counter; operation; scope; errors})
-    @@ obj6
+      (fun {id; order; counter; operation; scope; errors; split_path} ->
+        let split_path =
+          match split_path with [] -> None | _ :: _ -> Some split_path
+        in
+        (id, order, counter, operation, scope, errors, split_path))
+      (fun (id, order, counter, operation, scope, errors, split_path) ->
+        let split_path = Option.value split_path ~default:[] in
+        {id; order; counter; operation; scope; errors; split_path})
+    @@ obj7
          (req "id" Id.encoding)
          (opt "order" n)
          (req "counter" n)
          (req "operation" O.encoding)
          (opt "traceparent" scope_encoding)
          (dft "errors" errors_encoding no_errors)
+         (* Last and variable: absent from the operations written before
+            the injector split operations, which are read as they were. *)
+         (varopt "split_path" (list uint8))
 
   let pp ppf {id; order; operation; errors; _} =
     let pp_errors ppf errors =
@@ -133,12 +160,20 @@ module Make (O : PARAM_OPERATION) :
        - Operations without an explicit `order` or lesser than operations with
          one
        - The value of `order` is used to compare two operations with `order` set;
-       - Otherwise, use the timestamp to compare *)
+       - Otherwise, use the timestamp to compare;
+       - The parts of a split operation (same order and counter) by their
+         position in it. *)
   let compare op1 op2 =
     let op_compare = O.compare op1.operation op2.operation in
     if not (op_compare = 0) then op_compare
     else
-      let counter_cmp () = Z.compare op1.counter op2.counter in
+      let counter_cmp () =
+        let cmp = Z.compare op1.counter op2.counter in
+        if cmp <> 0 then cmp
+        else
+          (* The parts of a split operation, in their order in it. *)
+          List.compare Int.compare op1.split_path op2.split_path
+      in
       match (op1.order, op2.order) with
       | Some o1, Some o2 ->
           let cmp = Z.compare o1 o2 in

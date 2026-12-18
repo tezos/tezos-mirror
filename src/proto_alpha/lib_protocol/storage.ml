@@ -1162,6 +1162,7 @@ module Public_key_hash = struct
   module Path_Bls = Path_encoding.Make_hex (Bls.Public_key_hash)
   module Path_Mldsa44 = Path_encoding.Make_hex (Mldsa44.Public_key_hash)
   module Path_Bls48 = Path_encoding.Make_hex (Bls48.Public_key_hash)
+  module Path_Slhdsa = Path_encoding.Make_hex (Slhdsa.Public_key_hash)
 
   let to_path (key : public_key_hash) l =
     match key with
@@ -1171,6 +1172,7 @@ module Public_key_hash = struct
     | Bls h -> "bls" :: Path_Bls.to_path h l
     | Mldsa44 h -> "mldsa44" :: Path_Mldsa44.to_path h l
     | Bls48 h -> "bls48" :: Path_Bls48.to_path h l
+    | Slhdsa h -> "slhdsa" :: Path_Slhdsa.to_path h l
 
   let of_path : _ -> public_key_hash option = function
     | "ed25519" :: rest -> (
@@ -1197,6 +1199,10 @@ module Public_key_hash = struct
         match Path_Bls48.of_path rest with
         | Some pkh -> Some (Bls48 pkh)
         | None -> None)
+    | "slhdsa" :: rest -> (
+        match Path_Slhdsa.of_path rest with
+        | Some pkh -> Some (Slhdsa pkh)
+        | None -> None)
     | _ -> None
 
   let path_length =
@@ -1205,8 +1211,11 @@ module Public_key_hash = struct
     and l3 = Path_P256.path_length
     and l4 = Path_Bls.path_length
     and l5 = Path_Mldsa44.path_length
-    and l6 = Path_Bls48.path_length in
-    assert (Compare.Int.(l1 = l2 && l2 = l3 && l3 = l4 && l4 = l5 && l5 = l6)) ;
+    and l6 = Path_Bls48.path_length
+    and l7 = Path_Slhdsa.path_length in
+    assert (
+      Compare.Int.(
+        l1 = l2 && l2 = l3 && l3 = l4 && l4 = l5 && l5 = l6 && l6 = l7)) ;
     l1 + 1
 end
 

@@ -131,6 +131,7 @@ let signature_size (Script_signature.Signature_tag x) =
   | Ed25519 _ | Secp256k1 _ | P256 _ | Unknown _ -> !!96
   | Bls _ -> !!128
   | Mldsa44 _ -> !!2448
+  | Slhdsa _ -> !!(Slhdsa.size + 32)
   | Bls48 _ -> !!616
 
 (* Return the size of the OCaml object in memory corresponding to the
@@ -152,6 +153,7 @@ let public_key_size (x : public_key) =
   | P256 _ -> 96
   | Bls _ -> 64
   | Mldsa44 _ -> 1328
+  | Slhdsa _ -> 48
   | Bls48 _ -> 88 (* 73 bytes in a bytes block *)
 
 let mutez_size = h2w

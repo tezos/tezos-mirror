@@ -257,6 +257,7 @@ commands. The following was generated:
         "blocks_per_commitment": 4,
         "nonce_revelation_threshold": 4,
         "blocks_per_stake_snapshot": 4,
+        "governance_model": "full",
         "cycles_per_voting_period": 8,
         "hard_gas_limit_per_operation": "1040000",
         "hard_gas_limit_per_block": "2600000",

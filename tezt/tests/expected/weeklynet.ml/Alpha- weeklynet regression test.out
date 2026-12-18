@@ -4,7 +4,8 @@
   "delegate_parameters_activation_delay": 3,
   "tolerated_inactivity_period": 1, "blocks_per_cycle": 200,
   "blocks_per_commitment": 25, "nonce_revelation_threshold": 50,
-  "cycles_per_voting_period": 1, "hard_gas_limit_per_operation": "1040000",
+  "governance_model": "compact", "cycles_per_voting_period": 1,
+  "hard_gas_limit_per_operation": "1040000",
   "hard_gas_limit_per_block": "3328000", "proof_of_work_threshold": "-1",
   "minimal_stake": "6000000000", "minimal_frozen_stake": "600000000",
   "vdf_difficulty": "10000000", "origination_size": 257,
@@ -75,5 +76,5 @@
   "direct_ticket_spending_enable": false,
   "all_bakers_attest_activation_threshold":
     { "numerator": 1, "denominator": 2 }, "native_contracts_enable": true,
-  "swrr_new_baker_lottery_enable": false, "tz5_account_enable": true,
+  "swrr_new_baker_lottery_enable": false, "tz5_account_enable": false,
   "tz7_account_enable": false, "tz7_consensus_key_enable": false }

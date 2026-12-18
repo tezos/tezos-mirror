@@ -4994,7 +4994,7 @@ let register () =
           (fun acc Stake_distribution.{consensus_pk; _} ->
             match consensus_pk.Consensus_key.consensus_pk with
             | Bls _ | Bls48 _ -> acc + 1
-            | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ -> acc)
+            | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Slhdsa _ -> acc)
           0
           stake_info_list
       in

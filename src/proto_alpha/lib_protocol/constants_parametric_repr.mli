@@ -215,6 +215,11 @@ type issuance_weights = {
   dal_rewards_weight : int;
 }
 
+(** Sequence of voting periods after a winning proposal.
+    - [Full]: Exploration, Cooldown, Promotion, Adoption.
+    - [Compact]: Promotion, Adoption (skips Exploration and Cooldown). *)
+type governance_model = Full | Compact
+
 type t = {
   consensus_rights_delay : int;
   (* Number of past cycles about which the protocol hints the shell that it should
@@ -225,6 +230,7 @@ type t = {
   blocks_per_cycle : int32;
   blocks_per_commitment : int32;
   nonce_revelation_threshold : int32;
+  governance_model : governance_model;
   cycles_per_voting_period : int32;
   hard_gas_limit_per_operation : Gas_limit_repr.Arith.integral;
   hard_gas_limit_per_block : Gas_limit_repr.Arith.integral;

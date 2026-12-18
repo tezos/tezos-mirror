@@ -71,6 +71,8 @@ let register_protocol_migration_tests () =
   Double_consensus.register_migration ~migrate_from ~migrate_to ;
   Mockup.register_constant_migration ~migrate_from ~migrate_to ;
   Protocol_migration.register ~migrate_from ~migrate_to ;
+  Protocol_migration.register_026_to_027 () ;
+  Voting.test_compact_vote_after_migration_026_to_027 () ;
   Weeklynet.register () ;
   Protocol_table_update.register ~migrate_from ~migrate_to ;
   User_activated_upgrade.register ~migrate_from ~migrate_to ;
@@ -116,6 +118,10 @@ let register_old_protocol_migration_tests () =
 let register_protocol_tests_that_use_supports_correctly () =
   let protocols = Protocol.all in
   Adaptive_issuance.register ~protocols ;
+  Authenticator_contract.register ~protocols ;
+  Pq_accounts.register ~protocols ;
+  Stateful_cli.register ~protocols ;
+  Stateful_switch_test.register ~protocols ;
   Agnostic_baker_test.register ~protocols ;
   Bad_annot.register ~protocols ;
   Bad_indentation.register ~protocols ;

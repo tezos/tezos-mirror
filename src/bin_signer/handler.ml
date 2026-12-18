@@ -104,7 +104,8 @@ module High_watermark = struct
                No protocol defines tz7 consensus yet: this assumes it will
                sign in BLS mode, as tz4 does. *)
             1 + 4 + 32 + 1
-        | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ -> 1 + 4 + 32 + 1 + 2
+        | Ed25519 _ | Secp256k1 _ | P256 _ | Mldsa44 _ | Slhdsa _ ->
+            1 + 4 + 32 + 1 + 2
       in
       let level = Bytes.get_int32_be bytes level_offset in
       let round = Bytes.get_int32_be bytes (level_offset + 4) in
@@ -441,3 +442,17 @@ let bls48_prove_possession (cctxt : #Client_context.wallet) ~require_auth pkh
   in
   let* _name, _pkh, sk_uri = Client_keys.get_key cctxt pkh in
   Client_keys.bls48_prove_possession cctxt sk_uri
+
+let key_proof (cctxt : #Client_context.wallet) ~require_auth
+    {Signer_messages.Key_proof.Request.pkh; subject; signature} =
+  let open Lwt_result_syntax in
+  let*! () = Events.(emit request_for_proof_of_possession pkh) in
+  let* () =
+    check_authorization_of
+      cctxt
+      ~to_sign:(Signer_messages.Key_proof.Request.to_sign ~pkh ~subject)
+      require_auth
+      signature
+  in
+  let* _name, _pkh, sk_uri = Client_keys.get_key cctxt pkh in
+  Client_keys.key_proof cctxt ~subject sk_uri

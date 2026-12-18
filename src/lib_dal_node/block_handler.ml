@@ -891,9 +891,11 @@ let process_finalized_block_data ctxt cctxt store ~prev_proto_parameters
     | _ ->
         Option.fold
           ~none:return_unit
-          ~some:(fun Configuration_file.{frequency; slot_index; secret_key} ->
+          ~some:(fun
+              Configuration_file.{frequency; slot_index; secret_key; source} ->
             if Int32.rem block_level (Int32.of_int frequency) = Int32.zero then
               Slot_production.Tests.publish_slot_using_client
+                ?source
                 ctxt
                 cctxt
                 block_level

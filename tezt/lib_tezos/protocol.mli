@@ -24,7 +24,7 @@
 (*****************************************************************************)
 
 (** Protocols we may want to test with. *)
-type t = U026 | U025 | T024 | S023 | Alpha
+type t = V027 | U026 | U025 | T024 | S023 | Alpha
 
 val encoding : t Data_encoding.t
 

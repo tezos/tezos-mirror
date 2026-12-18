@@ -192,6 +192,11 @@ let () =
   check_protocol_time_correlation ~constants ~cycles:1l ~duration:(Days 1l)
 
 let () =
+  register_test ~title:"default parameters use full governance" @@ fun () ->
+  let constants = Default_parameters.constants_mainnet in
+  Assert.is_true ~loc:__LOC__ (constants.governance_model = Full)
+
+let () =
   register_test ~title:"voting period is 14 days" @@ fun () ->
   let constants = Default_parameters.constants_mainnet in
   check_protocol_time_correlation

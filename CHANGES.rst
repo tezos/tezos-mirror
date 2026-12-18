@@ -61,6 +61,10 @@ Node
   set by the new ``--rpc-max-request-body`` option (in bytes, 16 MiB by
   default).
 
+- The ``sources`` argument of the ``pending_operations`` and
+  ``monitor_operations`` RPCs of the mempool accepts the addresses of tza
+  accounts, which identify the operations of these accounts.
+
 Client
 ------
 
@@ -69,6 +73,31 @@ Client
   signatures): ``octez-client gen keys <alias> -s bls48``. Protocol Alpha
   does not accept these keys yet: they are behind feature flags
   (``tz7_account_enable``, ``tz7_consensus_key_enable``) which are unset.
+
+- **Breaking change** For protocol V027, ``octez-client`` requests a proof
+  for every key when initializing a keyring, adding a key or replacing
+  the keyring. Replacing a keyring also requires proofs for retained keys.
+  Each signer must be reachable, even for a dry run. Remote signers need
+  the keyring purpose of ``Key_proof`` and ``--allow-to-prove-possession``.
+  (MR :gl:`!586`)
+
+- Added a ``--seed <hex>`` option to ``gen keys``, which derives the key pair
+  from a 32-byte seed, for every signature scheme. Anyone who knows the seed
+  knows the secret key.
+
+- **Breaking change** For protocol V027, the commands of ``octez-client``
+  that set a consensus or companion key include a proof of possession of the
+  new key whatever its scheme, bound to the delegate and to the chain. They
+  need the secret key of the new key, or a proof given with
+  ``--consensus-key-pop`` or ``--companion-key-pop``, made by the new command
+  ``create consensus key proof for <key> and delegate <mgr>``; proofs made by
+  ``create bls proof`` are no longer accepted for these keys.
+
+- For protocol V027, the participants of an aggregated or threshold tz4
+  key make this proof with option ``--override-public-key`` of ``create
+  consensus key proof``, and combine their proofs with option
+  ``--delegate`` of ``aggregate bls proofs`` or of the new command
+  ``threshold bls proofs``.
 
 Signer
 ------
@@ -80,6 +109,13 @@ Signer
   authenticated as the other requests by a signer started with
   ``--require-authentication``. A signer of an earlier version answers it
   with a missing service (HTTP) or a closed connection (socket).
+
+- Added the signer request ``Key_proof`` (``POST /key_proof/<pkh>`` over HTTP)
+  for tz1 through tz4 and tz7 consensus keys, and tz4 and tz7 companion
+  keys. It requires
+  ``--allow-to-prove-possession``. The signer reconstructs the message from
+  the chain ID, delegate and proposed key. The magic-byte filter and high
+  watermark still apply to ordinary signing requests.
 
 Baker
 -----
@@ -117,6 +153,12 @@ DAL node
 - The RPC server now rejects with HTTP 413 requests whose body exceeds the cap
   set by the new ``--rpc-max-request-body`` option (in bytes, 16 MiB by
   default).
+
+- ``--publish-slots-regularly`` takes the publishing account as an optional
+  fourth field (``FREQ-SLOT-SECRETKEY-ADDRESS``, also in the configuration
+  file), for a stateful account whose ``default`` key, the given secret key,
+  is not the key of its address. The DAL node signs the operations of a
+  stateful account with the ``default`` key of its keyring.
 
 Miscellaneous
 -------------

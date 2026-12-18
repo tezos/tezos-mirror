@@ -285,6 +285,8 @@ type issuance_weights = {
   dal_rewards_weight : int;
 }
 
+type governance_model = Full | Compact
+
 type t = {
   consensus_rights_delay : int;
   blocks_preservation_cycles : int;
@@ -293,6 +295,7 @@ type t = {
   blocks_per_cycle : int32;
   blocks_per_commitment : int32;
   nonce_revelation_threshold : int32;
+  governance_model : governance_model;
   cycles_per_voting_period : int32;
   hard_gas_limit_per_operation : Gas_limit_repr.Arith.integral;
   hard_gas_limit_per_block : Gas_limit_repr.Arith.integral;
@@ -319,7 +322,7 @@ type t = {
   percentage_of_frozen_deposits_slashed_per_double_baking : Percentage.t;
   max_slashing_per_block : Percentage.t;
   max_slashing_threshold : Ratio_repr.t;
-  testnet_dictator : Implicit_account_repr.t option;
+  testnet_dictator : Signature.Public_key_hash.t option;
   initial_seed : State_hash.t option;
   (* If a new cache is added, please also modify the
      [cache_layout_size] value. *)
@@ -333,12 +336,11 @@ type t = {
   zk_rollup : zk_rollup;
   adaptive_issuance : adaptive_issuance;
   direct_ticket_spending_enable : bool;
-  aggregate_attestation : bool;
-  allow_tz4_delegate_enable : bool;
   all_bakers_attest_activation_threshold : Ratio_repr.t;
   native_contracts_enable : bool;
   swrr_new_baker_lottery_enable : bool;
-  tz5_account_enable : bool;
+  tz7_account_enable : bool;
+  tz7_consensus_key_enable : bool;
 }
 
 let sc_rollup_encoding =
@@ -601,6 +603,9 @@ let issuance_weights_encoding =
        (req "vdf_revelation_tip_weight" int31)
        (req "dal_rewards_weight" int31))
 
+let governance_model_encoding =
+  Data_encoding.string_enum [("full", Full); ("compact", Compact)]
+
 let encoding =
   let open Data_encoding in
   conv
@@ -612,6 +617,7 @@ let encoding =
           ( c.blocks_per_cycle,
             c.blocks_per_commitment,
             c.nonce_revelation_threshold,
+            c.governance_model,
             c.cycles_per_voting_period,
             c.hard_gas_limit_per_operation,
             c.hard_gas_limit_per_block,
@@ -649,12 +655,11 @@ let encoding =
                   ( (c.sc_rollup, c.zk_rollup),
                     ( c.adaptive_issuance,
                       ( c.direct_ticket_spending_enable,
-                        c.aggregate_attestation,
-                        c.allow_tz4_delegate_enable,
                         c.all_bakers_attest_activation_threshold,
                         c.native_contracts_enable,
                         c.swrr_new_baker_lottery_enable,
-                        c.tz5_account_enable ) ) ) ) ) ) ) ) ))
+                        c.tz7_account_enable,
+                        c.tz7_consensus_key_enable ) ) ) ) ) ) ) ) ))
     (fun ( ( ( consensus_rights_delay,
                blocks_preservation_cycles,
                delegate_parameters_activation_delay,
@@ -662,6 +667,7 @@ let encoding =
              ( blocks_per_cycle,
                blocks_per_commitment,
                nonce_revelation_threshold,
+               governance_model,
                cycles_per_voting_period,
                hard_gas_limit_per_operation,
                hard_gas_limit_per_block,
@@ -699,12 +705,11 @@ let encoding =
                      ( (sc_rollup, zk_rollup),
                        ( adaptive_issuance,
                          ( direct_ticket_spending_enable,
-                           aggregate_attestation,
-                           allow_tz4_delegate_enable,
                            all_bakers_attest_activation_threshold,
                            native_contracts_enable,
                            swrr_new_baker_lottery_enable,
-                           tz5_account_enable ) ) ) ) ) ) ) ) )
+                           tz7_account_enable,
+                           tz7_consensus_key_enable ) ) ) ) ) ) ) ) )
        ->
       {
         consensus_rights_delay;
@@ -714,6 +719,7 @@ let encoding =
         blocks_per_cycle;
         blocks_per_commitment;
         nonce_revelation_threshold;
+        governance_model;
         cycles_per_voting_period;
         hard_gas_limit_per_operation;
         hard_gas_limit_per_block;
@@ -752,12 +758,11 @@ let encoding =
         zk_rollup;
         adaptive_issuance;
         direct_ticket_spending_enable;
-        aggregate_attestation;
-        allow_tz4_delegate_enable;
         all_bakers_attest_activation_threshold;
         native_contracts_enable;
         swrr_new_baker_lottery_enable;
-        tz5_account_enable;
+        tz7_account_enable;
+        tz7_consensus_key_enable;
       })
     (merge_objs
        (merge_objs
@@ -766,10 +771,11 @@ let encoding =
              (req "blocks_preservation_cycles" uint8)
              (req "delegate_parameters_activation_delay" uint8)
              (req "tolerated_inactivity_period" uint8))
-          (obj8
+          (obj9
              (req "blocks_per_cycle" int32)
              (req "blocks_per_commitment" int32)
              (req "nonce_revelation_threshold" int32)
+             (req "governance_model" governance_model_encoding)
              (req "cycles_per_voting_period" int32)
              (req
                 "hard_gas_limit_per_operation"
@@ -808,7 +814,7 @@ let encoding =
                       Percentage.encoding)
                    (req "max_slashing_per_block" Percentage.encoding)
                    (req "max_slashing_threshold" Ratio_repr.encoding)
-                   (opt "testnet_dictator" Implicit_account_repr.encoding)
+                   (opt "testnet_dictator" Signature.Public_key_hash.encoding)
                    (opt "initial_seed" State_hash.encoding))
                 (merge_objs
                    (obj5
@@ -823,16 +829,15 @@ let encoding =
                          (merge_objs sc_rollup_encoding zk_rollup_encoding)
                          (merge_objs
                             adaptive_issuance_encoding
-                            (obj7
+                            (obj6
                                (req "direct_ticket_spending_enable" bool)
-                               (req "aggregate_attestation" bool)
-                               (req "allow_tz4_delegate_enable" bool)
                                (req
                                   "all_bakers_attest_activation_threshold"
                                   Ratio_repr.encoding)
                                (req "native_contracts_enable" bool)
                                (req "swrr_new_baker_lottery_enable" bool)
-                               (req "tz5_account_enable" bool))))))))))
+                               (req "tz7_account_enable" bool)
+                               (req "tz7_consensus_key_enable" bool))))))))))
 
 let update_sc_rollup_parameter ratio_i32 c =
   (* Constants remain small enough to fit in [int32] after update (as a

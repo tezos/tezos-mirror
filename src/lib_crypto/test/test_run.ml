@@ -31,4 +31,5 @@ runtest
     (module Test_timelock);
     (module Test_timelock_legacy);
     (module Test_context_hash);
+    (module Test_account_hash);
   ]

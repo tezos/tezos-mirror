@@ -1609,9 +1609,9 @@ let register ~protocols =
   test_staking protocols ;
   test_fix_delegated_balance protocols ;
   test_delegate_parameter_UX protocols ;
-  (* The fix lives in the Alpha and U026 protocols and in the Ushuaia (025)
+  (* The fix lives in the protocols from U026 on and in the Ushuaia (025)
      plugin. *)
   test_stake_too_small_to_mint_pseudotokens
     (List.filter
-       (fun p -> p = Protocol.Alpha || p = Protocol.U025 || p = Protocol.U026)
+       (fun p -> p = Protocol.U025 || Protocol.number p >= 026)
        protocols)

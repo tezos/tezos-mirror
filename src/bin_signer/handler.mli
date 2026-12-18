@@ -104,3 +104,10 @@ val bls48_prove_possession :
   Signature.public_key_hash ->
   Tezos_crypto.Signature.t option ->
   Tezos_crypto.Signature.Bls48.t tzresult Lwt.t
+
+(** Prove possession over a typed subject after authenticating the request. *)
+val key_proof :
+  #Client_context.wallet ->
+  require_auth:bool ->
+  Signer_messages.Key_proof.Request.t ->
+  Tezos_crypto.Signature.t tzresult Lwt.t

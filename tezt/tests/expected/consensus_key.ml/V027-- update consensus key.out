@@ -1,0 +1,135 @@
+
+./octez-client --wait none set consensus key for bootstrap5 to tezt_4
+Node is bootstrapped.
+Estimated gas: 1746.077 units (will add 100 for safety)
+Estimated storage: no bytes added
+Operation successfully injected in the node.
+Operation hash is '[OPERATION_HASH]'
+NOT waiting for the operation to be included.
+Use command
+  octez-client wait for [OPERATION_HASH] to be included --confirmations 1 --branch [BLOCK_HASH]
+and/or an external block explorer to make sure that it has been included.
+This sequence of operations was run:
+  Manager signed operations:
+    From: [PUBLIC_KEY_HASH]
+    Fee to the baker: ꜩ0.000559
+    Expected counter: 1
+    Gas limit: 1847
+    Storage limit: 0 bytes
+    Balance updates:
+      [PUBLIC_KEY_HASH] ... -ꜩ0.000559
+      payload fees(the block proposer) ....... +ꜩ0.000559
+    Update_consensus_key:
+      Public key hash: [PUBLIC_KEY_HASH]
+      Proof of possession: [BLS_SIGNATURE]
+      This consensus key update was successfully applied
+      Consumed gas: 1746.011
+
+
+./octez-client --wait none set consensus key for bootstrap1 to tezt_1
+Node is bootstrapped.
+Estimated gas: 239.582 units (will add 100 for safety)
+Estimated storage: no bytes added
+Operation successfully injected in the node.
+Operation hash is '[OPERATION_HASH]'
+NOT waiting for the operation to be included.
+Use command
+  octez-client wait for [OPERATION_HASH] to be included --confirmations 1 --branch [BLOCK_HASH]
+and/or an external block explorer to make sure that it has been included.
+This sequence of operations was run:
+  Manager signed operations:
+    From: [PUBLIC_KEY_HASH]
+    Fee to the baker: ꜩ0.00036
+    Expected counter: 2
+    Gas limit: 340
+    Storage limit: 0 bytes
+    Balance updates:
+      [PUBLIC_KEY_HASH] ... -ꜩ0.00036
+      payload fees(the block proposer) ....... +ꜩ0.00036
+    Update_consensus_key:
+      Public key hash: [PUBLIC_KEY_HASH]
+      Proof of possession: [SIGNATURE]
+      This consensus key update was successfully applied
+      Consumed gas: 239.516
+
+
+./octez-client --wait none set consensus key for bootstrap1 to bootstrap1
+Node is bootstrapped.
+Estimated gas: 239.582 units (will add 100 for safety)
+Estimated storage: no bytes added
+Operation successfully injected in the node.
+Operation hash is '[OPERATION_HASH]'
+NOT waiting for the operation to be included.
+Use command
+  octez-client wait for [OPERATION_HASH] to be included --confirmations 1 --branch [BLOCK_HASH]
+and/or an external block explorer to make sure that it has been included.
+This sequence of operations was run:
+  Manager signed operations:
+    From: [PUBLIC_KEY_HASH]
+    Fee to the baker: ꜩ0.00036
+    Expected counter: 3
+    Gas limit: 340
+    Storage limit: 0 bytes
+    Balance updates:
+      [PUBLIC_KEY_HASH] ... -ꜩ0.00036
+      payload fees(the block proposer) ....... +ꜩ0.00036
+    Update_consensus_key:
+      Public key hash: [PUBLIC_KEY_HASH]
+      Proof of possession: [SIGNATURE]
+      This consensus key update was successfully applied
+      Consumed gas: 239.516
+
+
+./octez-client --wait none set consensus key for bootstrap3 to tezt_1
+Node is bootstrapped.
+Estimated gas: 239.582 units (will add 100 for safety)
+Estimated storage: no bytes added
+Operation successfully injected in the node.
+Operation hash is '[OPERATION_HASH]'
+NOT waiting for the operation to be included.
+Use command
+  octez-client wait for [OPERATION_HASH] to be included --confirmations 1 --branch [BLOCK_HASH]
+and/or an external block explorer to make sure that it has been included.
+This sequence of operations was run:
+  Manager signed operations:
+    From: [PUBLIC_KEY_HASH]
+    Fee to the baker: ꜩ0.00036
+    Expected counter: 1
+    Gas limit: 340
+    Storage limit: 0 bytes
+    Balance updates:
+      [PUBLIC_KEY_HASH] ... -ꜩ0.00036
+      payload fees(the block proposer) ....... +ꜩ0.00036
+    Update_consensus_key:
+      Public key hash: [PUBLIC_KEY_HASH]
+      Proof of possession: [SIGNATURE]
+      This consensus key update was successfully applied
+      Consumed gas: 239.516
+
+
+./octez-client --wait none set consensus key for bootstrap4 to tezt_3
+Node is bootstrapped.
+Estimated gas: 239.582 units (will add 100 for safety)
+Estimated storage: no bytes added
+Operation successfully injected in the node.
+Operation hash is '[OPERATION_HASH]'
+NOT waiting for the operation to be included.
+Use command
+  octez-client wait for [OPERATION_HASH] to be included --confirmations 1 --branch [BLOCK_HASH]
+and/or an external block explorer to make sure that it has been included.
+This sequence of operations was run:
+  Manager signed operations:
+    From: [PUBLIC_KEY_HASH]
+    Fee to the baker: ꜩ0.00036
+    Expected counter: 2
+    Gas limit: 340
+    Storage limit: 0 bytes
+    Balance updates:
+      [PUBLIC_KEY_HASH] ... -ꜩ0.00036
+      payload fees(the block proposer) ....... +ꜩ0.00036
+    Update_consensus_key:
+      Public key hash: [PUBLIC_KEY_HASH]
+      Proof of possession: [SIGNATURE]
+      This consensus key update was successfully applied
+      Consumed gas: 239.516
+

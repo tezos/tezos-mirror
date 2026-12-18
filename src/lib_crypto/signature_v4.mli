@@ -11,6 +11,7 @@ type public_key_hash =
   | P256 of P256.Public_key_hash.t
   | Bls of Bls.Public_key_hash.t
   | Mldsa44 of Mldsa44.Public_key_hash.t
+  | Slhdsa of Slhdsa.Public_key_hash.t
   | Bls48 of Bls48.Public_key_hash.t
 
 type public_key =
@@ -19,6 +20,7 @@ type public_key =
   | P256 of P256.Public_key.t
   | Bls of Bls.Public_key.t
   | Mldsa44 of Mldsa44.Public_key.t
+  | Slhdsa of Slhdsa.Public_key.t
   | Bls48 of Bls48.Public_key.t
 
 type secret_key =
@@ -27,6 +29,7 @@ type secret_key =
   | P256 of P256.Secret_key.t
   | Bls of Bls.Secret_key.t
   | Mldsa44 of Mldsa44.Secret_key.t
+  | Slhdsa of Slhdsa.Secret_key.t
   | Bls48 of Bls48.Secret_key.t
 
 type watermark = Signature_v0.watermark =
@@ -45,6 +48,7 @@ type signature =
   | P256 of P256.t
   | Bls of Bls.t
   | Mldsa44 of Mldsa44.t
+  | Slhdsa of Slhdsa.t
   | Bls48 of Bls48.t
   | Unknown of Bytes.t
 
@@ -53,6 +57,7 @@ type signature =
 type prefix =
   | Bls_prefix of Bytes.t
   | Mldsa44_prefix of Bytes.t
+  | Slhdsa_prefix of Bytes.t
   | Bls48_prefix of Bytes.t
 
 include
@@ -81,8 +86,8 @@ val concat : Bytes.t -> t -> Bytes.t
 include S.RAW_DATA with type t := t
 
 (** The size of the signature in bytes. Can be [64] for Ed25519, Secp256k1 and
-    P256 signatures, [96] for BLS signatures and [2420] for ML-DSA-44
-    signatures. *)
+    P256 signatures, [96] for BLS signatures, [2420] for ML-DSA-44 signatures,
+    or [7856] for SLH-DSA signatures. *)
 val size : t -> int
 
 (** [of_secp256k1 s] returns a wrapped version of the Secp256k1 signature [s] in
@@ -103,12 +108,16 @@ val of_bls : Bls.t -> t
     {!t}. *)
 val of_mldsa44 : Mldsa44.t -> t
 
+(** [of_slhdsa s] returns a wrapped version of the SLH-DSA signature [s] in
+    {!t}. *)
+val of_slhdsa : Slhdsa.t -> t
+
 (** [of_bls48 s] returns a wrapped version of the BLS48-581 signature [s] in
     {!t}. *)
 val of_bls48 : Bls48.t -> t
 
 (** The type of signing algorithms. *)
-type algo = Ed25519 | Secp256k1 | P256 | Bls | Mldsa44 | Bls48
+type algo = Ed25519 | Secp256k1 | P256 | Bls | Mldsa44 | Slhdsa | Bls48
 
 (** The list of signing algorithm supported, i.e. all constructors of type
     {!algo}. *)

@@ -42,6 +42,11 @@ val blocks_per_commitment : Raw_context.t -> int32
 
 val nonce_revelation_threshold : Raw_context.t -> int32
 
+(** Governance model of the current protocol, see
+    {!Constants_parametric_repr.governance_model}. *)
+val governance_model :
+  Raw_context.t -> Constants_parametric_repr.governance_model
+
 val cycles_per_voting_period : Raw_context.t -> int32
 
 val hard_gas_limit_per_operation :

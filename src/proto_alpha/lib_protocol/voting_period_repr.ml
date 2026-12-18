@@ -71,8 +71,13 @@ let kind_encoding =
         (fun () -> Adoption);
     ]
 
-let succ_kind = function
-  | Proposal -> Exploration
+let succ_kind (governance_model : Constants_parametric_repr.governance_model) =
+  function
+  | Proposal -> (
+      match governance_model with Full -> Exploration | Compact -> Promotion)
+  (* Reachable under [Compact] too: a network migrating to this protocol
+     during Exploration (e.g. user-activated upgrade on a test network) goes
+     on through Cooldown and Promotion. *)
   | Exploration -> Cooldown
   | Cooldown -> Promotion
   | Promotion -> Adoption
@@ -161,9 +166,9 @@ let raw_reset period ~start_position =
   let kind = Proposal in
   {index; kind; start_position}
 
-let raw_succ period ~start_position =
+let raw_succ ~governance_model period ~start_position =
   let index = Int32.succ period.index in
-  let kind = succ_kind period.kind in
+  let kind = succ_kind governance_model period.kind in
   {index; kind; start_position}
 
 let position_since (level : Level_repr.t) (voting_period : t) =

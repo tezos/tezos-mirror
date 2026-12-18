@@ -97,6 +97,12 @@ let test_transfer =
   @@ fun protocol ->
   let giver, amount, receiver = transfer_data in
   let* client = Client.init_mockup ~protocol () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts
+      ~protocol
+      client
+      [Constant.bootstrap1; Constant.bootstrap2]
+  in
   let* giver_balance_before = Client.get_balance_for ~account:giver client in
   let* receiver_balance_before =
     Client.get_balance_for ~account:receiver client
@@ -126,6 +132,9 @@ let test_calling_contract_with_global_constant_success =
   @@ fun protocol ->
   let src, _, _ = transfer_data in
   let* client = Client.init_mockup ~protocol () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts ~protocol client [Constant.bootstrap1]
+  in
   let value = "999" in
   let burn_cap = Some (Tez.of_int 1) in
   let* _ = Client.register_global_constant ~src ~value ?burn_cap client in
@@ -151,6 +160,9 @@ let test_calling_contract_with_global_constant_failure =
     ~uses_node:false
   @@ fun protocol ->
   let* client = Client.init_mockup ~protocol () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts ~protocol client [Constant.bootstrap1]
+  in
   let storage = "0" in
   let input = "Unit" in
   let process =
@@ -175,6 +187,9 @@ let test_register_global_constant_success =
   @@ fun protocol ->
   let src, _, _ = transfer_data in
   let* client = Client.init_mockup ~protocol () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts ~protocol client [Constant.bootstrap1]
+  in
   let value = "999" in
   let burn_cap = Some (Tez.of_int 1) in
   let* result = Client.register_global_constant ~src ~value ?burn_cap client in
@@ -190,6 +205,9 @@ let test_register_global_constant_failure =
   @@ fun protocol ->
   let src, _, _ = transfer_data in
   let* client = Client.init_mockup ~protocol () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts ~protocol client [Constant.bootstrap1]
+  in
   let value = "Pair 1 (constant \"foobar\")" in
   let burn_cap = Some (Tez.of_int 1) in
   let proccess =
@@ -209,6 +227,9 @@ let test_originate_contract_with_global_constant_success =
   @@ fun protocol ->
   let src, _, _ = transfer_data in
   let* client = Client.init_mockup ~protocol () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts ~protocol client [Constant.bootstrap1]
+  in
   let value = "999" in
   let burn_cap = Some (Tez.of_int 1) in
   let* _ = Client.register_global_constant ~src ~value ?burn_cap client in
@@ -515,6 +536,18 @@ let test_migration_constants ~migrate_from ~migrate_to =
           ()
       in
       let* const_to = Client.(rpc GET constants_path client_to) in
+
+      (* Migrating to Alpha switches [governance_model] to [compact], whereas
+         mainnet parameters keep [full]. *)
+      let const_to =
+        if migrate_to = Protocol.Alpha then
+          JSON.put
+            ( "governance_model",
+              JSON.annotate ~origin:"expected" (`String "compact") )
+            const_to
+        else const_to
+      in
+
       let* const_migrated =
         perform_migration
           ~protocol:migrate_from
@@ -524,7 +557,8 @@ let test_migration_constants ~migrate_from ~migrate_to =
           ~post_migration:(fun client () ->
             Client.(rpc GET constants_path client))
       in
-      if const_to = const_migrated then return ()
+      if JSON.unannotate const_to = JSON.unannotate const_migrated then
+        return ()
       else (
         Log.error
           "constants (%s):\n%s\n"
@@ -545,6 +579,9 @@ let test_origination_from_unrevealed_fees =
     ~uses_node:false
   @@ fun protocol ->
   let* client = Client.init_mockup ~protocol () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts ~protocol client [Constant.bootstrap1]
+  in
   let* () =
     Client.import_secret_key
       client
@@ -573,16 +610,14 @@ let test_origination_from_unrevealed_fees =
   in
   return ()
 
-(** Test. Reproduce the scenario fixed by https://gitlab.com/tezos/tezos/-/merge_requests/3546 *)
-
-let test_multiple_transfers =
-  Protocol.register_test
-    ~__FILE__
-    ~title:"(Mockup) multiple transfer simulation"
-    ~tags:[team; "mockup"; "client"; "multiple"; "transfer"]
-    ~uses_node:false
-  @@ fun protocol ->
+(* FIXME: nomadic-labs/private/tezos!371: the client splits the gas of the
+   block evenly among the operations of this batch (5200 each here), but the
+   protocol charges the whole signature check to the first operation. The batch
+   passes because the check of every scheme (about 1150 for SLH-DSA-SHA2-128s)
+   fits in that share: this test does not expose the defect. *)
+let multiple_transfers_scenario ~switch protocol =
   let* client = Client.init_mockup ~protocol () in
+  let* () = switch client in
   let batch_line =
     `O
       [
@@ -602,6 +637,44 @@ let test_multiple_transfers =
       client
   in
   unit
+
+(** Test. Reproduce the scenario fixed by https://gitlab.com/tezos/tezos/-/merge_requests/3546 *)
+let test_multiple_transfers =
+  Protocol.register_test
+    ~__FILE__
+    ~title:"(Mockup) multiple transfer simulation"
+    ~tags:[team; "mockup"; "client"; "multiple"; "transfer"]
+    ~uses_node:false
+  @@ fun protocol ->
+  multiple_transfers_scenario protocol ~switch:(fun client ->
+      Stateful_switch.maybe_switch_accounts
+        ~protocol
+        client
+        [Constant.bootstrap2])
+
+(** Test. The same batch, signed with an SLH-DSA key on every run rather
+    than on the random draws that pick such a key. It guards against a check
+    that no longer fits in the gas that the client gives to the first operation
+    (see the FIXME above). *)
+let test_multiple_transfers_slhdsa =
+  Protocol.register_test
+    ~__FILE__
+    ~title:"(Mockup) multiple transfer simulation with an SLH-DSA key"
+    ~tags:[team; "mockup"; "client"; "multiple"; "transfer"; "stateful"]
+    ~uses_node:false
+    ~supports:(Protocol.Between_protocols (027, 027))
+  @@ fun protocol ->
+  multiple_transfers_scenario protocol ~switch:(fun client ->
+      let* (_ : Account.key) =
+        Stateful_switch.maybe_switch_to_stateful
+          ~choice:
+            (Stateful_switch.Upgrade_with
+               (Stateful_switch.single Tezos_crypto.Signature.Slhdsa))
+          ~protocol
+          client
+          Constant.bootstrap2
+      in
+      unit)
 
 let test_empty_block_baking =
   Protocol.register_test
@@ -1120,6 +1193,15 @@ let test_create_mockup_config_show_init_roundtrip protocols =
     | "boolean" ->
         let b = JSON.(value |> as_bool_opt |> Option.value ~default:false) in
         `Bool (not b)
+    | "string" when not JSON.(is_null (schema |-> "enum")) ->
+        let candidates =
+          JSON.(schema |-> "enum" |> as_list |> List.map as_string)
+        in
+        `String
+          (distinct_sample_list
+             ~equal:String.equal
+             candidates
+             (JSON.as_string_opt value))
     | "#/definitions/bignum" ->
         let n_opt = numerical_of_string ~typ value in
         `String (distinct_sample_numeric n_opt |> string_of_int)
@@ -1132,7 +1214,7 @@ let test_create_mockup_config_show_init_roundtrip protocols =
     | typ when typ =~ rex "#/definitions/.*\\.mutez" ->
         let n_opt = numerical_of_string ~typ value in
         `String (distinct_sample_numeric ~minimum:0 n_opt |> string_of_int)
-    | "#/definitions/Signature.Public_key_hash"
+    | "#/definitions/Account_hash" | "#/definitions/Signature.Public_key_hash"
     | "#/definitions/Signature.V0.Public_key_hash"
     | "#/definitions/Signature.V1.Public_key_hash"
     | "#/definitions/Signature.V2.Public_key_hash"
@@ -1591,6 +1673,7 @@ let register ~protocols =
   test_rpc_header_shell protocols ;
   test_origination_from_unrevealed_fees protocols ;
   test_multiple_transfers protocols ;
+  test_multiple_transfers_slhdsa protocols ;
   test_storage_from_file protocols ;
   test_create_mockup_dir_exists_nonempty protocols ;
   test_retrieve_addresses protocols ;

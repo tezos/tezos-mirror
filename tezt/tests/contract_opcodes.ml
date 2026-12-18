@@ -1074,6 +1074,20 @@ let test_is_implicit =
         "None" );
     ]
 
+(* A tza account is an implicit account, but [IS_IMPLICIT_ACCOUNT] returns
+   an [option key_hash], and a [key_hash] cannot be the hash of a tza
+   account: the instruction answers [None], as for an originated
+   contract. *)
+let test_is_implicit_tza =
+  register_opcode_tests
+    ~supports:(Protocol.Between_protocols (027, 027))
+    [
+      ( "is_implicit_account",
+        "None",
+        {|"tzaZU3aZCyeWMXwEahKHnAAqpbEVdCNf6VQW"|},
+        "None" );
+    ]
+
 let test_index_address =
   register_opcode_tests
     ~supports:(Protocol.From_protocol 24)
@@ -1543,6 +1557,7 @@ let register ~protocols =
   test_protocol_independent protocols ;
   test_bitwise protocols ;
   test_is_implicit protocols ;
+  test_is_implicit_tza protocols ;
   test_index_address protocols ;
   test_get_address_index protocols ;
   List.iter

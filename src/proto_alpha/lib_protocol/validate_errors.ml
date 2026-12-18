@@ -1693,6 +1693,8 @@ module Manager = struct
     | Zk_rollup_feature_disabled
     | Tz5_account_disabled
     | Tz7_account_disabled
+    | Slhdsa_not_supported
+    | Stateful_account_not_supported
     | Invalid_tz7_public_key of public_key
     | Sc_rollup_refutation_game_start_too_early of {
         current_level : Raw_level.t;
@@ -1990,6 +1992,32 @@ module Manager = struct
       Data_encoding.unit
       (function Tz7_account_disabled -> Some () | _ -> None)
       (fun () -> Tz7_account_disabled) ;
+    let slhdsa_not_supported_description =
+      "SLH-DSA keys and accounts are not supported"
+    in
+    register_error_kind
+      `Permanent
+      ~id:"validate.operation.slhdsa_not_supported"
+      ~title:"SLH-DSA keys and accounts are not supported"
+      ~description:slhdsa_not_supported_description
+      ~pp:(fun ppf () ->
+        Format.fprintf ppf "%s" slhdsa_not_supported_description)
+      Data_encoding.unit
+      (function Slhdsa_not_supported -> Some () | _ -> None)
+      (fun () -> Slhdsa_not_supported) ;
+    let stateful_account_not_supported_description =
+      "Stateful (tza) accounts are not supported"
+    in
+    register_error_kind
+      `Permanent
+      ~id:"validate.operation.stateful_account_not_supported"
+      ~title:"Stateful accounts are not supported"
+      ~description:stateful_account_not_supported_description
+      ~pp:(fun ppf () ->
+        Format.fprintf ppf "%s" stateful_account_not_supported_description)
+      Data_encoding.unit
+      (function Stateful_account_not_supported -> Some () | _ -> None)
+      (fun () -> Stateful_account_not_supported) ;
     register_error_kind
       `Permanent
       ~id:"validate.operation.invalid_tz7_public_key"

@@ -163,6 +163,27 @@ struct
         let* pkhs = Tezos_base_unix.Socket.recv conn encoding in
         match pkhs with Error _ as e -> Lwt.return e | Ok pkhs -> return pkhs)
 
+  let key_proof path ~subject pkh =
+    let open Lwt_result_syntax in
+    Tezos_base_unix.Socket.with_connection path (fun conn ->
+        let* signature =
+          maybe_authenticate_payload
+            (Key_proof.Request.to_sign ~pkh ~subject)
+            conn
+        in
+        let* () =
+          Tezos_base_unix.Socket.send
+            conn
+            Request.encoding
+            (Request.Key_proof {pkh; subject; signature})
+        in
+        let* result =
+          Tezos_base_unix.Socket.recv
+            conn
+            (result_encoding Sign.Response.encoding)
+        in
+        Lwt.return result)
+
   let bls_prove_possession path ?override_pk pkh =
     let open Lwt_result_syntax in
     Tezos_base_unix.Socket.with_connection path (fun conn ->
@@ -288,6 +309,11 @@ struct
       let* path, pkh = parse (uri : sk_uri :> Uri.t) in
       supports_deterministic_nonces path pkh
 
+    let key_proof ~subject uri =
+      let open Lwt_result_syntax in
+      let* path, pkh = parse (uri : sk_uri :> Uri.t) in
+      key_proof path ~subject pkh
+
     let bls_prove_possession ?override_pk uri =
       let open Lwt_result_syntax in
       let* path, pkh = parse (uri : sk_uri :> Uri.t) in
@@ -377,6 +403,11 @@ struct
       let open Lwt_result_syntax in
       let* path, pkh = parse (uri : sk_uri :> Uri.t) in
       supports_deterministic_nonces path pkh
+
+    let key_proof ~subject uri =
+      let open Lwt_result_syntax in
+      let* path, pkh = parse (uri : sk_uri :> Uri.t) in
+      key_proof path ~subject pkh
 
     let bls_prove_possession ?override_pk uri =
       let open Lwt_result_syntax in

@@ -1504,7 +1504,11 @@ let extract_ir_sized_step : type bef_top bef res_top res.
           let pk = Size.of_int (Signature.Mldsa44.Public_key.size pk) in
           let signature = Size.of_int Signature.Mldsa44.size in
           let message = Size.bytes message in
-          Instructions.check_signature_mldsa44 pk signature message)
+          Instructions.check_signature_mldsa44 pk signature message
+      | Signature.Slhdsa _ ->
+          (* SLH-DSA keys are not supported by this protocol: the
+             typechecker rejects them. *)
+          assert false)
   | IHash_key (_, _), _ -> Instructions.hash_key
   | IPack (_, ty, _), (v, _) -> (
       let script_res =

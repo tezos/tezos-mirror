@@ -45,6 +45,7 @@ module type T = sig
        and type ('a, 'b) Pervasives.result = ('a, 'b) result
        and type Chain_id.t = Chain_id.t
        and type Block_hash.t = Block_hash.t
+       and type Account_hash.t = Account_hash.t
        and type Operation_hash.t = Operation_hash.t
        and type Operation_list_hash.t = Operation_list_hash.t
        and type Operation_list_list_hash.t = Operation_list_list_hash.t
@@ -87,6 +88,10 @@ module type T = sig
        and type Mldsa44.Public_key.t =
         Tezos_crypto.Signature.Mldsa44.Public_key.t
        and type Mldsa44.t = Tezos_crypto.Signature.Mldsa44.t
+       and type Slhdsa.Public_key_hash.t =
+        Tezos_crypto.Signature.Slhdsa.Public_key_hash.t
+       and type Slhdsa.Public_key.t = Tezos_crypto.Signature.Slhdsa.Public_key.t
+       and type Slhdsa.t = Tezos_crypto.Signature.Slhdsa.t
        and type Bls48.Public_key_hash.t =
         Tezos_crypto.Signature.Bls48.Public_key_hash.t
        and type Bls48.Public_key.t = Tezos_crypto.Signature.Bls48.Public_key.t
@@ -352,12 +357,16 @@ struct
   module P256 = Tezos_crypto.Signature.P256
   module Bls = Tezos_crypto.Signature.Bls
   module Mldsa44 = Tezos_crypto.Signature.Mldsa44
+  module Slhdsa = Tezos_crypto.Signature.Slhdsa
   module Bls48 = Tezos_crypto.Signature.Bls48
 
   module Signature = struct
     include Tezos_crypto.Signature.V4
 
-    let pop_verify pk proof = Bls.pop_verify pk proof
+    let pop_verify pk ?msg proof =
+      match msg with
+      | None -> Bls.pop_verify pk proof
+      | Some msg -> Bls.pop_verify_message pk ~msg proof
 
     let pop_verify_bls48 pk ?msg proof = Bls48.pop_verify pk ?msg proof
 
@@ -376,6 +385,7 @@ struct
             | P256 _ -> "check_signature_p256"
             | Bls _ -> "check_signature_bls"
             | Mldsa44 _ -> "check_signature_mldsa44"
+            | Slhdsa _ -> "check_signature_slhdsa"
             | Bls48 _ -> "check_signature_bls48");
           ]]
   end

@@ -99,6 +99,9 @@
   (select PtUSHuai_machine.ml from
    (octez-protocol-026-PtUSHuai-libs.client -> PtUSHuai_machine.real.ml)
    (-> PtUSHuai_machine.no.ml))
+  (select PtVienna_machine.ml from
+   (octez-protocol-027-PtVienna-libs.client -> PtVienna_machine.real.ml)
+   (-> PtVienna_machine.no.ml))
   (select alpha_machine.ml from
    (octez-protocol-alpha-libs.client -> alpha_machine.real.ml)
    (-> alpha_machine.no.ml)))
@@ -116,6 +119,20 @@
   -open Tezos_rpc_http_client_unix
   -open Tezos_rpc_http
   -open Lib_teztale_base))
+
+(rule
+ (target PtVienna_machine.real.ml)
+ (mode fallback)
+ (deps next_machine.real.ml)
+ (action
+  (progn
+   (copy next_machine.real.ml PtVienna_machine.real.ml)
+   (run
+    sed
+    -i.bak -e s/Tezos_client_next/Tezos_client_PtVienna/g -e
+    s/Tezos_protocol_next/Tezos_protocol_PtVienna/g -e
+    s/Tezos_protocol_plugin_next/Tezos_protocol_plugin_PtVienna/g
+    PtVienna_machine.real.ml))))
 
 (rule
  (target PtUSHuai_machine.real.ml)
@@ -146,6 +163,8 @@
     next_machine.real.ml))))
 
 (rule (action (write-file alpha_machine.no.ml "module M = struct end")))
+
+(rule (action (write-file PtVienna_machine.no.ml "module M = struct end")))
 
 (rule (action (write-file PtUSHuai_machine.no.ml "module M = struct end")))
 

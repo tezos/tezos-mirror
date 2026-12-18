@@ -15,11 +15,18 @@ The rest of this page gives more details about the amendment and voting process.
 Periods
 -------
 
-The amendment process consists of five *periods*. Each period lasts
-for ``CYCLES_PER_VOTING_PERIOD`` = 14 cycles (that is, around 14
-days). The periods (listed below) typically succeed one to another for
-a total duration of approximately 2 months and a half, after which the
-whole amendment process starts again.
+The ``governance_model`` constant determines which *periods* a proposal
+passes through. The ``full`` model uses all five periods below.
+In the ``compact`` model, a winning proposal goes directly to Promotion,
+skipping Exploration and Cooldown. A successful Promotion vote still
+leads to Adoption. Networks migrating to this protocol, including
+Mainnet, use the ``compact`` model.
+
+Each period lasts for ``CYCLES_PER_VOTING_PERIOD`` = 14 cycles (that is,
+around 14 days). The periods (listed below) typically succeed one to another for
+a total duration of approximately 2 months and a half in the ``full`` model,
+or 6 weeks in the ``compact`` model, after which the whole amendment process
+starts again.
 
 The five periods are as follows:
 
@@ -34,7 +41,8 @@ The five periods are as follows:
 
   At the end of a **proposal period**, if participation reaches a
   :ref:`proposal quorum <proposal_quorum>`, the proposal with most support is
-  selected and we move to an **exploration period**. Note that support is
+  selected for **exploration** in the full model or **promotion** in the
+  compact model. Support is
   measured in the :ref:`voting power <voting_power_alpha>` that delegates supporting the
   proposal have. E.g., a proposal supported by a single delegate with 600,000 tz of voting power
   has more support than a proposal supported by two delegates with 100,000 tz

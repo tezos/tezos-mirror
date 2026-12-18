@@ -35,6 +35,10 @@ octez-l2-libs: src/rust_deps/wasmer-7.2.1/lib/c-api/wasm.h
 # and ../.cargo which are in the parent directory.
 octez-libcrux-ml-dsa: src/rust_libcrux
 
+# The dune file in src/rust_slh_dsa/src references ../Cargo.toml, ../Cargo.lock
+# and ../.cargo which are in the parent directory.
+octez-rust-slh-dsa: src/rust_slh_dsa
+
 ### END OF tobi/config-manual
 RPC-toy: contrib/RPC_toy
 bls12-381: src/lib_bls12_381, src/lib_bls12_381/test, src/lib_bls12_381/utils
@@ -52,10 +56,12 @@ internal-devtools: devtools/tztop, src/lib_sqlite/gen_migrations
 internal-devtools_proto-context-du: devtools/proto_context_du
 octez-accuser: src/bin_agnostic_accuser
 octez-accuser-PtUSHuai: src/proto_026_PtUSHuai/bin_accuser
+octez-accuser-PtVienna: src/proto_027_PtVienna/bin_accuser
 octez-accuser-alpha: src/proto_alpha/bin_accuser
 octez-alcotezt: tezt/lib_alcotezt
 octez-baker: src/bin_agnostic_baker
 octez-baker-PtUSHuai: src/proto_026_PtUSHuai/bin_baker
+octez-baker-PtVienna: src/proto_027_PtVienna/bin_baker
 octez-baker-alpha: src/proto_alpha/bin_baker
 octez-baker-lib: src/lib_agnostic_baker
 octez-baking-common-lib: src/lib_baking_common
@@ -113,6 +119,7 @@ octez-protocol-023-PtSeouLo-libs: src/proto_023_PtSeouLo/lib_client, src/proto_0
 octez-protocol-024-PtTALLiN-libs: src/proto_024_PtTALLiN/lib_client, src/proto_024_PtTALLiN/lib_client_commands, src/proto_024_PtTALLiN/lib_client_sapling, src/proto_024_PtTALLiN/lib_dal, src/proto_024_PtTALLiN/lib_layer2_utils, src/proto_024_PtTALLiN/lib_plugin, src/proto_024_PtTALLiN/lib_protocol/test/helpers, src/proto_024_PtTALLiN/lib_sc_rollup, src/proto_024_PtTALLiN/lib_sc_rollup_layer2
 octez-protocol-025-PsUshuai-libs: src/proto_025_PsUshuai/lib_client, src/proto_025_PsUshuai/lib_client_commands, src/proto_025_PsUshuai/lib_client_sapling, src/proto_025_PsUshuai/lib_dal, src/proto_025_PsUshuai/lib_layer2_utils, src/proto_025_PsUshuai/lib_plugin, src/proto_025_PsUshuai/lib_protocol/test/helpers, src/proto_025_PsUshuai/lib_sc_rollup, src/proto_025_PsUshuai/lib_sc_rollup_layer2
 octez-protocol-026-PtUSHuai-libs: src/proto_026_PtUSHuai/lib_agnostic_baker, src/proto_026_PtUSHuai/lib_client, src/proto_026_PtUSHuai/lib_client/test, src/proto_026_PtUSHuai/lib_client_commands, src/proto_026_PtUSHuai/lib_client_sapling, src/proto_026_PtUSHuai/lib_dal, src/proto_026_PtUSHuai/lib_dal/test, src/proto_026_PtUSHuai/lib_delegate, src/proto_026_PtUSHuai/lib_delegate/test, src/proto_026_PtUSHuai/lib_delegate/test/mockup_simulator, src/proto_026_PtUSHuai/lib_delegate/test/tenderbrute, src/proto_026_PtUSHuai/lib_delegate/test/tenderbrute/lib, src/proto_026_PtUSHuai/lib_delegate/test/workers, src/proto_026_PtUSHuai/lib_layer2_utils, src/proto_026_PtUSHuai/lib_plugin, src/proto_026_PtUSHuai/lib_plugin/test, src/proto_026_PtUSHuai/lib_protocol/test/helpers, src/proto_026_PtUSHuai/lib_protocol/test/migration, src/proto_026_PtUSHuai/lib_sc_rollup, src/proto_026_PtUSHuai/lib_sc_rollup_layer2
+octez-protocol-027-PtVienna-libs: src/proto_027_PtVienna/lib_agnostic_baker, src/proto_027_PtVienna/lib_client, src/proto_027_PtVienna/lib_client/test, src/proto_027_PtVienna/lib_client_commands, src/proto_027_PtVienna/lib_client_sapling, src/proto_027_PtVienna/lib_dal, src/proto_027_PtVienna/lib_dal/test, src/proto_027_PtVienna/lib_delegate, src/proto_027_PtVienna/lib_delegate/test, src/proto_027_PtVienna/lib_delegate/test/mockup_simulator, src/proto_027_PtVienna/lib_delegate/test/tenderbrute, src/proto_027_PtVienna/lib_delegate/test/tenderbrute/lib, src/proto_027_PtVienna/lib_delegate/test/workers, src/proto_027_PtVienna/lib_layer2_utils, src/proto_027_PtVienna/lib_plugin, src/proto_027_PtVienna/lib_plugin/test, src/proto_027_PtVienna/lib_protocol/test/helpers, src/proto_027_PtVienna/lib_protocol/test/migration, src/proto_027_PtVienna/lib_sc_rollup, src/proto_027_PtVienna/lib_sc_rollup_layer2
 octez-protocol-alpha-libs: src/proto_alpha/lib_agnostic_baker, src/proto_alpha/lib_client, src/proto_alpha/lib_client/test, src/proto_alpha/lib_client_commands, src/proto_alpha/lib_client_sapling, src/proto_alpha/lib_dal, src/proto_alpha/lib_dal/test, src/proto_alpha/lib_delegate, src/proto_alpha/lib_delegate/test, src/proto_alpha/lib_delegate/test/mockup_simulator, src/proto_alpha/lib_delegate/test/tenderbrute, src/proto_alpha/lib_delegate/test/tenderbrute/lib, src/proto_alpha/lib_delegate/test/workers, src/proto_alpha/lib_layer2_utils, src/proto_alpha/lib_plugin, src/proto_alpha/lib_plugin/test, src/proto_alpha/lib_protocol/test/helpers, src/proto_alpha/lib_protocol/test/migration, src/proto_alpha/lib_sc_rollup, src/proto_alpha/lib_sc_rollup_layer2
 octez-protocol-compiler: src/lib_protocol_compiler, src/lib_protocol_compiler/bin, src/lib_protocol_compiler/hashes, src/lib_protocol_compiler/registerer
 octez-protocol-compiler-compat: src/lib_protocol_compiler/compat
@@ -126,11 +133,14 @@ octez-riscv-pvm-test: src/lib_riscv/kernels, src/lib_riscv/pvm/test
 octez-rollup-node-rust-deps: src/rollup_node_rust_deps
 octez-rpc-process: src/lib_rpc_process
 octez-rust-deps: src/rust_deps
+octez-rust-slh-dsa: src/rust_slh_dsa/src
+octez-rust-slh-dsa-test: src/rust_slh_dsa/test
 octez-rust-tezos-context: src/rust_deps/rust_tezos_context/ocaml-api
 octez-rustzcash-deps: src/rustzcash_deps
 octez-shell-libs: src/lib_client_base, src/lib_client_base/gen, src/lib_client_base/test, src/lib_client_base_unix, src/lib_client_base_unix/test, src/lib_client_commands, src/lib_mockup, src/lib_mockup/test, src/lib_mockup_proxy, src/lib_p2p, src/lib_p2p/test, src/lib_p2p/test/common, src/lib_p2p/tezt, src/lib_protocol_environment/brassaia_context, src/lib_protocol_environment/context_ops, src/lib_protocol_environment/duo_context_lib, src/lib_protocol_environment/shell_context, src/lib_protocol_environment/test_shell_context, src/lib_protocol_environment/tezedge_context, src/lib_protocol_updater, src/lib_proxy, src/lib_proxy/rpc, src/lib_proxy/test, src/lib_proxy/test_helpers/shell_services/test, src/lib_requester, src/lib_shell, src/lib_shell_benchmarks, src/lib_shell_services, src/lib_shell_services/test, src/lib_signer_backends, src/lib_signer_backends/test, src/lib_signer_backends/unix, src/lib_signer_backends/unix/test, src/lib_signer_services, src/lib_signer_services/test, src/lib_store, src/lib_store/mocked, src/lib_store/real, src/lib_store/shared, src/lib_store/unix, src/lib_validation
 octez-shell-tests: src/lib_shell/test
 octez-signer: src/bin_signer
+octez-slh-dsa: src/lib_slh_dsa
 octez-smart-rollup-node: src/bin_smart_rollup_node
 octez-smart-rollup-node-Proxford: src/proto_018_Proxford/lib_sc_rollup_node
 octez-smart-rollup-node-PsParisC: src/proto_020_PsParisC/lib_sc_rollup_node
@@ -141,6 +151,7 @@ octez-smart-rollup-node-PtParisB: src/proto_019_PtParisB/lib_sc_rollup_node
 octez-smart-rollup-node-PtSeouLo: src/proto_023_PtSeouLo/lib_sc_rollup_node
 octez-smart-rollup-node-PtTALLiN: src/proto_024_PtTALLiN/lib_sc_rollup_node
 octez-smart-rollup-node-PtUSHuai: src/proto_026_PtUSHuai/lib_sc_rollup_node
+octez-smart-rollup-node-PtVienna: src/proto_027_PtVienna/lib_sc_rollup_node
 octez-smart-rollup-node-alpha: src/proto_alpha/lib_sc_rollup_node
 octez-smart-rollup-node-lib: src/lib_smart_rollup_node
 octez-smart-rollup-wasm-debugger: src/bin_wasm_debugger
@@ -155,18 +166,22 @@ octogram: src/bin_octogram, src/lib_octogram
 proto-manager: devtools/proto_manager
 tezos-benchmark: src/lib_benchmark
 tezos-benchmark-026-PtUSHuai: src/proto_026_PtUSHuai/lib_benchmark, src/proto_026_PtUSHuai/lib_benchmark/test
+tezos-benchmark-027-PtVienna: src/proto_027_PtVienna/lib_benchmark, src/proto_027_PtVienna/lib_benchmark/test
 tezos-benchmark-alpha: src/proto_alpha/lib_benchmark, src/proto_alpha/lib_benchmark/test
 tezos-benchmark-examples: src/lib_benchmark/example
 tezos-benchmark-tests: src/lib_benchmark/test
 tezos-benchmark-type-inference-026-PtUSHuai: src/proto_026_PtUSHuai/lib_benchmark/lib_benchmark_type_inference, src/proto_026_PtUSHuai/lib_benchmark/lib_benchmark_type_inference/test
+tezos-benchmark-type-inference-027-PtVienna: src/proto_027_PtVienna/lib_benchmark/lib_benchmark_type_inference, src/proto_027_PtVienna/lib_benchmark/lib_benchmark_type_inference/test
 tezos-benchmark-type-inference-alpha: src/proto_alpha/lib_benchmark/lib_benchmark_type_inference, src/proto_alpha/lib_benchmark/lib_benchmark_type_inference/test
 tezos-benchmarks-proto-026-PtUSHuai: src/proto_026_PtUSHuai/lib_benchmarks_proto
+tezos-benchmarks-proto-027-PtVienna: src/proto_027_PtVienna/lib_benchmarks_proto
 tezos-benchmarks-proto-alpha: src/proto_alpha/lib_benchmarks_proto
 tezos-client-demo-counter: src/proto_demo_counter/lib_client
 tezos-client-genesis: src/proto_genesis/lib_client
 tezos-dal-node-lib: src/lib_dal_node, src/lib_dal_node/gossipsub, src/lib_dal_node/test/
 tezos-dal-node-services: src/lib_dal_node_services
 tezos-injector-026-PtUSHuai: src/proto_026_PtUSHuai/lib_injector
+tezos-injector-027-PtVienna: src/proto_027_PtVienna/lib_injector
 tezos-injector-alpha: src/proto_alpha/lib_injector
 tezos-lazy-containers-tests: src/lib_lazy_containers/test
 tezos-micheline-rewriting: src/lib_benchmark/lib_micheline_rewriting, src/lib_benchmark/lib_micheline_rewriting/test
@@ -201,12 +216,14 @@ tezos-protocol-024-PtTALLiN: src/proto_024_PtTALLiN/lib_parameters, src/proto_02
 tezos-protocol-025-PsUshuai: src/proto_025_PsUshuai/lib_parameters, src/proto_025_PsUshuai/lib_protocol
 tezos-protocol-026-PtUSHuai: src/proto_026_PtUSHuai/lib_parameters, src/proto_026_PtUSHuai/lib_protocol
 tezos-protocol-026-PtUSHuai-tests: src/proto_026_PtUSHuai/lib_protocol/test/integration, src/proto_026_PtUSHuai/lib_protocol/test/integration/consensus, src/proto_026_PtUSHuai/lib_protocol/test/integration/gas, src/proto_026_PtUSHuai/lib_protocol/test/integration/michelson, src/proto_026_PtUSHuai/lib_protocol/test/integration/operations, src/proto_026_PtUSHuai/lib_protocol/test/integration/validate, src/proto_026_PtUSHuai/lib_protocol/test/pbt, src/proto_026_PtUSHuai/lib_protocol/test/regression, src/proto_026_PtUSHuai/lib_protocol/test/unit
+tezos-protocol-027-PtVienna: src/proto_027_PtVienna/lib_parameters, src/proto_027_PtVienna/lib_protocol
+tezos-protocol-027-PtVienna-tests: src/proto_027_PtVienna/lib_protocol/test/integration, src/proto_027_PtVienna/lib_protocol/test/integration/consensus, src/proto_027_PtVienna/lib_protocol/test/integration/gas, src/proto_027_PtVienna/lib_protocol/test/integration/michelson, src/proto_027_PtVienna/lib_protocol/test/integration/operations, src/proto_027_PtVienna/lib_protocol/test/integration/validate, src/proto_027_PtVienna/lib_protocol/test/pbt, src/proto_027_PtVienna/lib_protocol/test/regression, src/proto_027_PtVienna/lib_protocol/test/unit
 tezos-protocol-alpha: src/proto_alpha/lib_parameters, src/proto_alpha/lib_protocol
 tezos-protocol-alpha-tests: src/proto_alpha/lib_protocol/test/integration, src/proto_alpha/lib_protocol/test/integration/consensus, src/proto_alpha/lib_protocol/test/integration/gas, src/proto_alpha/lib_protocol/test/integration/michelson, src/proto_alpha/lib_protocol/test/integration/operations, src/proto_alpha/lib_protocol/test/integration/validate, src/proto_alpha/lib_protocol/test/pbt, src/proto_alpha/lib_protocol/test/regression, src/proto_alpha/lib_protocol/test/unit
 tezos-protocol-demo-counter: src/proto_demo_counter/lib_protocol
 tezos-protocol-demo-noops: src/proto_demo_noops/lib_protocol
 tezos-protocol-genesis: src/proto_genesis/lib_protocol
-tezos-sc-rollup-node-test: src/proto_026_PtUSHuai/lib_sc_rollup_node/test, src/proto_alpha/lib_sc_rollup_node/test
+tezos-sc-rollup-node-test: src/proto_026_PtUSHuai/lib_sc_rollup_node/test, src/proto_027_PtVienna/lib_sc_rollup_node/test, src/proto_alpha/lib_sc_rollup_node/test
 tezos-scoru-wasm-regressions: src/lib_scoru_wasm/regressions
 tezos-smart-rollup-node-lib-test: src/lib_smart_rollup_node/test/
 tezos-tooling: devtools/benchmarks-tools/occupy_memory, devtools/benchmarks-tools/purge_disk_cache, devtools/gas_parameter_diff/bin, devtools/git-gas-diff/bin, src/tooling

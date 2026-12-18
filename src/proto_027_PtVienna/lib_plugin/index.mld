@@ -1,0 +1,18 @@
+{0 Octez-protocol-027-PtVienna-libs: octez protocol 027-PtVienna libraries}
+
+This is a package containing some libraries related to the Tezos 027-PtVienna protocol.
+
+It contains the following libraries:
+
+- {{!module-Tezos_027_PtVienna_test_helpers}Tezos_027_PtVienna_test_helpers}: Protocol testing framework
+- {{!module-Tezos_027_PtVienna_test_migration}Tezos_027_PtVienna_test_migration}: Protocol migration testing checks
+- {{!module-Tezos_agnostic_baker_027_PtVienna}Tezos_agnostic_baker_027_PtVienna}: Protocol specific library for the Agnostic Baker
+- {{!module-Tezos_baking_027_PtVienna}Tezos_baking_027_PtVienna}: Base library for `tezos-baker/accuser`
+- {{!module-Tezos_baking_027_PtVienna_commands}Tezos_baking_027_PtVienna_commands}: Protocol-specific commands for baking
+- {{!module-Tezos_client_027_PtVienna}Tezos_client_027_PtVienna}: Protocol specific library for `octez-client`
+- {{!module-Tezos_dal_027_PtVienna}Tezos_dal_027_PtVienna}: Protocol specific library for the Data availability Layer
+- {{!module-Tezos_layer2_utils_027_PtVienna}Tezos_layer2_utils_027_PtVienna}: Protocol specific library for Layer 2 utils
+- {{!module-Tezos_protocol_plugin_027_PtVienna}Tezos_protocol_plugin_027_PtVienna}: Protocol plugin
+- {{!module-Tezos_protocol_plugin_027_PtVienna_registerer}Tezos_protocol_plugin_027_PtVienna_registerer}: Protocol plugin registerer
+- {{!module-Tezos_smart_rollup_027_PtVienna}Tezos_smart_rollup_027_PtVienna}: Protocol specific library of helpers for `tezos-smart-rollup`
+- {{!module-Tezos_smart_rollup_layer2_027_PtVienna}Tezos_smart_rollup_layer2_027_PtVienna}: Protocol specific library for `tezos-smart-rollup`

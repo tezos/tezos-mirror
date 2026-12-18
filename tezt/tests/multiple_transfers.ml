@@ -69,6 +69,9 @@ let test_empty =
     ~uses_node:false
   @@ fun protocol ->
   let* client = Client.init_mockup ~protocol () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts ~protocol client [Constant.bootstrap1]
+  in
   let giver = Constant.bootstrap1.alias in
   let json_batch = "[]" in
   let*? transfer_proc = Client.multiple_transfers ~giver ~json_batch client in
@@ -85,6 +88,12 @@ let test_transfer_json_to_entrypoint_with_args =
     ~uses_node:false
   @@ fun protocol ->
   let* client = Client.init_mockup ~protocol () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts
+      ~protocol
+      client
+      [Constant.bootstrap1; Constant.bootstrap2; Constant.bootstrap4]
+  in
   let* big_map_entrypoints = big_map_entrypoints client ~protocol in
   let* manager = manager client ~protocol in
   let test (payer, source) =
@@ -126,6 +135,14 @@ let test_transfer_json_to_entrypoint_with_args =
   in
   Lwt_list.iter_s test [("bootstrap2", manager); ("bootstrap4", "bootstrap4")]
 
+(* The sum of the fees of the receipt printed by the client: the fee depends
+   on the size of the signature, hence on the algorithm of the key of the
+   account. The mockup has no RPC to read the operations of its head. *)
+let paid_fee receipt =
+  String.split_on_char '\n' receipt
+  |> List.filter_map (fun line -> line =~* rex "Fee to the baker: ꜩ([0-9.]+)")
+  |> List.fold_left (fun total fee -> Tez.(total + parse_floating fee)) Tez.zero
+
 (* Test a multiple transfers to implicit accounts, with implicit
    accounts or a manager contract as source as per parametrization. *)
 let test_multiple_transfer =
@@ -136,6 +153,21 @@ let test_multiple_transfer =
     ~uses_node:false
   @@ fun protocol ->
   let* client = Client.init_mockup ~protocol () in
+  let* switched =
+    Stateful_switch.maybe_switch_accounts_keys
+      ~protocol
+      client
+      [Constant.bootstrap2; Constant.bootstrap4]
+  in
+  let bootstrap4 =
+    match switched with
+    | [_; bootstrap4] -> bootstrap4
+    | _ -> Test.fail "unexpected number of accounts switched"
+  in
+  (* The account stays implicit when the key of the account is unchanged. *)
+  let bootstrap4_is_implicit =
+    String.equal bootstrap4.public_key Constant.bootstrap4.public_key
+  in
   let* manager = manager client ~protocol in
   let test (payer, source) =
     let* balance_source = Client.get_balance_for ~account:source client in
@@ -163,7 +195,10 @@ let test_multiple_transfer =
         ]
       |> JSON.encode_u
     in
-    let*! () = Client.multiple_transfers ~giver:source ~json_batch client in
+    let* receipt =
+      Process.check_and_read_stdout
+        (Client.multiple_transfers ~giver:source ~json_batch client).value
+    in
     let* new_balance_source = Client.get_balance_for ~account:source client in
     let* new_balance_bootstrap1 =
       Client.get_balance_for ~account:Constant.bootstrap1.alias client
@@ -172,13 +207,16 @@ let test_multiple_transfer =
       Client.get_balance_for ~account:Constant.bootstrap3.alias client
     in
     let source_fee =
-      if payer = source then
-        match protocol with
-        | Protocol.Alpha -> Tez.of_mutez_int 0_000_835
-        | Protocol.U025 -> Tez.of_mutez_int 0_000_835
-        | Protocol.U026 -> Tez.of_mutez_int 0_000_835
-        | Protocol.T024 -> Tez.of_mutez_int 0_000_835
-        | Protocol.S023 -> Tez.of_mutez_int 0_000_835
+      if payer = source then (
+        let fee = paid_fee receipt in
+        (* The fee of an implicit signature. *)
+        (if bootstrap4_is_implicit then
+           Check.(
+             (Tez.to_mutez fee = 835)
+               int
+               ~__LOC__
+               ~error_msg:"Expected the fee of the batch to be %R mutez, got %L")) ;
+        fee)
       else Tez.zero
     in
     Check.(

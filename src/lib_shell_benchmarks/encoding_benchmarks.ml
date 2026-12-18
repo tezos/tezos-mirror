@@ -49,6 +49,7 @@ struct
     | Tezos_crypto.Signature.P256 -> "p256"
     | Tezos_crypto.Signature.Bls -> "bls"
     | Tezos_crypto.Signature.Mldsa44 -> "mldsa44"
+    | Tezos_crypto.Signature.Slhdsa -> "slhdsa"
     | Tezos_crypto.Signature.Bls48 -> "bls48"
 
   module Sampler = Crypto_samplers.Make_finite_key_pool (struct
@@ -237,9 +238,33 @@ module Mldsa44 = Make_signature_encoding_benchmarks (struct
   let algo = Tezos_crypto.Signature.Mldsa44
 end)
 
+module Slhdsa = Make_signature_encoding_benchmarks (struct
+  let algo = Tezos_crypto.Signature.Slhdsa
+end)
+
 module Bls48 = Make_signature_encoding_benchmarks (struct
   let algo = Tezos_crypto.Signature.Bls48
 end)
+
+(* The binary encoding of a tz7 public key does not check its point, so
+   [DECODING_PUBLIC_KEY_bls48] does not cover the check: it has a model of its
+   own. *)
+let bls48_public_key_check =
+  fixed_size_shared
+    ~name:"CHECK_PUBLIC_KEY_bls48"
+    ~generator:Bls48.Sampler.pk
+    ~make_bench:(fun generator () ->
+      match generator () with
+      | Tezos_crypto.Signature.Bls48 pk ->
+          let closure () =
+            ignore (Tezos_crypto.Signature.Bls48.check_public_key pk)
+          in
+          Generator.Plain {workload = (); closure}
+      | Ed25519 _ | Secp256k1 _ | P256 _ | Bls _ | Mldsa44 _ | Slhdsa _ ->
+          invalid_arg "CHECK_PUBLIC_KEY_bls48: not a tz7 public key")
+    ()
+
+let () = Registration.register_simple_with_num bls48_public_key_check
 
 let chain_id_encoding =
   make_encode_fixed_size

@@ -9252,12 +9252,17 @@ val simple_encode : 'a encoding -> 'a -> string
     [Environment.Ed25519.Public_key_hash]. *)
 type data = ..
 
-(** Register a new encoding. The function might raise [Invalid_arg] if
-    the provided [prefix] overlaps with a previously registered
-    prefix. The [to_raw] and [of_raw] are the ad-hoc
+(** Register a new encoding. The [to_raw] and [of_raw] are the ad-hoc
     serialisation/deserialisation for the data. The [wrap] should wrap
     the deserialised value into the extensible sum-type [data] (see
-    the generic function [decode]). *)
+    the generic function [decode]).
+
+    @raise Invalid_argument if the encoded prefix of the new encoding is a
+    prefix of, or is prefixed by, the encoded prefix of an encoding already
+    registered with the same encoded length. Registering the same raw
+    [prefix] again with the same raw [length] is not ambiguous and is
+    accepted, even for another type. The check runs at registration, hence
+    when the protocol is loaded. *)
 val register_encoding :
   prefix:string ->
   length:int ->
@@ -9743,6 +9748,26 @@ end
 # 88 "v18.in.ml"
 
 
+  module Slhdsa : sig
+# 1 "v18/slhdsa.mli"
+(*****************************************************************************)
+(*                                                                           *)
+(* SPDX-License-Identifier: MIT                                              *)
+(* SPDX-FileCopyrightText: 2026 Trilitech <contact@trili.tech>               *)
+(*                                                                           *)
+(*****************************************************************************)
+
+(** Tezos - SLH-DSA-SHA2-128s (FIPS 205) cryptography (post-quantum,
+    stateless hash-based signatures). *)
+
+include S.SIGNATURE with type watermark := bytes
+
+(** The size of a signature, in bytes (7856). *)
+val size : int
+end
+# 90 "v18.in.ml"
+
+
   module Bls : sig
 # 1 "v18/bls.mli"
 (*****************************************************************************)
@@ -9786,7 +9811,7 @@ module Primitive : sig
   val pairing_check : (G1.t * G2.t) list -> bool
 end
 end
-# 90 "v18.in.ml"
+# 92 "v18.in.ml"
 
 
   module Bls48 : sig
@@ -9812,7 +9837,7 @@ include S.AGGREGATE_SIGNATURE with type watermark := bytes
     subgroup: it checks a key which enters a state without being used. *)
 val check_public_key : Public_key.t -> bool
 end
-# 92 "v18.in.ml"
+# 94 "v18.in.ml"
 
 
   module Ed25519 : sig
@@ -9846,7 +9871,7 @@ end
 
 include S.SIGNATURE with type watermark := bytes
 end
-# 94 "v18.in.ml"
+# 96 "v18.in.ml"
 
 
   module Secp256k1 : sig
@@ -9880,7 +9905,7 @@ end
 
 include S.SIGNATURE with type watermark := bytes
 end
-# 96 "v18.in.ml"
+# 98 "v18.in.ml"
 
 
   module P256 : sig
@@ -9914,7 +9939,7 @@ end
 
 include S.SIGNATURE with type watermark := bytes
 end
-# 98 "v18.in.ml"
+# 100 "v18.in.ml"
 
 
   module Chain_id : sig
@@ -9946,7 +9971,7 @@ end
 
 include S.HASH
 end
-# 100 "v18.in.ml"
+# 102 "v18.in.ml"
 
 
   module Signature : sig
@@ -9983,6 +10008,7 @@ type public_key_hash =
   | P256 of P256.Public_key_hash.t
   | Bls of Bls.Public_key_hash.t
   | Mldsa44 of Mldsa44.Public_key_hash.t
+  | Slhdsa of Slhdsa.Public_key_hash.t
   | Bls48 of Bls48.Public_key_hash.t
 
 type public_key =
@@ -9991,6 +10017,7 @@ type public_key =
   | P256 of P256.Public_key.t
   | Bls of Bls.Public_key.t
   | Mldsa44 of Mldsa44.Public_key.t
+  | Slhdsa of Slhdsa.Public_key.t
   | Bls48 of Bls48.Public_key.t
 
 type watermark =
@@ -10005,12 +10032,14 @@ type signature =
   | P256 of P256.t
   | Bls of Bls.t
   | Mldsa44 of Mldsa44.t
+  | Slhdsa of Slhdsa.t
   | Bls48 of Bls48.t
   | Unknown of Bytes.t
 
 type prefix =
   | Bls_prefix of Bytes.t
   | Mldsa44_prefix of Bytes.t
+  | Slhdsa_prefix of Bytes.t
   | Bls48_prefix of Bytes.t
 
 include
@@ -10023,14 +10052,17 @@ include
 
 val size : t -> int
 
-val pop_verify : Bls.Public_key.t -> Bytes.t -> bool
+(** [pop_verify pk ?msg proof] checks that [proof] is a BLS proof of
+    possession of the secret key of [pk] over [msg], or over [pk] itself
+    when [msg] is not given. *)
+val pop_verify : Bls.Public_key.t -> ?msg:Bytes.t -> Bytes.t -> bool
 
 (** [pop_verify_bls48 pk ?msg proof] checks that [proof] is a proof of
     possession of the secret key of the BLS48-581 public key [pk] over the
     raw bytes [msg], or over [pk] itself when [msg] is not given. *)
 val pop_verify_bls48 : Bls48.Public_key.t -> ?msg:Bytes.t -> Bytes.t -> bool
 end
-# 102 "v18.in.ml"
+# 104 "v18.in.ml"
 
 
   module Block_hash : sig
@@ -10063,7 +10095,7 @@ end
 (** Blocks hashes / IDs. *)
 include S.HASH
 end
-# 104 "v18.in.ml"
+# 106 "v18.in.ml"
 
 
   module Operation_hash : sig
@@ -10096,7 +10128,7 @@ end
 (** Operations hashes / IDs. *)
 include S.HASH
 end
-# 106 "v18.in.ml"
+# 108 "v18.in.ml"
 
 
   module Operation_list_hash : sig
@@ -10129,7 +10161,7 @@ end
 (** Blocks hashes / IDs. *)
 include S.MERKLE_TREE with type elt = Operation_hash.t
 end
-# 108 "v18.in.ml"
+# 110 "v18.in.ml"
 
 
   module Operation_list_list_hash : sig
@@ -10162,7 +10194,7 @@ end
 (** Blocks hashes / IDs. *)
 include S.MERKLE_TREE with type elt = Operation_list_hash.t
 end
-# 110 "v18.in.ml"
+# 112 "v18.in.ml"
 
 
   module Protocol_hash : sig
@@ -10195,7 +10227,7 @@ end
 (** Protocol hashes / IDs. *)
 include S.HASH
 end
-# 112 "v18.in.ml"
+# 114 "v18.in.ml"
 
 
   module Context_hash : sig
@@ -10248,7 +10280,7 @@ end
 
 type version = Version.t
 end
-# 114 "v18.in.ml"
+# 116 "v18.in.ml"
 
 
   module Account_hash : sig
@@ -10289,6 +10321,25 @@ val is_tz5 : t -> bool
     key. *)
 val is_tz7 : t -> bool
 
+(** [is_tza h] is [true] iff [h] identifies a tza (counterfactual)
+    account rather than a tz1..tz7 (public-key-hash-backed) one. *)
+val is_tza : t -> bool
+
+(** [to_pkh_opt h] is the underlying public key hash for tz1..tz7
+    accounts and [None] for tza accounts. The blessed class dispatcher
+    for code paths that genuinely behave differently on the two classes
+    (e.g. Michelson's [IS_IMPLICIT_ACCOUNT], whose [key_hash] result
+    type cannot represent a tza account); prefer it over
+    {!Forbidden.to_pkh} wherever a [None] case makes sense. *)
+val to_pkh_opt : t -> Signature.Public_key_hash.t option
+
+(** [hash_tza bytes_list] is the account hash of the tza account whose
+    authentication-policy commitment is the concatenation of
+    [bytes_list]: a 20-byte Blake2b digest, as for tz1..tz7 public key
+    hashes. The protocol passes
+    [[keyring_code_hash; initial_storage_bytes; salt]]. *)
+val hash_tza : bytes list -> t
+
 type error += Account_hash_invalid_notation of string (* `Permanent *)
 
 module Map : sig
@@ -10302,6 +10353,10 @@ module Set : sig
 
   val encoding : t Data_encoding.t
 end
+
+(** [of_pkh pkh] is the implicit account whose manager key hashes to [pkh].
+    Total: every public key hash is an account hash. *)
+val of_pkh : Signature.Public_key_hash.t -> t
 
 (* Usage of the functions in the [Forbidden] module SHOULD be avoided.
    If it seems unavoidable, their use MUST be indicated with a
@@ -10323,7 +10378,7 @@ module Path : sig
   val to_path : t -> string list -> string list
 end
 end
-# 116 "v18.in.ml"
+# 118 "v18.in.ml"
 
 
   module Sapling : sig
@@ -10478,7 +10533,7 @@ module Verification : sig
   val final_check : t -> UTXO.transaction -> string -> bool
 end
 end
-# 118 "v18.in.ml"
+# 120 "v18.in.ml"
 
 
   module Timelock : sig
@@ -10539,7 +10594,7 @@ val open_chest : chest -> chest_key -> time:int -> opening_result
     Used for gas accounting*)
 val get_plaintext_size : chest -> int
 end
-# 120 "v18.in.ml"
+# 122 "v18.in.ml"
 
 
   module Vdf : sig
@@ -10627,7 +10682,7 @@ val prove : discriminant -> challenge -> difficulty -> result * proof
     @raise Invalid_argument when inputs are invalid *)
 val verify : discriminant -> challenge -> difficulty -> result -> proof -> bool
 end
-# 122 "v18.in.ml"
+# 124 "v18.in.ml"
 
 
   module Micheline : sig
@@ -10687,7 +10742,7 @@ val annotations : ('l, 'p) node -> string list
 
 val strip_locations : (_, 'p) node -> 'p canonical
 end
-# 124 "v18.in.ml"
+# 126 "v18.in.ml"
 
 
   module Block_header : sig
@@ -10744,7 +10799,7 @@ type t = {shell : shell_header; protocol_data : bytes}
 
 include S.HASHABLE with type t := t and type hash := Block_hash.t
 end
-# 126 "v18.in.ml"
+# 128 "v18.in.ml"
 
 
   module Bounded : sig
@@ -10893,7 +10948,7 @@ module Int8 (B : BOUNDS with type ocaml_type := int) :
 module Uint8 (B : BOUNDS with type ocaml_type := int) :
   S with type ocaml_type := int
 end
-# 128 "v18.in.ml"
+# 130 "v18.in.ml"
 
 
   module Fitness : sig
@@ -10927,7 +10982,7 @@ end
     compared in a lexicographical order (longer list are greater). *)
 include S.T with type t = bytes list
 end
-# 130 "v18.in.ml"
+# 132 "v18.in.ml"
 
 
   module Operation : sig
@@ -10971,7 +11026,7 @@ type t = {shell : shell_header; proto : bytes}
 
 include S.HASHABLE with type t := t and type hash := Operation_hash.t
 end
-# 132 "v18.in.ml"
+# 134 "v18.in.ml"
 
 
   module Context : sig
@@ -11608,7 +11663,7 @@ module Cache :
      and type key = cache_key
      and type value = cache_value
 end
-# 134 "v18.in.ml"
+# 136 "v18.in.ml"
 
 
   module Updater : sig
@@ -12144,7 +12199,7 @@ end
     not complete until [init] in invoked. *)
 val activate : Context.t -> Protocol_hash.t -> Context.t Lwt.t
 end
-# 136 "v18.in.ml"
+# 138 "v18.in.ml"
 
 
   module RPC_context : sig
@@ -12298,7 +12353,7 @@ val make_opt_call3 :
   'i ->
   'o option shell_tzresult Lwt.t
 end
-# 138 "v18.in.ml"
+# 140 "v18.in.ml"
 
 
   module Context_binary : sig
@@ -12341,7 +12396,7 @@ module Tree :
 
 val make_empty_context : ?root:string -> unit -> t
 end
-# 140 "v18.in.ml"
+# 142 "v18.in.ml"
 
 
   module Plonk : sig
@@ -12460,7 +12515,7 @@ val scalar_array_encoding : scalar array Data_encoding.t
     on the given [inputs] according to the [public_parameters]. *)
 val verify : public_parameters -> verifier_inputs -> proof -> bool
 end
-# 142 "v18.in.ml"
+# 144 "v18.in.ml"
 
 
   module Dal : sig
@@ -12615,7 +12670,7 @@ val share_is_trap :
   traps_fraction:Q.t ->
   (bool, [> `Decoding_error]) Result.t
 end
-# 144 "v18.in.ml"
+# 146 "v18.in.ml"
 
 
   module Skip_list : sig
@@ -12847,7 +12902,7 @@ module Make (_ : sig
   val basis : int
 end) : S
 end
-# 146 "v18.in.ml"
+# 148 "v18.in.ml"
 
 
   module Smart_rollup : sig
@@ -12904,7 +12959,7 @@ module Inbox_hash : S.HASH
 (** Smart rollup merkelized payload hashes' hash *)
 module Merkelized_payload_hashes_hash : S.HASH
 end
-# 148 "v18.in.ml"
+# 150 "v18.in.ml"
 
 
   module Wasm_2_0_0 : sig
@@ -13017,7 +13072,7 @@ val wasm_pvm_machine :
       and type state = wasm_pvm_machine_state
       and type proof = wasm_pvm_machine_proof)
 end
-# 150 "v18.in.ml"
+# 152 "v18.in.ml"
 
 
   module Riscv : sig
@@ -13080,6 +13135,6 @@ val bytes_to_output_proof : bytes -> (output_proof, string) result
 
 val get_current_level : state -> int32 option Lwt.t
 end
-# 152 "v18.in.ml"
+# 154 "v18.in.ml"
 
 end

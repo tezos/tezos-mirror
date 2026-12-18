@@ -24,10 +24,33 @@
 (*                                                                           *)
 (*****************************************************************************)
 
+(* The mutexes of the wallet locks of this process, by wallet directory.
+   [lockf] locks belong to a process: two wallets of the same process on the
+   same directory would both hold the lock file at once (and closing either
+   descriptor would release both), so they also share a mutex. This table is
+   global mutable state, which the coding guidelines avoid: here it cannot
+   be otherwise, as what it mirrors (the [lockf] locks) is itself global to
+   the process. *)
+let lock_mutexes : (string, Lwt_mutex.t) Stdlib.Hashtbl.t =
+  Stdlib.Hashtbl.create 3
+
+let lock_mutex_of_dir base_dir =
+  let dir =
+    if Filename.is_relative base_dir then
+      Filename.concat (Sys.getcwd ()) base_dir
+    else base_dir
+  in
+  (* Resolve symbolic links and [..] when the directory exists. *)
+  let dir = try Unix.realpath dir with Unix.Unix_error _ -> dir in
+  match Stdlib.Hashtbl.find_opt lock_mutexes dir with
+  | Some m -> m
+  | None ->
+      let m = Lwt_mutex.create () in
+      Stdlib.Hashtbl.replace lock_mutexes dir m ;
+      m
+
 class unix_wallet ~base_dir ~password_filename : Client_context.wallet =
   object (self)
-    val lock_mutex = Lwt_mutex.create ()
-
     method load_passwords =
       match password_filename with
       | None -> None
@@ -52,14 +75,20 @@ class unix_wallet ~base_dir ~password_filename : Client_context.wallet =
 
     method with_lock : type a. (unit -> a Lwt.t) -> a Lwt.t =
       fun f ->
-        Lwt_mutex.with_lock lock_mutex (fun () ->
-            let open Lwt_syntax in
+        let open Lwt_syntax in
+        (* The directory exists before its mutex is looked up, so that the
+           same directory always resolves to the same mutex. *)
+        let* () = Lwt_utils_unix.create_dir base_dir in
+        Lwt_mutex.with_lock (lock_mutex_of_dir base_dir) (fun () ->
             let unlock fd =
               let fd = Lwt_unix.unix_file_descr fd in
               Unix.lockf fd Unix.F_ULOCK 0 ;
               Unix.close fd
             in
             let lock () =
+              (* The lock file lives in the base directory, which may not
+                 exist yet (e.g. on the first write to a fresh wallet). *)
+              let* () = Lwt_utils_unix.create_dir base_dir in
               let* fd =
                 Lwt_unix.openfile
                   (Filename.concat base_dir "wallet_lock")
@@ -67,20 +96,17 @@ class unix_wallet ~base_dir ~password_filename : Client_context.wallet =
                   0o644
               in
               let* () = Lwt_unix.lockf fd Unix.F_LOCK 0 in
-              let sighandler =
-                Lwt_unix.on_signal Sys.sigint (fun _s -> unlock fd)
-              in
-              Lwt.return (fd, sighandler)
+              Lwt.return fd
             in
-            let* fd, sh = lock () in
-            (* catch might be useless if f always uses the error monad *)
-            let* res =
-              Lwt.finalize f (fun () ->
-                  unlock fd ;
-                  Lwt.return_unit)
-            in
-            Lwt_unix.disable_signal_handler sh ;
-            Lwt.return res)
+            let* fd = lock () in
+            (* Released once, when [f] ends (also when it fails or is
+               canceled), and by the system when the process exits. No
+               handler of [SIGINT] releases it: [f] may still run after the
+               signal (e.g. while writing the record of a one-time key),
+               and another process must not take the lock meanwhile. *)
+            Lwt.finalize f (fun () ->
+                unlock fd ;
+                Lwt.return_unit))
 
     method load : type a.
         string -> default:a -> a Data_encoding.encoding -> a tzresult Lwt.t =
@@ -104,9 +130,13 @@ class unix_wallet ~base_dir ~password_filename : Client_context.wallet =
                 (Printexc.to_string e)
           | data -> return data
 
-    method write : type a.
-        string -> a -> a Data_encoding.encoding -> unit tzresult Lwt.t =
-      fun alias_name list encoding ->
+    method private write_file : type a.
+        durable:bool ->
+        string ->
+        a ->
+        a Data_encoding.encoding ->
+        unit tzresult Lwt.t =
+      fun ~durable alias_name list encoding ->
         let open Lwt_result_syntax in
         trace_eval (fun () ->
             error_of_fmt "could not write the %s alias file." alias_name)
@@ -117,12 +147,33 @@ class unix_wallet ~base_dir ~password_filename : Client_context.wallet =
                let content = Data_encoding.Json.to_string ~minify:false json in
                let*! res =
                  Lwt_utils_unix.with_atomic_open_out ~overwrite:true filename
-                 @@ fun chan -> Lwt_utils_unix.write_string chan content
+                 @@ fun chan ->
+                 let*! () = Lwt_utils_unix.write_string chan content in
+                 if durable then Lwt_unix.fsync chan else Lwt.return_unit
                in
                match res with
-               | Ok x -> return x
+               | Ok () ->
+                   if durable then
+                     (* The renaming of the file is durable once its
+                        directory is. *)
+                     let*! dir = Lwt_unix.openfile base_dir [Unix.O_RDONLY] 0 in
+                     let*! () =
+                       Lwt.finalize
+                         (fun () -> Lwt_unix.fsync dir)
+                         (fun () -> Lwt_unix.close dir)
+                     in
+                     return_unit
+                   else return_unit
                | Error {unix_code; caller; arg; _} ->
                    tzfail (Exn (Unix.Unix_error (unix_code, caller, arg))))
+
+    method write : type a.
+        string -> a -> a Data_encoding.encoding -> unit tzresult Lwt.t =
+      self#write_file ~durable:false
+
+    method write_durable : type a.
+        string -> a -> a Data_encoding.encoding -> unit tzresult Lwt.t =
+      self#write_file ~durable:true
 
     method last_modification_time : string -> float option tzresult Lwt.t =
       let open Lwt_result_syntax in

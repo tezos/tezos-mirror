@@ -28,6 +28,7 @@
     "blocks_per_cycle": 200,
     "blocks_per_commitment": 25,
     "nonce_revelation_threshold": 50,
+    "governance_model": "full",
     "cycles_per_voting_period": 1,
     "hard_gas_limit_per_operation": "1040000",
     "hard_gas_limit_per_block": "3328000",

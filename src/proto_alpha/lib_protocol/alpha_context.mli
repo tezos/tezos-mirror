@@ -953,6 +953,9 @@ module Constants : sig
       dal_rewards_weight : int;
     }
 
+    (** See {!Constants_parametric_repr.governance_model}. *)
+    type governance_model = Full | Compact
+
     type t = {
       consensus_rights_delay : int;
       blocks_preservation_cycles : int;
@@ -961,6 +964,7 @@ module Constants : sig
       blocks_per_cycle : int32;
       blocks_per_commitment : int32;
       nonce_revelation_threshold : int32;
+      governance_model : governance_model;
       cycles_per_voting_period : int32;
       hard_gas_limit_per_operation : Gas.Arith.integral;
       hard_gas_limit_per_block : Gas.Arith.integral;
@@ -1057,6 +1061,10 @@ module Constants : sig
   val blocks_per_commitment : context -> int32
 
   val nonce_revelation_threshold : context -> int32
+
+  (** Governance model of the current protocol, see
+      {!Parametric.governance_model}. *)
+  val governance_model : context -> Parametric.governance_model
 
   val cycles_per_voting_period : context -> int32
 

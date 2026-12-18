@@ -38,6 +38,12 @@ let test_origination_call =
     ~tags:[Tag.layer1; "client"; "michelson"]
   @@ fun protocol ->
   let* _node, client = Client.init_with_protocol `Client ~protocol () in
+  let* () =
+    Stateful_switch.maybe_switch_accounts
+      ~protocol
+      client
+      [Constant.bootstrap1; Constant.bootstrap2]
+  in
   Log.info "Contract origination" ;
   let _alias, process =
     Client.spawn_originate_contract_at
@@ -71,11 +77,13 @@ let test_origination_call =
   let* op_hashes =
     Client.RPC.call client (RPC.get_chain_block_operation_hashes ())
   in
-  Check.(
-    (List.flatten op_hashes = [operation_hash])
-      (list string)
-      ~__LOC__
-      ~error_msg:"Expected operation hash %R, got %L") ;
+  (* The block may hold other operations, such as attestations. *)
+  Check.list_mem
+    Check.string
+    ~__LOC__
+    operation_hash
+    (List.flatten op_hashes)
+    ~error_msg:"Expected %L to be in the list of operation hashes %R" ;
   Log.info "Contract call" ;
   let process =
     Client.spawn_call

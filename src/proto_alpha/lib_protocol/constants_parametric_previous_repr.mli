@@ -215,6 +215,11 @@ type issuance_weights = {
   dal_rewards_weight : int;
 }
 
+(** Sequence of voting periods after a winning proposal.
+    - [Full]: Exploration, Cooldown, Promotion, Adoption.
+    - [Compact]: Promotion, Adoption (skips Exploration and Cooldown). *)
+type governance_model = Full | Compact
+
 type t = {
   consensus_rights_delay : int;
   (* Number of past cycles about which the protocol hints the shell that it should
@@ -225,6 +230,7 @@ type t = {
   blocks_per_cycle : int32;
   blocks_per_commitment : int32;
   nonce_revelation_threshold : int32;
+  governance_model : governance_model;
   cycles_per_voting_period : int32;
   hard_gas_limit_per_operation : Gas_limit_repr.Arith.integral;
   hard_gas_limit_per_block : Gas_limit_repr.Arith.integral;
@@ -255,7 +261,7 @@ type t = {
   percentage_of_frozen_deposits_slashed_per_double_baking : Percentage.t;
   max_slashing_per_block : Percentage.t;
   max_slashing_threshold : Ratio_repr.t;
-  testnet_dictator : Implicit_account_repr.t option;
+  testnet_dictator : Signature.Public_key_hash.t option;
   initial_seed : State_hash.t option;
   cache_script_size : int;
   (* in bytes *)
@@ -280,9 +286,6 @@ type t = {
   zk_rollup : zk_rollup;
   adaptive_issuance : adaptive_issuance;
   direct_ticket_spending_enable : bool;
-  (* attestation aggregation feature flag *)
-  aggregate_attestation : bool;
-  allow_tz4_delegate_enable : bool;
   (* Portion of tz4 bakers required to activate all bakers attest *)
   all_bakers_attest_activation_threshold : Ratio_repr.t;
   (* Native contracts feature flag *)
@@ -292,17 +295,34 @@ type t = {
      When true: use deterministic SWRR precomputed selections
      When false: fall back to legacy alias sampler (Sampler)
 
-     Migration safety:
-     - Can be toggled between cycles without breaking consensus
-     - Both systems maintain independent state (no conflicts)
-     - Smooth protocol upgrade path from alias sampler to deterministic selection
+     Turning it on (at a protocol migration): the cycles whose rights were
+     already selected with the alias sampler keep it, and SWRR selects the
+     bakers of the cycles selected afterwards.
 
-     Toggling behavior:
-     - Disabled → Enabled: SWRR is used to compute future cycles instead of alias; 
-     already computed cycles with alias are used until then. *)
+     Until a protocol with the flag on is active on mainnet, the code must
+     work with the flag both on and off, even if alpha sets it to true: it can
+     still be set back to false if needed.
+
+     Turning it off is not supported once a protocol with the flag on is
+     active on mainnet: the following protocols must keep the flag true. A
+     protocol that turns it off must handle the following at its migration,
+     and its tests must cover the transition:
+     - The cycles whose rights were already selected with SWRR have no alias
+       sampler state ([Storage.Delegate_sampler_state]). With the flag off,
+       [Delegate_sampler.baking_rights_owner] reads it for these cycles and
+       fails with a missing key, and so does everything that calls it: block
+       validation, the attesting rights, and the DAL shard assignment, in the
+       protocol and in the plugin's RPCs. No block can be validated.
+     - The SWRR credits ([Storage.Stake.SWRR_credits]) are never removed:
+       they keep the values of the last cycle selected with SWRR. If a later
+       protocol turns the flag back on, its first selection starts from these
+       stale credits, unless a migration removes them. *)
   swrr_new_baker_lottery_enable : bool;
-  (* Tz5 ML-DSA-44 account feature flag *)
-  tz5_account_enable : bool;
+  (* Tz7 BLS48-581 account feature flag: tz7 accounts, and BLS48-581 keys,
+     key hashes and signatures in Michelson *)
+  tz7_account_enable : bool;
+  (* Tz7 BLS48-581 consensus and companion keys feature flag *)
+  tz7_consensus_key_enable : bool;
 }
 
 val encoding : t Data_encoding.encoding

@@ -1711,7 +1711,7 @@ function source_commit_03_fix_alpha_raw_context_stabilise() {
 
   # Step 3: Escape patched code for perl regex substitution
   # This escapes special regex characters to make the text safe for perl -pe
-  escaped_prepare_first_block=$(printf '%s\n' "$prepare_first_block_patched" | sed 's/[`~!@#$%^&*()-_=+{}\|;:",<.>/?]/\\&/g')
+  escaped_prepare_first_block=$(printf '%s\n' "$prepare_first_block_patched" | sed 's/[`~!@#$%^&*()_=+{}\|;:",<.>/?-]/\\&/g')
 
   # Step 4: Replace alpha predecessor stitching section with patched code
   perl -0777 -pe "s/${start_predecessor}.*${end_predecessor}/${escaped_prepare_first_block}/s" -i "${proto_dir}/lib_protocol/raw_context.ml"
@@ -1744,7 +1744,7 @@ function source_commit_03_fix_alpha_raw_context_stabilise() {
   prepare_first_block_patched=$(echo "${prepare_first_block}" | sed "s/${self_variant} stitching/alpha predecessor stitching/g")
   # shellcheck disable=SC2001
   prepare_first_block_patched=$(echo "${prepare_first_block_patched}" | sed "s/${self_variant}/${predecessor_variant}/g")
-  escaped_prepare_first_block=$(printf '%s\n' "$prepare_first_block_patched" | sed 's/[`~!@#$%^&*()-_=+{}\|;:",<.>/?]/\\&/g')
+  escaped_prepare_first_block=$(printf '%s\n' "$prepare_first_block_patched" | sed 's/[`~!@#$%^&*()_=+{}\|;:",<.>/?-]/\\&/g')
   perl -0777 -pe "s/${start_predecessor}.*${end_predecessor}/${escaped_prepare_first_block}/s" -i "${proto_dir}/lib_protocol/init_storage.ml"
   ocamlformat -i "${proto_dir}/lib_protocol/init_storage.ml"
 

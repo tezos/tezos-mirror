@@ -869,6 +869,72 @@ let test_voting ~from_protocol ~(to_protocol : target_protocol) ~loser_protocols
       let* () = Demo_client.bake client in
       check_protocols client (to_protocol_hash, to_protocol_hash)
 
+let test_compact_vote_after_migration_026_to_027 () =
+  let migrate_from = Protocol.U026 in
+  let migrate_to = Protocol.V027 in
+  Test.register
+    ~__FILE__
+    ~title:"migration from U026 to V027 activates compact governance"
+    ~tags:[team; "amendment"; "migration"; "compact_governance"]
+  @@ fun () ->
+  let blocks_per_cycle = 4 in
+  let* parameter_file =
+    Protocol.write_parameter_file
+      ~base:(Right (migrate_from, None))
+      [
+        (["blocks_per_cycle"], `Int blocks_per_cycle);
+        (["nonce_revelation_threshold"], `Int 2);
+        (["cycles_per_voting_period"], `Int 1);
+        (["tolerated_inactivity_period"], `Int 3);
+      ]
+  in
+  (* Migrate at the end of the first, empty Proposal period. *)
+  let* client, _node =
+    Protocol_migration.user_migratable_node_init
+      ~migration_level:blocks_per_cycle
+      ~migrate_to
+      ()
+  in
+  let* () =
+    Client.activate_protocol ~protocol:migrate_from ~parameter_file client
+  in
+  let bake n = repeat n (fun () -> Client.bake_for_and_wait client) in
+  let* () = bake (blocks_per_cycle - 1) in
+  let v027 = Protocol.hash migrate_to in
+  let* () = check_protocols client (Protocol.hash migrate_from, v027) in
+  let* () = bake 1 in
+  let* () = check_protocols client (v027, v027) in
+  let check_period index kind =
+    check_current_period
+      client
+      {
+        index;
+        kind;
+        start_position = index * blocks_per_cycle;
+        position = 0;
+        remaining = blocks_per_cycle - 1;
+      }
+  in
+  let* () = check_period 1 Proposal in
+  let proto_hash = Protocol.demo_counter_hash in
+  let* () = Client.submit_proposals ~proto_hash client in
+  let* () = bake blocks_per_cycle in
+  (* Compact governance skips Exploration and Cooldown. *)
+  let* () = check_period 2 Promotion in
+  let* () = check_current_proposal client proto_hash in
+  let* () =
+    Lwt_list.iter_s
+      (fun key -> Client.submit_ballot ~key ~proto_hash Yay client)
+      Protocol_migration.all_bootstrap_keys
+  in
+  let* () = bake blocks_per_cycle in
+  let* () = check_period 3 Adoption in
+  let* () = check_current_proposal client proto_hash in
+  let* () = bake (blocks_per_cycle - 1) in
+  let* () = check_protocols client (v027, proto_hash) in
+  let* () = Demo_client.bake client in
+  check_protocols client (proto_hash, proto_hash)
+
 let test_user_activated_protocol_override_baker_vote ~from_protocol ~to_protocol
     =
   Test.register

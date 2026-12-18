@@ -139,6 +139,15 @@ let bls48_prove_possession =
       root / "bls48_prove_possession"
       /: Tezos_crypto.Signature.Public_key_hash.rpc_arg)
 
+let key_proof =
+  Tezos_rpc.Service.post_service
+    ~description:"Prove possession of a key for a specific chain and account"
+    ~query
+    ~input:Client_keys.key_proof_subject_encoding
+    ~output:Signer_messages.Sign.Response.encoding
+    Tezos_rpc.Path.(
+      root / "key_proof" /: Tezos_crypto.Signature.Public_key_hash.rpc_arg)
+
 let public_key =
   Tezos_rpc.Service.get_service
     ~description:"Retrieve the public key of a given remote key"

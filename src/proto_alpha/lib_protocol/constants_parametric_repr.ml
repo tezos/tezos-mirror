@@ -285,6 +285,8 @@ type issuance_weights = {
   dal_rewards_weight : int;
 }
 
+type governance_model = Full | Compact
+
 type t = {
   consensus_rights_delay : int;
   blocks_preservation_cycles : int;
@@ -293,6 +295,7 @@ type t = {
   blocks_per_cycle : int32;
   blocks_per_commitment : int32;
   nonce_revelation_threshold : int32;
+  governance_model : governance_model;
   cycles_per_voting_period : int32;
   hard_gas_limit_per_operation : Gas_limit_repr.Arith.integral;
   hard_gas_limit_per_block : Gas_limit_repr.Arith.integral;
@@ -601,6 +604,9 @@ let issuance_weights_encoding =
        (req "vdf_revelation_tip_weight" int31)
        (req "dal_rewards_weight" int31))
 
+let governance_model_encoding =
+  Data_encoding.string_enum [("full", Full); ("compact", Compact)]
+
 let encoding =
   let open Data_encoding in
   conv
@@ -612,6 +618,7 @@ let encoding =
           ( c.blocks_per_cycle,
             c.blocks_per_commitment,
             c.nonce_revelation_threshold,
+            c.governance_model,
             c.cycles_per_voting_period,
             c.hard_gas_limit_per_operation,
             c.hard_gas_limit_per_block,
@@ -662,6 +669,7 @@ let encoding =
              ( blocks_per_cycle,
                blocks_per_commitment,
                nonce_revelation_threshold,
+               governance_model,
                cycles_per_voting_period,
                hard_gas_limit_per_operation,
                hard_gas_limit_per_block,
@@ -714,6 +722,7 @@ let encoding =
         blocks_per_cycle;
         blocks_per_commitment;
         nonce_revelation_threshold;
+        governance_model;
         cycles_per_voting_period;
         hard_gas_limit_per_operation;
         hard_gas_limit_per_block;
@@ -766,10 +775,11 @@ let encoding =
              (req "blocks_preservation_cycles" uint8)
              (req "delegate_parameters_activation_delay" uint8)
              (req "tolerated_inactivity_period" uint8))
-          (obj8
+          (obj9
              (req "blocks_per_cycle" int32)
              (req "blocks_per_commitment" int32)
              (req "nonce_revelation_threshold" int32)
+             (req "governance_model" governance_model_encoding)
              (req "cycles_per_voting_period" int32)
              (req
                 "hard_gas_limit_per_operation"
