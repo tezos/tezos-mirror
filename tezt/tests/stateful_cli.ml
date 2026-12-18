@@ -1148,9 +1148,86 @@ let test_slhdsa_key_name =
       ~error_msg:"the balance of the receiver is %L, expected %R") ;
   unit
 
+(* An account whose key is not revealed upgrades in one command: the client
+   adds a Reveal to the batch, before the call to the upgrader. With a given
+   fee, it does not, and the command fails. *)
+let test_upgrade_unrevealed =
+  Protocol.register_test
+    ~__FILE__
+    ~title:
+      "stateful cli: an account whose key is not revealed upgrades in one \
+       command"
+    ~tags:(tags @ ["upgrade"; "reveal"])
+    ~supports:(Protocol.Between_protocols (027, 027))
+  @@ fun protocol ->
+  let* _node, client = setup protocol in
+  let* fresh = import_fresh_key client "fresh" in
+  let pkh = fresh.public_key_hash in
+  let* () =
+    Client.transfer
+      ~amount:(Tez.of_int 100)
+      ~giver:Constant.bootstrap1.alias
+      ~receiver:fresh.alias
+      ~burn_cap:Tez.one
+      client
+  in
+  let* () = Client.bake_for_and_wait client in
+  let* manager_key =
+    Client.RPC.call client
+    @@ RPC.get_chain_block_context_contract_manager_key ~id:pkh ()
+  in
+  Check.(
+    (JSON.is_null manager_key = true)
+      bool
+      ~__LOC__
+      ~error_msg:"the key of the fresh account is revealed") ;
+  let* (_ : string) =
+    Client.gen_keys ~alias:"ek_fresh" ~sig_alg:"slhdsa" client
+  in
+  Log.info "With a fee, the client does not add the Reveal" ;
+  let* () =
+    run_error
+      client
+      ~msg:"Requested operation requires to perform a public key revelation"
+      (["upgrade"; fresh.alias; "to"; "stateful"; "account"; "with"]
+      @ ["rescue"; "key"; "ek_fresh"; "--fee"; "1"]
+      @ burn_cap)
+  in
+  Log.info "Upgrade %s, whose key is not revealed" pkh ;
+  let* () =
+    run_included
+      client
+      ~ops:2
+      ~id:pkh
+      (["upgrade"; fresh.alias; "to"; "stateful"; "account"; "with"]
+      @ ["rescue"; "key"; "ek_fresh"]
+      @ burn_cap)
+  in
+  let* json = Client.RPC.call client @@ RPC.get_chain_block_operations () in
+  let kinds =
+    JSON.(json |=> 3 |> as_list)
+    |> List.concat_map (fun op -> JSON.(op |-> "contents" |> as_list))
+    |> List.filter (fun c -> JSON.(c |-> "source" |> as_string_opt) = Some pkh)
+    |> List.map (fun c -> JSON.(c |-> "kind" |> as_string))
+  in
+  Check.(
+    (kinds = ["reveal"; "transaction"])
+      (list string)
+      ~__LOC__
+      ~error_msg:"the operation of the upgrade holds %L, expected %R") ;
+  let* keys = output client ["list"; "keys"; "for"; fresh.alias] in
+  List.iter
+    (fun name ->
+      Check.(
+        (keys =~ rex name)
+          ~error_msg:"[list keys for] prints %L, expected a key named %R"))
+    ["default"; "rescue_key"] ;
+  unit
+
 let register ~protocols =
   test_tza_manager_commands protocols ;
   test_rotated_upgraded_account protocols ;
   test_votes_with_key_name protocols ;
   test_alias_collision protocols ;
-  test_slhdsa_key_name protocols
+  test_slhdsa_key_name protocols ;
+  test_upgrade_unrevealed protocols

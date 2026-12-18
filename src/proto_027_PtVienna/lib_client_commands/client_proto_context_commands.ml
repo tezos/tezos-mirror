@@ -1646,12 +1646,12 @@ let commands_rw () =
          address: it calls the upgrader contract, which replaces its manager \
          key by a keyring holding this key, named [default], and the given \
          SLH-DSA key, named [rescue_key]; the key of the account signs its \
-         acknowledgment, and the rescue key its proof of possession. The key \
-         of the account must be revealed. From then on, its operations are \
-         authorized by its keyring; other keys are added with [set keys for]. \
-         With [--dry-run], the client signs and preapplies the operation \
-         without injecting it. Signing may require passwords or access to \
-         remote signers."
+         acknowledgment, and the rescue key its proof of possession. If the \
+         key of the account is not revealed and no fee is given, the operation \
+         reveals it first. From then on, its operations are authorized by its \
+         keyring; other keys are added with [set keys for]. With [--dry-run], \
+         the client signs and preapplies the operation without injecting it. \
+         Signing may require passwords or access to remote signers."
       (args4 fee_arg dry_run_switch verbose_signing_switch fee_parameter_args)
       (prefixes ["upgrade"]
       @@ Public_key_hash.source_param

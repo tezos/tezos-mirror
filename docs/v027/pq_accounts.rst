@@ -1003,7 +1003,9 @@ Client
   the acknowledgment signed by the key of the account, and the proof of
   possession of the rescue key; its keyring holds its key as ``default``
   and the rescue key as ``rescue_key``. Other keys are set afterwards
-  with ``set keys for``.
+  with ``set keys for``. If the key of the account is not revealed and no
+  fee is given (``--fee``), the client reveals it first, in the same
+  operation.
 - ``octez-client show upgrade acknowledgment for <account> with rescue
   key <alias>`` prints the acknowledgment statement and its packed
   bytes, without signing anything. ``octez-client show upgrade parameter
