@@ -263,7 +263,7 @@ module WASM = struct
       ~path:"etherlink/kernel_latest/kernel/tests/resources/mainnet_kernel.wasm"
       ()
 
-  let mainnet_commit = "30d6f6e14ebb5d4ce8ca0fa8089775dcba3a87c2"
+  let mainnet_commit = "aaea7f96f0ca8af5c720bc2a1c010059a9343411"
 
   (* Previewnet runs the same kernel as Mainnet. *)
   let previewnet_kernel = mainnet_kernel

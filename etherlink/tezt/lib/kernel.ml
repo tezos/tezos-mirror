@@ -33,15 +33,15 @@ let commit_of = function
 
 let name_of = function
   | Latest -> None
-  | Previewnet -> Some "horus"
-  | Mainnet -> Some "horus"
+  | Previewnet -> Some "horus-r1"
+  | Mainnet -> Some "horus-r1"
 
 let upgrade_to = function
   | Latest -> Latest
   | Mainnet -> Latest
   | Previewnet -> Latest
 
-(* Horus does support the DAL, but enabling it here registers a second,
+(* Horus-r1 does support the DAL, but enabling it here registers a second,
    DAL-enabled variant of every Etherlink test against the Mainnet kernel.
    Left off until that CI cost is deliberately taken; flipping it is
    test-registration only. *)
@@ -72,7 +72,7 @@ let of_tag tag =
 
 (* Select the appropriate EVM version for the specified kernel.
 
-   Mainnet and Previewnet honour an explicitly requested version: horus
+   Mainnet and Previewnet honour an explicitly requested version: horus-r1
    ships storage version 70, and [kernel_config] emits the evm_version slot
    for it. *)
 let select_evm_version ?evm_version kernel =
