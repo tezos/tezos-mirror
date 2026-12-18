@@ -78,7 +78,7 @@ let rec settle state =
 (* Boot the echo kernel with no inbox: this is the genesis commitment state. *)
 let genesis_state kernel =
   let* state =
-    Pvm.initial_state Tezos_scoru_wasm.Wasm_pvm_state.V6 (Pvm.empty_state ())
+    Pvm.initial_state Tezos_scoru_wasm.Wasm_pvm_state.V7 (Pvm.empty_state ())
   in
   let* state =
     Pvm.install_boot_sector
