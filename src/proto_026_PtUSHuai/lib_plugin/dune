@@ -7,6 +7,7 @@
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-libs.base
+  octez-libs.context.sigs
   tezos-protocol-026-PtUSHuai.protocol
   octez-protocol-026-PtUSHuai-libs.smart-rollup
   octez-libs.tezos-context.merkle_proof_encoding)

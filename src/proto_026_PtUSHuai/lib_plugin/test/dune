@@ -19,7 +19,9 @@
   tezos-protocol-026-PtUSHuai.protocol
   tezos-protocol-026-PtUSHuai.parameters
   octez-protocol-026-PtUSHuai-libs.test-helpers
-  octez-protocol-026-PtUSHuai-libs.smart-rollup)
+  octez-protocol-026-PtUSHuai-libs.smart-rollup
+  octez-libs.tezos-context.memory
+  octez-libs.context.sigs)
  (library_flags (:standard -linkall))
  (flags
   (:standard)
@@ -42,7 +44,15 @@
   test_fee_needed_to_overtake
   test_fee_needed_to_replace_by_fee
   test_relabelled_inbox_proof
-  test_ill_formed_pvm_proof))
+  test_ill_formed_pvm_proof
+  test_blinded_proof_replay
+  plugin_bench
+  bench_env
+  cases_honest
+  cases_rejected
+  cases_proofs
+  cases_blinded
+  test_plugin_bench))
 
 (executable
  (name main)

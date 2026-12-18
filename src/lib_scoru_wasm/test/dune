@@ -20,7 +20,11 @@
   octez-l2-libs.scoru-wasm-helpers-functor
   octez-l2-libs.scoru_wasm_test_helpers
   octez-l2-libs.webassembly-interpreter-extra
-  octez-libs.riscv-nds-memory)
+  octez-libs.riscv-nds-memory
+  octez-libs.tezos-context.memory
+  octez-libs.context.sigs
+  octez-libs.tezos-context.encoding
+  octez-internal-libs.irmin)
  (preprocess (staged_pps ppx_import ppx_deriving.show))
  (library_flags (:standard -linkall))
  (flags
@@ -58,7 +62,8 @@
   test_wasm_pvm_encodings
   test_wasm_pvm
   test_wasm_vm
-  test_nds_host_functions))
+  test_nds_host_functions
+  test_bb210_blinded_proof))
 
 (executable
  (name main)

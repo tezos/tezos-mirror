@@ -6359,6 +6359,7 @@ let _octez_scoru_wasm_tests =
       "test_wasm_pvm";
       "test_wasm_vm";
       "test_nds_host_functions";
+      "test_bb210_blinded_proof";
     ]
     ~path:"src/lib_scoru_wasm/test"
     ~opam:"octez-l2-libs"
@@ -6378,6 +6379,10 @@ let _octez_scoru_wasm_tests =
         octez_scoru_wasm_tests_helpers |> open_;
         octez_webassembly_interpreter_extra |> open_;
         octez_riscv_nds_memory;
+        octez_context_memory;
+        octez_context_sigs;
+        octez_context_encoding;
+        irmin;
       ]
     ~preprocess:(staged_pps [ppx_import; ppx_deriving_show])
 
@@ -7796,6 +7801,7 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
           [
             octez_base |> open_ ~m:"TzPervasives"
             |> error_monad_module N.(number <= 018);
+            octez_context_sigs |> if_ N.(number >= 026);
             main |> open_;
             octez_sc_rollup |> if_some |> if_ N.(number >= 016) |> open_;
             octez_merkle_proof_encoding
@@ -7936,9 +7942,21 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
          ]
         @ (if has_inbox_index_proof name then ["test_relabelled_inbox_proof"]
            else [])
+        @ (if has_ill_formed_pvm_proof_filter name then
+             ["test_ill_formed_pvm_proof"]
+           else [])
         @
-        if has_ill_formed_pvm_proof_filter name then
-          ["test_ill_formed_pvm_proof"]
+        if N.(Name.number name == 026) then
+          [
+            "test_blinded_proof_replay";
+            "plugin_bench";
+            "bench_env";
+            "cases_honest";
+            "cases_rejected";
+            "cases_proofs";
+            "cases_blinded";
+            "test_plugin_bench";
+          ]
         else [])
         ~path:(path // "lib_plugin/test")
         ~with_macos_security_framework:true
@@ -7961,6 +7979,10 @@ module Mldsa44 = Tezos_crypto.Signature.Mldsa44|})
             (* [test_relabelled_inbox_proof] builds the index proofs of
                [Inbox_index_proof], which only 025 and 026 define. *)
             octez_sc_rollup |> if_some |> if_ (has_inbox_index_proof name);
+            (* [test_blinded_proof_replay] blinds nodes of in-memory WASM
+               proofs. *)
+            octez_context_memory |> if_ N.(Name.number name == 026);
+            octez_context_sigs |> if_ N.(Name.number name == 026);
           ]
     in
     let _client_tests =

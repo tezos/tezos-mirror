@@ -7,6 +7,7 @@
  (instrumentation (backend bisect_ppx))
  (libraries
   octez-libs.base
+  octez-libs.context.sigs
   tezos-protocol-alpha.protocol
   octez-protocol-alpha-libs.smart-rollup)
  (flags

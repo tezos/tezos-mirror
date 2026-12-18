@@ -48,6 +48,24 @@ type Environment.Error_monad.error +=
       rollup : Protocol.Alpha_context.Sc_rollup.t;
     }
 
+(** Error for a refutation [Proof] move on a game the same operation opens or
+    reopens. The start-of-block context does not describe that game, so the
+    plugin cannot replay the proof for its blinded-read check, and rejects it. *)
+type Environment.Error_monad.error +=
+  | Sc_rollup_proof_on_game_started_in_same_operation of {
+      rollup : Protocol.Alpha_context.Sc_rollup.t;
+      stakers : Protocol.Alpha_context.Sc_rollup.Game.Index.t;
+    }
+
+(** Error for a refutation [Proof] move on a game absent from the
+    start-of-block context, e.g. opened by an earlier operation of the block.
+    The plugin has no snapshot to replay the proof on, and rejects it. *)
+type Environment.Error_monad.error +=
+  | Sc_rollup_refute_move_on_absent_game of {
+      rollup : Protocol.Alpha_context.Sc_rollup.t;
+      stakers : Protocol.Alpha_context.Sc_rollup.Game.Index.t;
+    }
+
 (** [find_ill_formed_pvm_proof_any_kind op] returns the error of the first PVM
     proof of [op] (refutation Proof move or outbox execution) that is an
     ill-formed tree proof and no RISC-V proof. It reads nothing but [op]. *)
