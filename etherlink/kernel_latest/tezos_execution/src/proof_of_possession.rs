@@ -10,10 +10,13 @@ use tezos_crypto_rs::public_key_hash::PublicKeyHash;
 use tezos_crypto_rs::signature::Signature;
 use tezos_crypto_rs::PublicKeySignatureVerifier;
 use tezos_tezlink::proof_of_possession::proof_of_possession_bytes;
+use tezosx_interfaces::Milligas;
 use thiserror::Error;
 
+use crate::gas::{Cost, TezlinkOperationGas};
+
 /// Why a proof of possession is refused.
-#[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Error, Debug, PartialEq, Eq)]
 pub enum ProofOfPossessionError {
     /// The key is not an Ed25519, a Secp256k1 or a P-256 key.
     #[error("no proof of possession of this scheme")]
@@ -21,6 +24,9 @@ pub enum ProofOfPossessionError {
     /// The proof is not the signature of the key.
     #[error("invalid proof of possession")]
     InvalidProof,
+    /// The gas ran out before the check of the signature.
+    #[error(transparent)]
+    OutOfGas(#[from] mir::gas::OutOfGas),
 }
 
 /// Checks that `proof` is the proof of possession of `key` for `account` on
@@ -28,10 +34,10 @@ pub enum ProofOfPossessionError {
 ///
 /// Fails with [`ProofOfPossessionError::UnsupportedKeyScheme`] first, before
 /// any check of the signature, then with
-/// [`ProofOfPossessionError::InvalidProof`]. The check of the signature is
-/// expensive: the caller charges its gas first, for `key` and the bytes of
-/// [`proof_of_possession_bytes`].
+/// [`ProofOfPossessionError::InvalidProof`]. The serialization of what is
+/// signed and the check of the signature are charged first.
 pub fn check_proof_of_possession(
+    operation_gas: &mut TezlinkOperationGas,
     key: &PublicKey,
     proof: &Signature,
     chain_id: &ChainId,
@@ -47,6 +53,12 @@ pub fn check_proof_of_possession(
     }
     let signed = proof_of_possession_bytes(chain_id, account, key)
         .map_err(|_| ProofOfPossessionError::InvalidProof)?;
+    // As L1, 32 milligas per byte to serialize what is signed.
+    operation_gas.cast_and_consume_milligas(Milligas::new(
+        (signed.len() as u64).saturating_mul(32),
+    ))?;
+    operation_gas
+        .consume(Cost::check_signature(key, &signed).map_err(|_| mir::gas::OutOfGas)?)?;
     match key.verify_signature(proof, &signed) {
         Ok(true) => Ok(()),
         Ok(false) | Err(_) => Err(ProofOfPossessionError::InvalidProof),
@@ -105,32 +117,62 @@ mod tests {
         let proof = Signature::from(sk.sign(signed(&key)).unwrap());
         let (chain_id, account) = (chain_id(), account());
         assert_eq!(
-            check_proof_of_possession(&key, &proof, &chain_id, &account),
+            check_proof_of_possession(
+                &mut TezlinkOperationGas::default(),
+                &key,
+                &proof,
+                &chain_id,
+                &account
+            ),
             Ok(())
         );
         // Another key: the key of the account does not prove the possession
         // of the key, nor the key for the key of the account.
         let (pk, account_sk) = account_key();
         assert_eq!(
-            check_proof_of_possession(&pk, &proof, &chain_id, &account),
+            check_proof_of_possession(
+                &mut TezlinkOperationGas::default(),
+                &pk,
+                &proof,
+                &chain_id,
+                &account
+            ),
             Err(InvalidProof)
         );
         let by_account = Signature::from(account_sk.sign(signed(&key)).unwrap());
         assert_eq!(
-            check_proof_of_possession(&key, &by_account, &chain_id, &account),
+            check_proof_of_possession(
+                &mut TezlinkOperationGas::default(),
+                &key,
+                &by_account,
+                &chain_id,
+                &account
+            ),
             Err(InvalidProof)
         );
         // Another account.
         let other_account =
             PublicKeyHash::from_b58check("tz1gjaF81ZRRvdzjobyfVNsAeSC6PScjfQwN").unwrap();
         assert_eq!(
-            check_proof_of_possession(&key, &proof, &chain_id, &other_account),
+            check_proof_of_possession(
+                &mut TezlinkOperationGas::default(),
+                &key,
+                &proof,
+                &chain_id,
+                &other_account
+            ),
             Err(InvalidProof)
         );
         // Another chain.
         let other_chain = ChainId::from_base58_check("NetXdQprcVkpaWU").unwrap();
         assert_eq!(
-            check_proof_of_possession(&key, &proof, &other_chain, &account),
+            check_proof_of_possession(
+                &mut TezlinkOperationGas::default(),
+                &key,
+                &proof,
+                &other_chain,
+                &account
+            ),
             Err(InvalidProof)
         );
         // A signature of the bytes without the domain.
@@ -139,7 +181,13 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(
-            check_proof_of_possession(&key, &without_domain, &chain_id, &account),
+            check_proof_of_possession(
+                &mut TezlinkOperationGas::default(),
+                &key,
+                &without_domain,
+                &chain_id,
+                &account
+            ),
             Err(InvalidProof)
         );
     }
@@ -161,7 +209,7 @@ mod tests {
             let key = PublicKey::from_b58check(key).unwrap();
             let proof = Signature::from_base58_check(proof).unwrap();
             assert_eq!(
-                check_proof_of_possession(&key, &proof, &chain_id(), &account()),
+                check_proof_of_possession(&mut TezlinkOperationGas::default(), &key, &proof, &chain_id(), &account()),
                 Ok(())
             );
         }
@@ -176,7 +224,13 @@ mod tests {
         let proof = Signature::from(sk.sign(signed(&key)).unwrap());
         assert_eq!(key.verify_signature(&proof, &signed(&key)), Ok(true));
         assert_eq!(
-            check_proof_of_possession(&key, &proof, &chain_id(), &account()),
+            check_proof_of_possession(
+                &mut TezlinkOperationGas::default(),
+                &key,
+                &proof,
+                &chain_id(),
+                &account()
+            ),
             Err(UnsupportedKeyScheme)
         );
     }

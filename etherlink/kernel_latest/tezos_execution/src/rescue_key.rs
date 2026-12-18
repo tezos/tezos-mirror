@@ -11,11 +11,15 @@
 //! key, and which wallets show when they sign it.
 
 use mir::ast::Micheline;
+use mir::gas::{interpret_cost, tc_cost, OutOfGas};
 use tezos_crypto_rs::hash::ChainId;
 use tezos_crypto_rs::public_key::PublicKey;
 use tezos_crypto_rs::public_key_hash::PublicKeyHash;
 use tezos_crypto_rs::signature::Signature;
 use tezos_crypto_rs::PublicKeySignatureVerifier;
+use tezosx_interfaces::Milligas;
+
+use crate::gas::{Cost, TezlinkOperationGas};
 
 /// Returns the statement that the key of `account` signs to consent to its
 /// upgrade on `chain_id`, with the rescue key of binary encoding `rescue_key`.
@@ -49,22 +53,33 @@ pub fn consent_bytes(statement: &str) -> Option<Vec<u8>> {
 /// `rescue_key`.
 ///
 /// It does not check that `account_key` is the key of `account`. It returns
-/// `false` for a BLS key when the `bls` feature is off. The check of the
-/// signature is expensive: the caller charges its gas first.
+/// `false` for a BLS key when the `bls` feature is off. The encoding of the
+/// statement and the check of the signature are charged first.
 pub fn check_consent(
+    operation_gas: &mut TezlinkOperationGas,
     account_key: &PublicKey,
     consent: &Signature,
     account: &PublicKeyHash,
     chain_id: &ChainId,
     rescue_key: &[u8],
-) -> bool {
-    let Some(signed) = consent_bytes(&consent_statement(account, chain_id, rescue_key))
-    else {
-        return false;
+) -> Result<bool, OutOfGas> {
+    // The Base58 forms in the statement.
+    operation_gas.cast_and_consume_milligas(Milligas::new(u64::from(
+        tc_cost::KEY_HASH_READABLE + tc_cost::CHAIN_ID_READABLE,
+    )))?;
+    let statement = consent_statement(account, chain_id, rescue_key);
+    let encoding_cost =
+        interpret_cost::micheline_encoding(&Micheline::String(statement.clone()))
+            .map_err(|_| OutOfGas)?;
+    operation_gas.cast_and_consume_milligas(Milligas::new(encoding_cost.into()))?;
+    let Some(signed) = consent_bytes(&statement) else {
+        return Ok(false);
     };
-    account_key
+    operation_gas
+        .consume(Cost::check_signature(account_key, &signed).map_err(|_| OutOfGas)?)?;
+    Ok(account_key
         .verify_signature(consent, &signed)
-        .unwrap_or(false)
+        .unwrap_or(false))
 }
 
 #[cfg(test)]
@@ -90,6 +105,24 @@ mod tests {
             )
             .unwrap(),
         )
+    }
+
+    fn check_consent(
+        account_key: &PublicKey,
+        consent: &Signature,
+        account: &PublicKeyHash,
+        chain_id: &ChainId,
+        rescue_key: &[u8],
+    ) -> bool {
+        super::check_consent(
+            &mut TezlinkOperationGas::default(),
+            account_key,
+            consent,
+            account,
+            chain_id,
+            rescue_key,
+        )
+        .unwrap()
     }
 
     fn sign(sk: &SecretKeyEd25519, statement: &str) -> Signature {

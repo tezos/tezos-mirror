@@ -11366,7 +11366,11 @@ mod tests {
         reveal_account(rk.tez_accounts_mut(), &src);
         context::implicit_from_public_key_hash(&stateful.pkh)
             .unwrap()
-            .install_keyring(rk.tez_accounts_mut(), &full_keyring())
+            .install_keyring(
+                rk.tez_accounts_mut(),
+                &mut TezlinkOperationGas::default(),
+                &full_keyring(),
+            )
             .unwrap();
         let parser = Parser::new();
         let encode = |m: Micheline| m.encode(&mut Gas::default()).unwrap().unwrap();

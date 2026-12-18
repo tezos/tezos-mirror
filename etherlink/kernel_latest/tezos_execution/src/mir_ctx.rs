@@ -1040,6 +1040,15 @@ pub trait HasCrossRuntime<'host, Host: KeySpaceLoader>: HasJournal + HasRegistry
         &<Self as HasRegistry>::R,
     );
 
+    /// The keyspaces and the gas of the operation, lent together, for a
+    /// metered access to the storage.
+    fn keyspaces_and_gas(
+        &mut self,
+    ) -> (
+        &mut RuntimeKeyspaces<'host, Host>,
+        &mut crate::gas::TezlinkOperationGas,
+    );
+
     /// The frame's internal-operation counter. A cross-runtime dispatch
     /// hands it to the journal, so that a nested Michelson frame resumes
     /// from it, and takes back the value the nested frames reached.
@@ -1093,6 +1102,16 @@ impl<'a, 'operation, 'host, Host: KeySpaceLoader, R: Registry>
         &R,
     ) {
         (&mut *self.tc_ctx.rk, self.journal, self.registry)
+    }
+
+    fn keyspaces_and_gas(
+        &mut self,
+    ) -> (
+        &mut RuntimeKeyspaces<'host, Host>,
+        &mut crate::gas::TezlinkOperationGas,
+    ) {
+        let tc_ctx = &mut *self.tc_ctx;
+        (&mut *tc_ctx.rk, &mut *tc_ctx.operation_gas)
     }
 
     fn internal_operation_counter_mut(&mut self) -> &mut u128 {
@@ -3639,6 +3658,15 @@ pub(crate) mod mock {
             &R,
         ) {
             (&mut *self.rk, self.journal, self.registry)
+        }
+
+        fn keyspaces_and_gas(
+            &mut self,
+        ) -> (
+            &mut RuntimeKeyspaces<'host, Host>,
+            &mut crate::gas::TezlinkOperationGas,
+        ) {
+            (&mut *self.rk, &mut self.operation_gas)
         }
 
         fn internal_operation_counter_mut(&mut self) -> &mut u128 {
