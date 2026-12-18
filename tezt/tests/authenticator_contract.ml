@@ -82,6 +82,7 @@ let upgrade ?(keys = []) ~src client =
         ek;
         "--burn-cap";
         "1";
+        "--yes";
       ]
     |> Process.check
   in

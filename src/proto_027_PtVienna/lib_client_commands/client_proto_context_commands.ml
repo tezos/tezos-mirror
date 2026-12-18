@@ -1427,6 +1427,38 @@ let acknowledgment_signature_arg =
          | Some signature -> Lwt_result_syntax.return signature
          | None -> failwith "invalid signature %s" s))
 
+let yes_switch =
+  Tezos_clic.switch
+    ~long:"yes"
+    ~short:'y'
+    ~doc:
+      "accept the acknowledgment statement without the question; the statement \
+       is printed all the same"
+    ()
+
+(* Ask on stdin, whatever it is (a terminal, a pipe or a file), whether the
+   key of [source] signs the acknowledgment statement. An empty answer is a
+   no; no answer at all (end of file) fails. *)
+let rec confirm_acknowledgment (cctxt : Protocol_client_context.full) ~source =
+  let open Lwt_result_syntax in
+  let* answer =
+    Lwt.catch
+      (fun () ->
+        cctxt#prompt
+          "Sign this statement and upgrade %s? (y/N): "
+          (Implicit_account_repr.to_b58check source))
+      (function
+        | End_of_file ->
+            failwith
+              "no answer to the acknowledgment question on stdin: pass --yes \
+               (-y) to accept the statement"
+        | exn -> Lwt.reraise exn)
+  in
+  match String.lowercase_ascii (String.trim answer) with
+  | "y" | "yes" -> return_unit
+  | "" | "n" | "no" -> failwith "upgrade canceled"
+  | _ -> confirm_acknowledgment cctxt ~source
+
 let commands_rw () =
   let open Client_proto_programs in
   let open Tezos_micheline in
@@ -1649,23 +1681,70 @@ let commands_rw () =
          acknowledgment, and the rescue key its proof of possession. If the \
          key of the account is not revealed and no fee is given, the operation \
          reveals it first. From then on, its operations are authorized by its \
-         keyring; other keys are added with [set keys for]. With [--dry-run], \
-         the client signs and preapplies the operation without injecting it. \
-         Signing may require passwords or access to remote signers."
-      (args4 fee_arg dry_run_switch verbose_signing_switch fee_parameter_args)
+         keyring; other keys are added with [set keys for]. Before anything is \
+         signed, the client prints the acknowledgment statement and asks on \
+         stdin whether to sign it, unless [--yes] is given; without an answer \
+         (e.g. stdin closed), it fails. The question is printed on stdout, and \
+         the password of an encrypted key is read from the same stdin as the \
+         answer: scripts pass [--yes]. With [--dry-run], the client signs and \
+         preapplies the operation without injecting it. Signing may require \
+         passwords or access to remote signers."
+      (args5
+         fee_arg
+         dry_run_switch
+         verbose_signing_switch
+         fee_parameter_args
+         yes_switch)
       (prefixes ["upgrade"]
       @@ Public_key_hash.source_param
            ~name:"src"
            ~desc:"implicit account to upgrade"
       @@ prefixes ["to"; "stateful"; "account"; "with"; "rescue"; "key"]
       @@ rescue_key_param @@ stop)
-      (fun (fee, dry_run, verbose_signing, fee_parameter)
+      (fun (fee, dry_run, verbose_signing, fee_parameter, yes)
            source
            rescue_key
            (cctxt : Protocol_client_context.full)
          ->
         let open Lwt_result_syntax in
+        (* The wallet checks of [upgrade_account] run before the question (they
+           need no RPC to the node): the user is not asked to sign for an
+           account whose key the wallet cannot use. [get_key] can ask a remote
+           signer for the public key, but signs nothing. *)
+        let* _pkh, src_pk, src_sk = Client_keys.get_key cctxt source in
+        let source = Implicit_account_repr.of_pkh source in
+        let*? () = Injection.check_address_key ~source src_pk in
+        (* Nor for an account which is a stateful account already. *)
+        let* authenticator_hash =
+          Plugin.Alpha_services.Contract.authenticator_hash
+            cctxt
+            (cctxt#chain, cctxt#block)
+            source
+        in
+        let* () =
+          match authenticator_hash with
+          | None -> return_unit
+          | Some _ ->
+              failwith
+                "%s is a stateful account already"
+                (Implicit_account_repr.to_b58check source)
+        in
         let* rescue_key = rescue_public_key rescue_key in
+        (* The statement whose bytes [upgrade_account] signs: same chain,
+           account and rescue key. *)
+        let* statement, _bytes =
+          Client_proto_context.upgrade_acknowledgment
+            cctxt
+            ~chain:cctxt#chain
+            ~source
+            ~rescue_key
+        in
+        let*! () = cctxt#message "Acknowledgment statement: %s" statement in
+        (* The question comes before any signing: a remote or hardware signer
+           is asked to sign the statement only after the user accepted it. *)
+        let* () =
+          if yes then return_unit else confirm_acknowledgment cctxt ~source
+        in
         let* (_ : Operation_hash.t) =
           Client_proto_context.upgrade_account
             cctxt
@@ -1675,7 +1754,8 @@ let commands_rw () =
             ~dry_run
             ~verbose_signing
             ?fee
-            ~source:(Implicit_account_repr.of_pkh source)
+            ~src_keys:(src_pk, src_sk)
+            ~source
             ~rescue_key
             ~fee_parameter
             ()

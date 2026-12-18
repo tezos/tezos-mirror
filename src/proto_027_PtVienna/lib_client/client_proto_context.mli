@@ -382,7 +382,9 @@ val upgrade_parameter :
     keeping its address: it calls the [%upgrade] entrypoint of the
     upgrader (see {!upgrade_parameter}), with the acknowledgment signed by its
     key. If the key of [source] is not revealed and no [fee] is given, the
-    operation reveals it first, in the same batch. *)
+    operation reveals it first, in the same batch. [src_keys] is the public
+    key and the secret key URI of [source] in the wallet, when the caller
+    already looked them up; by default, they are looked up here. *)
 val upgrade_account :
   #Protocol_client_context.full ->
   chain:Shell_services.chain ->
@@ -392,6 +394,7 @@ val upgrade_account :
   ?verbose_signing:bool ->
   ?simulation:bool ->
   ?fee:Tez.t ->
+  ?src_keys:public_key * Client_keys.sk_uri ->
   source:Implicit_account_repr.t ->
   rescue_key:public_key ->
   fee_parameter:Injection.fee_parameter ->

@@ -1036,9 +1036,9 @@ let upgrade_parameter cctxt ~chain ~block ~source ~rescue_key
    a smart contract can make, with the acknowledgment of the account signed by
    its key. It is signed by its manager key. If this key is not revealed yet
    and no [fee] is given, the operation reveals it first, in the same
-   batch. *)
+   batch. [src_keys], when given, are the keys of [source] in the wallet. *)
 let upgrade_account cctxt ~chain ~block ?confirmations ?dry_run ?verbose_signing
-    ?simulation ?fee ~source ~rescue_key ~fee_parameter () =
+    ?simulation ?fee ?src_keys ~source ~rescue_key ~fee_parameter () =
   let open Lwt_result_syntax in
   let* pkh =
     match Implicit_account_repr.to_pkh_opt source with
@@ -1047,7 +1047,13 @@ let upgrade_account cctxt ~chain ~block ?confirmations ?dry_run ?verbose_signing
   in
   (* The key of the account signs the acknowledgment and the operation: resolved
      before the rescue key proves its possession for [source]. *)
-  let* _pkh, src_pk, src_sk = Client_keys.get_key cctxt pkh in
+  let* src_pk, src_sk =
+    match src_keys with
+    | Some keys -> return keys
+    | None ->
+        let+ _pkh, src_pk, src_sk = Client_keys.get_key cctxt pkh in
+        (src_pk, src_sk)
+  in
   let*? () = Injection.check_address_key ~source src_pk in
   let sign_acknowledgment ~block:_ bytes =
     let* signature = Client_keys.sign cctxt src_sk bytes in

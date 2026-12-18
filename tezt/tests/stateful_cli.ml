@@ -604,7 +604,7 @@ let test_rotated_upgraded_account =
          "key";
          "ek5";
        ]
-      @ burn_cap)
+      @ burn_cap @ ["--yes"])
   in
   let* rot = import_fresh_key client "rot" in
   let* alt = import_fresh_key client "alt" in
@@ -836,7 +836,7 @@ let test_rotated_upgraded_account =
          "key";
          "ek_nd";
        ]
-      @ burn_cap)
+      @ burn_cap @ ["--yes"])
   in
   let* () =
     run_included
@@ -900,7 +900,7 @@ let test_votes_with_key_name =
          "key";
          "ek5";
        ]
-      @ burn_cap)
+      @ burn_cap @ ["--yes"])
   in
   let* rot = import_fresh_key client "rot" in
   let* alt = import_fresh_key client "alt" in
@@ -1004,7 +1004,7 @@ let test_alias_collision =
       client
       ~id:pkh
       (["upgrade"; account.alias; "to"; "stateful"; "account"; "with"]
-      @ ["rescue"; "key"; "ek4"] @ burn_cap)
+      @ ["rescue"; "key"; "ek4"] @ burn_cap @ ["--yes"])
   in
   let* out =
     Client.spawn_command
@@ -1108,7 +1108,7 @@ let test_slhdsa_key_name =
       client
       ~id:pkh
       (["upgrade"; account.alias; "to"; "stateful"; "account"; "with"]
-      @ ["rescue"; "key"; "ek5"] @ burn_cap)
+      @ ["rescue"; "key"; "ek5"] @ burn_cap @ ["--yes"])
   in
   let* () =
     Client.spawn_command client ["gen"; "keys"; "slh"; "--sig"; "slhdsa"]
@@ -1191,7 +1191,7 @@ let test_upgrade_unrevealed =
       ~msg:"Requested operation requires to perform a public key revelation"
       (["upgrade"; fresh.alias; "to"; "stateful"; "account"; "with"]
       @ ["rescue"; "key"; "ek_fresh"; "--fee"; "1"]
-      @ burn_cap)
+      @ burn_cap @ ["--yes"])
   in
   Log.info "Upgrade %s, whose key is not revealed" pkh ;
   let* () =
@@ -1201,7 +1201,7 @@ let test_upgrade_unrevealed =
       ~id:pkh
       (["upgrade"; fresh.alias; "to"; "stateful"; "account"; "with"]
       @ ["rescue"; "key"; "ek_fresh"]
-      @ burn_cap)
+      @ burn_cap @ ["--yes"])
   in
   let* json = Client.RPC.call client @@ RPC.get_chain_block_operations () in
   let kinds =
@@ -1224,10 +1224,89 @@ let test_upgrade_unrevealed =
     ["default"; "rescue_key"] ;
   unit
 
+(* [upgrade] prints the acknowledgment statement and asks on stdin whether to
+   sign it: no answer or a no injects nothing, [--yes] skips the question. *)
+let test_upgrade_question =
+  Protocol.register_test
+    ~__FILE__
+    ~title:"stateful cli: upgrade shows the acknowledgment and asks to sign it"
+    ~tags:(tags @ ["upgrade"; "acknowledgment"])
+    ~supports:(Protocol.Between_protocols (027, 027))
+  @@ fun protocol ->
+  let* _node, client = setup protocol in
+  let account = Constant.bootstrap2 in
+  let pkh = account.public_key_hash in
+  let* (_ : string) = Client.gen_keys ~alias:"ek_q" ~sig_alg:"slhdsa" client in
+  let upgrade_of alias =
+    ["upgrade"; alias; "to"; "stateful"; "account"]
+    @ ["with"; "rescue"; "key"; "ek_q"]
+    @ burn_cap
+  in
+  let upgrade = upgrade_of account.alias in
+  let spawn ?(alias = account.alias) ?(args = []) input =
+    let process, stdin =
+      Client.spawn_command_with_stdin
+        client
+        (["--wait"; "none"] @ upgrade_of alias @ args)
+    in
+    let* () = Lwt_io.write stdin input in
+    let* () = Lwt_io.close stdin in
+    return process
+  in
+  let statement = "Acknowledgment statement: Tezos: upgrade account " ^ pkh in
+  Log.info "Without the secret key in the wallet, it fails before the question" ;
+  let watch_only =
+    Account.generate_new_key
+      ~algo:Tezos_crypto.Signature.Ed25519
+      ~alias:"watch_only_q"
+  in
+  let* () =
+    Client.add_address
+      client
+      ~alias:watch_only.alias
+      ~src:watch_only.public_key_hash
+  in
+  let* process = spawn ~alias:watch_only.alias "" in
+  let* () =
+    Process.check_error ~msg:(rex "Unknown (secret|public) key") process
+  in
+  Log.info "Without an answer on stdin, the upgrade fails" ;
+  let* process = spawn "" in
+  let* () = Process.check_error ~msg:(rex "pass --yes") process in
+  Log.info "With a no, the upgrade is canceled" ;
+  let* process = spawn "n\n" in
+  let* () = Process.check_error ~msg:(rex "upgrade canceled") process in
+  Log.info "With --yes, no question is asked, the statement is printed" ;
+  let* process = spawn ~args:["--yes"; "--dry-run"] "" in
+  let* out = Process.check_and_read_stdout process in
+  Check.(
+    (out =~ rex statement) ~error_msg:"[upgrade --yes] prints %L, expected %R") ;
+  Check.(
+    (out =~! rex "\\(y/N\\)") ~error_msg:"[upgrade --yes] asks the question: %L") ;
+  let* () = Client.bake_for_and_wait client in
+  let* () = check_applied ~ops:0 client ~id:pkh ~what:"no upgrade" in
+  Log.info "An unknown answer asks again; a yes upgrades" ;
+  let* process = spawn "maybe\ny\n" in
+  let* out = Process.check_and_read_stdout process in
+  Check.((out =~ rex statement) ~error_msg:"[upgrade] prints %L, expected %R") ;
+  let* () = Client.bake_for_and_wait client in
+  let* () = check_applied client ~id:pkh ~what:(String.concat " " upgrade) in
+  let* keys = output client ["list"; "keys"; "for"; account.alias] in
+  Check.(
+    (keys =~ rex "rescue_key")
+      ~error_msg:"[list keys for] prints %L, expected a key named %R") ;
+  Log.info "A stateful account fails before the question" ;
+  let* process = spawn "" in
+  let* () =
+    Process.check_error ~msg:(rex "is a stateful account already") process
+  in
+  unit
+
 let register ~protocols =
   test_tza_manager_commands protocols ;
   test_rotated_upgraded_account protocols ;
   test_votes_with_key_name protocols ;
   test_alias_collision protocols ;
   test_slhdsa_key_name protocols ;
-  test_upgrade_unrevealed protocols
+  test_upgrade_unrevealed protocols ;
+  test_upgrade_question protocols
