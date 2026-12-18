@@ -59,6 +59,15 @@ Environment Version
 Protocol V027 uses environment version V18, a copy of environment V17,
 with the following changes:
 
+- Extended ``Account_hash`` with ``of_pkh`` and ``to_pkh_opt`` to convert
+  between account hashes and public key hashes, ``is_tza`` and ``is_tz7``
+  to identify these accounts, and ``hash_tza`` to derive a ``tza``
+  account hash. For a ``tza`` account, ``to_pkh_opt`` returns ``None``.
+
+- Changed the return type of ``Riscv.verify_output_proof`` from
+  ``output option`` to ``(output, string) result``. Failed verification
+  now returns an error message.
+
 - Added the SLH-DSA-SHA2-128s signature scheme to the ``Signature``
   module (FIPS 205; ``SLpk``, ``SLsk``, ``SLsig``, ``tz6`` prefixes), and
   the module ``Slhdsa``. SLH-DSA signatures use a multipart Base58Check
