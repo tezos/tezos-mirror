@@ -141,6 +141,14 @@ the ``constants`` RPC, nor in protocol parameter files:
   were enabled, not on mainnet) keep their balances, which stay frozen:
   no key can sign their operations.
 
+Tools that classify errors can drop ``delegate.consensus_key.tz4``,
+``delegate.forbidden_tz4`` and ``validate.aggregate_disabled``. The
+protocol also removed ``validate.operation.tz5_account_disabled`` and
+``michelson_v1.tz5_account_disabled``. Michelson now accepts ML-DSA-44
+keys, key hashes and signatures on mainnet. Using a ``tz5`` key hash
+with ``IMPLICIT_ACCOUNT`` or parsing a ``tz5`` address outside legacy
+mode now fails with ``signature_policy.forbidden_signature_scheme``.
+
 
 Increase of paid storage with a non-positive amount
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

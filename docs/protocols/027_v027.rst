@@ -286,6 +286,17 @@ Adaptive Issuance
 Michelson
 ---------
 
+- Michelson now accepts ML-DSA-44 public keys, key hashes and signatures
+  on mainnet. Contracts can use ``CHECK_SIGNATURE`` with ML-DSA-44 and
+  SLH-DSA keys.
+
+- ``IMPLICIT_ACCOUNT`` rejects ``tz5`` and ``tz6`` key hashes with
+  ``signature_policy.forbidden_signature_scheme``. Outside legacy mode,
+  parsing a ``tz5`` or ``tz6`` address literal raises the same error.
+
+- ``IS_IMPLICIT_ACCOUNT`` returns ``None`` for a ``tza`` address because
+  Michelson's ``key_hash`` type cannot represent it.
+
 Gas changes
 -----------
 
@@ -296,9 +307,16 @@ Gas changes
   being decoded.
 
 - Benchmarked the gas of ML-DSA-44 keys and signatures on the reference
-  machine. They were charged the costs of Ed25519 before.
+  machine. On networks that enabled ``tz5_account_enable``, these
+  operations previously cost the same as for Ed25519.
 
   .. MR: nomadic-labs/private/tezos!611
+
+- Added gas costs for SLH-DSA (``tz6``). Checking a signature with
+  ``CHECK_SIGNATURE`` costs 1,509.375 gas plus about 0.0011 gas per byte
+  of message. The fixed cost accounts for worst-case verification time.
+  Decoding a Base58Check signature costs 1,270 gas and
+  encoding one costs 2,840 gas.
 
 - Added the gas costs of ``tz7`` keys and signatures, benchmarked on the
   reference machine: decoding 660 gas (public keys in Base58Check; 651 gas
@@ -313,7 +331,8 @@ Gas changes
   drops from 0.605 to about 0.39 gas for ``tz1``, ``tz3`` and ``tz4``
   keys, and rises to 0.84 gas for ``tz2`` keys, whose point is serialised
   before it is hashed, and to 1.85 gas for ML-DSA-44 keys, which are
-  larger.
+  larger. Hashing a ``tz6`` key costs 0.37 gas and hashing a ``tz7``
+  key costs 0.385 gas.
 
   .. MR: nomadic-labs/private/tezos!611
 
@@ -475,6 +494,13 @@ Errors
   ``validate.operation.conflicting_drain``.
 
   .. MR: nomadic-labs/private/tezos!349
+
+- **Breaking change** Removing the feature flags for ``tz4`` delegates,
+  attestation aggregates and ``tz5`` accounts also removed the errors
+  ``delegate.consensus_key.tz4``, ``delegate.forbidden_tz4``,
+  ``validate.aggregate_disabled``, ``validate.operation.tz5_account_disabled``
+  and ``michelson_v1.tz5_account_disabled``. See the Michelson changes
+  above for the error raised for ``tz5`` addresses.
 
 - **Breaking change** Changed the error
   ``validate.operation.negative_storage_input``, for an
