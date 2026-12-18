@@ -3446,8 +3446,7 @@ function finalize_docs() {
       -e "s/\`${protocol_source}_/\`${doc_label}_/g" \
       -e "s/protocol ${protocol_source}/protocol ${capitalized_doc_label}/g" \
       -e "s/Protocol ${protocol_source}/Protocol ${capitalized_doc_label}/g" \
-      -e "s/protocol $(echo "${protocol_source}" | tr '[:lower:]' '[:upper:]')/protocol ${capitalized_doc_label}/g" \
-      -e "s/Protocol $(echo "${protocol_source}" | tr '[:lower:]' '[:upper:]')/Protocol ${capitalized_doc_label}/g" \
+      -e "s/\\b${protocol_source^^}\\b/${capitalized_doc_label}/g" \
       -e "s@protocols/${version}_${protocol_source}@protocols/${version}_${doc_label}@g" \
       docs/introduction/breaking_changes.rst
 

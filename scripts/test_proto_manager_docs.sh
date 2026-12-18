@@ -21,6 +21,14 @@ warning() {
   exit 1
 }
 
+# Editors maintain these notes in both the template and the live changelog.
+editor_notes() {
+  sed -n '/^\.\. Notes for the editors/,/^Protocol Alpha$/p'
+}
+notes=$(editor_notes < docs/protocols/alpha.rst)
+[[ -n $notes ]]
+diff -u <(echo "$notes") <(alpha_rst Ushuaia2 Ushuaia 026_ushuaia2 | editor_notes)
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
@@ -72,7 +80,7 @@ Development Protocol Alpha
 
 .. _alpha_example:
 
-Alpha uses alphabetical order. See :ref:`consensus key <consensus_key_alpha>`,
+Alpha uses alphabetical order. Keep V027suffix. See :ref:`consensus key <consensus_key_alpha>`,
 :ref:`alpha_example` and :src:`src/proto_alpha/lib_protocol/main.ml`.
 
 .. _next_breaking_changes:
@@ -111,6 +119,7 @@ finalize_docs
 page=docs/protocols/027_vienna.rst
 grep -Fq '.. _consensus_key_vienna:' docs/vienna/keys.rst
 grep -Fq '<consensus_key_vienna>' "$changes"
+grep -Fq 'Vienna uses alphabetical order. Keep V027suffix.' "$changes"
 grep -Fq '<consensus_key_vienna>' "$page"
 grep -Fq '../vienna/pq_accounts' "$page"
 grep -Fq './027_vienna' docs/protocols/alpha.rst
