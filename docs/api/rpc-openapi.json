@@ -3,7 +3,7 @@
   "info": {
     "title": "Octez RPC",
     "description": "The RPC API served by the Octez node.",
-    "version": "Octez 26.0 (39d08eee)"
+    "version": "Octez 26.1 (9381a82c)"
   },
   "paths": {
     "/bls/aggregate_proofs": {
