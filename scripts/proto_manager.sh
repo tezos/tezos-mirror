@@ -2658,17 +2658,21 @@ function docs_commit_03_move_or_copy_protocols_index() {
   fi
 }
 
+# Editor notes can precede the title. Match the heading wherever it occurs.
+function docs_helper_fit_changelog_title() {
+  perl -0777 -i -pe 's/^(Protocol [^\n]+)\n=+$/$1 . "\n" . ("=" x length($1))/me' "$1"
+}
+
 # DOCS COMMIT 04: Fix protocols rst
 #
 # MODE: copy (additional sed on source_label), all modes (sed on
-#       capitalized_source + label-length padding)
+#       capitalized_source and adjustment of the title underline)
 # MODIFIES: docs/protocols/<new_versioned_name>.rst
 #
 # DESCRIPTION:
 #   Fixes protocol rst content: replaces protocol names, capitalizations,
 #   and paths. In copy mode, also replaces source_label references and
-#   restores protocol_source. Handles label-length padding for rst
-#   underlines when label > 5 chars.
+#   restores protocol_source. Adjusts the underline of the new title.
 #
 # CREATES: 0-1 commits — "docs: fix docs/protocols/<name>.rst"
 #          (conditional)
@@ -2722,15 +2726,7 @@ succeeds. The rest of this page reproduces the changes brought by ${capitalized_
       "docs/protocols/${new_versioned_name}.rst"
   fi
 
-  if [[ ${#label} -gt 5 ]]; then
-    # add (#label-5) '=' characters to the second line
-    missing_equals='='
-    for ((i = 0; i < ${#label} - 5; i++)); do
-      missing_equals="${missing_equals}="
-    done
-    sed -i.old -e "2s/$/${missing_equals}/" "docs/protocols/${new_versioned_name}.rst"
-  fi
-
+  docs_helper_fit_changelog_title "docs/protocols/${new_versioned_name}.rst"
   commit_if_changes "docs: fix docs/protocols/${new_protocol_name}.rst"
 }
 
@@ -3393,6 +3389,19 @@ function finalize_docs() {
   commit_if_changes "docs: fix versioned links in docs/${doc_label}"
   cd ../..
 
+  # Both pages can define labels and refer to them by prefix or suffix.
+  local changelog_renames=(
+    -e "s/\\b${protocol_source^^}\\b/${capitalized_doc_label}/g"
+    -e "s@\.\./${protocol_source}/@../${doc_label}/@g"
+    -e "s/_${protocol_source}:/_${doc_label}:/g"
+    -e "s/_${protocol_source}>/_${doc_label}>/g"
+    -e "s/_${protocol_source}\`/_${doc_label}\`/g"
+    -e "s/_${protocol_source}_/_${doc_label}_/g"
+    -e "s/<${protocol_source}_/<${doc_label}_/g"
+    -e "s/>${protocol_source}_/>${doc_label}_/g"
+    -e "s/\`${protocol_source}_/\`${doc_label}_/g"
+  )
+
   # 3. Rename and update protocol changelog
   old_changelog="docs/protocols/${version}_${protocol_source}.rst"
   new_changelog="docs/protocols/${version}_${doc_label}.rst"
@@ -3407,18 +3416,11 @@ function finalize_docs() {
     capitalized_protocol_source=$(tr '[:lower:]' '[:upper:]' <<< "${protocol_source:0:1}")${protocol_source:1}
     sed -i.old \
       -e "s/^Protocol ${capitalized_protocol_source}/Protocol ${capitalized_doc_label}/" \
-      -e "s/^Protocol $(echo "${protocol_source}" | tr '[:lower:]' '[:upper:]')/Protocol ${capitalized_doc_label}/" \
       -e "s/protocol ${protocol_source}/protocol ${capitalized_doc_label}/g" \
       -e "s/Protocol ${protocol_source}/Protocol ${capitalized_doc_label}/g" \
-      -e "s/protocol $(echo "${protocol_source}" | tr '[:lower:]' '[:upper:]')/protocol ${capitalized_doc_label}/g" \
-      -e "s/Protocol $(echo "${protocol_source}" | tr '[:lower:]' '[:upper:]')/Protocol ${capitalized_doc_label}/g" \
-      -e "s@\.\./${protocol_source}/@../${doc_label}/@g" \
-      -e "s/_${protocol_source}>/_${doc_label}>/g" \
-      -e "s/_${protocol_source}_/_${doc_label}_/g" \
-      -e "s/<${protocol_source}_/<${doc_label}_/g" \
+      "${changelog_renames[@]}" \
       "${new_changelog}"
-    # The title is renamed: fit its underline to its new length.
-    perl -i.old -pe 'if ($. == 1) { $len = length($_) - 1 } elsif ($. == 2 && /^(=)+$/) { $_ = $1 x $len . "\n" }' "${new_changelog}"
+    docs_helper_fit_changelog_title "${new_changelog}"
     commit_if_changes "docs: update ${new_changelog}"
   else
     warning "${old_changelog} does not exist, skipping"
@@ -3438,15 +3440,9 @@ function finalize_docs() {
   log_blue "Updating docs/introduction/breaking_changes.rst"
   if [[ -f "docs/introduction/breaking_changes.rst" ]]; then
     sed -i.old \
-      -e "s@\.\./${protocol_source}/@../${doc_label}/@g" \
-      -e "s/_${protocol_source}>/_${doc_label}>/g" \
-      -e "s/_${protocol_source}_/_${doc_label}_/g" \
-      -e "s/<${protocol_source}_/<${doc_label}_/g" \
-      -e "s/>${protocol_source}_/>${doc_label}_/g" \
-      -e "s/\`${protocol_source}_/\`${doc_label}_/g" \
+      "${changelog_renames[@]}" \
       -e "s/protocol ${protocol_source}/protocol ${capitalized_doc_label}/g" \
       -e "s/Protocol ${protocol_source}/Protocol ${capitalized_doc_label}/g" \
-      -e "s/\\b${protocol_source^^}\\b/${capitalized_doc_label}/g" \
       -e "s@protocols/${version}_${protocol_source}@protocols/${version}_${doc_label}@g" \
       docs/introduction/breaking_changes.rst
 
