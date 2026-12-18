@@ -20,7 +20,7 @@ use std::collections::VecDeque;
 
 use mir::ast::annotations::NO_ANNS;
 use mir::ast::Micheline;
-use mir::gas::Gas;
+use mir::gas::{Gas, OutOfGas};
 use mir::lexer::Prim;
 use nom::error::{ErrorKind, ParseError};
 use tezos_crypto_rs::public_key::PublicKey;
@@ -233,12 +233,12 @@ impl NomReader<'_> for Keyring {
     }
 }
 
-impl BinWriter for Keyring {
-    /// Writes the keyring as L1 stores it: the canonical binary Micheline of
-    /// `{ Pair "<name>" 0x<key> ; ... }`.
+impl Keyring {
+    /// The keyring as L1 stores it: the canonical binary Micheline of
+    /// `{ Pair "<name>" 0x<key> ; ... }`, its encoding charged to `gas` first.
     /// Micheline and not RLP, the kernel's usual encoding, because the bytes
     /// paid for the keyring are counted on these bytes, as on L1.
-    fn bin_write(&self, output: &mut Vec<u8>) -> BinResult {
+    pub fn encode(&self, gas: &mut Gas) -> Result<Result<Vec<u8>, BinError>, OutOfGas> {
         let args = self
             .keys
             .iter()
@@ -248,17 +248,27 @@ impl BinWriter for Keyring {
                     Micheline::Bytes(key.to_bytes()?),
                 ])
             })
-            .collect::<Result<Vec<_>, BinError>>()?;
+            .collect::<Result<Vec<_>, BinError>>();
+        let args = match args {
+            Ok(args) => args,
+            Err(e) => return Ok(Err(e)),
+        };
         let items: Vec<Micheline> = args
             .iter()
             .map(|args| Micheline::App(Prim::Pair, args, NO_ANNS))
             .collect();
-        // `encode_for_pack` charges no gas: its outer `Result` is always `Ok`.
-        let packed = Micheline::Seq(&items)
-            .encode_for_pack()
+        Micheline::Seq(&items).encode(gas)
+    }
+}
+
+impl BinWriter for Keyring {
+    /// Writes [`Keyring::encode`].
+    fn bin_write(&self, output: &mut Vec<u8>) -> BinResult {
+        // The default gas pays the encoding of far more than `MAX_KEYS` keys.
+        let bytes = self
+            .encode(&mut Gas::default())
             .map_err(|_| BinError::custom("out of gas".to_string()))??;
-        // The bytes after the PACK tag `0x05`.
-        output.extend_from_slice(packed.get(1..).unwrap_or_default());
+        output.extend_from_slice(&bytes);
         Ok(())
     }
 }

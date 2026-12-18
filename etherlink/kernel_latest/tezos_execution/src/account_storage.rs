@@ -6,11 +6,11 @@
 
 //! Tezos account state and storage
 
-use crate::consume_storage_read_milligas;
 use crate::context::{code, contracts};
 use crate::enshrined_contracts::{self, EnshrinedContracts};
 use crate::gas::TezlinkOperationGas;
 use crate::stateful_account::Keyring;
+use crate::{consume_storage_read_milligas, consume_storage_write_milligas};
 use num_bigint::BigInt;
 use primitive_types::U256;
 use rlp::{Decodable, Encodable, Rlp};
@@ -284,6 +284,33 @@ impl From<KeySpaceError<StorageReadErrorKind>> for MeteredReadError {
 impl From<KeySpaceError> for MeteredReadError {
     fn from(err: KeySpaceError) -> Self {
         Self::Storage(err.widen())
+    }
+}
+
+/// The failure of a write charged before it is made.
+#[derive(Debug, thiserror::Error)]
+pub enum MeteredWriteError {
+    #[error(transparent)]
+    OutOfGas(#[from] mir::gas::OutOfGas),
+    #[error(transparent)]
+    Storage(#[from] KeySpaceError),
+}
+
+impl From<MeteredReadError> for tezos_tezlink::operation_result::TransferError {
+    fn from(err: MeteredReadError) -> Self {
+        match err {
+            MeteredReadError::OutOfGas(err) => err.into(),
+            MeteredReadError::Storage(err) => err.into(),
+        }
+    }
+}
+
+impl From<MeteredWriteError> for tezos_tezlink::operation_result::TransferError {
+    fn from(err: MeteredWriteError) -> Self {
+        match err {
+            MeteredWriteError::OutOfGas(err) => err.into(),
+            MeteredWriteError::Storage(err) => err.into(),
+        }
     }
 }
 
@@ -1194,6 +1221,17 @@ impl TezosImplicitAccount {
         }
     }
 
+    /// [`Self::manager`], with the read of the info record charged first.
+    pub fn manager_metered(
+        &self,
+        tez_accounts: &impl KeySpace,
+        operation_gas: &mut TezlinkOperationGas,
+    ) -> Result<Manager, MeteredReadError> {
+        let size = tez_accounts.value_length(&self.key).unwrap_or(0);
+        consume_storage_read_milligas(operation_gas, 1, size as u64)?;
+        Ok(self.manager(tez_accounts)?)
+    }
+
     /// Records `public_key` as the revealed public key of the account, and creates the
     /// record of the account when it is absent.
     ///
@@ -1234,6 +1272,17 @@ impl TezosImplicitAccount {
             TezosAccountInfo::default(),
         )?;
         Ok(false)
+    }
+
+    /// Returns whether the account has a keyring: whether it is stateful. The
+    /// lookup is charged first, as a read of no bytes: the keyring is not read.
+    pub fn has_keyring(
+        &self,
+        tez_accounts: &impl KeySpace,
+        operation_gas: &mut TezlinkOperationGas,
+    ) -> Result<bool, mir::gas::OutOfGas> {
+        consume_storage_read_milligas(operation_gas, 1, 0)?;
+        Ok(tez_accounts.contains(&self.keyring_key))
     }
 
     /// Returns the keyring of the account, if it has one.
@@ -1289,20 +1338,22 @@ impl TezosImplicitAccount {
     }
 
     /// Writes `keyring` as the first keyring of the account, and records all
-    /// its bytes as paid. Returns the
-    /// bytes it uses as both `used_bytes` and `allocated_bytes`.
+    /// its bytes as paid. Returns the bytes it uses as both `used_bytes` and
+    /// `allocated_bytes`.
     ///
     /// The account must have no keyring: the bytes it paid for before are
     /// overwritten.
     ///
-    /// Fails with a write error when `keyring` does not encode, before any
-    /// write, and when the keyspace refuses the write.
+    /// The encoding and the write are charged before they are made. Fails with
+    /// a write error when `keyring` does not encode, before any write, and when
+    /// the keyspace refuses the write.
     pub fn install_keyring(
         &self,
         tez_accounts: &mut impl KeySpace,
+        operation_gas: &mut TezlinkOperationGas,
         keyring: &Keyring,
-    ) -> Result<StorageSpace, KeySpaceError> {
-        self.write_keyring(tez_accounts, keyring, 0)
+    ) -> Result<StorageSpace, MeteredWriteError> {
+        self.write_keyring(tez_accounts, operation_gas, keyring, 0)
     }
 
     /// Writes `keyring` in place of `previous`, the record of the account
@@ -1312,14 +1363,15 @@ impl TezosImplicitAccount {
     /// bytes to pay: the bytes beyond the paid bytes of `previous`, or 0. The
     /// paid bytes then become the larger of the two.
     ///
-    /// Fails as [`Self::install_keyring`] does.
+    /// Charged and fails as [`Self::install_keyring`] does.
     pub fn update_keyring(
         &self,
         tez_accounts: &mut impl KeySpace,
+        operation_gas: &mut TezlinkOperationGas,
         previous: &KeyringRecord,
         keyring: &Keyring,
-    ) -> Result<StorageSpace, KeySpaceError> {
-        self.write_keyring(tez_accounts, keyring, previous.paid_bytes)
+    ) -> Result<StorageSpace, MeteredWriteError> {
+        self.write_keyring(tez_accounts, operation_gas, keyring, previous.paid_bytes)
     }
 
     /// Writes the record of `keyring`, whose paid bytes are `paid_bytes` or
@@ -1327,17 +1379,34 @@ impl TezosImplicitAccount {
     fn write_keyring(
         &self,
         tez_accounts: &mut impl KeySpace,
+        operation_gas: &mut TezlinkOperationGas,
         keyring: &Keyring,
         paid_bytes: u32,
+    ) -> Result<StorageSpace, MeteredWriteError> {
+        let storage = keyring
+            .encode(&mut operation_gas.remaining)?
+            .map_err(|e| self.keyring_encode_error(tez_accounts, e))?;
+        let record_size = KEYRING_RECORD_PREFIX_SIZE.saturating_add(storage.len());
+        consume_storage_write_milligas(operation_gas, 1, record_size as u64)?;
+        Ok(self.write_record(tez_accounts, &storage, paid_bytes)?)
+    }
+
+    fn keyring_encode_error(
+        &self,
+        tez_accounts: &impl KeySpace,
+        e: BinError,
+    ) -> KeySpaceError {
+        KeySpaceError::write(tez_accounts.name(), &self.keyring_key, WriteKind::Encode(e))
+    }
+
+    /// [`Self::write_keyring`], for the encoding `storage` of the keyring.
+    fn write_record(
+        &self,
+        tez_accounts: &mut impl KeySpace,
+        storage: &[u8],
+        paid_bytes: u32,
     ) -> Result<StorageSpace, KeySpaceError> {
-        let encode_error = |e| {
-            KeySpaceError::write(
-                tez_accounts.name(),
-                &self.keyring_key,
-                WriteKind::Encode(e),
-            )
-        };
-        let storage = keyring.to_bytes().map_err(encode_error)?;
+        let encode_error = |e| self.keyring_encode_error(tez_accounts, e);
         // As L1 counts them: with the 4 bytes of the length prefix with which
         // L1 stores the keyring.
         let used_bytes = u32::try_from(storage.len())
@@ -1347,7 +1416,7 @@ impl TezosImplicitAccount {
         let new_paid_bytes = paid_bytes.max(used_bytes);
         tez_accounts.set(
             &self.keyring_key,
-            [&new_paid_bytes.to_le_bytes()[..], &storage].concat(),
+            [&new_paid_bytes.to_le_bytes()[..], storage].concat(),
         )?;
         Ok(StorageSpace {
             used_bytes: Zarith(BigInt::from(used_bytes)),
@@ -1463,7 +1532,12 @@ mod test {
         // The second keyring is written over the first.
         for keyring in [base_keyring(), changed] {
             account
-                .write_keyring(rk.tez_accounts_mut(), &keyring, 0)
+                .write_keyring(
+                    rk.tez_accounts_mut(),
+                    &mut TezlinkOperationGas::default(),
+                    &keyring,
+                    0,
+                )
                 .unwrap();
             let storage = keyring.to_bytes().unwrap();
             let paid_bytes = (storage.len() as u32 + 4).to_le_bytes();
@@ -1548,7 +1622,11 @@ mod test {
         assert_eq!(used(&keyring), size);
         assert_eq!(
             account
-                .install_keyring(rk.tez_accounts_mut(), &keyring)
+                .install_keyring(
+                    rk.tez_accounts_mut(),
+                    &mut TezlinkOperationGas::default(),
+                    &keyring
+                )
                 .unwrap(),
             space(&size, 116)
         );
@@ -1572,7 +1650,11 @@ mod test {
         let four = keyring_of(&[SPPK, EDPK2, EDPK3]);
         let size = |keyring: &Keyring| u32::try_from(used(keyring).0).unwrap();
         account
-            .install_keyring(rk.tez_accounts_mut(), &one)
+            .install_keyring(
+                rk.tez_accounts_mut(),
+                &mut TezlinkOperationGas::default(),
+                &one,
+            )
             .unwrap();
         // (keyring, bytes to pay, paid bytes after)
         let steps = [
@@ -1590,7 +1672,12 @@ mod test {
             let previous = account.keyring_record(rk.tez_accounts()).unwrap().unwrap();
             assert_eq!(
                 account
-                    .update_keyring(rk.tez_accounts_mut(), &previous, keyring)
+                    .update_keyring(
+                        rk.tez_accounts_mut(),
+                        &mut TezlinkOperationGas::default(),
+                        &previous,
+                        keyring
+                    )
                     .unwrap(),
                 space(&used(keyring), u64::from(to_pay))
             );
@@ -1620,7 +1707,11 @@ mod test {
 
         let keyring = base_keyring();
         account
-            .install_keyring(rk.tez_accounts_mut(), &keyring)
+            .install_keyring(
+                rk.tez_accounts_mut(),
+                &mut TezlinkOperationGas::default(),
+                &keyring,
+            )
             .unwrap();
         let record = account.keyring_record(rk.tez_accounts()).unwrap();
         // The paid bytes, then the binary Micheline.
@@ -1644,6 +1735,72 @@ mod test {
         ));
     }
 
+    // The encoding and the write are charged before the write, which a lack
+    // of gas prevents.
+    #[test]
+    fn install_keyring_charges_before_writing() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let account = implicit(&PublicKeyHash::from_b58check(BOOTSTRAP1_PKH).unwrap());
+        let keyring = base_keyring();
+        let mut encoding = mir::gas::Gas::new(1_000_000);
+        let micheline = keyring.encode(&mut encoding).unwrap().unwrap();
+        let cost = u64::from(1_000_000 - encoding.milligas().unwrap())
+            + crate::storage_write_cost_milligas(
+                1,
+                (KEYRING_RECORD_PREFIX_SIZE + micheline.len()) as u64,
+            );
+        let mut gas = TezlinkOperationGas::start_milligas(cost - 1).unwrap();
+        assert!(matches!(
+            account.install_keyring(rk.tez_accounts_mut(), &mut gas, &keyring),
+            Err(MeteredWriteError::OutOfGas(_))
+        ));
+        assert_eq!(account.keyring(rk.tez_accounts()).unwrap(), None);
+        let mut gas = TezlinkOperationGas::start_milligas(cost).unwrap();
+        account
+            .install_keyring(rk.tez_accounts_mut(), &mut gas, &keyring)
+            .unwrap();
+        assert_eq!(u64::from(gas.total_milligas_consumed()), cost);
+    }
+
+    // The whole info record is charged, since it is read whole.
+    #[test]
+    fn manager_metered_charges_the_info_record() {
+        let mut host = MockKernelHost::default();
+        let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+        let account = implicit(&PublicKeyHash::from_b58check(BOOTSTRAP1_PKH).unwrap());
+        let mut gas = TezlinkOperationGas::start_milligas(1_000_000).unwrap();
+        assert!(matches!(
+            account.manager_metered(rk.tez_accounts(), &mut gas),
+            Ok(Manager::NotRevealed(_))
+        ));
+        assert_eq!(
+            u64::from(gas.total_milligas_consumed()),
+            crate::storage_read_cost_milligas(1, 0)
+        );
+        let key = PublicKey::from_b58check(
+            "edpkuBknW28nW72KG6RoHtYW7p12T6GKc7nAbwYX5m8Wd9sDVC9yav",
+        )
+        .unwrap();
+        account
+            .set_manager_public_key(rk.tez_accounts_mut(), &key)
+            .unwrap();
+        let size = rk.tez_accounts().value_length(&account.key).unwrap();
+        let cost = crate::storage_read_cost_milligas(1, size as u64);
+        let mut gas = TezlinkOperationGas::start_milligas(cost).unwrap();
+        assert_eq!(
+            account
+                .manager_metered(rk.tez_accounts(), &mut gas)
+                .unwrap(),
+            Manager::Revealed(key)
+        );
+        let mut gas = TezlinkOperationGas::start_milligas(cost - 1).unwrap();
+        assert!(matches!(
+            account.manager_metered(rk.tez_accounts(), &mut gas),
+            Err(MeteredReadError::OutOfGas(_))
+        ));
+    }
+
     // A corrupted keyring is a read error, never an account without keyring.
     #[test]
     fn keyring_metered_fails_on_a_corrupted_keyring() {
@@ -1651,7 +1808,11 @@ mod test {
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
         let account = implicit(&PublicKeyHash::from_b58check(BOOTSTRAP1_PKH).unwrap());
         account
-            .install_keyring(rk.tez_accounts_mut(), &base_keyring())
+            .install_keyring(
+                rk.tez_accounts_mut(),
+                &mut TezlinkOperationGas::default(),
+                &base_keyring(),
+            )
             .unwrap();
         rk.tez_accounts_mut()
             .set(&account.keyring_key, [0xde, 0xad])

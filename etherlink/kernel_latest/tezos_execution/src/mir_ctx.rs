@@ -193,6 +193,8 @@ pub struct Ctx<'a, 'operation, 'host, Host: KeySpaceLoader, R: Registry> {
     /// fresh `Ctx` per internal operation keeps each frame's registrations
     /// separate, and a reverted frame drops them with its `Ctx`.
     pub address_registry_diff: Vec<AddressRegistry>,
+    /// See [`HasEnshrinedPaidStorage`].
+    pub enshrined_paid_storage: Zarith,
 }
 
 pub struct BlockCtx<'block> {
@@ -1001,6 +1003,12 @@ pub trait HasDelegatedStorageCost {
     ) -> Result<(), tezosx_types::MutezError>;
 }
 
+/// The storage that an enshrined contract allocated in this frame. Its source
+/// pays it, as the storage that other contracts allocate.
+pub trait HasEnshrinedPaidStorage {
+    fn add_enshrined_paid_storage(&mut self, bytes: Zarith);
+}
+
 /// Read the runtime classification record for an address.
 /// Handles host and context access so callers can resolve
 /// cross-runtime aliases without separate borrows.
@@ -1038,6 +1046,15 @@ pub trait HasCrossRuntime<'host, Host: KeySpaceLoader>: HasJournal + HasRegistry
         &mut RuntimeKeyspaces<'host, Host>,
         &mut tezosx_journal::TezosXJournal,
         &<Self as HasRegistry>::R,
+    );
+
+    /// The keyspaces and the gas of the operation, lent together, for a
+    /// metered access to the storage.
+    fn keyspaces_and_gas(
+        &mut self,
+    ) -> (
+        &mut RuntimeKeyspaces<'host, Host>,
+        &mut crate::gas::TezlinkOperationGas,
     );
 
     /// The frame's internal-operation counter. A cross-runtime dispatch
@@ -1095,6 +1112,16 @@ impl<'a, 'operation, 'host, Host: KeySpaceLoader, R: Registry>
         (&mut *self.tc_ctx.rk, self.journal, self.registry)
     }
 
+    fn keyspaces_and_gas(
+        &mut self,
+    ) -> (
+        &mut RuntimeKeyspaces<'host, Host>,
+        &mut crate::gas::TezlinkOperationGas,
+    ) {
+        let tc_ctx = &mut *self.tc_ctx;
+        (&mut *tc_ctx.rk, &mut *tc_ctx.operation_gas)
+    }
+
     fn internal_operation_counter_mut(&mut self) -> &mut u128 {
         self.operation_ctx.counter
     }
@@ -1147,6 +1174,14 @@ impl<Host: KeySpaceLoader, R: Registry> HasDelegatedStorageCost
         self.operation_ctx.delegated_storage_cost =
             self.operation_ctx.delegated_storage_cost.checked_add(v)?;
         Ok(())
+    }
+}
+
+impl<Host: KeySpaceLoader, R: Registry> HasEnshrinedPaidStorage
+    for Ctx<'_, '_, '_, Host, R>
+{
+    fn add_enshrined_paid_storage(&mut self, bytes: Zarith) {
+        self.enshrined_paid_storage.0 += bytes.0;
     }
 }
 
@@ -2527,6 +2562,7 @@ pub mod tests {
             journal: &mut journal,
             registry: &registry,
             address_registry_diff: Vec::new(),
+            enshrined_paid_storage: 0.into(),
         };
 
         // A KT1 that the fresh `MockKernelHost` has never seen.
@@ -3188,6 +3224,7 @@ pub mod tests {
             journal: &mut journal,
             registry: &registry,
             address_registry_diff: Vec::new(),
+            enshrined_paid_storage: 0.into(),
         };
 
         // Recover each enshrined contract's KT1 from its 22-byte
@@ -3611,6 +3648,12 @@ pub(crate) mod mock {
         }
     }
 
+    impl<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> HasEnshrinedPaidStorage
+        for MockCtx<'rk, 'j, 'r, 'host, Host, R>
+    {
+        fn add_enshrined_paid_storage(&mut self, _bytes: Zarith) {}
+    }
+
     impl<'rk, 'j, 'r, 'host, Host: KeySpaceLoader, R: Registry> HasJournal
         for MockCtx<'rk, 'j, 'r, 'host, Host, R>
     {
@@ -3639,6 +3682,15 @@ pub(crate) mod mock {
             &R,
         ) {
             (&mut *self.rk, self.journal, self.registry)
+        }
+
+        fn keyspaces_and_gas(
+            &mut self,
+        ) -> (
+            &mut RuntimeKeyspaces<'host, Host>,
+            &mut crate::gas::TezlinkOperationGas,
+        ) {
+            (&mut *self.rk, &mut self.operation_gas)
         }
 
         fn internal_operation_counter_mut(&mut self) -> &mut u128 {

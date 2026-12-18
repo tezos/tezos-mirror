@@ -249,6 +249,7 @@ where
         journal: &mut *journal,
         registry,
         address_registry_diff: Vec::new(),
+        enshrined_paid_storage: 0.into(),
     };
 
     // Wrap the metered work so its gas can be read once after it runs. On
