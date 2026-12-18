@@ -15,7 +15,7 @@
 
 use crate::mir_ctx::TcCtx;
 use tezos_evm_runtime::runtime_keyspaces::{
-    BigMapError, BigMapsTreeHost, RuntimeKeyspaces, SafeCopyError,
+    BigMapsTreeHost, RuntimeKeyspaces, SafeCopyError,
 };
 use tezos_evm_runtime::snapshot::SnapshotError;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
@@ -230,19 +230,9 @@ pub struct OperationScope<'s, 'j, Host: KeySpaceLoader> {
 
 /// The error of a safe copy that cannot be opened or closed.
 fn safe_copy_error(err: SafeCopyError) -> OperationError {
-    match err {
-        SafeCopyError::Loader(err) | SafeCopyError::BigMap(BigMapError::Loader(err)) => {
-            OperationError::KeySpace(err)
-        }
-        #[cfg(feature = "irmin-compat")]
-        SafeCopyError::Storage(_) => OperationError::BlockAbort(err.to_string()),
-        SafeCopyError::BigMap(BigMapError::UnsupportedInSafeCopy)
-        | SafeCopyError::Path(_)
-        | SafeCopyError::KeySpace(_)
-        | SafeCopyError::SavepointsOpen(_)
-        | SafeCopyError::ResumedUnderSavepoints(_)
-        | SafeCopyError::NotACopy
-        | SafeCopyError::NoCopy => OperationError::BlockAbort(err.to_string()),
+    match err.into_loader_error() {
+        Ok(err) => OperationError::KeySpace(err),
+        Err(err) => OperationError::BlockAbort(err.to_string()),
     }
 }
 
@@ -336,26 +326,13 @@ impl<'s, Host: KeySpaceLoader> OperationScope<'s, '_, Host> {
 mod tests {
     use super::*;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, TMP_PATH};
-    use tezos_smart_rollup_host::path::RefPath;
-    use tezos_smart_rollup_host::storage::StorageV1;
-    use tezos_smart_rollup_keyspace::{Key, KeySpace};
+    use tezos_evm_runtime::runtime_keyspaces::MockRuntimeKeyspaces;
+    use tezos_smart_rollup_keyspace::{Key, KeySpace, Name};
     use tezosx_interfaces::RuntimeId;
 
     /// A key of `/tez/tez_accounts`, the keyspace that the Michelson
     /// savepoints back up.
     const PROBE: Key = Key::from_static(b"/probe");
-
-    /// Whether the durable storage holds anything at `path`, read through
-    /// `rk`, a handle with no prefix.
-    fn is_stored(rk: &mut MockRuntimeKeyspaces<'_>, path: &RefPath) -> bool {
-        rk.host_mut()
-            .unprefixed_mut()
-            .expect("the handle has no prefix")
-            .store_has(path)
-            .expect("the durable storage is readable")
-            .is_some()
-    }
 
     #[test]
     fn commit_keeps_the_writes() {
@@ -584,8 +561,8 @@ mod tests {
             b"inside"
         );
         assert!(
-            !is_stored(&mut rk, &TMP_PATH),
-            "a committed scope leaves no `/tmp` behind"
+            matches!(rk.resume_safe(), Err(SafeCopyError::NoCopy)),
+            "a committed scope leaves no resumable copy"
         );
     }
 
@@ -724,14 +701,14 @@ mod tests {
         );
         assert_eq!(journal.michelson.origination_index(), index_before);
         assert!(
-            !is_stored(&mut rk, &TMP_PATH),
-            "a reverted scope leaves no `/tmp` behind"
+            matches!(rk.resume_safe(), Err(SafeCopyError::NoCopy)),
+            "a reverted scope leaves no resumable copy"
         );
     }
 
     /// The backup of the first savepoint of a safe copy's accounts.
-    const COPY_BACKUP: RefPath =
-        RefPath::assert_from(b"/tmp/__savepoint/0/tmp/tez/tez_accounts");
+    const COPY_BACKUP: Name =
+        Name::from_static("/tmp/__savepoint/0/tmp/tez/tez_accounts");
 
     /// Runs one application scope whose body opens a savepoint in the safe
     /// copy on top of the one the caller holds, writes to the accounts and
@@ -772,12 +749,16 @@ mod tests {
 
         assert_eq!(rk.michelson_savepoints(), 1);
         assert!(
-            !is_stored(&mut rk, &COPY_BACKUP),
+            !rk.host_mut()
+                .load_or_create(COPY_BACKUP)
+                .unwrap()
+                .contains(&PROBE),
             "no backup of the copy is left"
         );
-        assert!(!is_stored(&mut rk, &TMP_PATH));
-        let value = rk.tez_accounts().get(&key).map(|v| v.to_vec());
-        (result, value, journal.michelson.savepoint_count())
+        let count = journal.michelson.savepoint_count();
+        journal.michelson.release_all_savepoints(&mut rk).unwrap();
+        assert!(matches!(rk.resume_safe(), Err(SafeCopyError::NoCopy)));
+        (result, rk.tez_accounts().get(&key), count)
     }
 
     #[test]
@@ -884,8 +865,12 @@ mod tests {
         }
         assert_eq!(rk.tez_accounts().get(&PROBE).expect("readable"), b"before");
         assert_eq!(rk.michelson_savepoints(), 0);
-        assert!(!is_stored(&mut rk, &COPY_BACKUP));
-        assert!(!is_stored(&mut rk, &TMP_PATH));
+        assert!(!rk
+            .host_mut()
+            .load_or_create(COPY_BACKUP)
+            .unwrap()
+            .contains(&PROBE));
+        assert!(matches!(rk.resume_safe(), Err(SafeCopyError::NoCopy)));
         assert_eq!(journal.michelson.origination_index(), index_before);
         assert_eq!(journal.evm.crac_chain_depth(), 0);
         assert_eq!(journal.original_source(), None);

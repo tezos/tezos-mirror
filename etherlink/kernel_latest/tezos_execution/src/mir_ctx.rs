@@ -1668,8 +1668,6 @@ impl<'a, 'host, Host: KeySpaceLoader> LazyStorage<'a> for TcCtx<'a, 'host, Host>
 #[cfg(test)]
 pub mod tests {
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_smart_rollup_host::path::OwnedPath;
-    use tezos_smart_rollup_host::storage::StorageV1;
     use tezosx_journal::TezosXHashes;
 
     use super::*;
@@ -1790,17 +1788,17 @@ pub mod tests {
         rk.big_map_mut(&keyspace_id(id).unwrap()).unwrap()
     }
 
-    /// Whether the durable storage holds anything for big map `id`, read
-    /// through `rk`, a handle with no prefix. The path is written in full, so
-    /// this fails if the root changes.
-    fn is_stored(rk: &mut RuntimeKeyspaces<'_, MockKernelHost>, id: &BigMapId) -> bool {
-        let path = OwnedPath::try_from(format!("/tez/big_maps/{id}")).unwrap();
-        rk.host_mut()
-            .unprefixed_mut()
-            .expect("the handle has no prefix")
-            .store_has(&path)
-            .unwrap()
-            .is_some()
+    /// Whether the big map `id` holds nothing: its keyspace hashes as an empty
+    /// keyspace.
+    fn map_is_empty(
+        rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+        id: &BigMapId,
+    ) -> bool {
+        let empty = rk
+            .host_mut()
+            .load_or_create("/empty".parse().unwrap())
+            .unwrap();
+        rk.big_map(&keyspace_id(id).unwrap()).unwrap().hash() == empty.hash()
     }
 
     fn assert_big_map_removed<'a, Host: KeySpaceLoader>(
@@ -3060,7 +3058,7 @@ pub mod tests {
         clear_temporary_big_maps(&mut rk, &allocator).unwrap();
 
         for id in [&outer, &inner] {
-            assert!(!is_stored(&mut rk, id), "clear must remove {id}");
+            assert!(map_is_empty(&mut rk, id), "clear must remove {id}");
         }
     }
 
@@ -3078,14 +3076,14 @@ pub mod tests {
 
         // Nothing handed out yet: nothing to clear.
         clear_temporary_big_maps(ctx.rk, &TemporaryBigMapIdAllocator::new()).unwrap();
-        assert!(is_stored(ctx.rk, &permanent));
+        assert!(!map_is_empty(ctx.rk, &permanent));
 
         let temporary = ctx.big_map_new(&Type::Int, &Type::String, true).unwrap();
         clear_temporary_big_maps(ctx.rk, &ctx.temporary_big_map_id_allocator).unwrap();
 
-        assert!(!is_stored(ctx.rk, &temporary));
+        assert!(map_is_empty(ctx.rk, &temporary));
         assert!(
-            is_stored(ctx.rk, &permanent),
+            !map_is_empty(ctx.rk, &permanent),
             "clearing the temporary IDs must spare {permanent}"
         );
     }
@@ -3105,7 +3103,7 @@ pub mod tests {
         clear_temporary_big_maps(ctx.rk, &ctx.temporary_big_map_id_allocator).unwrap();
 
         assert!(
-            !is_stored(ctx.rk, &live),
+            map_is_empty(ctx.rk, &live),
             "the absent {reverted} aborted the clearing before {live}"
         );
     }

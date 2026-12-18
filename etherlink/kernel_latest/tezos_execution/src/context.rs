@@ -216,8 +216,7 @@ mod tests {
     use tezos_crypto_rs::hash::ScriptExprHash;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::{BigMapKeyspaceId, RuntimeKeyspaces};
-    use tezos_smart_rollup_host::path::RefPath;
-    use tezos_smart_rollup_host::storage::StorageV1;
+    use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
     /// Returns the durable path that `key` resolves to in the accounts
     /// keyspace, which prepends its name to every key. This function writes
@@ -257,19 +256,18 @@ mod tests {
         );
     }
 
-    /// Makes sure that the keys of a big map are stored at their durable
-    /// paths under `/tez/big_maps/<id>`, spelled out in full.
+    /// Makes sure that the runtime writes map 7 to its named keyspace at the expected keys.
     #[test]
-    fn big_map_keys_keep_their_durable_paths() {
+    fn big_map_keys_are_in_the_keyspace_of_the_map() {
         let key_hashed = ScriptExprHash::from([0u8; 32]);
-        let value_path = format!("/tez/big_maps/7/{}", hex::encode([0u8; 32]));
+        let value_key = format!("/{}", hex::encode([0u8; 32]));
         let keys = [
-            (big_maps::KEY_TYPE_KEY, "/tez/big_maps/7/key_type"),
-            (big_maps::VALUE_TYPE_KEY, "/tez/big_maps/7/value_type"),
-            (big_maps::TOTAL_BYTES_KEY, "/tez/big_maps/7/total_bytes"),
+            (big_maps::KEY_TYPE_KEY, "/key_type"),
+            (big_maps::VALUE_TYPE_KEY, "/value_type"),
+            (big_maps::TOTAL_BYTES_KEY, "/total_bytes"),
             (
                 big_maps::value_key(&key_hashed).unwrap(),
-                value_path.as_str(),
+                value_key.as_str(),
             ),
         ];
         let mut host = MockKernelHost::default();
@@ -281,9 +279,15 @@ mod tests {
                 map.set(key, key.as_bytes()).unwrap();
             }
         }
-        for (key, path) in &keys {
-            let path = RefPath::assert_from(path.as_bytes());
-            assert_eq!(host.store_read_all(&path).unwrap(), key.as_bytes());
+        let map = host
+            .load_or_create("/tez/big_maps/7".parse().unwrap())
+            .unwrap();
+        for (key, expected) in &keys {
+            assert_eq!(
+                map.get(&Key::from_bytes(expected.as_bytes()).unwrap())
+                    .unwrap(),
+                key.as_bytes()
+            );
         }
     }
 

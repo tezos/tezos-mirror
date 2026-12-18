@@ -27,13 +27,13 @@ use storage::{
 };
 use tezos_evm_logging::{log, set_global_verbosity, Level::*};
 use tezos_evm_runtime::extensions::WithGas;
-use tezos_evm_runtime::runtime::{read_logs_verbosity, KernelHost};
+use tezos_evm_runtime::runtime::{read_logs_verbosity, IrminCompatStorage, KernelHost};
 use tezos_evm_runtime::runtime_keyspaces::{
     BigMapsTreeHost, BlueprintKeyspaces, RuntimeKeyspaces, BASE_KEYSPACE_NAME,
 };
 use tezos_smart_rollup::entrypoint;
 use tezos_smart_rollup_host::reveal::HostReveal;
-use tezos_smart_rollup_host::storage::{CoreStorage, StorageV1};
+use tezos_smart_rollup_host::storage::CoreStorage;
 use tezos_smart_rollup_host::wasm::WasmHost;
 use tezos_smart_rollup_keyspace::{
     KeySpace, KeySpaceError, KeySpaceLoader, KeySpaceLoaderError,
@@ -157,7 +157,7 @@ pub fn stage_zero<Host>(
     bk: &mut BlueprintKeyspaces<impl KeySpace>,
 ) -> Result<MigrationStatus, Error>
 where
-    Host: StorageV1 + WasmHost + KeySpaceLoader,
+    Host: IrminCompatStorage + WasmHost + KeySpaceLoader,
 {
     log!(Debug, "Entering stage zero.");
     init_storage_versioning(bk.base_mut())?;
@@ -267,7 +267,7 @@ pub fn run<Host>(
     bk: BlueprintKeyspaces<impl KeySpace>,
 ) -> Result<(), anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost + WithGas + BigMapsTreeHost,
+    Host: HostReveal + WasmHost + WithGas + BigMapsTreeHost,
 {
     // Reboot by default, to ensure the health check implemented before the stage 2 is executed in
     // the same L1 level
@@ -298,7 +298,7 @@ pub fn single_run<Host>(
     mut bk: BlueprintKeyspaces<impl KeySpace>,
 ) -> Result<SingleRunStatus, anyhow::Error>
 where
-    Host: StorageV1 + HostReveal + WasmHost + WithGas + BigMapsTreeHost,
+    Host: HostReveal + WasmHost + WithGas + BigMapsTreeHost,
 {
     // We always start by doing the migration if needed.
     match stage_zero(host, &mut bk) {
@@ -435,7 +435,7 @@ where
 // `kernel_loop` shouldn't be called in tests, as it won't use `MockInternal` for the
 // internal runtime. Use `kernel` instead.
 #[entrypoint::main]
-pub fn kernel_loop<Host: StorageV1 + CoreStorage + HostReveal + WasmHost>(
+pub fn kernel_loop<Host: IrminCompatStorage + CoreStorage + HostReveal + WasmHost>(
     host: &mut Host,
 ) {
     kernel(host)
@@ -443,7 +443,7 @@ pub fn kernel_loop<Host: StorageV1 + CoreStorage + HostReveal + WasmHost>(
 
 pub fn kernel<Host>(host: &mut Host)
 where
-    Host: StorageV1 + CoreStorage + HostReveal + WasmHost,
+    Host: IrminCompatStorage + CoreStorage + HostReveal + WasmHost,
 {
     let mut kernel_host: KernelHost<Host, &mut Host> = KernelHost::init(host);
 
@@ -523,9 +523,7 @@ mod tests {
     use tezos_smart_rollup::types::Entrypoint;
     use tezos_smart_rollup_encoding::inbox::ExternalMessageFrame;
     use tezos_smart_rollup_encoding::smart_rollup::SmartRollupAddress;
-    use tezos_smart_rollup_host::path::RefPath;
-    use tezos_smart_rollup_host::storage::StorageV1;
-    use tezos_smart_rollup_keyspace::KeySpace;
+    use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceLoader};
     use tezos_smart_rollup_mock::TransferMetadata;
 
     const DUMMY_CHAIN_ID: U256 = U256::one();
@@ -742,10 +740,17 @@ mod tests {
         assert_eq!(expected_message, decoded_message);
     }
 
-    /// Returns the miner of the block that a run makes with `pool` at `pool_path`.
-    fn miner_of_a_block_with_pool_address_at(pool_path: &[u8], pool: H160) -> H160 {
+    /// Returns the miner of the block that a run makes with `pool` at
+    /// `/sequencer_pool_address` of the keyspace `name`. The tests spell out the
+    /// name and the key: the EVM node reads this path.
+    fn miner_of_a_block_with_pool_address_at(name: &str, pool: H160) -> H160 {
         let mut host = MockKernelHost::default();
-        host.store_write_all(&RefPath::assert_from(pool_path), pool.as_bytes())
+        host.load_or_create(name.parse().unwrap())
+            .unwrap()
+            .set(
+                &Key::from_static(b"/sequencer_pool_address"),
+                pool.as_bytes(),
+            )
             .unwrap();
         {
             let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -771,17 +776,11 @@ mod tests {
     fn block_miner_is_the_pool_address_of_the_common_world_state() {
         let pool = H160::from_low_u64_be(0x9001);
         assert_eq!(
-            miner_of_a_block_with_pool_address_at(
-                b"/common_world_state/sequencer_pool_address",
-                pool
-            ),
+            miner_of_a_block_with_pool_address_at("/common_world_state", pool),
             pool
         );
         assert_eq!(
-            miner_of_a_block_with_pool_address_at(
-                b"/evm/world_state/sequencer_pool_address",
-                pool
-            ),
+            miner_of_a_block_with_pool_address_at("/evm/world_state", pool),
             H160::zero()
         );
     }

@@ -59,9 +59,9 @@ rpds = { git = "https://github.com/trilitech/rpds", rev = "c5d2c8b68c6125c2a43bd
 
 [features]
 default = ["irmin-compat"]
-# The durable storage is Irmin's: a safe copy reaches it for the tree of its
-# big maps, and can fail with `SafeCopyError::Storage`. Keep it on whenever
-# the runtime has it: the match on that error needs it.
+# The durable storage is Irmin's: the tests read the tree of the big maps
+# raw, and the test host `CountingHost` implements `StorageV1`, as the runtime
+# requires of the host of a safe copy with this feature.
 irmin-compat = ["tezos-evm-runtime/irmin-compat"]
 # BLS keys and signatures: without it, the SDK and the Michelson runtime have
 # none.

@@ -11,18 +11,17 @@ use std::{
 };
 
 use crate::extensions::WithGas;
-use tezos_evm_logging::{tracing::instrument, Level};
+#[cfg(feature = "irmin-compat")]
+use tezos_evm_logging::tracing::instrument;
+use tezos_evm_logging::Level;
 use tezos_smart_rollup_core::PREIMAGE_HASH_SIZE;
+use tezos_smart_rollup_host::storage::CoreStorage;
 use tezos_smart_rollup_host::{
-    dal_parameters::RollupDalParameters,
-    input::Message,
-    metadata::RollupMetadata,
-    path::Path,
-    reveal::HostReveal,
-    runtime::{RuntimeError, ValueType},
-    storage::{CoreStorage, StorageV1},
-    wasm::WasmHost,
+    dal_parameters::RollupDalParameters, input::Message, metadata::RollupMetadata,
+    reveal::HostReveal, runtime::RuntimeError, wasm::WasmHost,
 };
+#[cfg(feature = "irmin-compat")]
+use tezos_smart_rollup_host::{path::Path, runtime::ValueType, storage::StorageV1};
 use tezos_smart_rollup_keyspace::irmin_ds::{
     IrminKeySpaceRegistry, StorageV1KeySpaceCompat,
 };
@@ -95,6 +94,33 @@ impl<R: HostReveal, Host: BorrowMut<R> + Borrow<R>> HostReveal for KernelHost<R,
     }
 }
 
+/// The host of the raw durable storage accesses that only Irmin has: the
+/// moves of legacy trees by the migration, the tree of the big maps and the
+/// deletion of `/tmp` by the health check.
+///
+/// With the `irmin-compat` feature, it is
+/// [`StorageV1`](tezos_smart_rollup_host::storage::StorageV1). Without the
+/// feature, these accesses do not exist and every type is one.
+#[cfg(feature = "irmin-compat")]
+pub trait IrminCompatStorage: StorageV1 {}
+
+#[cfg(feature = "irmin-compat")]
+impl<Host: StorageV1> IrminCompatStorage for Host {}
+
+/// The host of the raw durable storage accesses that only Irmin has: the
+/// moves of legacy trees by the migration, the tree of the big maps and the
+/// deletion of `/tmp` by the health check.
+///
+/// With the `irmin-compat` feature, it is
+/// [`StorageV1`](tezos_smart_rollup_host::storage::StorageV1). Without the
+/// feature, these accesses do not exist and every type is one.
+#[cfg(not(feature = "irmin-compat"))]
+pub trait IrminCompatStorage {}
+
+#[cfg(not(feature = "irmin-compat"))]
+impl<Host> IrminCompatStorage for Host {}
+
+#[cfg(feature = "irmin-compat")]
 impl<R: StorageV1, Host: BorrowMut<R> + Borrow<R>> StorageV1 for KernelHost<R, Host> {
     #[instrument(skip(self), fields(res))]
     #[inline(always)]
@@ -326,6 +352,7 @@ impl Default for MockKernelHost {
     }
 }
 
+#[cfg(feature = "irmin-compat")]
 impl<R: CoreStorage, Host: BorrowMut<R> + Borrow<R>> CoreStorage for KernelHost<R, Host> {
     type Storage = R::Storage;
 

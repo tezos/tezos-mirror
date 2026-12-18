@@ -33,5 +33,6 @@ workspace = true
 features = ["capture-logs"]
 
 [features]
-default = []
+default = ["irmin-compat"]
+irmin-compat = ["kernel/irmin-compat"]
 disable-file-logs = []

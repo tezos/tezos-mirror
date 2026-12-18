@@ -3532,7 +3532,6 @@ name = "tezos-indexable-storage-latest"
 version = "0.1.0"
 dependencies = [
  "tezos-evm-runtime-latest",
- "tezos-smart-rollup-host",
  "tezos-smart-rollup-keyspace",
  "tezosx-types",
  "thiserror 1.0.69",
@@ -3862,7 +3861,6 @@ dependencies = [
  "tezos-protocol",
  "tezos-smart-rollup",
  "tezos-smart-rollup-encoding",
- "tezos-smart-rollup-host",
  "tezos-smart-rollup-keyspace",
  "tezos_crypto_rs",
  "tezos_data_encoding",

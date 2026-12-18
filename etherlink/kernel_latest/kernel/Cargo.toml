@@ -99,8 +99,10 @@ alloy-primitives.workspace = true
 default = ["panic-hook", "irmin-compat"]
 panic-hook = []
 # The durable storage is Irmin's: a safe copy is stored under `/tmp`, which
-# the health check deletes to recover from an aborted run.
-irmin-compat = ["tezos-evm-runtime/irmin-compat"]
+# the health check deletes to recover from an aborted run. The migration
+# needs it to move the legacy trees of V79 and V80, and fails at these steps
+# without it.
+irmin-compat = ["tezos-evm-runtime/irmin-compat", "tezos-execution/irmin-compat"]
 testing = ["proptest", "debug"]
 debug = ["tezos-evm-logging/debug"]
 benchmark = ["tezos-evm-logging/benchmark"]

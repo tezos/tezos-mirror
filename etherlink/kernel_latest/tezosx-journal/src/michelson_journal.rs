@@ -925,8 +925,7 @@ mod tests {
     use super::*;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::{BigMapKeyspaceId, MockRuntimeKeyspaces};
-    use tezos_smart_rollup_host::{path::OwnedPath, storage::StorageV1};
-    use tezos_smart_rollup_keyspace::{Key, KeySpace};
+    use tezos_smart_rollup_keyspace::{Key, KeySpace, KeySpaceLoaderError};
 
     /// The single key the tests write in the accounts.
     const DATA: Key = Key::from_static(b"/data");
@@ -958,16 +957,16 @@ mod tests {
         rk.big_map(&MAP).unwrap().get(&DATA).unwrap()
     }
 
-    /// Whether the backup of savepoint `i` is held.
+    /// Returns whether savepoint `i` still holds its backup or left data in it.
     fn has_snap(rk: &mut MockRuntimeKeyspaces<'_>, i: usize) -> bool {
-        let path = OwnedPath::try_from(format!("/__savepoint/{i}/tez/tez_accounts/data"))
+        let name = format!("/__savepoint/{i}/tez/tez_accounts")
+            .parse()
             .unwrap();
-        rk.host_mut()
-            .unprefixed_mut()
-            .unwrap()
-            .store_has(&path)
-            .unwrap()
-            .is_some()
+        match rk.host_mut().load_or_create(name) {
+            Ok(backup) => backup.contains(&DATA),
+            Err(KeySpaceLoaderError::AlreadyLoaded) => true,
+            Err(err) => panic!("cannot load the backup of savepoint {i}: {err}"),
+        }
     }
 
     // US-1: EVM(A), Mich(B), FAILWITH

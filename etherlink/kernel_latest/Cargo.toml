@@ -84,10 +84,10 @@ evm-inspectors = { package = "evm-inspectors", path = "./evm_inspectors" }
 revm-etherlink = { package = "revm-etherlink", path = "./revm" }
 tezos_ethereum = { package = "tezos_ethereum_latest", path = "./ethereum" }
 tezos_tezlink = { package = "tezos_tezlink_latest", path = "./tezos" }
-tezos-execution = { package = "tezos-execution-latest", path = "./tezos_execution" }
+tezos-execution = { package = "tezos-execution-latest", path = "./tezos_execution", default-features = false }
 tezos-evm-logging = { package = "tezos-evm-logging-latest", path = "./logging" }
 tezos-tracing = { package = "tezos-tracing-latest", path = "./tracing" }
-tezos-evm-runtime = { package = "tezos-evm-runtime-latest", path = "./runtime" }
+tezos-evm-runtime = { package = "tezos-evm-runtime-latest", path = "./runtime", default-features = false }
 tezos-indexable-storage = { package = "tezos-indexable-storage-latest", path = "./indexable_storage" }
 tezos-storage = { package = "tezos-storage-latest", path = "./storage" }
 tezosx-constants = { package = "tezosx-constants", path = "./tezosx-constants" }
@@ -96,7 +96,7 @@ tezosx-interfaces = { package = "tezosx-interfaces", path = "./tezosx-interfaces
 tezosx-types = { package = "tezosx-types", path = "./tezosx-types" }
 tezosx-ethereum-runtime = { package = "tezosx-ethereum-runtime", path = "./tezosx-ethereum-runtime" }
 tezosx-tezos-runtime = { package = "tezosx-tezos-runtime", path = "./tezosx-tezos-runtime" }
-kernel = { package = "evm_kernel", path = "./kernel"}
+kernel = { package = "evm_kernel", path = "./kernel", default-features = false, features = ["panic-hook"] }
 
 # SDK
 # we disable BLS, because we don’t need it and it is a roadblock for the native execution

@@ -244,7 +244,7 @@ mod tests {
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
     use tezos_execution::{account_storage, context, NULL_PKH};
     use tezos_smart_rollup::types::PublicKeyHash;
-    use tezos_smart_rollup_host::storage::StorageV1;
+    use tezos_smart_rollup_keyspace::KeySpace;
     use tezosx_interfaces::{Classification, Gas, Origin, RuntimeId, ALIAS_LOOKUP_COST};
     use tezosx_journal::TezosXJournal;
 
@@ -703,17 +703,11 @@ mod tests {
         assert_eq!(journal.michelson.savepoint_count(), 1);
         journal.michelson.commit_frame(&mut rk).unwrap();
         assert_eq!(journal.michelson.savepoint_count(), 0);
-        // Where the snapshot keeps the backup of that savepoint.
-        let backup = tezos_smart_rollup_host::path::RefPath::assert_from(
-            b"/__savepoint/0/tez/tez_accounts",
-        );
-        assert_eq!(
-            rk.host_mut()
-                .unprefixed_mut()
-                .unwrap()
-                .store_has(&backup)
-                .unwrap(),
-            None
-        );
+        let loader = rk.host_mut();
+        let backup = loader
+            .load_or_create("/__savepoint/0/tez/tez_accounts".parse().unwrap())
+            .unwrap();
+        let empty = loader.load_or_create("/empty".parse().unwrap()).unwrap();
+        assert_eq!(backup.hash(), empty.hash());
     }
 }

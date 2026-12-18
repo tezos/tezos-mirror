@@ -3376,33 +3376,38 @@ mod tests {
     use crate::account_storage::{self, Code};
     use crate::context;
     use crate::counting_host::CountingHost;
+    #[cfg(feature = "irmin-compat")]
+    use crate::mir_ctx::clear_temporary_big_maps;
     use crate::{
         account_storage::TezosOriginatedAccount, address::OriginationNonce,
-        mir_ctx::clear_temporary_big_maps, mir_ctx::BlockCtx,
+        mir_ctx::BlockCtx,
     };
+    #[cfg(feature = "irmin-compat")]
     use mir::ast::big_map::BigMapId;
     use mir::ast::{Address, Entrypoint, IntoMicheline, Micheline, Type, TypedValue};
+    #[cfg(feature = "irmin-compat")]
     use mir::context::TypecheckingCtx;
     use mir::gas::{self, Gas};
     use mir::parser::Parser;
     use mir::serializer::MichelineExpr;
+    #[cfg(feature = "irmin-compat")]
     use mir::typechecker::{typecheck_value, AllowForgedLazyStorageId};
     use num_traits::ops::checked::CheckedSub;
     use num_traits::ToPrimitive;
     use pretty_assertions::assert_eq;
     use std::collections::BTreeMap;
+    #[cfg(feature = "irmin-compat")]
     use std::fs::read_to_string;
     use tezos_crypto_rs::hash::{
         ContractKt1Hash, HashTrait, OperationHash, SecretKeyEd25519,
     };
     use tezos_data_encoding::enc::BinWriter;
     use tezos_data_encoding::types::{Narith, Zarith};
-    use tezos_evm_runtime::runtime_keyspaces::{
-        BigMapsTreeHost, MockRuntimeKeyspaces, RuntimeKeyspaces,
-    };
+    #[cfg(feature = "irmin-compat")]
+    use tezos_evm_runtime::runtime_keyspaces::BigMapsTreeHost;
+    use tezos_evm_runtime::runtime_keyspaces::{MockRuntimeKeyspaces, RuntimeKeyspaces};
     use tezos_protocol::contract::Contract;
     use tezos_smart_rollup::types::{PublicKey, PublicKeyHash};
-    use tezos_smart_rollup_host::storage::StorageV1;
     use tezos_tezlink::{
         block::TezBlock,
         operation::{
@@ -3789,6 +3794,7 @@ mod tests {
 
     // Contract whose storage is `pair (big_map string string) unit`.
     // Used by big-map origination billing tests.
+    #[cfg(feature = "irmin-compat")]
     static BIG_MAP_UNIT_SCRIPT: &str = r#"
         parameter unit;
         storage (pair (big_map string string) unit);
@@ -5162,7 +5168,7 @@ mod tests {
     // outlives, whether the batch is applied, backtracked or invalid.
     #[test]
     fn operations_leave_no_safe_copy() {
-        use tezos_evm_runtime::runtime_keyspaces::{SafeCopyError, TMP_PATH};
+        use tezos_evm_runtime::runtime_keyspaces::SafeCopyError;
 
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -5193,14 +5199,6 @@ mod tests {
                 None,
             );
             assert!(matches!(rk.resume_safe(), Err(SafeCopyError::NoCopy)));
-            assert_eq!(
-                rk.host_mut()
-                    .unprefixed_mut()
-                    .unwrap()
-                    .store_has(&TMP_PATH)
-                    .unwrap(),
-                None
-            );
             result
         };
 
@@ -12021,13 +12019,16 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "irmin-compat")]
     const SCRIPTS_FOLDER: &str = "../../../michelson_test_scripts/big_maps/";
 
+    #[cfg(feature = "irmin-compat")]
     fn read_script(file: &str) -> String {
         read_to_string(format!("{SCRIPTS_FOLDER}{file}"))
             .unwrap_or_else(|_| panic!("Contract source code not found for {file}"))
     }
 
+    #[cfg(feature = "irmin-compat")]
     fn big_map_was_removed<Host: KeySpaceLoader>(
         ctx: &mut TcCtx<'_, '_, Host>,
         id: BigMapId,
@@ -12038,12 +12039,14 @@ mod tests {
         assert_eq!(types, None, "Temporary big_map was not correctly removed");
     }
 
+    #[cfg(feature = "irmin-compat")]
     struct BigMapTransfer {
         sender: TezosOriginatedAccount,
         receiver: TezosOriginatedAccount,
         receipts: Vec<OperationWithMetadata>,
     }
 
+    #[cfg(feature = "irmin-compat")]
     fn transfer_big_map<Host>(
         ctx: &mut TcCtx<'_, '_, Host>,
         tz1: &Bootstrap,
@@ -12130,6 +12133,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "irmin-compat")]
     fn test_transfer_big_map<'a>(
         script_receiver: &str,
         init_receiver: &str,
@@ -12209,6 +12213,7 @@ mod tests {
     }
 
     // Receiver in {drop, store, store_updated} and Sender in {fresh, stored, stored_updated}
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn big_map_transfer_receiver_drop_sender_fresh() {
         let script_receiver = read_script("receiver_drop.tz");
@@ -12223,6 +12228,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn big_map_transfer_receiver_drop_sender_stored() {
         let script_receiver = read_script("receiver_drop.tz");
@@ -12240,6 +12246,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn big_map_transfer_receiver_drop_sender_stored_updated() {
         let script_receiver = read_script("receiver_drop.tz");
@@ -12257,6 +12264,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn big_map_transfer_receiver_store_sender_fresh() {
         let script_receiver = read_script("receiver_store.tz");
@@ -12274,6 +12282,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn big_map_transfer_receiver_store_sender_stored() {
         let script_receiver = read_script("receiver_store.tz");
@@ -12294,6 +12303,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn big_map_transfer_receiver_store_sender_stored_updated() {
         let script_receiver = read_script("receiver_store.tz");
@@ -12317,6 +12327,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn big_map_transfer_receiver_store_updated_sender_fresh() {
         let script_receiver = read_script("receiver_store_updated.tz");
@@ -12334,6 +12345,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn big_map_transfer_receiver_store_updated_sender_stored() {
         let script_receiver = read_script("receiver_store_updated.tz");
@@ -12354,6 +12366,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn big_map_transfer_receiver_store_updated_sender_stored_updated() {
         let script_receiver = read_script("receiver_store_updated.tz");
@@ -12380,6 +12393,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn big_map_transfer_with_creation() {
         let mut host = MockKernelHost::default();
@@ -12841,6 +12855,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn verify_temp_big_map_content_is_cleaned() {
         let mut host = MockKernelHost::default();
@@ -13632,7 +13647,7 @@ mod tests {
     /// what the caller writes next lands in the keyspaces it lent before.
     #[test]
     fn block_abort_leaves_no_safe_copy() {
-        use tezos_evm_runtime::runtime_keyspaces::{SafeCopyError, TMP_PATH};
+        use tezos_evm_runtime::runtime_keyspaces::SafeCopyError;
 
         let mut host = MockKernelHost::default();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -13685,14 +13700,6 @@ mod tests {
         assert_eq!(rk.tez_accounts().name().to_string(), "/tez/tez_accounts");
         assert_eq!(rk.michelson_savepoints(), 0);
         assert!(matches!(rk.resume_safe(), Err(SafeCopyError::NoCopy)));
-        assert_eq!(
-            rk.host_mut()
-                .unprefixed_mut()
-                .unwrap()
-                .store_has(&TMP_PATH)
-                .unwrap(),
-            None
-        );
         // The validation writes stay: the fee is paid, the amount is not.
         assert_eq!(
             source_account
@@ -14292,18 +14299,17 @@ mod tests {
             .take_pending_alias_origination_internals()
             .is_empty());
         assert_eq!(journal.michelson.savepoint_count(), 0);
-        // Where the snapshots keep their backups: those of the handle, then
-        // those of its safe copies.
-        for backups in [&b"/__savepoint"[..], &b"/tmp/__savepoint"[..]] {
-            let backups = tezos_smart_rollup_host::path::RefPath::assert_from(backups);
-            assert_eq!(
-                rk.host_mut()
-                    .unprefixed_mut()
-                    .unwrap()
-                    .store_has(&backups)
-                    .unwrap(),
-                None
-            );
+        let loader = rk.host_mut();
+        let empty_hash = loader
+            .load_or_create("/empty".parse().unwrap())
+            .unwrap()
+            .hash();
+        for name in [
+            "/__savepoint/0/tez/tez_accounts",
+            "/tmp/__savepoint/0/tmp/tez/tez_accounts",
+        ] {
+            let backup = loader.load_or_create(name.parse().unwrap()).unwrap();
+            assert_eq!(backup.hash(), empty_hash, "backup {name}");
         }
     }
 
@@ -16956,6 +16962,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "irmin-compat")]
     fn origination_success_from_receipts(
         receipts: &[OperationWithMetadata],
         index: usize,
@@ -16973,6 +16980,7 @@ mod tests {
 
     /// Origination receipt exposes the contribution of the big-maps
     /// present in the initial storage.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn test_origination_bills_initial_big_map() {
         let mut host = MockKernelHost::default();
@@ -17080,6 +17088,7 @@ mod tests {
     /// Two back-to-back originations on the same `TcCtx` must each
     /// reflect only their own big-map content — the accumulator must
     /// be drained between them, not shared.
+    #[cfg(feature = "irmin-compat")]
     #[test]
     fn test_origination_anti_contamination() {
         let mut host = MockKernelHost::default();

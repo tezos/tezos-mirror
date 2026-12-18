@@ -394,25 +394,27 @@ mod tests {
     use super::*;
     use crate::load_keyspaces;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_smart_rollup_host::path::RefPath;
-    use tezos_smart_rollup_host::storage::StorageV1;
+    use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
     const SEQUENCER: &str = "edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2";
     const GOVERNANCE: &str = "KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT";
 
-    fn configuration_with(paths: &[(&[u8], &str)]) -> Configuration {
+    /// The configuration of a storage that holds `value` at `key` of the
+    /// keyspace `name`. The tests spell out the name and the key: the EVM node
+    /// reads these paths.
+    fn configuration_with(name: &str, key: &'static [u8], value: &str) -> Configuration {
         let mut host = MockKernelHost::default();
-        for (path, value) in paths {
-            host.store_write_all(&RefPath::assert_from(path), value.as_bytes())
-                .unwrap();
-        }
+        host.load_or_create(name.parse().unwrap())
+            .unwrap()
+            .set(&Key::from_static(key), value.as_bytes())
+            .unwrap();
         let bk = load_keyspaces(&mut host).unwrap();
         fetch_configuration(&bk)
     }
 
     #[test]
     fn sequencer_key_in_common_world_state_gives_sequencer_mode() {
-        let conf = configuration_with(&[(b"/common_world_state/sequencer", SEQUENCER)]);
+        let conf = configuration_with("/common_world_state", b"/sequencer", SEQUENCER);
         match conf.mode {
             ConfigurationMode::Sequencer(config) => {
                 assert_eq!(config.sequencer.to_b58check(), SEQUENCER)
@@ -423,16 +425,17 @@ mod tests {
 
     #[test]
     fn sequencer_key_only_in_evm_world_state_gives_proxy_mode() {
-        let conf = configuration_with(&[(b"/evm/world_state/sequencer", SEQUENCER)]);
+        let conf = configuration_with("/evm/world_state", b"/sequencer", SEQUENCER);
         assert!(matches!(conf.mode, ConfigurationMode::Proxy));
     }
 
     #[test]
     fn sequencer_governance_is_read_in_common_world_state() {
-        let conf = configuration_with(&[(
-            b"/common_world_state/sequencer_governance",
+        let conf = configuration_with(
+            "/common_world_state",
+            b"/sequencer_governance",
             GOVERNANCE,
-        )]);
+        );
         assert_eq!(
             conf.common.tezos_contracts.sequencer_governance,
             Some(ContractKt1Hash::from_base58_check(GOVERNANCE).unwrap())
@@ -442,7 +445,7 @@ mod tests {
     #[test]
     fn sequencer_governance_only_in_evm_world_state_is_not_read() {
         let conf =
-            configuration_with(&[(b"/evm/world_state/sequencer_governance", GOVERNANCE)]);
+            configuration_with("/evm/world_state", b"/sequencer_governance", GOVERNANCE);
         assert_eq!(conf.common.tezos_contracts.sequencer_governance, None);
     }
 
@@ -450,7 +453,7 @@ mod tests {
 
     #[test]
     fn ticketer_is_read_in_common_world_state() {
-        let conf = configuration_with(&[(b"/common_world_state/ticketer", TICKETER)]);
+        let conf = configuration_with("/common_world_state", b"/ticketer", TICKETER);
         assert_eq!(
             conf.common.tezos_contracts.ticketer,
             Some(ContractKt1Hash::from_base58_check(TICKETER).unwrap())
@@ -459,7 +462,7 @@ mod tests {
 
     #[test]
     fn ticketer_only_in_evm_world_state_is_not_read() {
-        let conf = configuration_with(&[(b"/evm/world_state/ticketer", TICKETER)]);
+        let conf = configuration_with("/evm/world_state", b"/ticketer", TICKETER);
         assert_eq!(conf.common.tezos_contracts.ticketer, None);
     }
 }

@@ -129,7 +129,6 @@ impl KeyspaceIndexableStorage {
 mod tests {
     use super::*;
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_smart_rollup_host::{path::RefPath, storage::StorageV1};
     use tezos_smart_rollup_keyspace::KeySpaceLoader;
 
     fn keyspace_storage() -> KeyspaceIndexableStorage {
@@ -192,24 +191,20 @@ mod tests {
         );
     }
 
-    /// The keyspace `/indexed` with the prefix `/values` resolves to the
-    /// durable paths `/indexed/values/length` and `/indexed/values/<index>`.
+    /// The storage with the prefix `/values` keeps its length at the key
+    /// `/values/length` and its values at the keys `/values/<index>` of its
+    /// keyspace.
     #[test]
-    fn test_keyspace_layout_resolves_to_durable_paths() {
+    fn test_keyspace_layout_resolves_to_its_keys() {
         let mut host = MockKernelHost::default();
-        {
-            let mut ks = host.load_or_create("/indexed".parse().unwrap()).unwrap();
-            keyspace_storage()
-                .push_values(&mut ks, &[b"first".to_vec(), b"second".to_vec()])
-                .unwrap();
-        }
-        let read = |path: &str| {
-            host.store_read_all(&RefPath::assert_from(path.as_bytes()))
-                .unwrap()
-        };
-        assert_eq!(read("/indexed/values/length"), 2u64.to_le_bytes());
-        assert_eq!(read("/indexed/values/0"), b"first");
-        assert_eq!(read("/indexed/values/1"), b"second");
+        let mut ks = host.load_or_create("/indexed".parse().unwrap()).unwrap();
+        keyspace_storage()
+            .push_values(&mut ks, &[b"first".to_vec(), b"second".to_vec()])
+            .unwrap();
+        let read = |key: &'static [u8]| ks.get(&Key::from_static(key)).unwrap();
+        assert_eq!(read(b"/values/length"), 2u64.to_le_bytes());
+        assert_eq!(read(b"/values/0"), b"first");
+        assert_eq!(read(b"/values/1"), b"second");
     }
 
     /// A counter ahead of its values reports the missing key, not an index

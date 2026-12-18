@@ -760,7 +760,7 @@ mod tests {
     };
     use tezos_ethereum::{block::BlockConstants, tx_signature::TxSignature};
     use tezos_evm_runtime::runtime::MockKernelHost;
-    use tezos_smart_rollup_host::path::RefPath;
+    use tezos_smart_rollup_keyspace::Key;
 
     use tezosx_journal::TezosXJournal;
 
@@ -768,7 +768,6 @@ mod tests {
     use crate::retrieve_block_fees;
 
     use super::*;
-    use tezos_smart_rollup::host::StorageV1;
 
     fn address_of_str(s: &str) -> Option<H160> {
         let data = &hex::decode(s).unwrap();
@@ -990,10 +989,17 @@ mod tests {
     // Deploys runtime code `4160005260206000f3`, which returns `COINBASE` as a word.
     const COINBASE_CONTRACT_INITIALIZATION: &str = "684160005260206000f360005260096017f3";
 
-    /// Returns the `COINBASE` word of a simulated call with `pool` at `pool_path`.
-    fn simulated_coinbase_with_pool_address_at(pool_path: &[u8], pool: H160) -> Vec<u8> {
+    /// Returns the `COINBASE` word of a simulated call with `pool` at
+    /// `/sequencer_pool_address` of the keyspace `name`. The tests spell out the
+    /// name and the key: the EVM node reads this path.
+    fn simulated_coinbase_with_pool_address_at(name: &str, pool: H160) -> Vec<u8> {
         let mut host = MockKernelHost::default();
-        host.store_write_all(&RefPath::assert_from(pool_path), pool.as_bytes())
+        host.load_or_create(name.parse().unwrap())
+            .unwrap()
+            .set(
+                &Key::from_static(b"/sequencer_pool_address"),
+                pool.as_bytes(),
+            )
             .unwrap();
         let mut base = load_base(&mut host).unwrap();
         let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
@@ -1030,17 +1036,11 @@ mod tests {
         let mut expected = vec![0u8; 12];
         expected.extend_from_slice(pool.as_bytes());
         assert_eq!(
-            simulated_coinbase_with_pool_address_at(
-                b"/common_world_state/sequencer_pool_address",
-                pool
-            ),
+            simulated_coinbase_with_pool_address_at("/common_world_state", pool),
             expected
         );
         assert_eq!(
-            simulated_coinbase_with_pool_address_at(
-                b"/evm/world_state/sequencer_pool_address",
-                pool
-            ),
+            simulated_coinbase_with_pool_address_at("/evm/world_state", pool),
             vec![0u8; 32]
         );
     }
