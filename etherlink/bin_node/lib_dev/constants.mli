@@ -40,6 +40,7 @@ type kernel =
   | GaneshaR2
   | GaneshaR3
   | Horus
+  | HorusR1
   | Latest
 
 val kernel_from_string : string -> kernel option
