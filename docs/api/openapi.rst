@@ -44,7 +44,7 @@ Shell RPCs
 The node provides some RPCs which are independent of the protocol.
 Their OpenAPI specification can be found at:
 
-- `rpc-openapi <../_static/rpc-openapi.html>`__ (version 26.0)
+- `rpc-openapi <../_static/rpc-openapi.html>`__ (version 26.1)
 - `rpc-openapi-dev <../_static/rpc-openapi-dev.html>`__ (version master)
 
 .. TODO #2170: remove sections for the deactivated protocol, and the linked files
@@ -55,12 +55,12 @@ Ushuaia2 RPCs
 The OpenAPI specifications for RPCs which are specific to the Ushuaia2 (``PtUSHuai``)
 protocol can be found at:
 
-- `ushuaia2-openapi <../_static/ushuaia2-openapi.html>`__ (version 26.0)
+- `ushuaia2-openapi <../_static/ushuaia2-openapi.html>`__ (version 26.1)
 
 The OpenAPI specifications for RPCs which are related to the mempool
 and specific to the Ushuaia2 protocol can be found at:
 
-- `ushuaia2-mempool-openapi <../_static/ushuaia2-mempool-openapi.html>`__ (version 26.0)
+- `ushuaia2-mempool-openapi <../_static/ushuaia2-mempool-openapi.html>`__ (version 26.1)
 
 Alpha RPCs
 ----------
@@ -112,7 +112,7 @@ DAL Node
 The DAL node also provides RPCs.
 Their OpenAPI specification can be found at:
 
-- `dal-node-openapi <../_static/dal-node-openapi.html>`__ (version 26.0)
+- `dal-node-openapi <../_static/dal-node-openapi.html>`__ (version 26.1)
 - `dal-node-openapi-dev <../_static/dal-node-openapi-dev.html>`__ (version master)
 
 .. _openapi_generate:
