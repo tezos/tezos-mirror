@@ -1,8 +1,11 @@
-Version 26.0
+Version 26.1
 ============
 
 Changes
 -------
+
+Octez v26.0
+~~~~~~~~~~~
 
 Octez v26.0 comes configured with a user-activated upgrade (UAU)
 to switch to new protocol Ushuaia2 (``PtUSHuai``),
@@ -20,6 +23,19 @@ Octez v26.0 also:
 An overview of breaking changes introduced in Octez v26 can be found
 :ref:`here <v26_breaking_changes>`. See the changelog below for the full
 list of changes.
+
+Octez v26.1
+~~~~~~~~~~~
+
+Octez v26.1 hardens the Octez node against two security threats on smart
+rollups. The plugin of protocol Ushuaia2 (``PtUSHuai``) now rejects:
+
+- refutation moves whose PVM proof leaves out durable storage that the disputed
+  tick reads;
+- refutation moves and outbox message executions whose PVM proof is ill-formed.
+
+The protocol is unchanged. Node operators and bakers should upgrade as soon as
+possible.
 
 Minimal hardware specifications
 --------------------------------
@@ -61,14 +77,14 @@ From sources
 .. code-block:: shell
 
   git fetch
-  git checkout octez-v26.0
+  git checkout octez-v26.1
   make clean
   opam switch remove . # To be used if the next step fails
   make build-deps
   eval $(opam env)
   make
 
-If you are using Docker instead, use the ``octez-v26.0`` Docker images of Octez.
+If you are using Docker instead, use the ``octez-v26.1`` Docker images of Octez.
 
 Changelog
 ---------
