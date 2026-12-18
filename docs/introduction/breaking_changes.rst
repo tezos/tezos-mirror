@@ -100,6 +100,20 @@ in 32 KiB, should be updated. The quota of the manager operations pass of
 a block is unchanged.
 
 
+Simulation of operations from stateful accounts
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Wallets and other tools that estimate fees with ``run_operation`` or
+``simulate_operation`` should supply a dummy named-key signature for
+stateful accounts. Include the current keyring hash and the name of
+the key that will sign the operation.
+
+Unsigned simulations still work for upgraded accounts while the
+``default`` key is the original key of the address. Rotating or removing
+that key breaks unsigned fee estimation. New ``tza`` accounts always
+require a signature. Non-stateful accounts are unaffected.
+
+
 Binary encoding of companion keys in RPCs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

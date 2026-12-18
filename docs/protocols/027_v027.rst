@@ -177,12 +177,8 @@ accounts.
   checked on every validation, so a signature which does not verify is a
   permanent ``invalid_signature`` error, and the check of the signature
   of a voting operation may be skipped like that of a manager operation.
-  An unsigned operation of a stateful account fails the check of its
-  hash: simulations (``run_operation``) take the operation with its
-  signature, which clients fill with a dummy named-key signature carrying
-  the hash of the keyring and the name of the key which will sign (see
-  the :ref:`RPC changes <v027_changelog_rpc>` for the unsigned
-  operations of wallets which do not know stateful accounts).
+  See the :ref:`RPC changes <v027_changelog_rpc>` for the signatures
+  required when simulating operations.
 
 - Allowed a stateful account (``tz1`` to ``tz4``) to register as a
   delegate whatever its keyring, even after a rotation: its initial
@@ -376,18 +372,18 @@ RPC Changes
 
   .. MR: nomadic-labs/private/tezos!534
 
-- Changed the RPC ``run_operation`` (and ``simulate_operation``) to
-  simulate the operation with its signature, unchecked, instead of
-  removing it: for a stateful account, callers must send a dummy
-  named-key signature carrying the hash of its keyring and the name of
-  the key which will sign (or a plain dummy signature while its
-  ``default`` key is the key of its address); an unsigned operation (or
-  ballot, or proposals) of a stateful account is refused
-  (``operation.missing_signature``), except that of an upgraded account whose
-  ``default`` key is the key of its address, as wallets which do not know
-  stateful accounts send it for estimation: it is simulated with a dummy
-  plain signature. Unsigned operations of other accounts simulate as
-  before.
+- **Breaking change** The RPCs ``run_operation`` and ``simulate_operation``
+  now retain the signature without verifying it. To simulate a manager
+  operation, ballot or proposal from a stateful account, supply a dummy
+  named-key signature with the current keyring hash and the signing
+  key's name.
+
+  For an upgraded account, the RPCs substitute a dummy plain signature
+  if the signature is absent. This works while the ``default`` key is
+  the original key of the address. Otherwise, the simulation fails with
+  ``authenticator_contract.authenticator_hash_mismatch``. For a ``tza``
+  account, an unsigned operation fails with ``operation.missing_signature``.
+  Unsigned simulations for non-stateful accounts are unchanged.
 
 - Added the RPC ``GET
   /chains/<chain>/blocks/<block>/context/contracts/<id>/rescue_key``,
