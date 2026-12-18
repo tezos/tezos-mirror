@@ -139,16 +139,9 @@ let test_forged_output_proof_rejected protocol =
        client)
       .value
   in
-  let* status = Process.wait process in
-  match status with
-  | Unix.WEXITED 0 ->
-      Test.fail
-        "Forged output proof ACCEPTED by L1 - an attacker-chosen outbox \
-         transaction to %s would fire (fund theft)."
-        target
-  | _ ->
-      Log.info "forged output proof rejected by L1 as expected" ;
-      unit
+  Process.check_error
+    ~msg:(rex ("Ill-formed PVM proof for smart rollup " ^ sc_rollup))
+    process
 
 let register ~protocols =
   (* The forged proof is rejected by proto 026's block-validation plugin
