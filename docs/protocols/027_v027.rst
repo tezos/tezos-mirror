@@ -106,6 +106,11 @@ accounts.
   a new ``tza`` account, whose address is the hash of its initial keyring
   and of a salt.
 
+- **Breaking change** The binary encoding of implicit account addresses
+  uses tag ``255`` for ``tza`` accounts. This affects the ``source`` field
+  of manager operations and of ``Transfer`` messages in smart rollup
+  inboxes. The encodings of ``tz1`` through ``tz4`` addresses are unchanged.
+
 - Added a native contract, the upgrader, at the fixed address
   ``KT1UpgradeToStatefuLAccountNow2YZN5k``: an implicit account upgrades
   in place to a stateful account with a transaction of 0 tez to its
@@ -204,8 +209,9 @@ accounts.
   keys can no longer be implicit accounts (``tz5``): see the removal of
   ``tz5_account_enable`` in the :ref:`feature flags
   <v027_changelog_feature_flags>`. The roles of signature schemes are
-  decided in one place, ``Signature_policy``. Funds can be credited to no
-  ``tz5`` or ``tz6`` address, which no key could spend.
+  decided in one place, ``Signature_policy``. The protocol rejects transfers
+  of tez and tickets to ``tz5`` and ``tz6`` addresses because no key could
+  spend them.
 
 - Restricted ``tza`` accounts, for now: they cannot source smart rollup,
   zk rollup or DAL publication operations, nor hold CLST tokens (new

@@ -114,6 +114,17 @@ that key breaks unsigned fee estimation. New ``tza`` accounts always
 require a signature. Non-stateful accounts are unaffected.
 
 
+Binary encoding of implicit account addresses
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Indexers and smart rollup kernels that decode implicit account addresses
+must accept a new tag in place of the public key hash scheme. Tag ``255``
+(``0xff``) identifies a ``tza`` account and is followed by its 20-byte
+account hash. Decoders that expect a public key hash can reject valid
+manager operations or ``Transfer`` inbox messages when the ``source`` is
+a ``tza`` account. Existing ``tz1`` through ``tz4`` encodings are unchanged.
+
+
 Binary encoding of companion keys in RPCs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
