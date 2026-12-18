@@ -619,6 +619,12 @@ For user-facing changes, add an entry to `CHANGES.rst`:
 The Smart Rollup node has its own changelog:
 `docs/releases/smart_rollup_node_changelog.rst`.
 
+Protocol changes go in the changelog of the protocol they change:
+`docs/protocols/alpha.rst` for the protocol under development, or the
+page of a protocol being stabilized (`docs/protocols/NNN_*.rst`). Follow
+the notes for editors at the top of that file. Breaking changes and
+deprecations are also described in `docs/introduction/breaking_changes.rst`.
+
 ### Required Approvals
 
 - 2 approvals from Octez Merge Team members

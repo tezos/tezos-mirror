@@ -175,6 +175,22 @@ let job_test_liquidity_baking_scripts =
         "./scripts/ci/test_liquidity_baking_scripts.sh";
       ]
 
+let job_script_test_proto_manager_docs =
+  CI.job
+    "oc.script:test_proto_manager_docs"
+    ~__POS__
+    ~stage:Test
+    ~description:"Test protocol changelog generation and finalization."
+    ~image:Tezos_ci.Images.Base_images.debian_build_trixie
+    ~only_if:
+      (Cacio.Condition.changes
+         [
+           "scripts/proto_manager.sh";
+           "scripts/test_proto_manager_docs.sh";
+           "docs/protocols/alpha.rst";
+         ])
+    ~script:["bash scripts/test_proto_manager_docs.sh"]
+
 let job_oc_script_test_release_versions =
   CI.job
     "oc.script:test_octez_release_versions"
@@ -477,6 +493,7 @@ let () =
       (Auto, job_script_snapshot_alpha_and_link);
       (Auto, job_script_b58_prefix);
       (Auto, job_test_liquidity_baking_scripts);
+      (Auto, job_script_test_proto_manager_docs);
       (Auto, job_oc_script_test_release_versions);
       (Auto, job_test_release_versions);
       (Auto, job_resto_unit Amd64);
@@ -502,6 +519,7 @@ let () =
       (Auto, job_script_snapshot_alpha_and_link);
       (Auto, job_script_b58_prefix);
       (Auto, job_test_liquidity_baking_scripts);
+      (Auto, job_script_test_proto_manager_docs);
       (Auto, job_oc_script_test_release_versions);
       (Auto, job_test_release_versions);
       (Auto, job_resto_unit Amd64);
