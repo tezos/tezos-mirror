@@ -50,7 +50,7 @@ documentation.build_all:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - eval $(opam env)
-  - . $HOME/.venv/bin/activate
+  - ./scripts/ci/update_python_venv.sh && . $HOME/.venv/bin/activate
   - make -C docs -j sphinx
   - make -C docs -j _build/octezdoc.txt
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
@@ -219,7 +219,7 @@ documentation.publish:
   - test -n "${AWS_SECRET_ACCESS_KEY}" || { echo "AWS_SECRET_ACCESS_KEY is empty";
     exit 1; }
   - eval $(opam env)
-  - . $HOME/.venv/bin/activate
+  - ./scripts/ci/update_python_venv.sh && . $HOME/.venv/bin/activate
   - echo "${CI_PK_GITLAB_DOC}" > ~/.ssh/id_ed25519
   - echo "${CI_KH}" > ~/.ssh/known_hosts
   - chmod 400 ~/.ssh/id_ed25519

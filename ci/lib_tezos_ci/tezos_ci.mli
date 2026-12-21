@@ -168,7 +168,8 @@ end
 
 module Python : sig
   (** Script line that loads the Python virtual environment of the [test]
-      image. *)
+      image, after making it match the [poetry.lock] and [pyproject.toml] of
+      the commit (see [scripts/ci/update_python_venv.sh]). *)
   val activate_venv : string
 end
 

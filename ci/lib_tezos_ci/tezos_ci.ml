@@ -1108,7 +1108,8 @@ module Cargo = struct
 end
 
 module Python = struct
-  let activate_venv = ". $HOME/.venv/bin/activate"
+  let activate_venv =
+    "./scripts/ci/update_python_venv.sh && . $HOME/.venv/bin/activate"
 end
 
 let docker_release_script =
