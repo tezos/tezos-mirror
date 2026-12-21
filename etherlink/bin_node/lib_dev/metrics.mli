@@ -106,7 +106,9 @@ val set_shadow_execution_time : seconds:float -> unit
     patching of a state with the shadow kernel. *)
 val set_shadow_patch_time : seconds:float -> unit
 
-(** [record_shadow_comparison ~level ~diverged_block] registers that the block
-    [level] of the node was compared with the one of the shadow kernel.
+(** [record_shadow_comparison ~level ~diverged_transactions ~diverged_block]
+    registers that the block [level] of the node was compared with the one of
+    the shadow kernel, which diverged on [diverged_transactions] transactions.
     [diverged_block] is [true] if anything differed for this block. *)
-val record_shadow_comparison : level:Z.t -> diverged_block:bool -> unit
+val record_shadow_comparison :
+  level:Z.t -> diverged_transactions:int -> diverged_block:bool -> unit

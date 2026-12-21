@@ -48,7 +48,8 @@ let wait_for_shadow_comparison observer ~level =
   in
   loop 240
 
-(* The blocks are empty: what is compared is the block itself. *)
+(* The blocks are empty: what is compared is the block itself (and, if it
+   differs, the receipts of its transactions, of which there are none here). *)
 let produce_blocks {sandbox; observer} ~nb_blocks =
   let open Rpc.Syntax in
   let* () =

@@ -382,6 +382,16 @@ module Shadow = struct
       ~subsystem
       "shadow_diverged_blocks"
 
+  let diverged_transactions =
+    Counter.v
+      ~registry
+      ~help:
+        "Number of transactions on which the shadow kernel diverged from the \
+         kernel of the node"
+      ~namespace
+      ~subsystem
+      "shadow_diverged_transactions"
+
   let compared_level =
     Gauge.v
       ~registry
@@ -578,8 +588,12 @@ let set_shadow_execution_time ~seconds =
 
 let set_shadow_patch_time ~seconds = Gauge.set Shadow.patch_seconds seconds
 
-let record_shadow_comparison ~level ~diverged_block =
+let record_shadow_comparison ~level ~diverged_transactions ~diverged_block =
   Gauge.set Shadow.compared_level (Z.to_float level) ;
+  Counter.inc
+    Shadow.diverged_transactions
+    (Int.to_float diverged_transactions)
+    "record_shadow_comparison:inc_diverged_transactions" ;
   if diverged_block then (
     Counter.inc_one Shadow.diverged_blocks ;
     Gauge.set Shadow.last_diverged_level (Z.to_float level))

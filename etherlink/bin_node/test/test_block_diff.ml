@@ -32,7 +32,8 @@ let line {Block_diff.level; transaction; kind; reference; candidate} =
   let index, tx_hash =
     match transaction with
     | None -> ("", "")
-    | Some {index; hash = Hash h} -> (string_of_int index, hex_to_string h)
+    | Some {index; hash} ->
+        (string_of_int index, Block_diff.transaction_hash_to_string hash)
   in
   String.concat
     ","
@@ -133,6 +134,79 @@ let test_unexplained_block_hash () =
        {block with hash = block_hash 'f'})
     [sf "7,,,block_hash,%s,%s" (hash_s 'a') (hash_s 'f')]
 
+let receipt ?(status = 1) c : Transaction_receipt.t =
+  {
+    transactionHash = hash c;
+    transactionIndex = Qty Z.zero;
+    blockHash = block_hash 'a';
+    blockNumber = Qty level;
+    from = Address (Hex (String.make 40 '2'));
+    to_ = None;
+    cumulativeGasUsed = Qty (Z.of_int 21_000);
+    effectiveGasPrice = Qty (Z.of_int 1_000_000_000);
+    gasUsed = Qty (Z.of_int 21_000);
+    logs = [];
+    logsBloom = Hex (String.make 512 '0');
+    type_ = Qty Z.zero;
+    status = Qty (Z.of_int status);
+    contractAddress = None;
+  }
+
+let test_receipts () =
+  check_rows
+    ~__LOC__
+    (Block_diff.compare_all_receipts
+       ~level
+       (Ok [receipt '1'; receipt '2'])
+       (Ok [receipt '1'; receipt ~status:0 '2']))
+    [sf "7,1,%s,receipt_status,1,0" (hash_s '2')] ;
+  (* The receipts are compared by position. *)
+  check_rows
+    ~__LOC__
+    (Block_diff.compare_all_receipts
+       ~level
+       (Ok [receipt '1'])
+       (Ok [receipt '1'; receipt '2']))
+    [sf "7,1,%s,receipt_missing_in_reference,," (hash_s '2')] ;
+  check_rows
+    ~__LOC__
+    (Block_diff.compare_all_receipts
+       ~level
+       (Ok [receipt '1'; receipt '2'])
+       (Ok [receipt '1']))
+    [sf "7,1,%s,receipt_missing_in_candidate,," (hash_s '2')]
+
+(* Receipts that cannot be read are a difference, not an error. *)
+let test_unreadable_receipts () =
+  match
+    Block_diff.compare_all_receipts
+      ~level
+      (Ok [receipt '1'])
+      (error_with "unreadable receipts")
+  with
+  | [{Block_diff.kind = Receipts_unreadable; reference = ""; candidate; _}]
+    when candidate <> "" ->
+      ()
+  | rows ->
+      Test.fail
+        ~__LOC__
+        "Expected the receipts of the shadow kernel to be reported as \
+         unreadable, got the rows %s"
+        (String.concat "\n" (List.map line rows))
+
+(* Three differences, on two transactions. *)
+let test_diverged_transactions () =
+  Check.(
+    (Block_diff.diverged_transactions
+       (Block_diff.compare_all_receipts
+          ~level
+          (Ok [receipt '1'; receipt '2'])
+          (Ok [receipt ~status:0 '1'; receipt ~status:0 '3']))
+    = 2)
+      int
+      ~__LOC__
+      ~error_msg:"Expected %R diverged transactions, got %L")
+
 let tezos_block : L2_types.Tezos_block.t =
   {
     hash = block_hash 'a';
@@ -223,6 +297,89 @@ let test_tezos_first_block () =
        (first tezos_block_with_other_state_root))
     []
 
+let test_tezos_undecodable_operations () =
+  match
+    compare_tezos_blocks
+      tezos_block
+      {
+        tezos_block with
+        hash = block_hash 'f';
+        operations = Bytes.of_string "\255";
+      }
+  with
+  | [
+   {
+     Block_diff.kind = Tezos_operations_undecodable;
+     reference = "";
+     candidate;
+     _;
+   };
+  ]
+    when candidate <> "" ->
+      ()
+  | rows ->
+      Test.fail
+        ~__LOC__
+        "Expected the operations of the shadow kernel to be reported as \
+         undecodable, got the rows %s"
+        (String.concat "\n" (List.map line rows))
+
+(* Operations of a Tezos block as the kernel encodes them: the hash, the shell
+   header and the receipt of each operation. *)
+let tezos_operations operations =
+  Data_encoding.Binary.to_bytes_exn
+    Data_encoding.(
+      Variable.list
+        (tup3
+           Operation_hash.encoding
+           Tezos_base.Operation.shell_header_encoding
+           bytes))
+    (List.map
+       (fun (hash, receipt) ->
+         ( hash,
+           {Tezos_base.Operation.branch = Block_hash.zero},
+           Bytes.of_string receipt ))
+       operations)
+
+(* The receipts below are no valid receipts: the operation whose receipt
+   differs is still reported, next to the gas figures that cannot be
+   computed. *)
+let test_tezos_operation_receipt () =
+  let first = Operation_hash.hash_string ["first"] in
+  let second = Operation_hash.hash_string ["second"] in
+  let blob s =
+    sf "%d bytes (md5 %s)" (String.length s) (Digest.to_hex (Digest.string s))
+  in
+  match
+    compare_tezos_blocks
+      {
+        tezos_block with
+        operations = tezos_operations [(first, "a"); (second, "b")];
+      }
+      {
+        tezos_block with
+        hash = block_hash 'f';
+        operations = tezos_operations [(first, "a"); (second, "c")];
+      }
+  with
+  | [operation; {Block_diff.kind = Tezos_operations_undecodable; _}] ->
+      check_rows
+        ~__LOC__
+        [operation]
+        [
+          sf
+            "7,1,%s,tezos_operation_receipt,%s,%s"
+            (Operation_hash.to_b58check second)
+            (blob "b")
+            (blob "c");
+        ]
+  | rows ->
+      Test.fail
+        ~__LOC__
+        "Expected the receipt of the second operation and the gas figures to \
+         be reported, got the rows %s"
+        (String.concat "\n" (List.map line rows))
+
 let tests =
   [
     ( "EVM blocks",
@@ -235,6 +392,12 @@ let tests =
         ( "an unexplained block hash is reported",
           `Quick,
           test_unexplained_block_hash );
+      ] );
+    ( "Receipts",
+      [
+        ("compared by position", `Quick, test_receipts);
+        ("unreadable receipts are reported", `Quick, test_unreadable_receipts);
+        ("a transaction diverges once", `Quick, test_diverged_transactions);
       ] );
     ( "Tezos blocks",
       [
@@ -249,6 +412,12 @@ let tests =
         ( "the first block being its own parent is no difference",
           `Quick,
           test_tezos_first_block );
+        ( "undecodable operations are reported",
+          `Quick,
+          test_tezos_undecodable_operations );
+        ( "a differing operation receipt is reported",
+          `Quick,
+          test_tezos_operation_receipt );
       ] );
   ]
 

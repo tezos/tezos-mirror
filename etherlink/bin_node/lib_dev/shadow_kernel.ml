@@ -88,6 +88,7 @@ module Request = struct
         chunks : Sequencer_blueprint.unsigned_chunked_blueprint;
         block : legacy_transaction_object block;
         tezos_block : L2_types.Tezos_block.t option;
+        post_state : Evm_state.t;
       }
         -> (unit, tztrace) t
 
@@ -188,8 +189,24 @@ let apply_with_shadow (state : Types.state) ~level ~pre_state ~chunks =
   Metrics.set_shadow_executed_level ~level ;
   return result
 
+(** Receipts of [block], the block that has just been produced, resulting in
+    [state]. *)
+let block_receipts (block : _ block) state =
+  let open Lwt_result_syntax in
+  let* storage_version = Durable_storage.storage_version state in
+  if Storage_version.legacy_storage_compatible ~storage_version then
+    failwith
+      "The receipts cannot be compared on the legacy block storage (storage \
+       version %d)"
+      storage_version
+  else
+    Etherlink_durable_storage.current_transactions_receipts
+      block.hash
+      storage_version
+      state
+
 let compare_with_shadow ~compare_state_root ~level shadow_result
-    ~(block : legacy_transaction_object block) ~tezos_block =
+    ~(block : legacy_transaction_object block) ~tezos_block ~post_state =
   let open Lwt_result_syntax in
   let* rows =
     match shadow_result with
@@ -202,13 +219,31 @@ let compare_with_shadow ~compare_state_root ~level shadow_result
         return [shadow_failure ~level "the shadow kernel produced a Tez block"]
     | Ok
         (Apply_success
-           {block = Eth shadow_block; tezos_block = shadow_tezos_block; _}) ->
+           {
+             block = Eth shadow_block;
+             evm_state = shadow_state;
+             tezos_block = shadow_tezos_block;
+           }) ->
+        let*! evm_rows =
+          if shadow_block.hash = block.hash then Lwt.return_nil
+          else
+            let*! receipts =
+              protect @@ fun () -> block_receipts block post_state
+            in
+            let*! shadow_receipts =
+              protect @@ fun () -> block_receipts shadow_block shadow_state
+            in
+            Lwt.return
+              (Block_diff.compare_blocks
+                 ~compare_state_root
+                 ~level
+                 block
+                 shadow_block
+              @ Block_diff.compare_all_receipts ~level receipts shadow_receipts
+              )
+        in
         return
-          (Block_diff.compare_blocks
-             ~compare_state_root
-             ~level
-             block
-             shadow_block
+          (evm_rows
           @ Block_diff.compare_tezos_blocks
               ~compare_state_root
               ~level
@@ -216,20 +251,21 @@ let compare_with_shadow ~compare_state_root ~level shadow_result
               shadow_tezos_block)
   in
   let diverged_block = not (List.is_empty rows) in
+  let diverged_transactions = Block_diff.diverged_transactions rows in
   let*! () =
     if diverged_block then Event.(emit diverged) (level, List.length rows)
     else Lwt.return_unit
   in
-  Metrics.record_shadow_comparison ~level ~diverged_block ;
+  Metrics.record_shadow_comparison ~level ~diverged_transactions ~diverged_block ;
   return_unit
 
 (** Applies [chunks] on [pre_state] with the shadow kernel, and compares the
     result with [block] and [tezos_block], produced by the node from the same
-    blueprint on the same state. It never fails: the shadow kernel is only
-    observed, its failures are reported by the comparison, and the errors of
-    the comparison are logged. *)
+    blueprint on the same state, resulting in [post_state]. It never fails: the
+    shadow kernel is only observed, its failures are reported by the
+    comparison, and the errors of the comparison are logged. *)
 let apply_and_compare state ~pre_state ~chunks
-    ~(block : legacy_transaction_object block) ~tezos_block =
+    ~(block : legacy_transaction_object block) ~tezos_block ~post_state =
   let open Lwt_syntax in
   let (Qty level) = block.number in
   let* shadow_result = apply_with_shadow state ~level ~pre_state ~chunks in
@@ -241,6 +277,7 @@ let apply_and_compare state ~pre_state ~chunks
       shadow_result
       ~block
       ~tezos_block
+      ~post_state
   in
   let* () =
     match result with
@@ -256,13 +293,14 @@ module Handlers = struct
       t -> (r, request_error) Request.t -> (r, request_error) result Lwt.t =
    fun w request ->
     match request with
-    | Apply {pre_state; chunks; block; tezos_block} ->
+    | Apply {pre_state; chunks; block; tezos_block; post_state} ->
         apply_and_compare
           (Worker.state w)
           ~pre_state
           ~chunks
           ~block
           ~tezos_block
+          ~post_state
 
   type launch_error = tztrace
 
@@ -330,10 +368,10 @@ let shutdown = Worker.shutdown
     requests, blueprints are not applied with the shadow kernel. *)
 let max_pending = 8
 
-let push_blueprint worker ~pre_state ~chunks ~block ~tezos_block =
+let push_blueprint worker ~pre_state ~chunks ~block ~tezos_block ~post_state =
   if Worker.Queue.pending_requests_length worker >= max_pending then
     Metrics.inc_shadow_skipped ()
   else
     Worker.Queue.push_request_now
       worker
-      (Apply {pre_state; chunks; block; tezos_block})
+      (Apply {pre_state; chunks; block; tezos_block; post_state})

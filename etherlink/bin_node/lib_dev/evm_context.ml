@@ -1771,6 +1771,7 @@ module State = struct
                   ~chunks
                   ~block:eth_block
                   ~tezos_block
+                  ~post_state:evm_state
             | None, _ | Some _, Tez _ -> ()) ;
             reset_future_block_info_if_enabled ctxt ;
             let* ( evm_state,
