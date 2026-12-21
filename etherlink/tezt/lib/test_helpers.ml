@@ -959,6 +959,26 @@ let tezlink_endpoint evm_node =
 let tezlink_client evm_node =
   Client.init ~endpoint:(tezlink_endpoint evm_node) ()
 
+let inject_op_and_produce_block ~client_tezlink ~sequencer operation =
+  let open Rpc.Syntax in
+  let* (`OpHash op_hash) =
+    Operation.inject ~dont_wait:true operation client_tezlink
+  in
+  let*@ _count = Rpc.produce_block sequencer in
+  let* all_passes =
+    RPC_core.call
+      (tezlink_foreign_endpoint sequencer)
+      (RPC.get_chain_block_operations ())
+  in
+  match
+    List.find_opt
+      (fun op -> JSON.(op |-> "hash" |> as_string) = op_hash)
+      JSON.(all_passes |=> 3 |> as_list)
+  with
+  | None ->
+      Test.fail "Operation %s was not included in the produced block" op_hash
+  | Some op -> return op
+
 module Sequencer_rpc = struct
   let get_blueprint sequencer number =
     Runnable.run

@@ -453,6 +453,13 @@ val tezlink_endpoint : Evm_node.t -> Client.endpoint
 (** Client initialised against the tezlink RPC served by [evm_node]. *)
 val tezlink_client : Evm_node.t -> Client.t Lwt.t
 
+(** [inject_op_and_produce_block ~client_tezlink ~sequencer op] injects [op]
+    through [client_tezlink], produces a block on [sequencer], and returns
+    [op] as the block holds it, with its receipt. Fails the test if the block
+    does not hold [op]. *)
+val inject_op_and_produce_block :
+  client_tezlink:Client.t -> sequencer:Evm_node.t -> Operation.t -> JSON.t Lwt.t
+
 (** Direct (non JSON-RPC) endpoints exposed by a sequencer node. *)
 module Sequencer_rpc : sig
   (** [get_blueprint sequencer number] fetches the blueprint at level
