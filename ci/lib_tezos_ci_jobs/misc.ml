@@ -45,9 +45,7 @@ let job_python_check =
     "oc.python_check"
     ~__POS__
     ~stage:Test
-    ~description:
-      "Run Python checks (environment in sync. with the image, lint, \
-       typecheck)."
+    ~description:"Run Python checks (lint, typecheck)."
     ~image:Tezos_ci.Images.Base_images.alpine_test
     ~only_if:
       (Cacio.Condition.changes ["poetry.lock"; "pyproject.toml"; "**/*.py"])
