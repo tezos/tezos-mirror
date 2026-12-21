@@ -644,7 +644,8 @@ let init_sequencer_sandbox ?maximum_gas_per_transaction ?genesis_timestamp
         (Array.to_list Eth_account.bootstrap_accounts))
     ?(tez_bootstrap_accounts = Evm_node.tez_default_bootstrap_accounts)
     ?(sequencer_keys = []) ?with_runtimes ?enable_michelson_gas_refund
-    ?michelson_hard_gas_limit_per_block ?enable_debug_precompiles () =
+    ?michelson_hard_gas_limit_per_block ?enable_debug_precompiles
+    ?enable_stateful_accounts () =
   let patch_config =
     Option.map
       (fun input_patch json ->
@@ -676,6 +677,7 @@ let init_sequencer_sandbox ?maximum_gas_per_transaction ?genesis_timestamp
       ?chain_id
       ?enable_michelson_gas_refund
       ?enable_debug_precompiles
+      ?enable_stateful_accounts
       ?kernel_compat:(Kernel.name_of kernel)
       ?sequencer_pool_address
       ?sequencer:
@@ -846,7 +848,8 @@ let register_sandbox ~__FILE__ ?(uses_client = false) ?kernel
     ?da_fee_per_byte ?minimum_base_fee_per_gas ?sequencer_pool_address ~tags
     ?patch_config ?websockets ?sequencer_keys ?(regression = false)
     ?with_runtimes ?chain_id ?enable_michelson_gas_refund
-    ?enable_debug_precompiles ?time_between_blocks ?evm_version body =
+    ?enable_debug_precompiles ?enable_stateful_accounts ?time_between_blocks
+    ?evm_version body =
   let register =
     if regression then Regression.register ?file:None
     else Test.register ?seed:None
@@ -887,6 +890,7 @@ let register_sandbox ~__FILE__ ?(uses_client = false) ?kernel
       ?chain_id
       ?enable_michelson_gas_refund
       ?enable_debug_precompiles
+      ?enable_stateful_accounts
       ?time_between_blocks
       ()
   in
