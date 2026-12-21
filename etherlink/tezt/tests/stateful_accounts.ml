@@ -169,15 +169,52 @@ let upgrade ({chain_id; _} as setup) ?amount ~(source : Account.key) ?proof
     ~entrypoint:"upgrade"
     (sf {|Pair "%s" (Pair "%s" "%s")|} rescue_key.public_key proof ack)
 
-(** [remove_key setup account name] calls [%remove_key] of the keyring of
-    [account]. *)
-let remove_key setup (account : Account.key) name =
+(** [keyring_call setup ?source account entrypoint arg] calls [entrypoint] of
+    the keyring of [account], from [account] by default. *)
+let keyring_call setup ?(source : Account.key option) (account : Account.key)
+    entrypoint arg =
   call
     setup
-    ~source:account
+    ~source:(Option.value source ~default:account)
     ~dest:account.public_key_hash
-    ~entrypoint:"remove_key"
-    (sf "%S" name)
+    ~entrypoint
+    arg
+
+(** [remove_key setup ?source account name] calls [%remove_key] of the keyring
+    of [account], from [account] by default. *)
+let remove_key setup ?source account name =
+  keyring_call setup ?source account "remove_key" (sf "%S" name)
+
+(** [named_key ~chain_id ~owner ?proof name key] is the Michelson
+    [pair string (pair key signature)] of [key] named [name], with the proof
+    of possession of [key] for [owner] by default. *)
+let named_key ~chain_id ~(owner : Account.key) ?proof name (key : Account.key) =
+  let proof =
+    match proof with
+    | Some proof -> proof
+    | None -> proof_of_possession ~chain_id ~owner key
+  in
+  sf {|Pair "%s" (Pair "%s" "%s")|} name key.public_key proof
+
+let add_key ({chain_id; _} as setup) ?source ?proof (account : Account.key) name
+    key =
+  keyring_call
+    setup
+    ?source
+    account
+    "add_key"
+    (named_key ~chain_id ~owner:account ?proof name key)
+
+let set_keys setup ?source (account : Account.key) named_keys =
+  keyring_call
+    setup
+    ?source
+    account
+    "set_keys"
+    (sf "{ %s }" (String.concat " ; " named_keys))
+
+let fresh_key ?(algo = Tezos_crypto.Signature.Ed25519) () =
+  Account.generate_new_key ~algo ~alias:"key"
 
 (* ------------------------------------------------------------------------ *)
 (* Tests                                                                    *)
@@ -303,7 +340,210 @@ let test_upgrader_disabled () =
   in
   check_failed ~__LOC__ ~error:upgrader result
 
+(** The keys named in the storage of the keyring in [result], in order. *)
+let keyring_of_result result =
+  JSON.(result |-> "storage" |> as_list)
+  |> List.map (fun named ->
+         let name = JSON.(named |-> "args" |=> 0 |-> "string" |> as_string) in
+         let key = JSON.(named |-> "args" |=> 1 |-> "bytes" |> as_string) in
+         ( name,
+           Tezos_crypto.Signature.Public_key.to_b58check
+             (Data_encoding.Binary.of_bytes_exn
+                Tezos_crypto.Signature.Public_key.encoding
+                (Hex.to_bytes (`Hex key))) ))
+
+let check_keyring ~__LOC__ result expected =
+  let* () = check_applied ~__LOC__ result in
+  let keyring = keyring_of_result result in
+  let expected =
+    List.map
+      (fun (name, (key : Account.key)) -> (name, key.public_key))
+      expected
+  in
+  Check.(
+    (keyring = expected)
+      (list (tuple2 string string))
+      ~__LOC__
+      ~error_msg:"Expected the keyring %R, got %L") ;
+  unit
+
+let test_add_and_remove_keys () =
+  register_test
+    ~title:"Add and remove the keys of a stateful account"
+    ~tags:["keyring"; "add_key"; "remove_key"]
+  @@ fun setup ->
+  let account = Constant.bootstrap1 in
+  let rescue_key = fresh_rescue_key () in
+  let* result = upgrade setup ~source:account rescue_key in
+  let* () = check_applied ~__LOC__ result in
+  let k2 = fresh_key ~algo:Tezos_crypto.Signature.P256 () in
+  let k3 = fresh_key ~algo:Tezos_crypto.Signature.Secp256k1 () in
+  Log.info "Add keys, in front of the keyring" ;
+  let* result = add_key setup account "k2" k2 in
+  let* () =
+    check_keyring
+      ~__LOC__
+      result
+      [("k2", k2); ("default", account); ("rescue_key", rescue_key)]
+  in
+  let* result = add_key setup account "k3" k3 in
+  let* () =
+    check_keyring
+      ~__LOC__
+      result
+      [("k3", k3); ("k2", k2); ("default", account); ("rescue_key", rescue_key)]
+  in
+  Log.info "Remove a key, keeping the order of the others" ;
+  let* result = remove_key setup account "k2" in
+  let* () =
+    check_keyring
+      ~__LOC__
+      result
+      [("k3", k3); ("default", account); ("rescue_key", rescue_key)]
+  in
+  let* result = remove_key setup account "k2" in
+  let* () = check_failed ~__LOC__ ~error:"unknown_key_name" result in
+  Log.info "A name is used once" ;
+  let* result = add_key setup account "default" (fresh_key ()) in
+  check_failed ~__LOC__ ~error:"contract.manager.duplicate_key_name" result
+
+let test_set_keys () =
+  register_test
+    ~title:"Replace the keys of a stateful account"
+    ~tags:["keyring"; "set_keys"]
+  @@ fun ({chain_id; _} as setup) ->
+  let account = Constant.bootstrap1 in
+  let* result = upgrade setup ~source:account (fresh_rescue_key ()) in
+  let* () = check_applied ~__LOC__ result in
+  let default = fresh_key () in
+  let rescue_key = fresh_rescue_key () in
+  let k2 = fresh_key ~algo:Tezos_crypto.Signature.P256 () in
+  let named = named_key ~chain_id ~owner:account in
+  Log.info "Replace every key, the rescue key included" ;
+  let* result =
+    set_keys
+      setup
+      account
+      [named "default" default; named "rescue_key" rescue_key; named "k2" k2]
+  in
+  let* () =
+    check_keyring
+      ~__LOC__
+      result
+      [("default", default); ("rescue_key", rescue_key); ("k2", k2)]
+  in
+  (* TODO: https://linear.app/tezos/issue/ENG-795
+     Sign with the new default key once it authenticates the operations. *)
+  Log.info "The manager key still signs the operations" ;
+  let* result = remove_key setup account "k2" in
+  let* () =
+    check_keyring
+      ~__LOC__
+      result
+      [("default", default); ("rescue_key", rescue_key)]
+  in
+  Log.info "A keyring keeps a default key and a rescue key" ;
+  let* result =
+    set_keys setup account [named "rescue_key" rescue_key; named "k2" k2]
+  in
+  let* () =
+    check_failed ~__LOC__ ~error:"contract.manager.missing_default_key" result
+  in
+  let* result =
+    set_keys setup account [named "default" default; named "k2" k2]
+  in
+  check_failed ~__LOC__ ~error:"rescue_key.missing" result
+
+let test_refused_keyring_calls () =
+  register_test
+    ~title:"A keyring refuses invalid changes of its keys"
+    ~tags:["keyring"; "negative"]
+  @@ fun ({chain_id; _} as setup) ->
+  let account = Constant.bootstrap1 in
+  let rescue_key = fresh_rescue_key () in
+  let* result = upgrade setup ~source:account rescue_key in
+  let* () = check_applied ~__LOC__ result in
+  let key = fresh_key () in
+  Log.info "A proof of possession of another key" ;
+  let* result =
+    add_key
+      setup
+      ~proof:(proof_of_possession ~chain_id ~owner:account (fresh_key ()))
+      account
+      "k2"
+      key
+  in
+  let* () =
+    check_failed ~__LOC__ ~error:"authenticator: invalid_keyring_proof" result
+  in
+  Log.info "A proof of possession for another account" ;
+  let* result =
+    add_key
+      setup
+      ~proof:(proof_of_possession ~chain_id ~owner:Constant.bootstrap2 key)
+      account
+      "k2"
+      key
+  in
+  let* () =
+    check_failed ~__LOC__ ~error:"authenticator: invalid_keyring_proof" result
+  in
+  let* result =
+    set_keys
+      setup
+      account
+      [
+        named_key ~chain_id ~owner:account "default" key;
+        named_key
+          ~chain_id
+          ~owner:account
+          ~proof:
+            (proof_of_possession
+               ~chain_id
+               ~owner:Constant.bootstrap2
+               rescue_key)
+          "rescue_key"
+          rescue_key;
+      ]
+  in
+  let* () =
+    check_failed ~__LOC__ ~error:"authenticator: invalid_keyring_proof" result
+  in
+  Log.info "Another account changes the keys" ;
+  let* result = add_key setup ~source:Constant.bootstrap2 account "k2" key in
+  let* () =
+    check_failed ~__LOC__ ~error:"authenticator.admin_not_self_call" result
+  in
+  let* result =
+    remove_key setup ~source:Constant.bootstrap2 account "default"
+  in
+  let* () =
+    check_failed ~__LOC__ ~error:"authenticator.admin_not_self_call" result
+  in
+  let* result =
+    set_keys
+      setup
+      ~source:Constant.bootstrap2
+      account
+      [
+        named_key ~chain_id ~owner:account "default" key;
+        named_key ~chain_id ~owner:account "rescue_key" rescue_key;
+      ]
+  in
+  let* () =
+    check_failed ~__LOC__ ~error:"authenticator.admin_not_self_call" result
+  in
+  Log.info "The refused calls left the keyring unchanged" ;
+  let* result = add_key setup account "k2" key in
+  check_keyring
+    ~__LOC__
+    result
+    [("k2", key); ("default", account); ("rescue_key", rescue_key)]
+
 let () =
   test_upgrade () ;
   test_refused_upgrades () ;
-  test_upgrader_disabled ()
+  test_upgrader_disabled () ;
+  test_add_and_remove_keys () ;
+  test_set_keys () ;
+  test_refused_keyring_calls ()
