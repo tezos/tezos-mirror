@@ -166,6 +166,12 @@ module Cargo : sig
   val home : string
 end
 
+module Python : sig
+  (** Script line that loads the Python virtual environment of the [test]
+      image. *)
+  val activate_venv : string
+end
+
 (** A facility for registering images for [image:] keywords.
 
     Images are built outside the pipelines that use them -- by the

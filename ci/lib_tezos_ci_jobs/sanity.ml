@@ -125,7 +125,7 @@ let job_oc_misc_checks =
              "./scripts/ci/take_ownership.sh";
              ". ./scripts/version.sh";
              "eval $(opam env)";
-             ". $HOME/.venv/bin/activate";
+             Tezos_ci.Python.activate_venv;
            ];
            (* Perform the checks. *)
            [

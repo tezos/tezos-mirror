@@ -55,7 +55,7 @@ let job_python_check =
       [
         "./scripts/ci/take_ownership.sh";
         ". ./scripts/version.sh";
-        ". $HOME/.venv/bin/activate";
+        Tezos_ci.Python.activate_venv;
         "./scripts/ci/lint_misc_python_check.sh";
       ]
 
@@ -142,7 +142,7 @@ let job_script_b58_prefix =
     ~script:
       [
         ". ./scripts/version.sh";
-        ". $HOME/.venv/bin/activate";
+        Tezos_ci.Python.activate_venv;
         "poetry run pylint scripts/b58_prefix/b58_prefix.py \
          --disable=missing-docstring --disable=invalid-name";
         "poetry run pytest scripts/b58_prefix/test_b58_prefix.py";
