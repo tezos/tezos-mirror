@@ -197,7 +197,8 @@ pub struct BalanceOverflow {
     pub amount: Mutez,
 }
 
-/// Why a keyring breaks the rules of keyrings.
+/// Why a keyring breaks the rules of keyrings, or why a call to its
+/// entrypoints is refused.
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum StatefulAccountError {
     #[error("Invalid key name {name:?}: {reason}.")]
@@ -224,6 +225,11 @@ pub enum StatefulAccountError {
     UnknownKeyName { name: String, known: Vec<String> },
     #[error("A keyring must keep at least one key.")]
     LastKey,
+    #[error("Only {account} can change its keys, not {sender}.")]
+    NotSelfCall {
+        sender: PublicKeyHash,
+        account: PublicKeyHash,
+    },
 }
 
 /// How L1 reports a [`StatefulAccountError`].
@@ -259,6 +265,16 @@ impl StatefulAccountError {
             }
             StatefulAccountError::RescueKeyNotSlhDsa => {
                 Protocol(L1Error::new(Permanent, "rescue_key.invalid_scheme", vec![]))
+            }
+            StatefulAccountError::NotSelfCall { sender, account } => {
+                Protocol(L1Error::new(
+                    Permanent,
+                    "authenticator.admin_not_self_call",
+                    vec![
+                        ("source", sender.to_b58check()),
+                        ("destination", account.to_b58check()),
+                    ],
+                ))
             }
         }
     }
