@@ -39,6 +39,17 @@ let job_compile_sources_doc_deps_ubuntu =
     ~image:Tezos_ci.Images.Base_images.ubuntu_24_04
 
 let compile_sources_doc_job ~name_suffix ~project ~branch ~image =
+  (* Projects other than the public tezos/tezos may be private: clone them
+     with the job token. *)
+  let setup =
+    if project = "tezos/tezos" then []
+    else
+      [
+        "git config --global \
+         url.\"https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/${CI_PROJECT_PATH}.git\".insteadOf \
+         \"https://gitlab.com/${CI_PROJECT_PATH}.git\"";
+      ]
+  in
   CI.job
     ("oc.compile_sources_doc" ^ name_suffix)
     ~__POS__
@@ -56,7 +67,9 @@ let compile_sources_doc_job ~name_suffix ~project ~branch ~image =
     ~image
     ~variables:[("DUNE_BUILD_JOBS", "-j 12"); ("CARGO_NET_OFFLINE", "false")]
     ~sccache:(Cacio.sccache ())
-    ~script:[sf "./docs/introduction/compile-sources.sh %s %s" project branch]
+    ~script:
+      (setup
+      @ [sf "./docs/introduction/compile-sources.sh %s %s" project branch])
 
 let job_compile_sources_doc_latest_debian =
   compile_sources_doc_job
