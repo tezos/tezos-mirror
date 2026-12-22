@@ -1479,6 +1479,7 @@ mod test {
     use tezos_crypto_rs::PublicKeyWithHash;
     use tezos_evm_runtime::runtime::MockKernelHost;
     use tezos_evm_runtime::runtime_keyspaces::RuntimeKeyspaces;
+    use tezos_tezlink::operation_result::StatefulAccountError;
     use tezosx_interfaces::TezosXRuntimeError;
 
     /// Build the live implicit account for `pkh` (RLP `/info` layout).
@@ -1532,6 +1533,7 @@ mod test {
                     "sppk7cdA7Afj8MvuBFrP6KsTLfbM5DtH9GwYaRZwCf5tBVCz6UKGQFR",
                 )
                 .unwrap(),
+                Ok::<_, StatefulAccountError>,
             )
             .unwrap();
         // The second keyring is written over the first.
@@ -1584,6 +1586,7 @@ mod test {
                 .add_key(
                     &format!("k{}", i + 2),
                     PublicKey::from_b58check(key).unwrap(),
+                    Ok::<_, StatefulAccountError>,
                 )
                 .unwrap();
         }
