@@ -6631,6 +6631,60 @@ let test_tx_pool_transaction_size_exceeded =
     ~error_msg:"This transaction should be rejected with error msg %R not %L" ;
   unit
 
+let test_tx_pool_access_list_size_exceeded =
+  register_sequencer
+    ~return_sequencer:true
+    ~tags:["evm"; "tx_pool"; "max"; "transaction"; "size"; "access_list"]
+    ~title:
+      "Check that a transaction that cannot fit in a blueprint is rejected."
+    ~admin:Constant.bootstrap3
+    ~minimum_base_fee_per_gas:base_fee_for_hardcoded_tx
+    ~da_fee_per_byte:Wei.zero
+    ~max_number_of_chunks:2
+    ~time_between_blocks:Nothing
+    ~dal:false
+  @@ fun ~protocol:_ ~evm_setup:{evm_node = sequencer_node; _} ->
+  (* With two chunks, a blueprint holds 7658 bytes of transactions. Each
+     storage key adds 33 bytes to the access list. *)
+  let craft_tx ~nonce ~keys =
+    Cast.craft_tx
+      ~source_private_key:Eth_account.bootstrap_accounts.(0).private_key
+      ~chain_id:1337
+      ~nonce
+      ~gas_price:21_000
+      ~gas:600_000
+      ~legacy:false
+      ~access_list:
+        [
+          ( Eth_account.bootstrap_accounts.(1).address,
+            List.init keys (Printf.sprintf "0x%064x") );
+        ]
+      ~value:Wei.zero
+      ~address:Eth_account.bootstrap_accounts.(1).address
+      ()
+  in
+  let* oversized_tx = craft_tx ~nonce:0 ~keys:240 in
+  let*@? rejected_transaction =
+    Rpc.send_raw_transaction ~raw_tx:oversized_tx sequencer_node
+  in
+  Check.(
+    (rejected_transaction.message = "Transaction exceeded the allowed size.")
+      string)
+    ~error_msg:"This transaction should be rejected with error msg %R not %L" ;
+  (* A transaction that fits is accepted and included in the next block. *)
+  let* fitting_tx = craft_tx ~nonce:0 ~keys:100 in
+  let*@ tx_hash = Rpc.send_raw_transaction ~raw_tx:fitting_tx sequencer_node in
+  let*@ block_number = Rpc.produce_block sequencer_node in
+  let*@ block =
+    Rpc.get_block_by_number ~block:(Int.to_string block_number) sequencer_node
+  in
+  (match block.transactions with
+  | Hash [included] ->
+      Check.((included = tx_hash) string)
+        ~error_msg:"Expected transaction %R in the block, got %L"
+  | _ -> Test.fail "The block should contain exactly the fitting transaction") ;
+  unit
+
 let test_rpc_maxPriorityFeePerGas =
   register_sequencer
     ~tags:["evm"; "rpc"; "max_priority_fee_per_gas"]
@@ -7055,6 +7109,7 @@ let register_evm_node ~protocols =
   test_block_gas_limit protocols ;
   test_tx_pool_address_boundaries protocols ;
   test_tx_pool_transaction_size_exceeded protocols ;
+  test_tx_pool_access_list_size_exceeded protocols ;
   test_rpc_maxPriorityFeePerGas protocols ;
   test_unsupported_rpc protocols ;
   test_rpc_getBlockBy_return_base_fee_per_gas_and_mix_hash protocols ;
