@@ -126,12 +126,14 @@ let load_consensus_key_mapping t ~client =
   |> return
 
 (* Entries of the wallet files are [{"name": alias; "value": v}]. [v] is either
-   a locator string ["unencrypted:<key>"], or an object holding the key in its
-   ["key"] field (public keys). *)
+   a locator string ["unencrypted:<key>"] (secret keys), the bare value (public
+   key hashes), or an object holding the key in its ["key"] field (public
+   keys). *)
 let wallet_entries ~origin content =
   let strip_locator v =
     match String.split_on_char ':' v with
     | ["unencrypted"; key] -> key
+    | [value] -> value
     | _ -> Test.fail "Unsupported locator %S in %s" v origin
   in
   JSON.parse ~origin content |> JSON.as_list
