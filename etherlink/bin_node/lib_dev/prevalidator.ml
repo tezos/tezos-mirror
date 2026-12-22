@@ -408,11 +408,32 @@ let validate_balance_is_enough (transaction : Transaction_object.t) ~balance =
   else if total_cost > balance then return (Error "Not enough funds")
   else return (Ok total_cost)
 
+let max_number_of_chunks_or_default max_number_of_chunks =
+  Option.value
+    max_number_of_chunks
+    ~default:Sequencer_blueprint.maximum_chunks_per_l1_level
+
+(* A transaction larger than an empty blueprint can never be selected by the
+   block producer, and would stay forever at the head of the queue. [V1] is
+   the largest encoding of a transaction. *)
+let validate_tx_size ~max_number_of_chunks raw_transaction =
+  let open Lwt_result_syntax in
+  let size =
+    Sequencer_blueprint.encoded_transaction_size
+      ~version:V1
+      (Broadcast.Evm raw_transaction)
+  in
+  let max_size =
+    Sequencer_blueprint.maximum_usable_space_in_blueprint
+      (max_number_of_chunks_or_default max_number_of_chunks)
+  in
+  if size > max_size then
+    return (Error "Transaction exceeded the allowed size.")
+  else return (Ok ())
+
 let tx_data_size_limit_reached ~max_number_of_chunks ~tx_data =
   let max_number_of_chunks =
-    Option.value
-      max_number_of_chunks
-      ~default:Sequencer_blueprint.maximum_chunks_per_l1_level
+    max_number_of_chunks_or_default max_number_of_chunks
   in
   Bytes.length tx_data
   > Sequencer_blueprint.maximum_usable_space_in_blueprint
@@ -649,6 +670,11 @@ module Handlers = struct
       (Transaction_object.t prevalidation_result, string) result tzresult Lwt.t
       =
     let open Lwt_result_syntax in
+    let** () =
+      validate_tx_size
+        ~max_number_of_chunks:ctxt.max_number_of_chunks
+        raw_transaction
+    in
     let*? transaction_object = Transaction_object.decode raw_transaction in
     let* () =
       when_
