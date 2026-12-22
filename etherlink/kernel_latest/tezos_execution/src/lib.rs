@@ -7122,6 +7122,18 @@ mod tests {
             named_key2("key2", &proof(&bootstrap2(), &bootstrap1().pkh))
         }
 
+        /// `key2` for a BLS key, with a proof that proves nothing.
+        #[cfg(feature = "bls")]
+        fn bls_key2() -> String {
+            let (_, pk) = tezos_crypto_rs::bls::keypair_from_ikm([7; 32]).unwrap();
+            let key = tezos_crypto_rs::public_key::PublicKey::Bls(pk);
+            format!(
+                "Pair \"key2\" (Pair \"{}\" {})",
+                key.to_b58check(),
+                wrong_proof()
+            )
+        }
+
         // The key is added first; the account pays for the growth of its
         // keyring.
         #[test]
@@ -7219,6 +7231,15 @@ mod tests {
                     &base,
                     named_key2("default", &wrong_proof()),
                     rejected("invalid_keyring_proof"),
+                ),
+                // A BLS key is refused before its proof is checked.
+                #[cfg(feature = "bls")]
+                (
+                    &base,
+                    bls_key2(),
+                    TransferError::StatefulAccount(
+                        StatefulAccountError::UnsupportedBlsKey("key2".into()),
+                    ),
                 ),
             ];
             for (before, param, expected) in cases {

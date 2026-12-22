@@ -19,7 +19,7 @@ use crate::gas::{Cost, TezlinkOperationGas};
 /// Why a proof of possession is refused.
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum ProofOfPossessionError {
-    /// The key is not an Ed25519, a Secp256k1, a P-256 or an SLH-DSA key.
+    /// The key has a scheme without proof of possession here: BLS for now.
     #[error("no proof of possession of this scheme")]
     UnsupportedKeyScheme,
     /// The proof is not the signature of the key.
@@ -35,8 +35,12 @@ impl From<ProofOfPossessionError> for TransferError {
     fn from(error: ProofOfPossessionError) -> Self {
         match error {
             ProofOfPossessionError::OutOfGas(e) => TransferError::OutOfGas(e),
-            ProofOfPossessionError::UnsupportedKeyScheme
-            | ProofOfPossessionError::InvalidProof => {
+            ProofOfPossessionError::InvalidProof => {
+                TransferError::MichelsonContractInterpretError(
+                    keyring_failwith("invalid_keyring_proof").into(),
+                )
+            }
+            ProofOfPossessionError::UnsupportedKeyScheme => {
                 TransferError::MichelsonContractInterpretError(
                     keyring_failwith("invalid_keyring_proof").into(),
                 )
@@ -48,10 +52,10 @@ impl From<ProofOfPossessionError> for TransferError {
 /// Checks that `proof` is the proof of possession of `key` for `account` on
 /// `chain_id`.
 ///
-/// Fails with [`ProofOfPossessionError::UnsupportedKeyScheme`] first, before
-/// any check of the signature, then with
-/// [`ProofOfPossessionError::InvalidProof`]. The serialization of what is
-/// signed and the check of the signature are charged first.
+/// Fails first, before any check of the signature, with
+/// `ProofOfPossessionError::UnsupportedKeyScheme` when `key` is a BLS key,
+/// then with [`ProofOfPossessionError::InvalidProof`]. The serialization of
+/// what is signed and the check of the signature are charged first.
 pub fn check_proof_of_possession(
     operation_gas: &mut TezlinkOperationGas,
     key: &PublicKey,
@@ -59,16 +63,15 @@ pub fn check_proof_of_possession(
     chain_id: &ChainId,
     account: &PublicKeyHash,
 ) -> Result<(), ProofOfPossessionError> {
-    // The SDK may have schemes that this crate does not see (BLS through
-    // the features of mir): any scheme not listed is refused.
     match key {
         PublicKey::Ed25519(_)
         | PublicKey::Secp256k1(_)
         | PublicKey::P256(_)
         | PublicKey::SlhDsa(_) => (),
-        // Unreachable when the SDK has none of them.
-        #[allow(unreachable_patterns)]
-        _ => return Err(ProofOfPossessionError::UnsupportedKeyScheme),
+        // TODO: https://linear.app/tezos/issue/ENG-809
+        // Check the proofs of BLS keys.
+        #[cfg(feature = "bls")]
+        PublicKey::Bls(_) => return Err(ProofOfPossessionError::UnsupportedKeyScheme),
     }
     let signed = proof_of_possession_bytes(chain_id, account, key)
         .map_err(|_| ProofOfPossessionError::InvalidProof)?;

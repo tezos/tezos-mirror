@@ -92,9 +92,14 @@ fn upgradable_key<'host, Host: KeySpaceLoader + 'host>(
     };
     match key {
         PublicKey::Ed25519(_) | PublicKey::Secp256k1(_) | PublicKey::P256(_) => Ok(key),
+        // Not reached: validation refuses the operations of tz6 accounts.
+        PublicKey::SlhDsa(_) => Err(TransferError::ForbiddenImplicitAccount(source())),
         // TODO: https://linear.app/tezos/issue/ENG-809
         // Upgrade the accounts with a BLS key.
-        _ => Err(UpgraderError::UnsupportedKeyScheme { source: source() }.into()),
+        #[cfg(feature = "bls")]
+        PublicKey::Bls(_) => {
+            Err(UpgraderError::UnsupportedKeyScheme { source: source() }.into())
+        }
     }
 }
 

@@ -77,7 +77,12 @@ build-dev-deps: build-deps
 test:
 # Setting RUST_MIN_STACK is needed otherwise some tests will panic by reaching
 # Rust's max stack size.
-	@RUST_MIN_STACK=104857600 RUST_TEST_THREADS=1 cargo test --features testing ${TESTNAME}
+# mir runs alone: its default features enable BLS in the SDK, which the other
+# members must get only from their own 'bls' feature. For the same reason, a
+# plain 'cargo check' of the workspace, as rust-analyzer runs it, fails without
+# '--features tezos-execution-latest/bls'.
+	@RUST_MIN_STACK=104857600 RUST_TEST_THREADS=1 cargo test --workspace --exclude mir --features testing ${TESTNAME}
+	@RUST_MIN_STACK=104857600 RUST_TEST_THREADS=1 cargo test -p mir ${TESTNAME}
 	@cargo test -p tezos-evm-runtime-latest --no-default-features --lib ${TESTNAME}
 # No crate of the workspace enables the 'bls' feature of this one: the first
 # run above skips its BLS tests.
@@ -86,7 +91,8 @@ test:
 .PHONY: check
 check:
 	@cargo update --workspace --locked
-	@cargo clippy --all-targets --features testing -- --deny warnings
+	@cargo clippy --workspace --exclude mir --all-targets --features testing -- --deny warnings
+	@cargo clippy -p mir --all-targets -- --deny warnings
 # Clippy sees one target at a time, so the wasm32-only entry points are cfg'd
 # out of the host run above. Lint them too.
 #
