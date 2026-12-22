@@ -126,7 +126,12 @@ let make_job_docker_merge_manifests ~__POS__ ~name ~description ~needs ~scripts
     name
     ~__POS__
     ~description
-    ~stage:Publish
+    ~stage:
+      (match mode with
+      (* In [`release] mode, images stay in the GCP registry:
+         publishing them is the job of other jobs. *)
+      | `release -> Build
+      | `test | `docker_hub -> Publish)
     ~retry:Tezos_ci.no_retry
     ~image:Tezos_ci.Images.Base_images.alpine_docker_ci
     ~needs
