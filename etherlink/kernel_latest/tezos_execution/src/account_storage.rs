@@ -1525,8 +1525,7 @@ mod test {
                 .unwrap(),
         );
         assert_eq!(account.keyring(rk.tez_accounts()).unwrap(), None);
-        let mut changed = base_keyring();
-        changed
+        let changed = base_keyring()
             .add_key(
                 "k2",
                 PublicKey::from_b58check(
@@ -1581,7 +1580,7 @@ mod test {
     fn keyring_of(others: &[&str]) -> Keyring {
         let mut keyring = base_keyring();
         for (i, key) in others.iter().enumerate() {
-            keyring
+            keyring = keyring
                 .add_key(
                     &format!("k{}", i + 2),
                     PublicKey::from_b58check(key).unwrap(),

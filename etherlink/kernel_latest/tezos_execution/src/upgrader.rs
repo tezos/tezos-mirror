@@ -16,13 +16,13 @@ use tezos_crypto_rs::signature::Signature;
 use tezos_smart_rollup_keyspace::KeySpaceLoader;
 use tezos_tezlink::key_name::{DEFAULT_KEY_NAME, RESCUE_KEY_NAME};
 use tezos_tezlink::operation_result::{
-    keyring_failwith, StatefulAccountError, TransferError, UpgraderError,
+    StatefulAccountError, TransferError, UpgraderError,
 };
 
 use crate::account_storage::{Manager, TezosImplicitAccount};
 use crate::context::implicit_from_public_key_hash;
 use crate::mir_ctx::{HasCrossRuntime, HasEnshrinedPaidStorage, HasOperationGas};
-use crate::proof_of_possession::{check_proof_of_possession, ProofOfPossessionError};
+use crate::proof_of_possession::check_proof_of_possession;
 use crate::rescue_key::check_consent;
 use crate::stateful_account::Keyring;
 
@@ -144,17 +144,7 @@ pub(crate) fn upgrade<'a, 'host, Host: KeySpaceLoader + 'host>(
         &proof_of_possession,
         &chain_id,
         &source,
-    )
-    .map_err(|e| match e {
-        ProofOfPossessionError::OutOfGas(e) => TransferError::OutOfGas(e),
-        // As L1, the error of a keyring given an invalid proof.
-        ProofOfPossessionError::UnsupportedKeyScheme
-        | ProofOfPossessionError::InvalidProof => {
-            TransferError::MichelsonContractInterpretError(
-                keyring_failwith("invalid_keyring_proof").into(),
-            )
-        }
-    })?;
+    )?;
 
     let keyring = Keyring::new(vec![
         (DEFAULT_KEY_NAME.to_string(), key),

@@ -311,8 +311,7 @@ pub(crate) mod tests {
     #[test]
     fn only_the_current_keys_authenticate() {
         let [ed, sp, p2] = &VECTORS;
-        let mut current = full_keyring();
-        current.remove_key(sp.name).unwrap();
+        let current = full_keyring().remove_key(sp.name).unwrap();
         assert_eq!(
             run(&current, sp.named),
             Err(keyring_failwith("unknown_key_name"))

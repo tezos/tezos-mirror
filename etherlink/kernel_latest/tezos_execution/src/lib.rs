@@ -1498,6 +1498,7 @@ fn call_keyring<'a, Host>(
     pkh: &PublicKeyHash,
     entrypoint: &Entrypoint,
     param: &Micheline<'a>,
+    chain_id: &tezos_crypto_rs::hash::ChainId,
 ) -> Result<Option<TransferSuccess>, CracError>
 where
     Host: KeySpaceLoader,
@@ -1546,9 +1547,8 @@ where
     )?
     .balance_updates;
     let call = KeyringCall::typecheck(keyring_entrypoint, param, tc_ctx)?;
-    let keyring = call
-        .apply(record.keyring.clone())
-        .map_err(TransferError::from)?;
+    let keyring =
+        call.apply(record.keyring.clone(), tc_ctx.operation_gas, chain_id, pkh)?;
     // The encoding and the write of the keyring are charged before the write.
     let (space, storage) = account
         .update_keyring(
@@ -2431,6 +2431,7 @@ where
                 pkh,
                 entrypoint,
                 &value,
+                operation_ctx.chain_id,
             )? {
                 return Ok((success.into(), Mutez::ZERO, SubtreeStatus::AllApplied));
             }
@@ -6737,7 +6738,7 @@ mod tests {
 
     mod keyring_entrypoints {
         use super::*;
-        use crate::stateful_account::Keyring;
+        use crate::stateful_account::{Keyring, MAX_KEYS};
         use pretty_assertions::assert_eq;
         use tezos_tezlink::operation_result::{keyring_failwith, StatefulAccountError};
 
@@ -7083,6 +7084,149 @@ mod tests {
                 let src = stateful_bootstrap1(&mut rk, before);
                 let result = call(&mut rk, true, &src, &src.pkh, "remove_key", param, 0);
                 assert_eq!(failed(result), expected, "%remove_key {param}");
+                assert_eq!(&keyring(&rk, &src.pkh), before);
+            }
+        }
+
+        /// The proof of possession of the key of `signer` for `account`, in
+        /// Michelson.
+        fn proof(signer: &Bootstrap, account: &PublicKeyHash) -> String {
+            let chain_id = tezos_crypto_rs::hash::ChainId::from([0u8; 4]);
+            let signed = tezos_tezlink::proof_of_possession::proof_of_possession_bytes(
+                &chain_id, account, &signer.pk,
+            )
+            .unwrap();
+            let proof = tezos_crypto_rs::signature::Signature::from(
+                signer.sk.sign(signed).unwrap(),
+            );
+            format!("\"{}\"", proof.to_base58_check())
+        }
+
+        /// A signature by bootstrap2 which proves nothing.
+        fn wrong_proof() -> String {
+            let proof = tezos_crypto_rs::signature::Signature::from(
+                bootstrap2().sk.sign(b"nothing").unwrap(),
+            );
+            format!("\"{}\"", proof.to_base58_check())
+        }
+
+        /// `name` for the key of bootstrap2, with `proof`.
+        fn named_key2(name: &str, proof: &str) -> String {
+            format!(
+                "Pair \"{name}\" (Pair \"{}\" {proof})",
+                bootstrap2().pk.to_b58check()
+            )
+        }
+
+        fn add_key2() -> String {
+            named_key2("key2", &proof(&bootstrap2(), &bootstrap1().pkh))
+        }
+
+        // The key is added first; the account pays for the growth of its
+        // keyring.
+        #[test]
+        fn add_key_adds_the_key_first_and_pays_for_the_growth() {
+            let mut host = MockKernelHost::default();
+            let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+            let before = base();
+            let src = stateful_bootstrap1(&mut rk, &before);
+            let success = applied(call(
+                &mut rk,
+                true,
+                &src,
+                &src.pkh,
+                "add_key",
+                &add_key2(),
+                0,
+            ));
+            assert_eq!(keyring(&rk, &src.pkh), two_keys());
+            let storage = two_keys().to_bytes().unwrap();
+            let growth = (storage.len() - before.to_bytes().unwrap().len()) as u64;
+            assert_eq!(success.storage_size, (storage.len() as u64 + 4).into());
+            assert_eq!(success.paid_storage_size_diff, growth.into());
+            let balance = context::implicit_from_public_key_hash(&src.pkh)
+                .unwrap()
+                .balance(rk.tez_accounts())
+                .unwrap();
+            assert_eq!(
+                balance,
+                Mutez::try_from(
+                    1_000_000 - FEE - growth * crate::storage_fees::COST_PER_BYTES
+                )
+                .unwrap()
+            );
+        }
+
+        #[test]
+        fn add_key_fails_as_on_l1() {
+            let valid = proof(&bootstrap2(), &bootstrap1().pkh);
+            let full = Keyring::new(
+                [
+                    ("default".to_string(), bootstrap1().pk),
+                    ("rescue_key".to_string(), rescue_key()),
+                ]
+                .into_iter()
+                .chain((2..MAX_KEYS).map(|i| (format!("k{i}"), bootstrap2().pk)))
+                .collect(),
+            )
+            .unwrap();
+            let base = base();
+            let cases = [
+                (&full, add_key2(), rejected("too_many_keys")),
+                (
+                    &base,
+                    named_key2("no.pe", &valid),
+                    rejected("invalid_key_name"),
+                ),
+                (
+                    &base,
+                    named_key2("key2", &wrong_proof()),
+                    rejected("invalid_keyring_proof"),
+                ),
+                // A proof binds the key to its account.
+                (
+                    &base,
+                    named_key2("key2", &proof(&bootstrap2(), &bootstrap2().pkh)),
+                    rejected("invalid_keyring_proof"),
+                ),
+                (
+                    &base,
+                    named_key2("default", &valid),
+                    TransferError::StatefulAccount(
+                        StatefulAccountError::DuplicateKeyName("default".into()),
+                    ),
+                ),
+                (
+                    &base,
+                    named_key2("rescue_key", &valid),
+                    TransferError::StatefulAccount(
+                        StatefulAccountError::DuplicateKeyName("rescue_key".into()),
+                    ),
+                ),
+                // These cases break two rules each: the error is the one of
+                // the first check, in the order of L1.
+                (
+                    &full,
+                    named_key2("no.pe", &valid),
+                    rejected("too_many_keys"),
+                ),
+                (
+                    &base,
+                    named_key2("no.pe", &wrong_proof()),
+                    rejected("invalid_key_name"),
+                ),
+                (
+                    &base,
+                    named_key2("default", &wrong_proof()),
+                    rejected("invalid_keyring_proof"),
+                ),
+            ];
+            for (before, param, expected) in cases {
+                let mut host = MockKernelHost::default();
+                let mut rk = RuntimeKeyspaces::init(&mut host).unwrap();
+                let src = stateful_bootstrap1(&mut rk, before);
+                let result = call(&mut rk, true, &src, &src.pkh, "add_key", &param, 0);
+                assert_eq!(failed(result), expected, "%add_key {param}");
                 assert_eq!(&keyring(&rk, &src.pkh), before);
             }
         }

@@ -64,41 +64,40 @@ impl Keyring {
     /// 6. [`StatefulAccountError::MissingRescueKey`]
     /// 7. [`StatefulAccountError::RescueKeyNotSlhDsa`]
     pub fn new(keys: Vec<(String, PublicKey)>) -> Result<Self, StatefulAccountError> {
-        if keys.is_empty() {
-            return Err(StatefulAccountError::EmptyKeyList);
-        }
-        if keys.len() > MAX_KEYS {
-            return Err(StatefulAccountError::TooManyKeys);
-        }
-        // Like in L1 we check the name correctness before the checks on the keyring
-        let keys = keys
-            .into_iter()
-            .map(|(name, key)| Ok((KeyName::try_from(name)?, key)))
-            .collect::<Result<Vec<_>, StatefulAccountError>>()?;
-        Self::of_named_keys(keys)
+        let keyring = Self {
+            keys: keys
+                .into_iter()
+                .map(|(name, key)| (KeyName::new_unchecked(name), key))
+                .collect(),
+        };
+        keyring.validate()?;
+        Ok(keyring)
     }
 
-    /// The keyring of `keys`, whose number and name formats the caller has
-    /// already checked: checks the rules on the set of [`Self::new`].
-    fn of_named_keys(
-        keys: Vec<(KeyName, PublicKey)>,
-    ) -> Result<Self, StatefulAccountError> {
-        for (i, (name, _)) in keys.iter().enumerate() {
-            if keys[i + 1..].iter().any(|(other, _)| other == name) {
+    /// Checks the keyring in the order of [`Self::new`].
+    fn validate(&self) -> Result<(), StatefulAccountError> {
+        if self.keys.is_empty() {
+            return Err(StatefulAccountError::EmptyKeyList);
+        }
+        if self.keys.len() > MAX_KEYS {
+            return Err(StatefulAccountError::TooManyKeys);
+        }
+        for (name, _) in &self.keys {
+            KeyName::validate(name.as_str())?;
+        }
+        for (i, (name, _)) in self.keys.iter().enumerate() {
+            if self.keys.range(i + 1..).any(|(other, _)| other == name) {
                 return Err(StatefulAccountError::DuplicateKeyName(name.to_string()));
             }
         }
-        if !keys.iter().any(|(name, _)| name == DEFAULT_KEY_NAME) {
+        if self.default_key().is_none() {
             return Err(StatefulAccountError::MissingDefaultKey);
         }
-        match keys.iter().find(|(name, _)| name == RESCUE_KEY_NAME) {
-            None => return Err(StatefulAccountError::MissingRescueKey),
-            Some((_, PublicKey::SlhDsa(_))) => (),
-            Some(_) => return Err(StatefulAccountError::RescueKeyNotSlhDsa),
+        match self.find(RESCUE_KEY_NAME) {
+            None => Err(StatefulAccountError::MissingRescueKey),
+            Some(PublicKey::SlhDsa(_)) => Ok(()),
+            Some(_) => Err(StatefulAccountError::RescueKeyNotSlhDsa),
         }
-        Ok(Self {
-            keys: VecDeque::from(keys),
-        })
     }
 
     /// The named keys of the keyring, in their order.
@@ -126,22 +125,16 @@ impl Keyring {
     /// keyring is full, [`StatefulAccountError::InvalidKeyName`], then the
     /// rules on the set of [`Self::new`]
     /// ([`StatefulAccountError::DuplicateKeyName`] when the keyring has a key
-    /// named `name`). The keyring is unchanged on error.
+    /// named `name`).
     pub fn add_key(
-        &mut self,
+        mut self,
         name: &str,
         key: PublicKey,
-    ) -> Result<(), StatefulAccountError> {
-        if self.keys.len() >= MAX_KEYS {
-            return Err(StatefulAccountError::TooManyKeys);
-        }
-        let name = KeyName::try_from(name)?;
-        // The other keys already follow the rules on the set.
-        if self.find(name.as_str()).is_some() {
-            return Err(StatefulAccountError::DuplicateKeyName(name.to_string()));
-        }
-        self.keys.push_front((name, key));
-        Ok(())
+    ) -> Result<Self, StatefulAccountError> {
+        self.keys
+            .push_front((KeyName::new_unchecked(name.into()), key));
+        self.validate()?;
+        Ok(self)
     }
 
     /// `%remove_key`: removes the key named `name`, keeping the order of the
@@ -156,10 +149,10 @@ impl Keyring {
     /// key, then the rules on the set of [`Self::new`]
     /// ([`StatefulAccountError::MissingDefaultKey`] when `name` is
     /// [`DEFAULT_KEY_NAME`], [`StatefulAccountError::MissingRescueKey`] when
-    /// it is [`RESCUE_KEY_NAME`]). The keyring is unchanged on error.
-    pub fn remove_key(&mut self, name: &str) -> Result<(), StatefulAccountError> {
-        let name = KeyName::try_from(name)?;
-        let Some(index) = self.keys.iter().position(|(n, _)| *n == name) else {
+    /// it is [`RESCUE_KEY_NAME`]).
+    pub fn remove_key(mut self, name: &str) -> Result<Self, StatefulAccountError> {
+        KeyName::validate(name)?;
+        let Some(index) = self.keys.iter().position(|(n, _)| n == name) else {
             return Err(StatefulAccountError::UnknownKeyName {
                 name: name.to_string(),
                 known: self.keys.iter().map(|(n, _)| n.to_string()).collect(),
@@ -168,14 +161,9 @@ impl Keyring {
         if self.keys.len() == 1 {
             return Err(StatefulAccountError::LastKey);
         }
-        if name == DEFAULT_KEY_NAME {
-            return Err(StatefulAccountError::MissingDefaultKey);
-        }
-        if name == RESCUE_KEY_NAME {
-            return Err(StatefulAccountError::MissingRescueKey);
-        }
         self.keys.remove(index);
-        Ok(())
+        self.validate()?;
+        Ok(self)
     }
 }
 
@@ -481,8 +469,7 @@ mod tests {
 
     #[test]
     fn add_key_puts_the_key_first() {
-        let mut keyring = base();
-        keyring.add_key("k2", key2()).unwrap();
+        let keyring = base().add_key("k2", key2()).unwrap();
         assert_eq!(
             entries(&keyring),
             vec![
@@ -491,7 +478,7 @@ mod tests {
                 ("rescue_key", &rescue())
             ]
         );
-        keyring.add_key("k3", key3()).unwrap();
+        let keyring = keyring.add_key("k3", key3()).unwrap();
         assert_eq!(
             entries(&keyring),
             vec![
@@ -505,13 +492,11 @@ mod tests {
 
     #[test]
     fn add_key_keeps_the_rules_of_keyrings() {
-        let mut full = Keyring::new(keys_of_len(MAX_KEYS)).unwrap();
+        let full = Keyring::new(keys_of_len(MAX_KEYS)).unwrap();
         assert_eq!(
             full.add_key("k10", key2()),
             Err(StatefulAccountError::TooManyKeys)
         );
-        assert_eq!(full, Keyring::new(keys_of_len(MAX_KEYS)).unwrap());
-        let mut keyring = base();
         for (name, key, error) in [
             (
                 "a.b",
@@ -532,40 +517,53 @@ mod tests {
                 StatefulAccountError::DuplicateKeyName("rescue_key".into()),
             ),
         ] {
-            assert_eq!(keyring.add_key(name, key), Err(error));
-            assert_eq!(keyring, base());
+            assert_eq!(base().add_key(name, key), Err(error));
         }
     }
 
     #[cfg(feature = "bls")]
     #[test]
     fn add_key_adds_bls_keys_with_the_bls_feature() {
-        let mut keyring = base();
-        keyring.add_key("k2", bls_key()).unwrap();
+        let keyring = base().add_key("k2", bls_key()).unwrap();
         assert_eq!(keyring.find("k2"), Some(&bls_key()));
     }
 
     // As L1's `%add_key`: the number of keys, the name, then the set.
     #[test]
     fn add_key_checks_in_the_order_of_l1() {
-        let mut full = Keyring::new(keys_of_len(MAX_KEYS)).unwrap();
+        let full = Keyring::new(keys_of_len(MAX_KEYS)).unwrap();
         assert_eq!(
             full.add_key("a.b", key2()),
             Err(StatefulAccountError::TooManyKeys)
         );
-        let mut keyring = base();
         assert_eq!(
-            keyring.add_key("default", key2()),
+            base().add_key("default", key2()),
             Err(StatefulAccountError::DuplicateKeyName("default".into()))
         );
     }
 
     #[test]
+    fn mutations_revalidate_stored_keys() {
+        let keys = unchecked(&[
+            ("default", key1()),
+            ("rescue_key", key2()),
+            ("extra", key3()),
+        ]);
+        assert_eq!(
+            keys.clone().add_key("another", key1()),
+            Err(StatefulAccountError::RescueKeyNotSlhDsa)
+        );
+        assert_eq!(
+            keys.remove_key("extra"),
+            Err(StatefulAccountError::RescueKeyNotSlhDsa)
+        );
+    }
+
+    #[test]
     fn remove_key_removes_the_key_named() {
-        let mut keyring = base();
-        keyring.add_key("k2", key2()).unwrap();
-        keyring.add_key("k3", key3()).unwrap();
-        keyring.remove_key("k2").unwrap();
+        let keyring = base().add_key("k2", key2()).unwrap();
+        let keyring = keyring.add_key("k3", key3()).unwrap();
+        let keyring = keyring.remove_key("k2").unwrap();
         assert_eq!(
             entries(&keyring),
             vec![
@@ -574,13 +572,12 @@ mod tests {
                 ("rescue_key", &rescue())
             ]
         );
-        keyring.remove_key("k3").unwrap();
+        let keyring = keyring.remove_key("k3").unwrap();
         assert_eq!(keyring, base());
     }
 
     #[test]
     fn remove_key_keeps_the_rules_of_keyrings() {
-        let mut keyring = base();
         for (name, error) in [
             (
                 "a.b",
@@ -599,8 +596,7 @@ mod tests {
             ("default", StatefulAccountError::MissingDefaultKey),
             ("rescue_key", StatefulAccountError::MissingRescueKey),
         ] {
-            assert_eq!(keyring.remove_key(name), Err(error));
-            assert_eq!(keyring, base());
+            assert_eq!(base().remove_key(name), Err(error));
         }
     }
 
@@ -608,9 +604,9 @@ mod tests {
     // has two keys at least: only a stored one breaking the rules has one.
     #[test]
     fn remove_key_checks_in_the_order_of_l1() {
-        let mut one = unchecked(&[("rescue_key", rescue())]);
+        let one = unchecked(&[("rescue_key", rescue())]);
         assert_eq!(
-            one.remove_key("k2"),
+            one.clone().remove_key("k2"),
             Err(StatefulAccountError::UnknownKeyName {
                 name: "k2".into(),
                 known: vec!["rescue_key".into()],

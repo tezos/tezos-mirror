@@ -36,6 +36,17 @@ pub enum InvalidKeyNameReason {
 pub struct KeyName(String);
 
 impl KeyName {
+    /// Checks a borrowed key name without allocating on success.
+    pub fn validate(name: &str) -> Result<(), StatefulAccountError> {
+        match invalid_reason(name) {
+            None => Ok(()),
+            Some(reason) => Err(StatefulAccountError::InvalidKeyName {
+                name: name.to_string(),
+                reason,
+            }),
+        }
+    }
+
     /// Returns the name as a string.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -85,13 +96,8 @@ impl TryFrom<&str> for KeyName {
     /// Fails with [`StatefulAccountError::InvalidKeyName`] when `name` breaks
     /// the rule of key names.
     fn try_from(name: &str) -> Result<Self, Self::Error> {
-        match invalid_reason(name) {
-            None => Ok(Self(name.to_string())),
-            Some(reason) => Err(StatefulAccountError::InvalidKeyName {
-                name: name.to_string(),
-                reason,
-            }),
-        }
+        Self::validate(name)?;
+        Ok(Self(name.to_string()))
     }
 }
 
