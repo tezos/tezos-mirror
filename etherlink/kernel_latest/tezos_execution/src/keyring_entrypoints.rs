@@ -135,7 +135,7 @@ impl KeyringCall {
     /// charged to `operation_gas`.
     pub fn apply(
         self,
-        mut keyring: Keyring,
+        keyring: Keyring,
         operation_gas: &mut TezlinkOperationGas,
         chain_id: &ChainId,
         account: &PublicKeyHash,
@@ -147,16 +147,14 @@ impl KeyringCall {
                 if keyring.keys().len() >= MAX_KEYS {
                     return Err(StatefulAccountError::TooManyKeys.into());
                 }
-                KeyName::try_from(key.name.as_str()).map_err(TransferError::from)?;
+                KeyName::validate(key.name.as_str()).map_err(TransferError::from)?;
                 check_proof(operation_gas, &key, chain_id, account)?;
                 keyring
                     .add_key(&key.name, key.key)
-                    .map_err(TransferError::from)?;
-                Ok(keyring)
+                    .map_err(TransferError::from)
             }
             KeyringCall::RemoveKey(name) => {
-                keyring.remove_key(&name).map_err(TransferError::from)?;
-                Ok(keyring)
+                keyring.remove_key(&name).map_err(TransferError::from)
             }
         }
     }
