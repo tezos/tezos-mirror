@@ -3,16 +3,15 @@
 usage() {
   cat >&2 << !EOF
 usage:
-  $0 [<repo> <branch>]
+  $0 <checkout>
+
+Install pyenv, Python and Poetry, then the Python dependencies of the Octez
+checkout <checkout>.
 !EOF
 }
 
-if [ $# -eq 2 ]; then
-  REPO=$1
-  BRANCH=$2
-elif [ $# -eq 0 ]; then
-  REPO="tezos/tezos"
-  BRANCH="latest-release"
+if [ $# -eq 1 ] && [ -f "$1/pyproject.toml" ]; then
+  CHECKOUT=$1
 else
   usage
   exit 1
@@ -102,10 +101,9 @@ poetry --version # should output 1.8.3
 ##
 ## Test installing Octez python development dependencies
 ##
-git clone --depth 1 --branch "$BRANCH" https://gitlab.com/"$REPO".git tezos
+cd "$CHECKOUT"
 
 # [install octez python dev-dependencies]
-cd tezos
 poetry install
 
 # [print sphinx-build versions]
