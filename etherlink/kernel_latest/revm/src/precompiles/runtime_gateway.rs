@@ -328,6 +328,8 @@ fn classify_and_charge_crac_response(
             let _ = charge(gas, evm_consumed);
         }
         let _ = charge_payload(gas, decoded_body.len());
+        // Do not change this message for a 404: `isValidSignature` of
+        // `alias_forwarder.sol` and deployed contracts compare it.
         Err(CustomPrecompileError::Revert(
             format!("Cross-runtime call failed with status {status}: {decoded_body}"),
             *gas,

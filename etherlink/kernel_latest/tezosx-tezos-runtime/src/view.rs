@@ -120,6 +120,9 @@ fn classify_interpret_error(e: InterpretError) -> TezosXRuntimeError {
 
 /// The 404 of an implicit account without the view `view_name`, in particular
 /// `authenticate_manager` when it has no keyring.
+///
+/// Do not change this message: `isValidSignature` of `alias_forwarder.sol` and
+/// deployed contracts compare it.
 fn implicit_view_not_found(
     view_name: &str,
     account: &PublicKeyHash,
