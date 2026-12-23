@@ -60,21 +60,16 @@ let job_rst_check =
     ~only_if:(Cacio.Condition.changes Files.rst)
     ~script:[". $HOME/.venv/bin/activate"; "make --silent -C docs sphinx-check"]
 
+(* The job installs the Python dependencies of its own checkout instead of
+   cloning the branch: a clone without credentials fails on private
+   repositories. *)
 let job_install_python =
   Cacio.parameterize @@ fun os_distribution ->
-  Cacio.parameterize @@ fun branch ->
   let os_distribution_name, image =
     let open Tezos_ci in
     match os_distribution with
     | `ubuntu_24_04 -> ("24_04", Images.Base_images.ubuntu_24_04)
     | `debian_trixie -> ("trixie", Images.Base_images.debian_trixie)
-  in
-  let project, branch =
-    match branch with
-    | `master -> ("tezos/tezos", "master")
-    | `current_branch ->
-        ( "${CI_MERGE_REQUEST_SOURCE_PROJECT_PATH:-tezos/tezos}",
-          "${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:-master}" )
   in
   CI.job
     ("install_python_" ^ os_distribution_name)
@@ -87,13 +82,7 @@ let job_install_python =
     ~only_if:
       Cacio.Condition.(
         changes Files.python_install_script || mr_has_label "ci--docs")
-    ~script:
-      [
-        sf
-          "./docs/developer/install-python-debian-ubuntu.sh %s %s"
-          project
-          branch;
-      ]
+    ~script:["./docs/developer/install-python-debian-ubuntu.sh ."]
 
 (* The Tzinit packages are published by a third party, not by this
    repository: this job only checks that the installation documented in
@@ -283,7 +272,7 @@ let () =
   Tezos_ci_pipelines.register_merge_request_jobs
     [
       (Immediate, job_rst_check);
-      (Auto, job_install_python `debian_trixie `current_branch);
+      (Auto, job_install_python `debian_trixie);
       (Auto, job_install_tzinit_packages `debian_trixie);
       (Auto, job_build_all `lite);
       (Manual, job_linkcheck `lite);
@@ -293,8 +282,8 @@ let () =
     ~description:"Daily tests to run for the documentation."
     [
       (Auto, job_rst_check);
-      (Auto, job_install_python `ubuntu_24_04 `master);
-      (Auto, job_install_python `debian_trixie `master);
+      (Auto, job_install_python `ubuntu_24_04);
+      (Auto, job_install_python `debian_trixie);
       (Auto, job_install_tzinit_packages `ubuntu_24_04);
       (Auto, job_install_tzinit_packages `debian_trixie);
       (Auto, job_build_all `lite);

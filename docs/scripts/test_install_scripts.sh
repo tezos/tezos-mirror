@@ -65,11 +65,14 @@ for test_case in "$@"; do
   "compile-sources-oracular")
     docker run --rm -i -v "$DOCS_DIR/introduction":/Scripts ocaml/opam:ubuntu-24.10 /Scripts/compile-sources.sh tezos/tezos master
     ;;
+  # The install-python-* cases run [poetry install] in the working tree, as
+  # root. [POETRY_VIRTUALENVS_IN_PROJECT=false] keeps Poetry from installing
+  # into a [.venv] that the working tree may already have.
   "install-python-26.04")
-    docker run --rm -i -v "$DOCS_DIR/developer":/Scripts "$UBUNTU_26_04" /Scripts/install-python-debian-ubuntu.sh
+    docker run --rm -i -e POETRY_VIRTUALENVS_IN_PROJECT=false -v "$DOCS_DIR/..":/Tezos "$UBUNTU_26_04" /Tezos/docs/developer/install-python-debian-ubuntu.sh /Tezos
     ;;
   "install-python-24.04")
-    docker run --rm -i -v "$DOCS_DIR/developer":/Scripts "$UBUNTU_24_04" /Scripts/install-python-debian-ubuntu.sh
+    docker run --rm -i -e POETRY_VIRTUALENVS_IN_PROJECT=false -v "$DOCS_DIR/..":/Tezos "$UBUNTU_24_04" /Tezos/docs/developer/install-python-debian-ubuntu.sh /Tezos
     ;;
   *)
     echo "unknown test name: '$test_case'"

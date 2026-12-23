@@ -122,7 +122,7 @@ documentation.install_python_24_04:
   - . ./scripts/ci/datadog_send_job_info.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
-  - ./docs/developer/install-python-debian-ubuntu.sh tezos/tezos master
+  - ./docs/developer/install-python-debian-ubuntu.sh .
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
@@ -141,7 +141,7 @@ documentation.install_python_trixie:
   - . ./scripts/ci/datadog_send_job_info.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
-  - ./docs/developer/install-python-debian-ubuntu.sh tezos/tezos master
+  - ./docs/developer/install-python-debian-ubuntu.sh .
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'after'
