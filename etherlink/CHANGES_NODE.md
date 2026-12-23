@@ -7,6 +7,155 @@ Entries for the next release live as one file per merge request under
 stranded above a freshly cut release header. See
 [`.changes/README.md`](.changes/README.md).
 
+## Version 0.70 (2026-12-23)
+
+This new release notably lets `download kernel` and `--kernel-compat` name the
+`horus` (Etherlink 8) and `horus-r1` (Etherlink 8.1) kernels, decodes the
+blocks of the Amsterdam EVM version, compares the blocks of a shadow kernel in
+observers, and prunes the history progressively in rolling and seed history
+modes. This release is also necessary before running a kernel at storage
+version 72 or higher, or a kernel that can use the Amsterdam EVM version.
+
+This release will not apply any migration to the node’s store (version 25),
+meaning it is possible to downgrade to version 0.69, as long as the node has
+not stored blocks of the Amsterdam EVM version.
+
+### Breaking changes
+
+- Instant confirmations no longer support kernels older than storage version
+  52, such as the Etherlink 6 (Farfadet) kernels: the node writes their inputs
+  under `/base/instant_confirmation/` for every kernel. This includes
+  `replay --simulate-instant-confirmation` on the blocks of these kernels. (!23231)
+- Remove the `GET /evm/blueprints/range` RPC, replaced since version 0.31 by
+  `GET /evm/v2/blueprints/range`, which also returns the sequencer upgrades.
+  EVM nodes older than 0.31 following this node fall back to fetching
+  blueprints one by one. (!23230)
+- Blocks produced by the Amsterdam EVM version (block version 3) are decoded.
+  **This node version is required before running a kernel that can use the
+  Amsterdam EVM version**: a node without it fails to decode such blocks.
+  Stores written by earlier versions remain readable. Once this version has
+  stored Amsterdam blocks, the store cannot be read back by an earlier node
+  version. (!359)
+- `--kernel-compat` no longer accepts the previewnet kernels
+  (`previewnet-0.2`, `previewnet-0.4`, `previewnet-0.5` and `previewnet-0.6`):
+  Previewnet now runs the `horus` kernel. (!296)
+
+### RPCs changes
+
+- `/evm/v2/blueprints/range` reads a range of blueprints with four SQLite
+  queries instead of four per blueprint, which speeds up the catch-up of
+  observers. (!23230)
+- `eth_sendRawTransaction` rejects a transaction whose encoded size exceeds an
+  empty blueprint, whatever part of the transaction makes it large. Such a
+  transaction could never be included and blocked the transactions queued
+  behind it. (!671)
+- `eth_getBlockByNumber` and `eth_getBlockByHash` return the new `slotNumber`
+  (the block number), `blockAccessListHash` (the zero hash, as access
+  lists are not produced) and `requestsHash` (the SHA-256 of the empty string)
+  fields for the blocks of the Amsterdam EVM version. Blocks of earlier
+  versions do not have these fields. (!359)
+- The RPCs of the Michelson runtime read the big maps at
+  `/tez/big_maps/<id>` from kernels at storage version 80 on, and at
+  `/tez/tez_accounts/big_map/<id>` before. (!341)
+
+### Monitoring changes
+
+- Add the `octez_evm_node_shadow_compared_level`,
+  `octez_evm_node_shadow_diverged_blocks` and
+  `octez_evm_node_shadow_last_diverged_level` metrics, reporting the
+  divergences of the shadow kernel of an observer. (!23149)
+- Add the `octez_evm_node_shadow_*` metrics of an observer running with
+  `--shadow-kernel`: last level applied with the shadow kernel, skipped
+  blocks, and the durations of the last shadow execution and of the last
+  patching of a state with the shadow kernel. (!23140)
+- Add the `octez_evm_node_shadow_diverged_transactions` metric: the shadow
+  kernel of an observer is also compared with the node on the receipts of the
+  EVM transactions and on the operations of the Michelson runtime of Tezos X. (!343)
+
+### Command-line interface changes
+
+- Add support for the `ganesha-r3` kernel: it can be downloaded by name with
+  `download kernel ganesha-r3`, and named through `--kernel-compat ganesha-r3`.
+  Native execution is not included. (!23163)
+- `run observer --shadow-kernel` now compares the blocks of the shadow kernel
+  with the ones of the node: the EVM block, and the block of the Michelson
+  runtime of Tezos X. The blocks on which they diverge are counted in the
+  metrics, and logged as warnings. (!23149)
+- Add the `--shadow-kernel <kernel.wasm>` option to `run observer`: the
+  observer also applies each blueprint with this kernel, on the same pre-state
+  as its own kernel, and discards the result. The shadow kernel never makes
+  the node fail. The option is refused when the preconfirmation stream is
+  enabled. (!23140)
+- Add support for the `horus-r1` kernel (Etherlink 8.1): it can be downloaded
+  by name with `download kernel horus-r1`, and named through
+  `--kernel-compat horus-r1`. Native execution is not included. (!635)
+- Add `--enable-stateful-accounts` to `make kernel installer config`, which
+  sets the feature flag of the stateful accounts of the Michelson runtime. (!567)
+- Add the `--shadow-compare-state-root` switch to `run observer`: the blocks
+  of the shadow kernel are compared with the ones of the node field by field,
+  and their state roots, whose formula is defined by the kernel, are only
+  compared with this switch. (!342)
+- Add support for the `horus` kernel (Etherlink 8): it can be downloaded by
+  name with `download kernel horus`, and named through `--kernel-compat horus`.
+  Native execution is not included. (!296)
+
+### Execution changes
+
+- The blueprints publisher reads the current block header of the rollup node
+  only at `/base/current_block_header`: one RPC per finalized L1 block instead
+  of two. (!23231)
+- The node reads the Michelson blocks only at `/tez/world_state`, and no longer
+  at `/tez/world_state/tez_blocks` for the kernels below storage version 62,
+  such as the previewnet-0.6 kernel. (!299)
+
+### Storage changes
+
+- `make kernel installer config` writes the ticketer at
+  `/common_world_state/ticketer` for kernels at storage version 77 or higher,
+  and at the previous paths otherwise. An installer configuration made by an
+  older node gives a V77+ kernel no ticketer. (!23219)
+- Read the sequencer pool address at
+  `/common_world_state/sequencer_pool_address` on kernels at storage version
+  76 or higher, and at the previous paths otherwise. `make kernel installer
+  config` writes it there for V76+ kernels. An older node answers
+  `eth_coinbase` with the zero address on a V76+ kernel. (!23205)
+- Read and write the sequencer key, the pending sequencer upgrade and the
+  sequencer change counter under `/common_world_state` on kernels at storage
+  version 75 or higher, and at the previous paths otherwise. `make kernel
+  installer config` writes the sequencer key and the sequencer governance
+  contract there for V75+ kernels. Operators must upgrade the node before a
+  V75+ kernel activates: an older node finds no sequencer key and cannot apply
+  or produce blueprints. (!23204)
+- Read the current block header from `/common_world_state/current_block_header`
+  on kernels at storage version 74 or higher, and from the previous paths
+  otherwise. The blueprints publisher tries the newest path first. An older
+  node on a V74+ kernel finds no header and falls back to the current block
+  number of the EVM block storage. (!23193)
+- Read the gas backlog, which feeds `eth_gasPrice`, from
+  `/common_world_state/fees/backlog` on kernels at storage version 73 or
+  higher, and from the previous path otherwise. Operators must upgrade to this
+  release before running a V73+ kernel: an older node finds no backlog there
+  and answers with the minimum gas price. The release stays
+  backward-compatible with pre-V73 kernels. (!23188)
+- Avoid redundant context commits when applying EVM events. (!23184)
+- Read the tracer output (`trace/`) and the HTTP trace replay output
+  (`__http_trace/traces/`) from `/common_world_state/` on kernels at storage
+  version 72 or higher, and from the previous paths otherwise. Operators must
+  upgrade to this release before running a V72+ kernel; the release stays
+  backward-compatible with pre-V72 kernels. (!23182)
+- A block that cannot be decoded from the kernel state, for instance one of a
+  block version the node does not know, is reported as an error instead of
+  raising an exception out of the request reading it. (!359)
+- In rolling and seed history modes, the history below the retention period
+  (blocks and transactions, and in rolling mode blueprints, delayed
+  transactions and upgrades) is pruned progressively, each block removing at
+  most 100 levels and about 1000 transactions of it, instead of all at once in
+  the block triggering the GC, which delayed block production. These bounds
+  are set by `max_levels_per_block` and `max_transactions_per_block` in the
+  new `gc` configuration object, whose `time_of_day` field replaces the
+  deprecated top-level `gc_time_of_day` (still honoured, with a warning,
+  unless `gc.time_of_day` is set). (!350)
+
 ## Version 0.69 (2026-11-17)
 
 This new release notably aligns the sequencer prevalidation of
