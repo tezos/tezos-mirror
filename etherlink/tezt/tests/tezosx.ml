@@ -3302,8 +3302,7 @@ let test_cross_runtime_view_call_via_low_level_call () =
     - unknown view name on an otherwise valid contract,
     - non-zero `msg.value` (the precompile must revert before issuing
       the cross-runtime call — views cannot carry value),
-    - implicit-address (tz1) destination (views live only on KT1s; the
-      Michelson server's view URL parser rejects the URL shape),
+    - implicit-address (tz1) destination (it has no view [add]),
     - DELEGATECALL to the gateway (rejected gateway-wide, all four
       precompile entries refuse delegated frames). *)
 let test_cross_runtime_view_call_negative () =
@@ -3351,9 +3350,8 @@ let test_cross_runtime_view_call_negative () =
       ~expected_status:false
       ()
   in
-  (* Implicit (tz1) destination: `parse_tezos_view_url` on the
-     Michelson side rejects the URL as an originated-only destination,
-     surfacing as a 400 → catchable revert in the precompile. *)
+  (* Implicit (tz1) destination: the account has no view [add]. The
+     Michelson side answers a 404 → catchable revert in the precompile. *)
   let tz1_destination = Constant.bootstrap1.public_key_hash in
   let* _receipt =
     craft_and_send_evm_transaction

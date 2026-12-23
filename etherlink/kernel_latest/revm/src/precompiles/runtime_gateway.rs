@@ -328,6 +328,8 @@ fn classify_and_charge_crac_response(
             let _ = charge(gas, evm_consumed);
         }
         let _ = charge_payload(gas, decoded_body.len());
+        // Do not change this message for a 404: `isValidSignature` of
+        // `alias_forwarder.sol` and deployed contracts compare it.
         Err(CustomPrecompileError::Revert(
             format!("Cross-runtime call failed with status {status}: {decoded_body}"),
             *gas,
@@ -1153,7 +1155,7 @@ where
             }
 
             // Build a GET request targeting the Tezos runtime. The URL
-            // shape `http://tezos/<kt1>/<view_name>` matches the
+            // shape `http://tezos/<address>/<view_name>` matches the
             // entrypoint form; the GET method is what routes it to the
             // view-execution path on the server side.
             let url = format!("http://tezos/{destination}/{view_name}");

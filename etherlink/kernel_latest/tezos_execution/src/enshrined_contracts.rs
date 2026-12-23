@@ -1700,7 +1700,12 @@ where
     // forwarded the funds to EVM so its balance should be reset to 0.
     // Skip both the durable write and the value-transfer surcharge
     // when the balance is already zero — no state change will occur.
-    let account = ctx.contract_account().clone();
+    // Not reached: only the gateway gets here, and it runs with its account.
+    let Some(account) = ctx.contract_account().cloned() else {
+        return Err(CracError::BlockAbort(
+            "the gateway runs without its account".into(),
+        ));
+    };
     let current = {
         let (rk, _, _) = ctx.cross_runtime_split();
         account.balance(rk.tez_accounts())?

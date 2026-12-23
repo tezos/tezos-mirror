@@ -80,21 +80,90 @@ contract AliasForwarder {
     }
 
     /// @notice EIP-1271 signature validation
-    /// @dev Delegates to the Tezos signature verification precompile using
-    ///      the stored nativePublicKey.
+    /// @dev Once the native tz account has a keyring, its view
+    ///      `authenticate_manager` decides alone: `nativePublicKey` may be a
+    ///      key that the account removed. It is only used when the account
+    ///      answers that it has no keyring.
     ///
-    ///      Per Tezos signing conventions, the precompile internally
-    ///      Blake2b-hashes the supplied input before running the curve
+    ///      Per Tezos signing conventions, both checks internally
+    ///      Blake2b-hash the supplied input before running the curve
     ///      verification. Signers must therefore produce the signature
     ///      over `blake2b(hash)`, not over `hash` directly. This differs
     ///      from standard EIP-1271 callers that assume the caller-supplied
     ///      hash is signed as-is.
+    ///
+    ///      With a keyring, a signature has several valid forms: a contract
+    ///      must not identify a use by the bytes of the signature.
     /// @param hash The hash that was signed. Note this value is
-    ///             Blake2b-hashed again inside the precompile, so the
+    ///             Blake2b-hashed again by the check, so the
     ///             signature must cover `blake2b(hash)`.
-    /// @param signature The Tezos signature bytes
+    /// @param signature The Tezos signature bytes, in the envelope of
+    ///                  `authenticate_manager` once the account has a keyring
     /// @return magicValue 0x1626ba7e if valid, 0xffffffff otherwise
     function isValidSignature(bytes32 hash, bytes calldata signature) external view returns (bytes4) {
+        // TODO: https://linear.app/tezos/issue/ENG-1849
+        // Accept a single form of each signature with a keyring.
+        bool valid;
+        bool hasKeyring;
+        // Only a tz account has a keyring. A KT1 could define any view of
+        // this name.
+        if (_isImplicit(nativeAddress)) {
+            (valid, hasKeyring) = _authenticateManager(hash, signature);
+        }
+        if (!hasKeyring) {
+            valid = _verifyWithNativePublicKey(hash, signature);
+        }
+        return valid ? bytes4(0x1626ba7e) : bytes4(0xffffffff);
+    }
+
+    /// @notice Whether `account` is a tz address, rather than a KT1
+    function _isImplicit(string memory account) internal pure returns (bool) {
+        return bytes(account).length > 0 && bytes(account)[0] == "t";
+    }
+
+    /// @notice Check `signature` with the keyring of the native account
+    /// @dev `hasKeyring` is false only on the exact answer of an account
+    ///      without keyring. Any other failure, such as a lack of gas, counts
+    ///      as a refusal by the keyring: falling back to `nativePublicKey`
+    ///      would give back its authority to a removed key.
+    function _authenticateManager(bytes32 hash, bytes calldata signature)
+        internal
+        view
+        returns (bool valid, bool hasKeyring)
+    {
+        // The Micheline of `Pair hash signature`.
+        bytes memory input = abi.encodePacked(
+            hex"07070a00000020",
+            hash,
+            hex"0a",
+            uint32(signature.length),
+            signature
+        );
+        bytes memory answer;
+        (valid, answer) = RUNTIME_GATEWAY.staticcall(
+            abi.encodeWithSignature(
+                "callMichelsonView(string,string,bytes)",
+                nativeAddress,
+                "authenticate_manager",
+                input
+            )
+        );
+        hasKeyring = valid || keccak256(answer) != keccak256(
+            abi.encodePacked(
+                "Cross-runtime call failed with status 404 Not Found: ",
+                "view \"authenticate_manager\" not found on account ",
+                nativeAddress
+            )
+        );
+    }
+
+    /// @notice Check `signature` with the public key recorded at the
+    ///         materialization of the alias
+    function _verifyWithNativePublicKey(bytes32 hash, bytes calldata signature)
+        internal
+        view
+        returns (bool)
+    {
         (bool ok, bytes memory result) = VERIFY_TEZOS_SIG.staticcall(
             abi.encodeWithSignature(
                 "verifyTezosSignature(bytes,bytes32,bytes)",
@@ -103,10 +172,7 @@ contract AliasForwarder {
                 signature
             )
         );
-        if (ok && result.length >= 32 && abi.decode(result, (bool))) {
-            return bytes4(0x1626ba7e);
-        }
-        return bytes4(0xffffffff);
+        return ok && result.length >= 32 && abi.decode(result, (bool));
     }
 
     /// @notice Receive function to accept plain tez transfers

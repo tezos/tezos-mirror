@@ -710,4 +710,498 @@ mod tests {
         let empty = loader.load_or_create("/empty".parse().unwrap()).unwrap();
         assert_eq!(backup.hash(), empty.hash());
     }
+
+    /// `isValidSignature` of the EVM alias of a stateful account, with the real
+    /// runtimes: the alias asks the view `%authenticate_manager` of the account.
+    mod eip1271_of_aliases {
+        use super::*;
+        use alloy_sol_types::{sol, SolCall};
+        use pretty_assertions::assert_eq;
+        use revm::context::result::{EVMError, ExecutionResult, Output};
+        use revm_etherlink::{
+            journal::commit_evm_journal_from_external,
+            precompiles::initializer::init_precompile_bytecodes, run_transaction,
+            EvmRunError, GasData, TransactionOrigin,
+        };
+        use tezos_crypto_rs::{
+            hash::SecretKeyEd25519, public_key::PublicKey, signature::Signature,
+        };
+        use tezos_data_encoding::enc::BinWriter;
+        use tezos_ethereum::block::BlockConstants;
+        use tezos_execution::stateful_account::Keyring;
+        use tezos_smart_rollup_keyspace::{Key, KeySpace};
+        use tezosx_interfaces::{AliasInfo, CrossRuntimeContext};
+
+        sol! {
+            function isValidSignature(bytes32 hash, bytes signature)
+                external view returns (bytes4);
+            function verifyTezosSignature(
+                bytes publicKey,
+                bytes32 hash,
+                bytes signature
+            ) external view returns (bool);
+            function callMichelsonView(
+                string destination,
+                string viewName,
+                bytes input
+            ) external returns (bytes memory response);
+        }
+
+        /// The key of the address of the account, which its alias knows.
+        const ADDRESS_KEY: (&str, &str) = (
+            "edpkuBknW28nW72KG6RoHtYW7p12T6GKc7nAbwYX5m8Wd9sDVC9yav",
+            "edsk3gUfUPyBSfrS9CCgmCiQsTCHGkviBDusMxDJstFtojtc1zcpsh",
+        );
+        const OTHER_KEY: (&str, &str) = (
+            "edpktzNbDAUjUk697W7gYg2CRuBQjyPxbEg8dLccYYwKSKvkPvjtV9",
+            "edsk39qAm1fiMjgmPkw1EgQYkMzkJezLNewd7PLNHTkr6w9XA2zdfo",
+        );
+        const RESCUE_KEY: &str = "SLpk1s8JAG7bvj8qEETpaRk9VnZ4n7F3U6dht9rLaJE73TSUeVbunb";
+        const ACCOUNT: &str = "tz1KqTpEZ7Yob7QbPE4Hy4Wo8fHG8LhKxZSx";
+        const HASH: [u8; 32] = [5; 32];
+        const PRECOMPILE: &str = "0xff0000000000000000000000000000000000000a";
+        const GAS_LIMIT: u64 = 10_000_000;
+        const GATEWAY: &str = "0xff00000000000000000000000000000000000007";
+
+        fn key(b58: &str) -> PublicKey {
+            PublicKey::from_b58check(b58).unwrap()
+        }
+
+        fn key_bytes(b58: &str) -> Vec<u8> {
+            let mut bytes = vec![];
+            key(b58).bin_write(&mut bytes).unwrap();
+            bytes
+        }
+
+        fn bare_signature((_, secret_key): (&str, &str)) -> Vec<u8> {
+            let signature: Signature = SecretKeyEd25519::from_base58_check(secret_key)
+                .unwrap()
+                .sign(HASH)
+                .unwrap()
+                .into();
+            signature.as_ref().to_vec()
+        }
+
+        /// The signature in the envelope of the key `default`.
+        fn enveloped_signature(key: (&str, &str)) -> Vec<u8> {
+            [&[0x01, 0x05, 0x0a, 0, 0, 0, 64][..], &bare_signature(key)].concat()
+        }
+
+        /// Makes `default` the default key of the account.
+        fn set_default_key(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            (default, _): (&str, &str),
+        ) {
+            set_keys(rk, &[("default", default)]);
+        }
+
+        /// Gives the account the keys `keys`, by name, and a rescue key.
+        fn set_keys(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            keys: &[(&str, &str)],
+        ) {
+            let mut keys: Vec<_> = keys
+                .iter()
+                .map(|(name, b58)| (name.to_string(), key(b58)))
+                .collect();
+            keys.push(("rescue_key".to_string(), key(RESCUE_KEY)));
+            let keyring = Keyring::new(keys).unwrap();
+            context::implicit_from_public_key_hash(
+                &PublicKeyHash::from_b58check(ACCOUNT).unwrap(),
+            )
+            .unwrap()
+            .install_keyring(
+                rk.tez_accounts_mut(),
+                &mut tezos_execution::TezlinkOperationGas::start_milligas(10_000_000)
+                    .unwrap(),
+                &keyring,
+            )
+            .unwrap();
+        }
+
+        /// Materializes the EVM alias of `native_address`.
+        fn materialize_alias(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            native_address: &str,
+            public_key: Option<&[u8]>,
+        ) -> Address {
+            let registry = RegistryImpl::default();
+            let mut journal = TezosXJournal::mock(RuntimeId::Ethereum);
+            let (alias, _) = registry
+                .ensure_alias(
+                    rk,
+                    &mut journal,
+                    AliasInfo {
+                        runtime: RuntimeId::Tezos,
+                        native_address: native_address.to_string(),
+                    },
+                    public_key,
+                    RuntimeId::Ethereum,
+                    CrossRuntimeContext {
+                        timestamp: U256::one(),
+                        block_number: U256::one(),
+                    },
+                    Gas::new(GAS_LIMIT, RuntimeId::Ethereum),
+                )
+                .unwrap();
+            commit_evm_journal_from_external(
+                rk,
+                &registry,
+                &BlockConstants::test_block_with_no_fees(),
+                &mut journal,
+                None,
+            )
+            .unwrap();
+            Address::from_hex(alias).unwrap()
+        }
+
+        fn call(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            caller: Address,
+            destination: Address,
+            call_data: Vec<u8>,
+            gas_limit: u64,
+        ) -> ExecutionResult {
+            call_with(rk, true, caller, destination, call_data, gas_limit)
+        }
+
+        /// [`call`], with stateful accounts enabled or not.
+        fn call_with(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            stateful_accounts_enabled: bool,
+            caller: Address,
+            destination: Address,
+            call_data: Vec<u8>,
+            gas_limit: u64,
+        ) -> ExecutionResult {
+            try_call_with(
+                rk,
+                stateful_accounts_enabled,
+                caller,
+                destination,
+                call_data,
+                gas_limit,
+            )
+            .unwrap()
+        }
+
+        /// [`call_with`], which fails when the block aborts.
+        fn try_call_with(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            stateful_accounts_enabled: bool,
+            caller: Address,
+            destination: Address,
+            call_data: Vec<u8>,
+            gas_limit: u64,
+        ) -> Result<ExecutionResult, EvmRunError> {
+            run_transaction(
+                rk,
+                &RegistryImpl::default()
+                    .with_stateful_accounts(stateful_accounts_enabled),
+                &mut TezosXJournal::mock(RuntimeId::Ethereum),
+                &BlockConstants::test_block_with_no_fees(),
+                None,
+                caller,
+                Some(destination),
+                call_data.into(),
+                GasData::new(gas_limit, 0, gas_limit),
+                Default::default(),
+                None,
+                false,
+                TransactionOrigin::UserInput {
+                    access_list: Default::default(),
+                },
+            )
+            .map(|outcome| outcome.result)
+        }
+
+        fn output(result: ExecutionResult) -> Vec<u8> {
+            match result {
+                ExecutionResult::Success {
+                    output: Output::Call(output),
+                    ..
+                } => output.to_vec(),
+                other => panic!("the call failed: {other:?}"),
+            }
+        }
+
+        fn user() -> Address {
+            Address::from([0x77; 20])
+        }
+
+        fn is_valid_signature(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            alias: Address,
+            signature: Vec<u8>,
+        ) -> bool {
+            is_valid_signature_with(rk, true, alias, signature)
+        }
+
+        /// [`is_valid_signature`], with stateful accounts enabled or not.
+        fn is_valid_signature_with(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            stateful_accounts_enabled: bool,
+            alias: Address,
+            signature: Vec<u8>,
+        ) -> bool {
+            let call_data = isValidSignatureCall {
+                hash: HASH.into(),
+                signature: signature.into(),
+            }
+            .abi_encode();
+            let output = output(call_with(
+                rk,
+                stateful_accounts_enabled,
+                user(),
+                alias,
+                call_data,
+                GAS_LIMIT,
+            ));
+            match output[..4] {
+                [0x16, 0x26, 0xba, 0x7e] => true,
+                [0xff, 0xff, 0xff, 0xff] => false,
+                _ => panic!("unexpected output {output:?}"),
+            }
+        }
+
+        /// Deploys at `address` a contract that forwards its calldata to `target`
+        /// with a `STATICCALL`, and returns its answer.
+        fn deploy_static_forwarder(
+            rk: &mut RuntimeKeyspaces<'_, MockKernelHost>,
+            address: Address,
+            target: Address,
+        ) {
+            let code = [
+                &[0x36, 0x5f, 0x5f, 0x37, 0x5f, 0x5f, 0x36, 0x5f, 0x73][..],
+                target.as_slice(),
+                &[0x5a, 0xfa, 0x50, 0x3d, 0x5f, 0x5f, 0x3e, 0x3d, 0x5f, 0xf3],
+            ]
+            .concat();
+            StorageAccount::from_address(&address)
+                .unwrap()
+                .set_info(
+                    rk.eth_accounts_mut(),
+                    AccountInfo {
+                        nonce: 1,
+                        code_hash: bytes_hash(&code),
+                        code: Some(revm::state::Bytecode::new_raw(code.into())),
+                        ..AccountInfo::default()
+                    },
+                )
+                .unwrap();
+        }
+
+        fn setup<'a>(
+            host: &'a mut MockKernelHost,
+        ) -> (RuntimeKeyspaces<'a, MockKernelHost>, Address) {
+            let mut rk = RuntimeKeyspaces::init(host).unwrap();
+            init_precompile_bytecodes(rk.eth_accounts_mut(), true).unwrap();
+            let alias =
+                materialize_alias(&mut rk, ACCOUNT, Some(&key_bytes(ADDRESS_KEY.0)));
+            (rk, alias)
+        }
+
+        #[test]
+        fn the_alias_follows_the_keyring() {
+            let mut host = MockKernelHost::default();
+            let (mut rk, alias) = setup(&mut host);
+            let cases = [
+                bare_signature(ADDRESS_KEY),
+                enveloped_signature(ADDRESS_KEY),
+                bare_signature(OTHER_KEY),
+                enveloped_signature(OTHER_KEY),
+            ];
+            let answers = |rk: &mut _| {
+                cases
+                    .clone()
+                    .map(|signature| is_valid_signature(rk, alias, signature))
+            };
+            // Without keyring, the key of the alias decides, as before.
+            assert_eq!(answers(&mut rk), [true, false, false, false]);
+            // With a keyring, the view decides, and it reads only envelopes.
+            set_default_key(&mut rk, ADDRESS_KEY);
+            assert_eq!(answers(&mut rk), [false, true, false, false]);
+            // The key of the address loses its authority over the alias.
+            set_default_key(&mut rk, OTHER_KEY);
+            assert_eq!(answers(&mut rk), [false, false, false, true]);
+            // The flag of stateful accounts changes nothing, as for `VIEW` in
+            // Michelson.
+            let disabled = cases.clone().map(|signature| {
+                is_valid_signature_with(&mut rk, false, alias, signature)
+            });
+            assert_eq!(disabled, [false, false, false, true]);
+        }
+
+        // As Safe or Permit2 call it.
+        #[test]
+        fn a_static_call_of_the_alias_follows_the_keyring() {
+            let mut host = MockKernelHost::default();
+            let (mut rk, alias) = setup(&mut host);
+            set_default_key(&mut rk, OTHER_KEY);
+            let consumer = Address::from([0xc0; 20]);
+            deploy_static_forwarder(&mut rk, consumer, alias);
+            assert!(is_valid_signature(
+                &mut rk,
+                consumer,
+                enveloped_signature(OTHER_KEY)
+            ));
+            assert!(!is_valid_signature(
+                &mut rk,
+                consumer,
+                bare_signature(ADDRESS_KEY)
+            ));
+        }
+
+        #[test]
+        fn a_named_key_of_the_keyring_signs() {
+            let mut host = MockKernelHost::default();
+            let (mut rk, alias) = setup(&mut host);
+            set_keys(
+                &mut rk,
+                &[("default", ADDRESS_KEY.0), ("other", OTHER_KEY.0)],
+            );
+            let enveloped = |name: &[u8]| {
+                [
+                    &[0x02, 0x05, 0x07, 0x07, 0x01, 0, 0, 0, name.len() as u8][..],
+                    name,
+                    &[0x0a, 0, 0, 0, 64],
+                    &bare_signature(OTHER_KEY),
+                ]
+                .concat()
+            };
+            assert!(is_valid_signature(&mut rk, alias, enveloped(b"other")));
+            assert!(!is_valid_signature(&mut rk, alias, enveloped(b"default")));
+        }
+
+        // Falling back to the key of the alias would give back its authority to
+        // a removed key.
+        #[test]
+        fn a_lack_of_gas_never_validates_a_removed_key() {
+            let mut host = MockKernelHost::default();
+            let (mut rk, alias) = setup(&mut host);
+            let call_data = isValidSignatureCall {
+                hash: HASH.into(),
+                signature: bare_signature(ADDRESS_KEY).into(),
+            }
+            .abi_encode();
+            // The numbers of valid and of refused signatures.
+            let answers = |rk: &mut _| {
+                let (mut valid, mut refused) = (0, 0);
+                for gas_limit in (28_000..120_000).step_by(250) {
+                    if let ExecutionResult::Success {
+                        output: Output::Call(output),
+                        ..
+                    } = call(rk, user(), alias, call_data.clone(), gas_limit)
+                    {
+                        match output[..4] {
+                            [0x16, 0x26, 0xba, 0x7e] => valid += 1,
+                            _ => refused += 1,
+                        }
+                    }
+                }
+                (valid, refused)
+            };
+            // The key signs until it is removed.
+            let (valid, _) = answers(&mut rk);
+            assert!(valid > 0);
+            set_default_key(&mut rk, OTHER_KEY);
+            let (valid, refused) = answers(&mut rk);
+            assert_eq!(valid, 0);
+            assert!(refused > 0);
+        }
+
+        // A KT1 may define a view of this name: it does not decide.
+        #[test]
+        fn the_alias_of_a_contract_asks_no_view() {
+            const CONTRACT: &str = "KT18amZmM5W7qDWVt2pH6uj7sCEd3kbzLrHT";
+            let mut host = MockKernelHost::default();
+            let (mut rk, _) = setup(&mut host);
+            let parser = mir::parser::Parser::new();
+            let code = parser
+                .parse_top_level(
+                    r#"parameter unit; storage unit;
+                       code { CDR; NIL operation; PAIR };
+                       view "authenticate_manager" (pair bytes bytes) unit
+                            { DROP; UNIT }"#,
+                )
+                .unwrap()
+                .encode(&mut mir::gas::Gas::default())
+                .unwrap()
+                .unwrap();
+            let contract = account_storage::TezosOriginatedAccount::from_kt1(
+                &ContractKt1Hash::from_base58_check(CONTRACT).unwrap(),
+            )
+            .unwrap();
+            contract
+                .init(
+                    rk.tez_accounts_mut(),
+                    Some(&code),
+                    &[0x03, 0x0b],
+                    0u64.into(),
+                )
+                .unwrap();
+            let alias = materialize_alias(&mut rk, CONTRACT, None);
+            // The view answers, so only the alias refuses.
+            let view = callMichelsonViewCall {
+                destination: CONTRACT.to_string(),
+                viewName: "authenticate_manager".to_string(),
+                input: hex::decode("07070a000000000a00000000").unwrap().into(),
+            }
+            .abi_encode();
+            let gateway = Address::from_hex(GATEWAY).unwrap();
+            output(call(&mut rk, user(), gateway, view, GAS_LIMIT));
+            assert!(!is_valid_signature(
+                &mut rk,
+                alias,
+                enveloped_signature(ADDRESS_KEY)
+            ));
+        }
+
+        #[test]
+        fn an_unreadable_keyring_aborts_the_block() {
+            let mut host = MockKernelHost::default();
+            let (mut rk, alias) = setup(&mut host);
+            set_default_key(&mut rk, OTHER_KEY);
+            assert!(is_valid_signature(
+                &mut rk,
+                alias,
+                enveloped_signature(OTHER_KEY)
+            ));
+            let keyring =
+                Key::from_bytes(format!("/tezosx/{ACCOUNT}/keyring").as_bytes()).unwrap();
+            rk.tez_accounts_mut().set(&keyring, [0xde, 0xad]).unwrap();
+            let call_data = isValidSignatureCall {
+                hash: HASH.into(),
+                signature: enveloped_signature(OTHER_KEY).into(),
+            }
+            .abi_encode();
+            match try_call_with(&mut rk, true, user(), alias, call_data, GAS_LIMIT) {
+                Err(EvmRunError::RevmDB(EVMError::Custom(message))) => assert!(
+                    message.starts_with(
+                        "cross-runtime call block abort: Cross-runtime call \
+                         returned status 500 Internal Server Error: "
+                    ),
+                    "{message}"
+                ),
+                other => panic!("the block goes on: {other:?}"),
+            }
+        }
+
+        // As documented: the precompile only checks the given key.
+        #[test]
+        fn the_precompile_ignores_the_keyring() {
+            let mut host = MockKernelHost::default();
+            let (mut rk, _) = setup(&mut host);
+            set_default_key(&mut rk, OTHER_KEY);
+            let call_data = verifyTezosSignatureCall {
+                publicKey: key_bytes(ADDRESS_KEY.0).into(),
+                hash: HASH.into(),
+                signature: bare_signature(ADDRESS_KEY).into(),
+            }
+            .abi_encode();
+            let precompile = Address::from_hex(PRECOMPILE).unwrap();
+            let answer = output(call(&mut rk, user(), precompile, call_data, GAS_LIMIT));
+            assert!(verifyTezosSignatureCall::abi_decode_returns(&answer).unwrap());
+        }
+    }
 }

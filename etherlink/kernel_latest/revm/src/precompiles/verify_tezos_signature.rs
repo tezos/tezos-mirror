@@ -17,6 +17,11 @@ use tezos_data_encoding::nom::NomReader;
 use crate::precompiles::{constants::VERIFY_TEZOS_SIGNATURE_BASE_COST, guard::charge};
 
 sol! {
+    /// Checks a signature with the given key alone. It ignores the keyring of
+    /// the account of this key, which may have removed it: a caller that wants
+    /// the answer of the account calls `isValidSignature` of its alias, or its
+    /// view `authenticate_manager` with `callMichelsonView`. It may then fall
+    /// back to this precompile only if this view answers a 404.
     contract VerifyTezosSignature {
         function verifyTezosSignature(
             bytes publicKey,

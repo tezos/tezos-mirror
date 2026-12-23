@@ -36,6 +36,15 @@ pub fn authenticate_manager_type() -> (Type, Type) {
     (Type::new_pair(Type::Bytes, Type::Bytes), Type::Unit)
 }
 
+/// The input and output types of the view `name` of implicit accounts, if
+/// they have one.
+pub fn implicit_view_type(name: &str) -> Option<(Type, Type)> {
+    match name {
+        AUTHENTICATE_MANAGER => Some(authenticate_manager_type()),
+        _ => None,
+    }
+}
+
 /// The signature of `node`, in binary or readable form. It costs its
 /// typechecking.
 fn read_signature(

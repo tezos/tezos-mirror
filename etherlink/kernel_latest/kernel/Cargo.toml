@@ -82,6 +82,7 @@ tezos-smart-rollup-mock.workspace = true
 tezos-smart-rollup-panic-hook.workspace = true
 proptest.workspace = true
 mir = { workspace = true, features = ["text-parser"] }
+tezos_ethereum = { workspace = true, features = ["testing"] }
 tezosx-interfaces = { workspace = true, features = ["testing"] }
 tezosx-ethereum-runtime = { workspace = true, features = ["testing"] }
 tezosx-tezos-runtime = { workspace = true, features = ["testing"] }
