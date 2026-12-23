@@ -166,6 +166,13 @@ module Cargo : sig
   val home : string
 end
 
+module Python : sig
+  (** Script line that loads the Python virtual environment of the [test]
+      image, after making it match the [poetry.lock] and [pyproject.toml] of
+      the commit (see [scripts/ci/update_python_venv.sh]). *)
+  val activate_venv : string
+end
+
 (** A facility for registering images for [image:] keywords.
 
     Images are built outside the pipelines that use them -- by the

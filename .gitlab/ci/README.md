@@ -60,7 +60,8 @@ A job's `before_script:` section should be used to:
  - take ownership of checkout with `scripts/ci/take_ownership.sh`
  - source `scripts/version.sh`
  - load opam environment with `eval $(opam env)`
- - load Python venv with `. $HOME/.venv/bin/activate`
+ - load the Python venv of the `test` image with `Tezos_ci.Python.activate_venv`,
+   which first syncs it with the `poetry.lock` and `pyproject.toml` of the commit
 
 For consistency, these actions (or a subset thereof) should be taken
 in the order listed above.

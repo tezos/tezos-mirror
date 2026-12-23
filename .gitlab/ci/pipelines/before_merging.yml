@@ -459,7 +459,7 @@ documentation.build_all:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - eval $(opam env)
-  - . $HOME/.venv/bin/activate
+  - ./scripts/ci/update_python_venv.sh && . $HOME/.venv/bin/activate
   - make -C docs -j sphinx
   - make -C docs -j _build/octezdoc.txt
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
@@ -638,7 +638,7 @@ documentation.linkcheck:
   script:
   - . ./scripts/version.sh
   - eval $(opam env)
-  - . $HOME/.venv/bin/activate
+  - ./scripts/ci/update_python_venv.sh && . $HOME/.venv/bin/activate
   - make -C docs redirectcheck
   - make -C docs linkcheck
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
@@ -785,7 +785,7 @@ documentation.rst-check:
   - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
-  - . $HOME/.venv/bin/activate
+  - ./scripts/ci/update_python_venv.sh && . $HOME/.venv/bin/activate
   - make --silent -C docs sphinx-check
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
@@ -3929,7 +3929,7 @@ oc.misc_checks:
   - ./scripts/ci/take_ownership.sh
   - . ./scripts/version.sh
   - eval $(opam env)
-  - . $HOME/.venv/bin/activate
+  - ./scripts/ci/update_python_venv.sh && . $HOME/.venv/bin/activate
   - ./scripts/ci/lint_misc_check.sh
   - scripts/check_wasm_pvm_regressions.sh check
   - etherlink/scripts/check_evm_store_migrations.sh check
@@ -4005,7 +4005,7 @@ oc.python_check:
   script:
   - ./scripts/ci/take_ownership.sh
   - . ./scripts/version.sh
-  - . $HOME/.venv/bin/activate
+  - ./scripts/ci/update_python_venv.sh && . $HOME/.venv/bin/activate
   - ./scripts/ci/lint_misc_python_check.sh
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:
@@ -4135,7 +4135,7 @@ oc.script:b58_prefix:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - . ./scripts/version.sh
-  - . $HOME/.venv/bin/activate
+  - ./scripts/ci/update_python_venv.sh && . $HOME/.venv/bin/activate
   - poetry run pylint scripts/b58_prefix/b58_prefix.py --disable=missing-docstring
     --disable=invalid-name
   - poetry run pytest scripts/b58_prefix/test_b58_prefix.py

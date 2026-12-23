@@ -1107,6 +1107,11 @@ module Cargo = struct
     Gitlab_ci.Predefined_vars.(show ci_project_dir) // ".cargo"
 end
 
+module Python = struct
+  let activate_venv =
+    "./scripts/ci/update_python_venv.sh && . $HOME/.venv/bin/activate"
+end
+
 let docker_release_script =
   Format.asprintf
     "./scripts/ci/docker_release.sh --runtime-image %a --build-deps-image %a"

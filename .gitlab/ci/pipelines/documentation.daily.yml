@@ -50,7 +50,7 @@ documentation.build_all:
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
   - eval $(opam env)
-  - . $HOME/.venv/bin/activate
+  - ./scripts/ci/update_python_venv.sh && . $HOME/.venv/bin/activate
   - make -C docs -j sphinx
   - make -C docs -j _build/octezdoc.txt
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
@@ -208,7 +208,7 @@ documentation.linkcheck:
   script:
   - . ./scripts/version.sh
   - eval $(opam env)
-  - . $HOME/.venv/bin/activate
+  - ./scripts/ci/update_python_venv.sh && . $HOME/.venv/bin/activate
   - make -C docs redirectcheck
   - make -C docs linkcheck
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
@@ -309,7 +309,7 @@ documentation.rst-check:
   - ./scripts/ci/update_opam_switch.sh
   - . ./scripts/ci/datadog_send_job_cache_info.sh 'before'
   script:
-  - . $HOME/.venv/bin/activate
+  - ./scripts/ci/update_python_venv.sh && . $HOME/.venv/bin/activate
   - make --silent -C docs sphinx-check
   - . ./scripts/ci/datadog_send_job_script_step_time.sh || true
   after_script:

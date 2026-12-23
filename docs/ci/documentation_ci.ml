@@ -58,7 +58,8 @@ let job_rst_check =
     ~stage:Test
     ~description:"Check ReStructured Text files."
     ~only_if:(Cacio.Condition.changes Files.rst)
-    ~script:[". $HOME/.venv/bin/activate"; "make --silent -C docs sphinx-check"]
+    ~script:
+      [Tezos_ci.Python.activate_venv; "make --silent -C docs sphinx-check"]
 
 (* The job installs the Python dependencies of its own checkout instead of
    cloning the branch: a clone without credentials fails on private
@@ -209,7 +210,7 @@ let job_build_all =
     ~script:
       [
         "eval $(opam env)";
-        ". $HOME/.venv/bin/activate";
+        Tezos_ci.Python.activate_venv;
         "make -C docs -j sphinx";
         "make -C docs -j _build/octezdoc.txt";
       ]
@@ -234,7 +235,7 @@ let job_linkcheck =
       [
         ". ./scripts/version.sh";
         "eval $(opam env)";
-        ". $HOME/.venv/bin/activate";
+        Tezos_ci.Python.activate_venv;
         "make -C docs redirectcheck";
         "make -C docs linkcheck";
       ]
@@ -261,7 +262,7 @@ let job_publish =
         {|test -n "${AWS_ACCESS_KEY_ID}" || { echo "AWS_ACCESS_KEY_ID is empty"; exit 1; }|};
         {|test -n "${AWS_SECRET_ACCESS_KEY}" || { echo "AWS_SECRET_ACCESS_KEY is empty"; exit 1; }|};
         "eval $(opam env)";
-        ". $HOME/.venv/bin/activate";
+        Tezos_ci.Python.activate_venv;
         {|echo "${CI_PK_GITLAB_DOC}" > ~/.ssh/id_ed25519|};
         {|echo "${CI_KH}" > ~/.ssh/known_hosts|};
         "chmod 400 ~/.ssh/id_ed25519";
