@@ -19,18 +19,31 @@ else
   . version.sh
 fi
 
-echo "Shallow clone of opam repository (requires git protocol version 2)"
+# Download the GitHub archive of the pinned commit rather than cloning it, so
+# that the download goes through kisscache like every other GitHub download of
+# the image build: after the first build it is a cache hit, and the build no
+# longer depends on GitHub being reachable from the runner. The archive holds
+# the same files as a checkout of the commit. GitHub generates it on the fly,
+# so its bytes, unlike its contents, may change: do not pin its checksum.
+opam_repository_url="https://github.com/ocaml/opam-repository/archive/${opam_repository_tag}.tar.gz"
+echo "Download opam repository at ${opam_repository_tag}"
+if command -v kiss-fetch.sh > /dev/null 2>&1; then
+  kiss-fetch.sh -o opam-repository.tar.gz "$opam_repository_url"
+else
+  echo "Warning: kiss-fetch.sh missing, downloading from GitHub directly"
+  curl --fail --silent --show-error --location --retry 3 \
+    -o opam-repository.tar.gz \
+    "$opam_repository_url"
+fi
 mkdir opam-repository
+# The archive holds a single top-level directory, opam-repository-<commit>/:
+# --strip-components=1 drops it, so the files land in opam-repository/.
+tar -xzf opam-repository.tar.gz -C opam-repository --strip-components=1
+rm opam-repository.tar.gz
 cd opam-repository
-git init
-git config --local protocol.version 2
-git remote add origin https://github.com/ocaml/opam-repository
-git fetch --depth 1 origin "$opam_repository_tag"
-git checkout "$opam_repository_tag"
-# No need to store the whole Git history in the Docker images.
-rm -rf .git .github .gitignore .gitattributes
-# Use the content-addressed opam cache as an archive mirror. A bare git clone
-# of opam-repository carries no archive-mirrors, so opam fetches sources from
+rm -rf .github .gitignore .gitattributes
+# Use the content-addressed opam cache as an archive mirror. A bare copy of
+# opam-repository carries no archive-mirrors, so opam fetches sources from
 # their upstream URLs only. GitHub regenerates its on-the-fly archive tarballs
 # (archive/refs/tags/*.tar.gz), so those bytes drift from the md5/sha512 pinned
 # in opam-repository and [opam admin add-hashes] then fails verification (e.g.
