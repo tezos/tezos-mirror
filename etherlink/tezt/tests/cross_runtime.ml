@@ -133,30 +133,6 @@ module TezContract = struct
         Data_encoding.Binary.to_bytes_exn C.encoding contract
         |> Hex.of_bytes |> Hex.show
 
-  (** [inject_op_and_produce_block ~client_tezlink ~sequencer op] injects a
-   *  pre-signed operation as-is via the tezlink RPC, seals it with
-   *  [produce_block], and returns the operation (with receipt metadata) as
-   *  found in the produced block.  Fails if the operation was not
-   *  included. *)
-  let inject_op_and_produce_block ~client_tezlink ~sequencer operation =
-    let* (`OpHash op_hash) =
-      Operation.inject ~dont_wait:true operation client_tezlink
-    in
-    let*@ _count = Rpc.produce_block sequencer in
-    let* all_passes =
-      RPC_core.call
-        (tezlink_foreign_endpoint sequencer)
-        (RPC.get_chain_block_operations ())
-    in
-    match
-      List.find_opt
-        (fun op -> JSON.(op |-> "hash" |> as_string) = op_hash)
-        JSON.(all_passes |=> 3 |> as_list)
-    with
-    | None ->
-        Test.fail "Operation %s was not included in the produced block" op_hash
-    | Some op -> return op
-
   (** [originate_contract_via_tezlink] originates a Michelson contract by
    *  direct tezlink injection. Loads the script from
    *  [michelson_test_scripts], converts code and initial storage to JSON,
@@ -6109,7 +6085,7 @@ let test_crac_call_tracer_static_crossing ~backtracked () =
     send_evm_transfer_no_block ~address:sender.Eth_account.address ()
   in
   let* receipt =
-    TezContract.inject_op_and_produce_block ~client_tezlink ~sequencer operation
+    inject_op_and_produce_block ~client_tezlink ~sequencer operation
   in
   Check.(
     (JSON.(
@@ -6238,10 +6214,7 @@ let test_crac_call_tracer_crossing_rejected_before_recorded () =
       send_evm_transfer_no_block ~address:sender.Eth_account.address ()
     in
     let* receipt =
-      TezContract.inject_op_and_produce_block
-        ~client_tezlink
-        ~sequencer
-        operation
+      inject_op_and_produce_block ~client_tezlink ~sequencer operation
     in
     Check.(
       (JSON.(
@@ -9102,7 +9075,7 @@ code { CAR ;
   (* Producing the block runs the whole chain on the fast executor; before the
      fix this trapped and [produce_block] failed. *)
   let* op_json =
-    TezContract.inject_op_and_produce_block ~client_tezlink ~sequencer call_op
+    inject_op_and_produce_block ~client_tezlink ~sequencer call_op
   in
   let metadata = JSON.(op_json |-> "contents" |=> 0 |-> "metadata") in
   let top_status =
@@ -19403,9 +19376,7 @@ let test_michelson_runtime_rejects_invalid_key () =
           ])
         client
     in
-    let* op_json =
-      TezContract.inject_op_and_produce_block ~client_tezlink ~sequencer op
-    in
+    let* op_json = inject_op_and_produce_block ~client_tezlink ~sequencer op in
     return
       JSON.(
         op_json |-> "contents" |=> 0 |-> "metadata" |-> "operation_result"

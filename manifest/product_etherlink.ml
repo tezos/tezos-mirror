@@ -511,6 +511,7 @@ let _etherlink_tezts =
       "tezosx_address_translation";
       "faults";
       "shadow_kernel";
+      "stateful_accounts";
     ]
     ~path:"etherlink/tezt/tests"
     ~opam:"tezt-etherlink"
