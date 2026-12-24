@@ -1770,8 +1770,6 @@ let test_cross_runtime_transfer_from_evm_to_tz () =
     ~transfer_amount:(Tez.of_int 100)
     ()
 
-let gateway_address = "KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw"
-
 (** Init code for a minimal EVM contract that stores calldataload(4) in slot 0.
     Runtime bytecode: PUSH1 04 | CALLDATALOAD | PUSH1 00 | SSTORE | STOP
     = 60 04 35 60 00 55 00 (7 bytes) *)
@@ -6148,12 +6146,6 @@ let sign_bytes_low_s ~(signer : Account.key) bytes =
     and assert wrong hash returns failure. *)
 let check_eip1271_for_account ~evm_node ~transfer (account : Account.key) =
   let label = account.alias in
-  let eip1271_magic =
-    "0x1626ba7e00000000000000000000000000000000000000000000000000000000"
-  in
-  let eip1271_failure =
-    "0xffffffff00000000000000000000000000000000000000000000000000000000"
-  in
   (* Create the alias via a cross-runtime transfer from [account]. *)
   let* () = transfer () in
   let*@ alias_address =
@@ -6161,40 +6153,17 @@ let check_eip1271_for_account ~evm_node ~transfer (account : Account.key) =
   in
   Log.info "[%s] alias EVM address: %s" label alias_address ;
   (* Sign and verify *)
-  let hash_hex =
-    "0x64b58ce5683684531652feb45eb41f30ef7ebae57a440d942ca0579b7309ff83"
-  in
-  let hash_bytes =
+  let hash =
     Hex.to_bytes
       (`Hex "64b58ce5683684531652feb45eb41f30ef7ebae57a440d942ca0579b7309ff83")
   in
-  let sig_hex = sign_bytes_low_s ~signer:account hash_bytes in
-  let sig_with_prefix = "0x" ^ sig_hex in
-  let* calldata =
-    Cast.calldata
-      ~args:[hash_hex; sig_with_prefix]
-      "isValidSignature(bytes32,bytes)"
-  in
-  let*@ call_result = Rpc.call ~to_:alias_address ~data:calldata evm_node in
-  Check.(
-    (call_result = eip1271_magic)
-      string
-      ~error_msg:(sf "[%s] Expected isValidSignature %%R but got %%L" label)) ;
+  let signature = Hex.to_bytes (`Hex (sign_bytes_low_s ~signer:account hash)) in
+  let check = check_is_valid_signature evm_node ~alias:alias_address in
+  let* () = check ~__LOC__ ~hash signature true in
   Log.info "[%s] valid signature returns magic" label ;
   (* Wrong hash should always fail *)
-  let wrong_hash =
-    "0x0000000000000000000000000000000000000000000000000000000000000001"
-  in
-  let* bad_calldata =
-    Cast.calldata
-      ~args:[wrong_hash; sig_with_prefix]
-      "isValidSignature(bytes32,bytes)"
-  in
-  let*@ bad_result = Rpc.call ~to_:alias_address ~data:bad_calldata evm_node in
-  Check.(
-    (bad_result = eip1271_failure)
-      string
-      ~error_msg:(sf "[%s] wrong hash: expected %%R but got %%L" label)) ;
+  let wrong_hash = Hex.to_bytes (`Hex (hex_256_of_int 1)) in
+  let* () = check ~__LOC__ ~hash:wrong_hash signature false in
   Log.info "[%s] wrong hash → failure" label ;
   unit
 
@@ -6542,9 +6511,6 @@ let test_eip1271_wrong_signature_rejected () =
   @@ fun sandbox ->
   let account = Constant.bootstrap1 in
   let evm_destination = "0x1111111111111111111111111111111111111111" in
-  let eip1271_failure =
-    "0xffffffff00000000000000000000000000000000000000000000000000000000"
-  in
   let* () =
     sandbox_michelson_to_evm_transfer
       ~source:account
@@ -6558,28 +6524,19 @@ let test_eip1271_wrong_signature_rejected () =
   (* The signature is produced over [signed_hash] but we submit
      [claimed_hash] to [isValidSignature]. The two are distinct so
      verification must fail. *)
-  let claimed_hash =
-    "0x0000000000000000000000000000000000000000000000000000000000000001"
+  let claimed_hash = Hex.to_bytes (`Hex (hex_256_of_int 1)) in
+  let signed_hash = Hex.to_bytes (`Hex (hex_256_of_int 2)) in
+  let wrong_signature =
+    Tezos_crypto.Signature.to_bytes
+      (Account.sign_bytes ~signer:account signed_hash)
   in
-  let signed_hash_bytes =
-    Hex.to_bytes
-      (`Hex "0000000000000000000000000000000000000000000000000000000000000002")
-  in
-  let wrong_sig = Account.sign_bytes ~signer:account signed_hash_bytes in
-  let (`Hex wrong_sig_hex) = Tezos_crypto.Signature.to_hex wrong_sig in
-  let* calldata =
-    Cast.calldata
-      ~args:[claimed_hash; "0x" ^ wrong_sig_hex]
-      "isValidSignature(bytes32,bytes)"
-  in
-  let*@ call_result = Rpc.call ~to_:alias_address ~data:calldata sandbox in
-  Check.(
-    (call_result = eip1271_failure)
-      string
-      ~error_msg:
-        "isValidSignature on a wrong signature returned %L; expected the \
-         EIP-1271 failure magic %R") ;
-  unit
+  check_is_valid_signature
+    ~__LOC__
+    sandbox
+    ~alias:alias_address
+    ~hash:claimed_hash
+    wrong_signature
+    false
 
 let test_meta_block_rpcs ~runtime () =
   Setup.register_sandbox_test

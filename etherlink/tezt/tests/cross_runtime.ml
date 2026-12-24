@@ -1318,10 +1318,6 @@ module TezMichelsonGasBurner = struct
       protocol
 end
 
-(** Enshrined Michelson gateway contract — called by Michelson contracts
-    to initiate outgoing CRACs to EVM. *)
-let gateway_address = "KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw"
-
 (** Direct gateway calls (fire-and-forget with None callback). *)
 module Gateway = struct
   open TezContract

@@ -38,6 +38,8 @@ let leftPad32 s =
 
 let add_0x s = "0x" ^ s
 
+let hex_of_bytes bytes = add_0x (Hex.show (Hex.of_bytes bytes))
+
 let remove_0x s =
   if String.starts_with ~prefix:"0x" s then String.sub s 2 (String.length s - 2)
   else s
@@ -982,6 +984,24 @@ let inject_op_and_produce_block ~client_tezlink ~sequencer operation =
   | None ->
       Test.fail "Operation %s was not included in the produced block" op_hash
   | Some op -> return op
+
+let gateway_address = "KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw"
+
+let check_is_valid_signature ~__LOC__ evm_node ~alias ~hash signature expected =
+  let open Rpc.Syntax in
+  let* calldata =
+    Cast.calldata
+      ~args:[hex_of_bytes hash; hex_of_bytes signature]
+      "isValidSignature(bytes32,bytes)"
+  in
+  let*@ answer = Rpc.call ~to_:alias ~data:calldata evm_node in
+  let magic = if expected then "1626ba7e" else "ffffffff" in
+  Check.(
+    (answer = add_0x (magic ^ String.make 56 '0'))
+      string
+      ~__LOC__
+      ~error_msg:"Expected isValidSignature to return %R, got %L") ;
+  unit
 
 module Sequencer_rpc = struct
   let get_blueprint sequencer number =
