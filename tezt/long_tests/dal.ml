@@ -202,7 +202,7 @@ let test_produce_and_propagate_shards ~executors ~protocol =
     ~title:measurement
     ~team
     ~tags:["dal"]
-    ~uses:[Constant.octez_dal_node]
+    ~uses:[Dal_node.used_binary]
     ~executors
     ~timeout
   @@ fun () ->

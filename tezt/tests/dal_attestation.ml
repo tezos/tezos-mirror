@@ -2641,7 +2641,7 @@ let register ~__FILE__ ~protocols =
   test_attestations_encode_decode_multiple_lags ~__FILE__ protocols ;
   test
     ~__FILE__
-    ~uses:(fun _protocol -> [Constant.octez_dal_node])
+    ~uses:(fun _protocol -> [Dal_node.used_binary])
       (* Needs dynamic/multi-lag attestations, available from U (025). *)
     ~supports:(Protocol.From_protocol 025)
     ~tags:["attestation"; "backfill"; "restart"; "crash"]
@@ -2662,7 +2662,7 @@ let register ~__FILE__ ~protocols =
     protocols ;
   test
     ~__FILE__
-    ~uses:(fun _protocol -> [Constant.octez_dal_node])
+    ~uses:(fun _protocol -> [Dal_node.used_binary])
       (* Needs dynamic/multi-lag attestations, available from U (025). *)
     ~supports:(Protocol.From_protocol 025)
     ~tags:["attestation"; "backfill"; "restart"; "crash"; "replay"]

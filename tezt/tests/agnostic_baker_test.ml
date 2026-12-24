@@ -779,7 +779,7 @@ let test_multi_node_dal_worker_connection_recovery =
     ~tags:[team; "sandbox"; "agnostic"; "baker"; "multi_node"; "dal"]
     ~supports:Protocol.(From_protocol 025)
     ~uses:(fun _protocol ->
-      [Constant.octez_agnostic_baker; Constant.octez_dal_node])
+      [Constant.octez_agnostic_baker; Dal_node.used_binary])
   @@ fun protocol ->
   Log.info "Setting up three nodes connected via P2P" ;
   (* Setup: 3 nodes sharing the same chain via P2P *)

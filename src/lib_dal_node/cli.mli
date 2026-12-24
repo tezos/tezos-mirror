@@ -75,6 +75,9 @@ module Term : sig
   (** Ignore the boot(strap) peers provided by L1. *)
   val ignore_l1_config_peers_switch : switch
 
+  (** Downgrade the L1 node history check from an error to a warning. *)
+  val ignore_l1_history_check_switch : switch
+
   val attester_profile_arg : Signature.public_key_hash list arg
 
   val operator_profile_arg : int list arg

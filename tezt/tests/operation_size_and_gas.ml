@@ -360,7 +360,7 @@ let test_dal_publish_commitment =
     ~__FILE__
     ~title:"operation size and gas for dal publish commitment operation"
     ~tags:(operation_size_and_gas_tags @ ["dal"])
-    ~uses:(fun _protocol -> [Constant.octez_dal_node])
+    ~uses:(fun _protocol -> [Dal_node.used_binary])
   @@ fun protocol ->
   let test _protocol dal_parameters _cryptobox node client dal_node =
     let* commitment, proof =

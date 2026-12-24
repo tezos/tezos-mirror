@@ -79,6 +79,16 @@ let use_baker_to_start_dal_node =
   | Some "EXTENDED_DAL_USE_BAKER" -> true
   | _ -> false
 
+(* The binary actually used to start a DAL node under the current schedule:
+   [octez-baker] (via [octez-baker dal run]) when [use_baker_to_start_dal_node]
+   is set, [octez-dal-node] otherwise. A test that starts a DAL node through
+   this module should declare this in its [~uses], so the declared binary
+   matches the one [Uses.path] resolves at runtime and tezt does not warn about
+   a declared-but-unused binary. *)
+let used_binary =
+  if use_baker_to_start_dal_node then Constant.octez_agnostic_baker
+  else Constant.octez_dal_node
+
 let wait dal_node =
   match dal_node.status with
   | Not_running ->

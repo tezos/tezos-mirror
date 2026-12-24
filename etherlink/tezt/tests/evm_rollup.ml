@@ -570,7 +570,7 @@ let register_test ~title ~tags ?(kernels = Kernel.etherlink_all)
           Constant.octez_evm_node;
           Constant.smart_rollup_installer;
         ]
-        @ (if enable_dal then [Constant.octez_dal_node] else [])
+        @ (if enable_dal then [Dal_node.used_binary] else [])
         @ additional_uses
       in
       Protocol.register_test

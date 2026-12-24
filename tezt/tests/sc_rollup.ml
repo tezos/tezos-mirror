@@ -4432,7 +4432,7 @@ let test_dal_commitment_with_pre_genesis_attested_levels =
     ~__FILE__
     ~tags:["dal"; "commitment"]
     ~uses:(fun _protocol ->
-      [Constant.octez_dal_node; Constant.octez_smart_rollup_node])
+      [Dal_node.used_binary; Constant.octez_smart_rollup_node])
     ~title:"sc_rollup_dal_commitment_pre_genesis_levels"
   @@ fun protocol ->
   let commitment_period = 10 in
@@ -4852,7 +4852,7 @@ let test_refutation_with_dal_page_import protocols =
       in
       test_refutation_scenario
         ~uses:(fun _protocol ->
-          [Constant.WASM.echo_dal_reveal_pages; Constant.octez_dal_node])
+          [Constant.WASM.echo_dal_reveal_pages; Dal_node.used_binary])
         ~kind:"wasm_2_0_0"
         ~mode:Operator
         ~challenge_window:150
@@ -4946,7 +4946,7 @@ let test_refutation_with_dal_page_import_id_far_in_the_future protocols =
       in
       test_refutation_scenario
         ~uses:(fun _protocol ->
-          [Constant.WASM.echo_dal_reveal_pages; Constant.octez_dal_node])
+          [Constant.WASM.echo_dal_reveal_pages; Dal_node.used_binary])
         ~kind:"wasm_2_0_0"
         ~mode:Operator
         ~challenge_window:150
@@ -5031,7 +5031,7 @@ let test_refutation_with_dal_honest_at_actual_lag protocols =
       in
       test_refutation_scenario
         ~uses:(fun _protocol ->
-          [Constant.WASM.echo_dal_reveal_pages; Constant.octez_dal_node])
+          [Constant.WASM.echo_dal_reveal_pages; Dal_node.used_binary])
         ~kind:"wasm_2_0_0"
         ~mode:Operator
         ~challenge_window:150
@@ -5130,7 +5130,7 @@ let test_refutation_with_dal_import_too_early protocols =
       in
       test_refutation_scenario
         ~uses:(fun _protocol ->
-          [Constant.WASM.echo_dal_reveal_pages; Constant.octez_dal_node])
+          [Constant.WASM.echo_dal_reveal_pages; Dal_node.used_binary])
         ~kind:"wasm_2_0_0"
         ~mode:Operator
         ~challenge_window:150

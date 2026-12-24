@@ -1349,7 +1349,7 @@ let test_dal_node_startup ~__FILE__ =
     ~__FILE__
     ~title:"dal node startup"
     ~tags:[Tag.tezos2; "dal"]
-    ~uses:(fun _protocol -> [Constant.octez_dal_node])
+    ~uses:(fun _protocol -> [Dal_node.used_binary])
     ~supports:Has_predecessor
   @@ fun protocol ->
   let run_dal = Dal_node.run ~wait_ready:false in
@@ -1397,7 +1397,7 @@ let test_dal_node_invalid_config ~__FILE__ () =
     ~__FILE__
     ~title:"dal node invalid config"
     ~tags:[Tag.tezos2; "dal"; "config"]
-    ~uses:[Constant.octez_dal_node]
+    ~uses:[Dal_node.used_binary]
     ~uses_client:false
     ~uses_admin_client:false
     ~uses_node:false
@@ -3420,6 +3420,122 @@ let test_default_rpc_addr_is_loopback ~__FILE__ () =
       ~error_msg:"Expected --rpc-addr help to advertise default port 10732") ;
   unit
 
+(* Return the first long option ([--foo]) declared on a help line, if any. An
+   option declaration starts a line, after indentation and an optional short
+   alias. The two help formats differ in how the short alias prints:
+   - [octez-dal-node] (Cmdliner): [-d DIR, --data-dir=DIR], a short name, a
+     metavariable, then a comma before the long name.
+   - [octez-baker] (Tezos client): [-d --data-dir <DIR>], a short name then the
+     long name with no comma.
+   The short-alias metavariable is matched but excluded from starting with [-],
+   so the long name of the Tezos format is not mistaken for a metavariable.
+   Description text does not start a line this way, so it is ignored. *)
+let long_option_of_help_line line =
+  line =~* rex "^\\s*(?:-[A-Za-z](?: [^-,][^,]*)?,? )?(--[a-z0-9-]+)"
+
+let options_of_help_lines lines =
+  List.filter_map long_option_of_help_line lines
+  |> List.sort_uniq String.compare
+
+(* Keep the lines of the [dal run] command help only. [octez-baker dal run
+   --help] prints the baker global client options first, then a line that names
+   the [dal run] command, then its options. A global option is not a [dal run]
+   option, so a node option that only a baker global option declares must still
+   count as missing. *)
+let rec dal_run_help_lines = function
+  | [] -> []
+  | line :: rest when String.trim line = "dal run" -> rest
+  | _ :: rest -> dal_run_help_lines rest
+
+(* Long options of [octez-dal-node run] that [octez-baker dal run] does not
+   mirror on purpose:
+   - [--help] and [--version]: framework meta options, not command options.
+   - [--telemetry-env]: not wired into the baker's [dal run] command today.
+   - [--producer-profiles]: an alias of [--operator-profiles], which the baker
+     does expose; the baker registers only the [--operator-profiles] alias. *)
+let baker_dal_run_option_exceptions =
+  ["--help"; "--version"; "--telemetry-env"; "--producer-profiles"]
+
+(* The agnostic baker starts a DAL node through [octez-baker dal run]. That
+   command must expose the same run options as the standalone [octez-dal-node]
+   run command. The [EXTENDED_DAL_USE_BAKER] schedule, which exercises the
+   baker path, is not part of the usual merge pipeline, so an option added to
+   [octez-dal-node run] but forgotten in [octez-baker dal run] stays undetected
+   there (this is how [--ignore-l1-history-check] was missed). This always-on
+   test compares the two option sets and fails on any [octez-dal-node run]
+   option absent from [octez-baker dal run], apart from the intentional
+   exceptions above. *)
+let test_baker_dal_run_mirrors_dal_node_run_options ~__FILE__ () =
+  Test.register
+    ~__FILE__
+    ~title:"Baker dal run mirrors octez-dal-node run options"
+    ~tags:[Tag.tezos2; "dal"; "baker"; "cli"]
+    ~uses:[Constant.octez_dal_node; Constant.octez_agnostic_baker]
+    ~uses_client:false
+    ~uses_admin_client:false
+    ~uses_node:false
+  @@ fun () ->
+  let* node_help =
+    Process.spawn (Uses.path Constant.octez_dal_node) ["run"; "--help=plain"]
+    |> Process.check_and_read_stdout
+  in
+  (* [octez-baker dal run --help] prints the command help to stdout and exits
+     zero, in the Tezos client help format. The [--help=plain] form of the node
+     is a Cmdliner option that the baker does not accept. *)
+  let* baker_help =
+    Process.spawn
+      (Uses.path Constant.octez_agnostic_baker)
+      ["dal"; "run"; "--help"]
+    |> Process.check_and_read_stdout
+  in
+  let node_options =
+    options_of_help_lines (String.split_on_char '\n' node_help)
+  in
+  let baker_options =
+    options_of_help_lines
+      (dal_run_help_lines (String.split_on_char '\n' baker_help))
+  in
+  (* Guard against a help-layout change that makes a parser return fewer
+     options and pass the comparison vacuously. [--data-dir] and [--endpoint]
+     are short-aliased node options, so their presence proves the short-alias
+     regex still matches. [--rpc-addr] proves the baker [dal run] section was
+     found and parsed. *)
+  let node_sentinels_absent =
+    List.filter
+      (fun opt -> not (List.mem opt node_options))
+      ["--data-dir"; "--endpoint"]
+  in
+  Check.(
+    (node_sentinels_absent = [])
+      (list string)
+      ~error_msg:
+        "Expected 'octez-dal-node run' options not parsed from --help: %L. The \
+         option parser or the node help layout changed.") ;
+  let baker_sentinels_absent =
+    List.filter (fun opt -> not (List.mem opt baker_options)) ["--rpc-addr"]
+  in
+  Check.(
+    (baker_sentinels_absent = [])
+      (list string)
+      ~error_msg:
+        "Expected 'octez-baker dal run' options not parsed from --help: %L. \
+         The baker help layout or its 'dal run' section marker changed.") ;
+  let missing =
+    List.filter
+      (fun opt ->
+        (not (List.mem opt baker_options))
+        && not (List.mem opt baker_dal_run_option_exceptions))
+      node_options
+  in
+  Check.(
+    (missing = [])
+      (list string)
+      ~error_msg:
+        "Options of 'octez-dal-node run' missing from 'octez-baker dal run': \
+         %L. Wire them into the baker's dal run command, or add them to \
+         baker_dal_run_option_exceptions if they are baker-absent on purpose.") ;
+  unit
+
 (* Testing
    -------
    Component:    DAL node / baker interaction — attestable-slots stream watchdog
@@ -3553,6 +3669,7 @@ let register ~__FILE__ ~protocols =
   test_dal_node_startup ~__FILE__ protocols ;
   test_dal_node_invalid_config ~__FILE__ () ;
   test_default_rpc_addr_is_loopback ~__FILE__ () ;
+  test_baker_dal_run_mirrors_dal_node_run_options ~__FILE__ () ;
   scenario_with_layer1_and_dal_nodes
     ~__FILE__
     ~operator_profiles:[0]
@@ -3896,7 +4013,7 @@ let register ~__FILE__ ~protocols =
      check is not satisfied. *)
   test
     ~__FILE__
-    ~uses:(fun _protocol -> [Constant.octez_dal_node])
+    ~uses:(fun _protocol -> [Dal_node.used_binary])
     ~tags:["history_mode"]
     "DAL node ignore L1 history check"
     (fun protocol ->
@@ -3912,13 +4029,13 @@ let register ~__FILE__ ~protocols =
     protocols ;
   scenario_with_layer1_node
     ~__FILE__
-    ~uses:(fun _ -> [Constant.octez_dal_node])
+    ~uses:(fun _ -> [Dal_node.used_binary])
     "DAL node RPC ACL: public bind blocks mutations, loopback allows all"
     test_rpc_acl
     protocols ;
   scenario_with_layer1_node
     ~__FILE__
-    ~uses:(fun _ -> [Constant.octez_dal_node])
+    ~uses:(fun _ -> [Dal_node.used_binary])
     "DAL node RPC ACL: config override replaces default policy"
     test_rpc_acl_override
     protocols

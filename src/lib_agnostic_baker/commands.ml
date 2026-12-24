@@ -59,6 +59,8 @@ module Dal = struct
 
   let ignore_l1_config_peers = switch_to_clic ignore_l1_config_peers_switch
 
+  let ignore_l1_history_check = switch_to_clic ignore_l1_history_check_switch
+
   let attester_profile = arg_to_clic attester_profile_arg
 
   let operator_profile = arg_to_clic operator_profile_arg
@@ -332,11 +334,12 @@ module Dal = struct
              ignore_l1_config_peers
              disable_amplification
              ignore_topics)
-          (Tezos_clic.args4
+          (Tezos_clic.args5
              banned_addrs
              batching_configuration
              publish_slots_regularly
-             rpc_max_request_body_size)
+             rpc_max_request_body_size
+             ignore_l1_history_check)
       in
       command
         ~group
@@ -370,7 +373,8 @@ module Dal = struct
                ( banned_addrs,
                  batching_configuration,
                  publish_slots_regularly,
-                 rpc_max_request_body_size ) )
+                 rpc_max_request_body_size,
+                 ignore_l1_history_check ) )
              _cctxt
            ->
           Cli.Action.run
@@ -402,6 +406,7 @@ module Dal = struct
             ?batching_configuration
             ?publish_slots_regularly
             ?rpc_max_request_body_size
+            ~ignore_l1_history_check
             ())
     in
     let mk_config_command ~prefix:p ~desc action =
