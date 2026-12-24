@@ -32,6 +32,10 @@ val u16_to_bytes : int -> string
 (** [add_0x s] will add the hexa prefix `0x` before the given string. *)
 val add_0x : string -> string
 
+(** [hex_of_bytes bytes] is the hexadecimal form of [bytes], prefixed with
+    [0x]. *)
+val hex_of_bytes : bytes -> string
+
 (** [remove_0x s] removes the [0x] prefix in [s] if it is present. *)
 val remove_0x : string -> string
 
@@ -461,6 +465,24 @@ val tezlink_client : Evm_node.t -> Client.t Lwt.t
     does not hold [op]. *)
 val inject_op_and_produce_block :
   client_tezlink:Client.t -> sequencer:Evm_node.t -> Operation.t -> JSON.t Lwt.t
+
+(** Address of the gateway contract of the Michelson runtime, through which
+    Michelson operations call the EVM runtime. *)
+val gateway_address : string
+
+(** [check_is_valid_signature ~__LOC__ evm_node ~alias ~hash signature expected]
+    calls [isValidSignature] (EIP-1271) of [alias] on the latest block of
+    [evm_node], with a [hash] of 32 bytes and the raw bytes of [signature].
+    Fails the test unless the answer is the EIP-1271 magic value when
+    [expected] is [true], and [0xffffffff] when it is [false]. *)
+val check_is_valid_signature :
+  __LOC__:string ->
+  Evm_node.t ->
+  alias:string ->
+  hash:bytes ->
+  bytes ->
+  bool ->
+  unit Lwt.t
 
 (** Direct (non JSON-RPC) endpoints exposed by a sequencer node. *)
 module Sequencer_rpc : sig

@@ -247,9 +247,6 @@ end
 (** [revm/src/precompiles/constants.rs:RUNTIME_GATEWAY_PRECOMPILE_ADDRESS] *)
 let evm_gateway_address = "0xff00000000000000000000000000000000000007"
 
-(** [tezos_execution/src/enshrined_contracts.rs:GATEWAY_ADDRESS] *)
-let michelson_gateway_address = "KT18oDJJKXMKhfE1bSuAPGp92pYcwVDiqsPw"
-
 (** Cost of one byte burned to the storage-fees sink (`COST_PER_BYTES`
     in the kernel). *)
 let cost_per_byte = 1
@@ -2105,7 +2102,7 @@ let send_crac_to_evm ~tez_client ~source ~evm_address ~fn_sig
     ~amount
     ~giver:source
     ~burn_cap:Tez.one
-    ~receiver:michelson_gateway_address
+    ~receiver:gateway_address
     ~entrypoint:"call_evm"
     ~arg
     ~gas_limit
