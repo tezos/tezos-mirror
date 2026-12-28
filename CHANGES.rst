@@ -150,6 +150,12 @@ Data Availability Layer (DAL)
 DAL node
 ~~~~~~~~
 
+- The DAL node now commits the skip-list cells of each finalized level in a
+  single SQLite transaction. Previously, each write required a separate
+  commit. The resulting disk synchronization overhead could cause attesters
+  to fall behind L1 and miss DAL slots. Pruning a level likewise deletes its
+  skip-list cells and slot mappings in a single transaction.
+
 - The RPC server now rejects with HTTP 413 requests whose body exceeds the cap
   set by the new ``--rpc-max-request-body`` option (in bytes, 16 MiB by
   default).

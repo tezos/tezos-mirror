@@ -68,8 +68,12 @@ module Skip_list_cells : sig
 
   (** [insert ?conn store ~attested_level values extract] inserts the given list
       of [values] associated to the given [attested_level] in the [store]. Any
-      existing value is overridden. Uses the [conn] if provided (defaults to
-      [None]). The function [extract] is applied to each element of [values] to
+      existing value is overridden. Without [conn], the batch is written in one
+      transaction. With [conn], the inserts participate in the caller's active
+      transaction, if any. A raw connection in autocommit mode commits each
+      statement separately. Callers that supply a connection and need an
+      atomic batch must start a transaction before calling [insert].
+      The function [extract] is applied to each element of [values] to
       extract the necessary components for insertion lazily, avoiding an
       unnecessary intermediate list when the base data is not matching exactly
       the expected format. *)
@@ -86,8 +90,10 @@ module Skip_list_cells : sig
     unit tzresult Lwt.t
 
   (** [remove ?conn store ~published_level] removes any data related to
-      [published_level] from the [store]. Uses the [conn] if provided
-      (defaults to [None]). *)
+      [published_level] from the [store]. Without [conn], the cells and their
+      slot mappings are deleted in one transaction, so a failed removal leaves
+      the level unchanged. With [conn], both deletes use the supplied
+      connection's transaction mode, as for [insert]. *)
   val remove : ?conn:conn -> t -> published_level:int32 -> unit tzresult Lwt.t
 
   (** [schemas t] returns the list of SQL statements
