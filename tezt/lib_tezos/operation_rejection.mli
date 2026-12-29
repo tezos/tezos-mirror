@@ -17,7 +17,8 @@
       the plugin would not propagate is still typically injectable; only an
       operation refused by operation validation itself is not. When [false], the
       injection is asserted to fail and no further stage is checked.
-    - [propagated]: after a mempool flush, [pre_filter] keeps the operation
+    - [propagated]: after a mempool flush (an empty block is baked to trigger
+      it, so the operation is not consumed), [pre_filter] keeps the operation
       [validated], so peers would gossip it. This is distinct from injectability:
       the fast-path can admit an operation that [pre_filter] later declines to
       propagate. Note operation validation does not replay PVM proofs, so some
@@ -32,11 +33,13 @@
       still apply cleanly here (e.g. a dust stake, valid for the protocol but
       minting no pseudotoken) or abort here (e.g. a proof replay raising an
       exception).
-    - [included_in_block]: the operation is forged into a block. This is checked
-      on BOTH baking paths -- the synchronous [octez-client bake for] and the
-      [octez-baker] daemon -- and each path additionally asserts that the
-      baker's own node keeps producing valid blocks (an operation whose
-      application aborts must never take the node down).
+    - [included_in_block]: the operation is forged into a block. When it is
+      expected to be kept out, this is checked on BOTH baking paths -- the
+      synchronous [octez-client bake for] and the [octez-baker] daemon -- and
+      each path additionally asserts that the baker's own node keeps producing
+      valid blocks (an operation whose application aborts must never take the
+      node down). When it is expected to be included, [bake for] must include
+      it and the daemon stage is skipped.
     - [daemon] (defaults to [true]): also run the [octez-baker] daemon stage.
       Before starting the daemon the head is baked up to wall-clock with
       real-timestamp [bake for]s (the chain is activated in the past and
@@ -49,6 +52,21 @@
       minimal timestamps push it far ahead); the synchronous [bake for] path
       still exercises the same [operation_selection] gate.
 
+    [filter_off] (defaults to [false]) characterises the problem BEFORE its
+    filter exists. When [true], every expectation above is overridden to
+    "allowed to progress": the operation must be injectable, propagated, pass
+    the simulation and preapply RPCs and be included in a block by [bake for]
+    (the daemon stage is skipped, the operation being consumed by then). The
+    intended workflow is:
+
+    + write the test with [~filter_off:true] and the final expectations: it
+      passes on a node without the filter, which shows the operation goes
+      through;
+    + implement the filter: the test now fails, at the first stage the filter
+      acts on;
+    + remove [~filter_off:true]: the test passes again and now characterises
+      the expected behaviour, stage by stage.
+
     [simulation_error] optionally asserts that the [run_operation] /
     [simulate_operation] rejection body matches a given message (ignored when
     [passes_simulation] is [true]).
@@ -57,6 +75,7 @@
     operation (the checker forges from an external pool holding exactly it).
     [keys] are the baker/delegate aliases used by both baking paths. *)
 val check :
+  ?filter_off:bool ->
   ?injectable:bool ->
   ?propagated:bool ->
   ?passes_simulation:bool ->

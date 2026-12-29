@@ -18,15 +18,20 @@
      RPCs ([passes_simulation]) and the [preapply/operations] RPC
      ([passes_preapply_operations]). After each such RPC the node is pinged to
      confirm handling the operation did not crash it.
+   - propagation: after a mempool flush (triggered by baking an empty block),
+     would [pre_filter] keep the operation [validated] so peers gossip it
+     ([propagated]).
    - forging: the synchronous [octez-client bake for] path and, unless
      [daemon:false], the [octez-baker] daemon ([included_in_block]). Both must
      drop the operation AND keep producing valid blocks -- an operation whose
      APPLICATION aborts (e.g. a proof replay raising an Irmin exception) would
      otherwise take the baker's own node down.
-   - propagation: after the mempool flush, would [pre_filter] keep the operation
-     [validated] so peers gossip it ([propagated]).
 
-   A final liveness check confirms the node is still responsive throughout. *)
+   A final liveness check confirms the node is still responsive throughout.
+
+   With [filter_off:true] the expectations are those of a node WITHOUT the
+   filter under test: the operation must go through every stage. See the
+   [.mli]. *)
 
 (* Build an external operations pool holding exactly the pending operation
    [oph], in the [{branch; contents; signature}] shape both the client's
@@ -226,6 +231,62 @@ let check_client_bake ~node ~client ~keys ~what ~included_in_block ~oph
     level_after ;
   Lwt.return_unit
 
+(* Bake one block holding no manager operation, leaving the node mempool
+   untouched: the new head makes the prevalidator flush, so [pre_filter] runs on
+   every pending operation. *)
+let bake_empty_block ~node ~client ~keys =
+  let empty_pool = Temp.file "empty_pool.json" in
+  write_file empty_pool ~contents:"[]" ;
+  let* level_before = Node.get_level node in
+  let* () =
+    Client.bake_for ~keys ~ignore_node_mempool:true ~mempool:empty_pool client
+  in
+  let* (_ : int) = Node.wait_for_level node (level_before + 1) in
+  Lwt.return_unit
+
+(* Stage: propagation -- would peers gossip the operation? An empty block is
+   baked so that the mempool is flushed on a new head and [pre_filter] runs
+   through the full pipeline. Only an operation still classified [validated]
+   afterwards would be propagated; anything reclassified
+   ([branch_delayed]/[refused]/...) would not. Note this differs from
+   injectability: the injection fast-path can admit an operation that
+   [pre_filter] later declines to propagate. The operation is not consumed, so
+   the forging stages can still be checked afterwards. *)
+let check_propagation ~node ~client ~keys ~what ~propagated ~oph =
+  let* () = bake_empty_block ~node ~client ~keys in
+  let* mempool = Mempool.get_mempool client in
+  let still_validated = List.mem oph mempool.validated in
+  let classes () =
+    Printf.sprintf
+      "validated=[%s] branch_delayed=[%s] branch_refused=[%s] refused=[%s]"
+      (String.concat "," mempool.validated)
+      (String.concat "," mempool.branch_delayed)
+      (String.concat "," mempool.branch_refused)
+      (String.concat "," mempool.refused)
+  in
+  if propagated && not still_validated then
+    Test.fail
+      "Expected the %s operation %s to remain 'validated' (propagated) after \
+       the mempool flush. %s"
+      what
+      oph
+      (classes ())
+  else if (not propagated) && still_validated then
+    Test.fail
+      "Expected the %s operation %s to no longer be 'validated' (not \
+       propagated) after the mempool flush. %s"
+      what
+      oph
+      (classes ())
+  else
+    Log.info
+      "OK (propagation): the %s operation %s %s after the flush."
+      what
+      oph
+      (if propagated then "stays 'validated' (would be gossiped)"
+       else "is no longer 'validated' (not gossiped)") ;
+  Lwt.return_unit
+
 (* Stage: the [octez-baker] daemon path. Feed the daemon the same external pool
    and require the chain to keep advancing (the node survives) while the
    operation is kept out of / kept in every block it forges. *)
@@ -338,10 +399,23 @@ let check_baker_daemon ~node ~client ~keys ~what ~included_in_block ~oph
     (if included_in_block then "included" else "kept out of every block") ;
   Lwt.return_unit
 
-let check ?(injectable = true) ?(propagated = false)
+let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
     ?(passes_simulation = false) ?(passes_preapply_operations = false)
     ?(included_in_block = false) ?(daemon = true) ?simulation_error ~protocol
     ~node ~client ~keys ~what op =
+  (* Without the filter under test nothing stops the operation: every stage
+     expectation is overridden to "allowed to progress". *)
+  let injectable = filter_off || injectable in
+  let propagated = filter_off || propagated in
+  let passes_simulation = filter_off || passes_simulation in
+  let passes_preapply_operations = filter_off || passes_preapply_operations in
+  let included_in_block = filter_off || included_in_block in
+  if filter_off then
+    Log.warn
+      "filter_off: characterising the %s operation WITHOUT its filter; it is \
+       expected to pass every stage and to be included in a block. Remove \
+       [~filter_off:true] once the filter is implemented."
+      what ;
   (* (1) Injectability -- can the operation be injected at all? Local injection
      uses the fast-path that bypasses [pre_filter], so an operation the plugin
      would not gossip is still typically injectable; but an operation refused by
@@ -398,7 +472,9 @@ let check ?(injectable = true) ?(propagated = false)
             mempool, got %%L matching operations."
            what
            oph) ;
-    (* (3) Forging via the synchronous client path. *)
+    (* (3) Propagation, on a flush that does not consume the operation. *)
+    let* () = check_propagation ~node ~client ~keys ~what ~propagated ~oph in
+    (* (4) Forging via the synchronous client path. *)
     let* () =
       check_client_bake
         ~node
@@ -409,56 +485,22 @@ let check ?(injectable = true) ?(propagated = false)
         ~oph
         pool_file
     in
-    (* (4) Propagation -- would peers gossip it? The bake above flushed the
-     mempool on the new head, so [pre_filter] has now run through the full
-     pipeline. Only an operation still classified [validated] here would be
-     propagated; anything reclassified ([branch_delayed]/[refused]/...) would
-     not. Note this differs from injectability (step 1): the fast-path can admit
-     an operation that [pre_filter] later declines to propagate. *)
-    let* mempool = Mempool.get_mempool client in
-    let still_validated = List.mem oph mempool.validated in
-    if propagated then
-      if not still_validated then
-        Test.fail
-          "Expected the %s operation %s to remain 'validated' (propagated) \
-           after the mempool flush. validated=[%s] branch_delayed=[%s] \
-           branch_refused=[%s] refused=[%s]"
-          what
-          oph
-          (String.concat "," mempool.validated)
-          (String.concat "," mempool.branch_delayed)
-          (String.concat "," mempool.branch_refused)
-          (String.concat "," mempool.refused)
-      else
-        Log.info
-          "OK (propagation): the %s operation %s stays 'validated' after the \
-           flush (would be gossiped)."
-          what
-          oph
-    else if still_validated then
-      Test.fail
-        "Expected the %s operation %s to no longer be 'validated' (not \
-         propagated) after the mempool flush. validated=[%s] \
-         branch_delayed=[%s] branch_refused=[%s] refused=[%s]"
-        what
-        oph
-        (String.concat "," mempool.validated)
-        (String.concat "," mempool.branch_delayed)
-        (String.concat "," mempool.branch_refused)
-        (String.concat "," mempool.refused)
-    else
-      Log.info
-        "OK (propagation): the %s operation %s is no longer 'validated' after \
-         the flush (not gossiped)."
-        what
-        oph ;
     (* (5) Forging via the baker daemon. Skipped when [daemon:false] -- a live
      daemon cannot schedule a bake on a chain whose head has been fast-forwarded
      far ahead of wall-clock (e.g. many cycles baked with minimal timestamps).
      The synchronous [bake for] path above already exercised the same
-     [operation_selection] gate. *)
+     [operation_selection] gate. Also skipped when the operation is expected
+     in a block: [bake for] has just included it, so it cannot be included
+     again. *)
     let* () =
-      if daemon then
+      if included_in_block then (
+        Log.info
+          "SKIP (baker daemon): the %s operation %s was already included by \
+           'bake for'."
+          what
+          oph ;
+        Lwt.return_unit)
+      else if daemon then
         check_baker_daemon
           ~node
           ~client
