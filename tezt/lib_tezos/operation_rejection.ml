@@ -214,28 +214,114 @@ let check_simulation ~protocol ~node ~client ~what ?simulation_error
        ~data:(Data (`A [preapply_input]))
        ())
 
+(* What a baker prints (client) or emits (daemon) when it could not load the
+   external operations pool. It then forges without it, so an operation absent
+   from the block would say nothing: both forging stages fail on these. The
+   messages hold no character that is special in a regular expression. *)
+let pool_load_failures =
+  [
+    ("invalid_json_file", "is not a valid JSON file");
+    ("no_operations_found_in_file", "no operations found in file");
+    ("cannot_fetch_operations", "cannot fetch operations");
+  ]
+
+(* The client prints the events of the baker as text wrapped at any space,
+   each line behind a timestamp: a message may be spread over several lines.
+   Remove the timestamps and put the output back on one line, so that a
+   message can be searched for as it is declared. *)
+let unwrap_client_output output =
+  String.split_on_char '\n' output
+  |> List.map (replace_string (rex {|^\w+ +\d+ +[\d:.]+: *|}) ~by:"")
+  |> String.concat " "
+  |> replace_string ~all:true (rex " +") ~by:" "
+
+(* The baker reports each operation it leaves out of a block because its
+   validation or the plugin's block-operation check failed (event
+   [invalid_operation_filtered]). This is the only positive sign that the baker
+   considered the operation and filtered it. *)
+let filtered_by_baker_message oph = "filtered invalid operation " ^ oph
+
+(* How to word an operation left out of a block: with the baker's own report
+   when there is one, as merely "not included" otherwise -- its absence alone
+   does not tell why. *)
+let log_not_included ~stage ~what ~oph ~filtered =
+  if filtered then
+    Log.info
+      "OK (%s): the baker reported the %s operation %s as filtered and left it \
+       out."
+      stage
+      what
+      oph
+  else
+    Log.warn
+      "(%s) the %s operation %s is not included, but the baker did not report \
+       filtering it: the reason why it is left out is NOT checked."
+      stage
+      what
+      oph
+
+(* How long the node is given to switch to a block [bake for] injected. *)
+let bake_for_level_timeout = 30.
+
 (* Stage: the synchronous [octez-client bake for] path. Forge one block from an
    external pool holding exactly [op], on the node's own context, and require
    the node to switch to it (a crashed node fails the level wait). *)
 let check_client_bake ~node ~client ~keys ~what ~included_in_block ~oph
     pool_file =
   let* level_before = Node.get_level node in
-  let* () =
-    Client.bake_for
+  let process =
+    Client.spawn_bake_for
       ~keys
       ~ignore_node_mempool:true
       ~mempool:pool_file
       ~context_path:(Node.data_dir node)
       client
   in
-  let* level_after =
-    Lwt.catch
-      (fun () -> Node.wait_for_level node (level_before + 1))
-      (fun exn ->
+  let* status = Process.wait process
+  and* stdout = Lwt_io.read (Process.stdout process)
+  and* stderr = Lwt_io.read (Process.stderr process) in
+  let output = stdout ^ "\n" ^ stderr in
+  let messages = unwrap_client_output output in
+  (match status with
+  | WEXITED 0 -> ()
+  | WEXITED _ | WSIGNALED _ | WSTOPPED _ ->
+      Test.fail
+        "'bake for' failed while forging from a pool holding the %s operation \
+         %s. The baker must leave out an operation it cannot include, not fail \
+         on it. Output: %s"
+        what
+        oph
+        output) ;
+  List.iter
+    (fun (event, message) ->
+      if messages =~ rex message then
         Test.fail
-          "The node did not switch to the block 'bake for' just injected (%s). \
-           The %s operation %s must not take the baker's own node down."
-          (Printexc.to_string exn)
+          "'bake for' could not load the operations pool %s (%s): it never saw \
+           the %s operation %s, so this stage says nothing. Output: %s"
+          pool_file
+          event
+          what
+          oph
+          output)
+    pool_load_failures ;
+  let* level_after =
+    with_timeout
+      bake_for_level_timeout
+      (Lwt.catch
+         (fun () -> Node.wait_for_level node (level_before + 1))
+         (fun exn ->
+           Test.fail
+             "The node did not switch to the block 'bake for' just injected \
+              (%s). The %s operation %s must not take the baker's own node \
+              down."
+             (Printexc.to_string exn)
+             what
+             oph))
+      ~on_timeout:(fun () ->
+        Test.fail
+          "The node did not switch to the block 'bake for' just injected \
+           within %.0fs (pool holding the %s operation %s)."
+          bake_for_level_timeout
           what
           oph)
   in
@@ -244,24 +330,37 @@ let check_client_bake ~node ~client ~keys ~what ~included_in_block ~oph
   if included_in_block && not included then
     Test.fail
       "Expected the %s operation %s to be included by 'bake for' in the block \
-       at level %d, but it was dropped."
+       at level %d, but it was left out. Output of 'bake for': %s"
       what
       oph
       level_after
+      output
   else if (not included_in_block) && included then
     Test.fail
       "The %s operation %s was included by 'bake for' in the block at level \
-       %d; the plugin should have dropped it at forging."
+       %d; it was expected to be left out."
       what
       oph
       level_after ;
-  Log.info
-    "OK (bake for): the %s operation %s was %s and the block at level %d was \
-     produced cleanly."
-    what
-    oph
-    (if included_in_block then "included" else "dropped at forging")
-    level_after ;
+  if included_in_block then
+    Log.info
+      "OK (bake for): the %s operation %s was included in the block at level \
+       %d."
+      what
+      oph
+      level_after
+  else (
+    Log.info
+      "OK (bake for): the block at level %d was produced cleanly without the \
+       %s operation %s."
+      level_after
+      what
+      oph ;
+    log_not_included
+      ~stage:"bake for"
+      ~what
+      ~oph
+      ~filtered:(messages =~ rex (filtered_by_baker_message oph))) ;
   Lwt.return_unit
 
 (* Bake one block holding no manager operation, leaving the node mempool
