@@ -448,9 +448,10 @@ let max_head_advance = 30.
 
 (* Stage: the [octez-baker] daemon path. Feed the daemon the same external pool
    and require the chain to keep advancing (the node survives) while the
-   operation is kept out of / kept in every block it forges. *)
-let check_baker_daemon ~node ~client ~keys ~what ~included_in_block ~oph
-    pool_file =
+   operation is kept out of every block it forges. This stage only runs for an
+   operation expected to be left out: one expected in a block has been
+   consumed by [bake for] by then. *)
+let check_baker_daemon ~node ~client ~keys ~what ~oph pool_file =
   (* Bring the head up to wall-clock before the daemon runs. The chain was
      activated in the past and advanced with minimal timestamps, so its head
      lags wall-clock; a live daemon schedules bakes at real time and, from a
@@ -582,15 +583,7 @@ let check_baker_daemon ~node ~client ~keys ~what ~included_in_block ~oph
       scan (level - 1) (found || List.mem oph ops)
   in
   let* included = scan last_level false in
-  if included_in_block && not included then
-    Test.fail
-      "Expected the baker daemon to include the %s operation %s in a block \
-       (levels %d..%d), but it never did."
-      what
-      oph
-      (start_level + 1)
-      last_level
-  else if (not included_in_block) && included then
+  if included then
     Test.fail
       "The baker daemon included the %s operation %s in a block (levels \
        %d..%d); it was expected to be left out."
@@ -598,21 +591,13 @@ let check_baker_daemon ~node ~client ~keys ~what ~included_in_block ~oph
       oph
       (start_level + 1)
       last_level ;
-  if included_in_block then
-    Log.info
-      "OK (baker daemon): the chain advanced to level %d and the %s operation \
-       %s was included."
-      last_level
-      what
-      oph
-  else (
-    Log.info
-      "OK (baker daemon): the chain advanced to level %d without the %s \
-       operation %s in any block."
-      last_level
-      what
-      oph ;
-    log_not_included ~stage:"baker daemon" ~what ~oph ~filtered:!filtered) ;
+  Log.info
+    "OK (baker daemon): the chain advanced to level %d without the %s \
+     operation %s in any block."
+    last_level
+    what
+    oph ;
+  log_not_included ~stage:"baker daemon" ~what ~oph ~filtered:!filtered ;
   Lwt.return_unit
 
 let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
@@ -740,14 +725,7 @@ let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
           oph ;
         Lwt.return_unit)
       else if daemon then
-        check_baker_daemon
-          ~node
-          ~client
-          ~keys
-          ~what
-          ~included_in_block
-          ~oph
-          pool_file
+        check_baker_daemon ~node ~client ~keys ~what ~oph pool_file
       else (
         Log.info
           "SKIP (baker daemon): not exercised for the %s operation (head sits \
