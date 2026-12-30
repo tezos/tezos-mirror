@@ -37,8 +37,13 @@ type t
 
     If [require_authentication] is [true] (default [false]), the signer
     only accepts signing requests authenticated by one of its authorized
-    keys (see {!add_authorized_key}). *)
+    keys (see {!add_authorized_key}).
+
+    If [binary_source] is given, the executable is taken from it (see
+    {!Binary_source.resolve}). An explicit [path] takes precedence. *)
 val create :
+  ?binary_source:Binary_source.t ->
+  ?path:string ->
   ?name:string ->
   ?color:Log.Color.t ->
   ?event_pipe:string ->
@@ -80,8 +85,13 @@ val create :
 
     The allowed magic byte value for the signer can be specified with [magic_byte].
 
-    See {!create} for [require_authentication]. *)
+    See {!create} for [require_authentication].
+
+    If [binary_source] is given, the executable is taken from it (see
+    {!Binary_source.resolve}). An explicit [path] takes precedence. *)
 val init :
+  ?binary_source:Binary_source.t ->
+  ?path:string ->
   ?name:string ->
   ?color:Log.Color.t ->
   ?event_pipe:string ->

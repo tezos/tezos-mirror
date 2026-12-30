@@ -889,11 +889,12 @@ let enable_singleprocess =
   | Some "EXTENDED_VALIDATION_TESTS" -> true
   | _ -> false
 
-let create ?runner ?(path = Uses.path Constant.octez_node) ?name ?color
-    ?data_dir ?event_pipe ?net_addr ?net_port ?advertised_net_port ?metrics_addr
-    ?metrics_port ?(rpc_external = enable_external_rpc_process)
+let create ?runner ?binary_source ?path ?name ?color ?data_dir ?event_pipe
+    ?net_addr ?net_port ?advertised_net_port ?metrics_addr ?metrics_port
+    ?(rpc_external = enable_external_rpc_process)
     ?(rpc_host = Constant.default_host) ?rpc_port ?rpc_tls
     ?(allow_all_rpc = true) ?(max_active_rpc_connections = 500) arguments =
+  let path = Binary_source.resolve ?path ?binary_source Constant.octez_node in
   let name = match name with None -> fresh_name () | Some name -> name in
   let data_dir =
     match data_dir with None -> Temp.dir ?runner name | Some dir -> dir
@@ -1122,16 +1123,17 @@ let replay ?on_terminate ?event_level ?event_sections_levels ?(strict = false)
     node
     arguments
 
-let init ?runner ?path ?name ?env ?color ?data_dir ?event_pipe ?net_addr
-    ?net_port ?advertised_net_port ?metrics_addr ?metrics_port ?rpc_external
-    ?rpc_host ?rpc_port ?rpc_tls ?event_level ?event_sections_levels
-    ?patch_config ?snapshot arguments =
+let init ?runner ?binary_source ?path ?name ?env ?color ?data_dir ?event_pipe
+    ?net_addr ?net_port ?advertised_net_port ?metrics_addr ?metrics_port
+    ?rpc_external ?rpc_host ?rpc_port ?rpc_tls ?event_level
+    ?event_sections_levels ?patch_config ?snapshot arguments =
   let run_arguments, config_arguments =
     List.partition should_be_runlike_argument arguments
   in
   let node =
     create
       ?runner
+      ?binary_source
       ?path
       ?name
       ?color

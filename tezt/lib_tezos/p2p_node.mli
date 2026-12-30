@@ -74,8 +74,12 @@ val run :
     through some other means, your node will not listen.
 
     If [runner] is specified, the node will be spawned on this
-    runner using SSH. *)
+    runner using SSH.
+
+    If [binary_source] is given, the executable is taken from it (see
+    {!Binary_source.resolve}). An explicit [path] takes precedence. *)
 val create :
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?name:string ->
   ?color:Log.Color.t ->
@@ -94,8 +98,12 @@ val create :
 (** Initialize a P2P node.
 
     This {!create}s a node, runs {!run}, then waits for the P2P node to be ready,
-    and finally returns the P2P node. *)
+    and finally returns the P2P node.
+
+    If [binary_source] is given, the executable is taken from it (see
+    {!Binary_source.resolve}). An explicit [path] takes precedence. *)
 val init :
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?name:string ->
   ?color:Log.Color.t ->

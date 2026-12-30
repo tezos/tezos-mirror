@@ -57,6 +57,13 @@ module Uses : sig
   (** Get the path of a test dependency. *)
   val path : t -> string
 
+  (** Get the file name (basename of the path) of a test dependency.
+
+      Unlike {!path}, this does not record that the test uses the dependency.
+      It is meant to look up an executable with the same name in another
+      directory, such as a released Octez bundle. *)
+  val basename : t -> string
+
   (** Get the tag of a test dependency. *)
   val tag : t -> string
 

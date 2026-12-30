@@ -171,9 +171,13 @@ val extra_levels_for_old_baker : int
     node.
 
     If [extra_nodes] is specified, the baker will connect to multiple nodes for
-    improved fault resilience (EXPERIMENTAL). *)
+    improved fault resilience (EXPERIMENTAL).
+
+    If [binary_source] is given, the executable is taken from it (see
+    {!Binary_source.resolve}). An explicit [path] takes precedence. *)
 val create :
   ?runner:Runner.t ->
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?name:string ->
   ?color:Log.Color.t ->
@@ -214,9 +218,13 @@ val create :
     node.
 
     If [extra_nodes] is specified, the baker will connect to multiple nodes for
-    improved fault resilience (EXPERIMENTAL). *)
+    improved fault resilience (EXPERIMENTAL).
+
+    If [binary_source] is given, the executable is taken from it (see
+    {!Binary_source.resolve}). An explicit [path] takes precedence. *)
 val create_from_uris :
   ?runner:Runner.t ->
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?name:string ->
   ?color:Log.Color.t ->
@@ -280,10 +288,14 @@ val create_from_uris :
     RPC-only mode.
 
     If [extra_nodes] is specified, the baker will connect to multiple nodes for
-    improved fault resilience (EXPERIMENTAL). *)
+    improved fault resilience (EXPERIMENTAL).
+
+    If [binary_source] is given, the executable is taken from it (see
+    {!Binary_source.resolve}). An explicit [path] takes precedence. *)
 val init :
   ?env:string String_map.t ->
   ?runner:Runner.t ->
+  ?binary_source:Binary_source.t ->
   ?path:string ->
   ?name:string ->
   ?color:Log.Color.t ->
