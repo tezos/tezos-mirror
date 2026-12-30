@@ -23,11 +23,12 @@
      ([propagated]).
    - forging: the synchronous [octez-client bake for] path and, unless
      [daemon:false], the [octez-baker] daemon ([included_in_block]). Both must
-     drop the operation AND keep producing valid blocks -- an operation whose
-     APPLICATION aborts (e.g. a proof replay raising an Irmin exception) would
-     otherwise take the baker's own node down.
+     leave the operation out AND keep producing valid blocks -- an operation
+     whose APPLICATION aborts (e.g. a proof replay raising an Irmin exception)
+     would otherwise take the baker's own node down.
 
-   A final liveness check confirms the node is still responsive throughout.
+   The node is pinged after each simulation RPC, and a final liveness check
+   confirms it still answers RPCs at the end of the sequence.
 
    With [filter_off:true] the expectations are those of a node WITHOUT the
    filter under test: the operation must go through every stage a plugin

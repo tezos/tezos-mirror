@@ -6,11 +6,13 @@
 (*****************************************************************************)
 
 (** Shared, parametric checker for operations the protocol plugin is meant to
-    reject.
+    reject. *)
 
-    Such an operation is checked against every stage of the node pipeline where
-    the plugin may reject it. Each stage is a named parameter; the "allowed to
-    progress" ones default to [false] (expected REJECTED here):
+(** [check ~protocol ~node ~client ~keys ~what op] injects the manager
+    operation [op] in [node] through [client] and checks it against every
+    stage of the node pipeline where the plugin may reject it. Each stage is a
+    named parameter; the "allowed to progress" ones default to [false]
+    (expected REJECTED here):
 
     - [injectable] (defaults to [true]): the operation can be injected. Local
       injection uses the fast-path that bypasses [pre_filter], so an operation
@@ -22,7 +24,10 @@
       is not given, the reason of the refusal being then unchecked).
     - [propagated]: after a mempool flush (an empty block is baked to trigger
       it, so the operation is not consumed), [pre_filter] keeps the operation
-      [validated], so peers would gossip it. This is distinct from injectability:
+      [validated], so peers would gossip it. The mempool is read once the
+      prevalidator reports the flush as completed, which requires [node] to
+      emit the [prevalidator] events of level [info] (the default of
+      {!Node}). This is distinct from injectability:
       the fast-path can admit an operation that [pre_filter] later declines to
       propagate. Note operation validation does not replay PVM proofs, so some
       plugin rejections leave the operation propagated: those set
@@ -38,11 +43,19 @@
       exception).
     - [included_in_block]: the operation is forged into a block. When it is
       expected to be kept out, this is checked on BOTH baking paths -- the
-      synchronous [octez-client bake for] and the [octez-baker] daemon -- and
-      each path additionally asserts that the baker's own node keeps producing
-      valid blocks (an operation whose application aborts must never take the
-      node down). When it is expected to be included, [bake for] must include
-      it and the daemon stage is skipped.
+      synchronous [octez-client bake for] and the [octez-baker] daemon -- each
+      fed with an external pool holding exactly the operation. Each path also
+      asserts that the baker's own node survives (an operation whose
+      application aborts must never take the node down): [bake for] must
+      succeed and the node must switch to the one block it forges; under the
+      daemon the chain must advance by two levels, and every block the daemon
+      forged is inspected. Both paths fail if the baker reports that it could
+      not load the pool, since it then never saw the operation. An operation
+      absent from the blocks is reported as filtered only when the baker
+      itself says so (its [invalid_operation_filtered] event); otherwise it is
+      reported as merely not included, with a warning that the reason is
+      unchecked. When the operation is expected to be included, [bake for]
+      must include it and the daemon stage is skipped.
     - [daemon] (defaults to [true]): also run the [octez-baker] daemon stage.
       Before starting the daemon the head is baked up to wall-clock with
       real-timestamp [bake for]s (the chain is activated in the past and
@@ -53,7 +66,9 @@
       would still produce an enormous round. Set to [false] for setups whose
       head cannot be brought to wall-clock cheaply (e.g. many cycles baked with
       minimal timestamps push it far ahead); the synchronous [bake for] path
-      still exercises the same [operation_selection] gate.
+      still exercises the same [operation_selection] gate. A head that cannot
+      be brought close to wall-clock fails the stage with a message blaming the
+      test setup, not the operation.
 
     [filter_off] (defaults to [false]) characterises the problem BEFORE its
     filter exists. When [true], the expectations of the stages a plugin filter
@@ -90,9 +105,26 @@
 
     [op] must be a manager operation ([check] fails at once otherwise: the
     simulation and forging stages only know how to read manager operations).
-    It must be injectable and, on a clean mempool, be the only pending
-    operation (the checker forges from an external pool holding exactly it).
-    [keys] are the baker/delegate aliases used by both baking paths. *)
+    Unless [injectable] is [false], it must be, on a clean mempool, the only
+    pending operation (the checker forges from an external pool holding exactly
+    it).
+
+    [keys] are the baker/delegate aliases used by every bake of the checker
+    (the empty blocks, [bake for] and the daemon). Together they must hold
+    enough voting power to reach the consensus quorum on their own: no other
+    baker runs, so the chain would otherwise not advance and the forging
+    stages would fail for a reason unrelated to the operation.
+
+    [what] is a short description of the operation (e.g. ["dust stake"]),
+    only used to tell it apart in the logs and failure messages.
+
+    [protocol] is the protocol [node] runs; it is used to sign the operation
+    for the [preapply/operations] RPC.
+
+    The check leaves the chain a few levels higher (one empty block, one
+    [bake for] block and, with the daemon stage, the catch-up blocks and those
+    of the daemon), and the operation either included in a block or still
+    pending. *)
 val check :
   ?filter_off:bool ->
   ?injectable:bool ->
