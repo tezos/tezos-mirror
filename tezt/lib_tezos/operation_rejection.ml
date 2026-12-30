@@ -235,14 +235,12 @@ let check_client_bake ~node ~client ~keys ~what ~included_in_block ~oph
    untouched: the new head makes the prevalidator flush, so [pre_filter] runs on
    every pending operation. *)
 let bake_empty_block ~node ~client ~keys =
-  let empty_pool = Temp.file "empty_pool.json" in
-  write_file empty_pool ~contents:"[]" ;
-  let* level_before = Node.get_level node in
-  let* () =
-    Client.bake_for ~keys ~ignore_node_mempool:true ~mempool:empty_pool client
-  in
-  let* (_ : int) = Node.wait_for_level node (level_before + 1) in
-  Lwt.return_unit
+  Client.bake_for_and_wait
+    ~node
+    ~keys
+    ~ignore_node_mempool:true
+    ~mempool:(Client.empty_mempool_file ())
+    client
 
 (* Stage: propagation -- would peers gossip the operation? An empty block is
    baked so that the mempool is flushed on a new head and [pre_filter] runs
@@ -300,8 +298,7 @@ let check_baker_daemon ~node ~client ~keys ~what ~included_in_block ~oph
      round when the activation was recent (see the [~timestamp] the daemon-
      enabled tests pass), which is why this must be paired with such an
      activation. We bake empty blocks so the pending operation is untouched. *)
-  let empty_pool = Temp.file "empty_pool.json" in
-  write_file empty_pool ~contents:"[]" ;
+  let empty_pool = Client.empty_mempool_file () in
   let head_lag_s () =
     let* header = Client.RPC.call client @@ RPC.get_chain_block_header () in
     let ts = JSON.(header |-> "timestamp" |> as_string) in
