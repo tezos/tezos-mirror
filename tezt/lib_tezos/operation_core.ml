@@ -53,6 +53,8 @@ let make ~branch ?signer ~kind contents =
 
 let json t = `O [("branch", Ezjsonm.string t.branch); ("contents", t.contents)]
 
+let kind t = t.kind
+
 let json_of_int n = Ezjsonm.int n
 
 let raw ?protocol t client =
