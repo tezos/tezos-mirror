@@ -8,39 +8,50 @@
 (** Shared, parametric checker for operations the protocol plugin is meant to
     reject. *)
 
+(** What is expected of a stage that either accepts the operation or rejects
+    it with an error:
+    - [Accepted]: the stage lets the operation through;
+    - [Rejected error]: the stage rejects the operation, and what it reports
+      matches [error]. The reason is part of the expectation on purpose: a
+      rejection for an unrelated reason (fees, gas, a counter, a malformed
+      input) does not pass for the one under test. *)
+type expectation = Accepted | Rejected of rex
+
 (** [check ~protocol ~node ~client ~keys ~what op] injects the manager
     operation [op] in [node] through [client] and checks it against every
     stage of the node pipeline where the plugin may reject it. Each stage is a
-    named parameter; the "allowed to progress" ones default to [false]
-    (expected REJECTED here):
+    named parameter. Those of type {!expectation} default to [Accepted]; the
+    boolean ones, [propagated] and [included_in_block], default to [false]
+    (expected STOPPED here):
 
-    - [injectable] (defaults to [true]): the operation can be injected. Local
-      injection uses the fast-path that bypasses [pre_filter], so an operation
-      the plugin would not propagate is still typically injectable; only an
-      operation refused by operation validation itself is not. When [false], the
-      injection is asserted to fail and no further stage is checked;
-      [injection_error] optionally asserts that the error printed by the
-      refused injection matches a given message (a warning is logged when it
-      is not given, the reason of the refusal being then unchecked).
+    - [injection] (defaults to [Accepted]): the operation can be injected.
+      Local injection uses the fast-path that bypasses [pre_filter], so an
+      operation the plugin would not propagate is still typically injectable;
+      only an operation refused by operation validation itself is not. With
+      [Rejected error], the injection is asserted to fail with an error
+      matching [error] (searched in what the injection RPC prints), and no
+      further stage is checked.
     - [propagated]: after a mempool flush (an empty block is baked to trigger
       it, so the operation is not consumed), [pre_filter] keeps the operation
       [validated], so peers would gossip it. The mempool is read once the
       prevalidator reports the flush as completed, which requires [node] to
       emit the [prevalidator] events of level [info] (the default of
-      {!Node}). This is distinct from injectability:
-      the fast-path can admit an operation that [pre_filter] later declines to
+      {!Node}). This is distinct from injection: the fast-path can admit an operation that [pre_filter] later declines to
       propagate. Note operation validation does not replay PVM proofs, so some
       plugin rejections leave the operation propagated: those set
       [propagated:true].
-    - [passes_simulation]: the [run_operation] and [simulate_operation] RPCs
-      (used by the client to simulate an operation before injection, both going
-      through the plugin's simulation hook) accept the operation.
-    - [passes_preapply_operations]: the [preapply/operations] RPC accepts the
-      operation. Unlike the two above, it applies with the protocol directly,
-      with no plugin hook, so an operation the plugin rejects at simulation may
-      still apply cleanly here (e.g. a dust stake, valid for the protocol but
-      minting no pseudotoken) or abort here (e.g. a proof replay raising an
-      exception).
+    - [simulation] (defaults to [Accepted]): what the [run_operation] and
+      [simulate_operation] RPCs (used by the client to simulate an operation
+      before injection, both going through the plugin's simulation hook) do of
+      the operation. Such an RPC is deemed to reject it on any non-200 answer
+      and on any application that is not [applied]; with [Rejected error],
+      the body of the answer of both RPCs must then match [error].
+    - [preapply] (defaults to [Accepted]): the same for the
+      [preapply/operations] RPC. Unlike the two above, it applies with the
+      protocol directly, with no plugin hook, so an operation the plugin
+      rejects at simulation may still apply cleanly here (e.g. a dust stake,
+      valid for the protocol but minting no pseudotoken) or abort here (e.g. a
+      proof replay raising an exception).
     - [included_in_block]: the operation is forged into a block. When it is
       expected to be kept out, this is checked on the synchronous
       [octez-client bake for] path and, with [daemon:true], on the
@@ -80,16 +91,16 @@
     [filter_off] (defaults to [false]) characterises the problem BEFORE its
     filter exists. When [true], the expectations of the stages a plugin filter
     acts on are overridden to "allowed to progress", whatever the caller
-    wrote: the operation must be [propagated], pass the simulation RPCs
-    ([passes_simulation]) and be included in a block by [bake for]
-    ([included_in_block]). It does not touch [injectable] nor
-    [passes_preapply_operations], which do not go through a plugin filter (an
-    operation refused by operation validation, or whose application by the
-    protocol fails, is so with or without the filter): these keep the value
-    the caller gave. As a consequence of the overridden expectations,
-    [simulation_error] is ignored and the daemon stage is skipped (the
-    operation is consumed by [bake for]), whatever [daemon] says. A warning is
-    logged, nothing else distinguishes such a run. The intended workflow is:
+    wrote: [propagated] becomes [true], [simulation] becomes [Accepted] (the
+    error of a [Rejected] is then not looked at) and [included_in_block]
+    becomes [true]. It does not touch [injection] nor [preapply], which do
+    not go through a plugin filter (an operation refused by operation
+    validation, or whose application by the protocol fails, is so with or
+    without the filter): these keep the value the caller gave. As a
+    consequence of [included_in_block] being overridden, the daemon stage is
+    skipped (the operation is consumed by [bake for]), whatever [daemon]
+    says. A warning is logged, nothing else distinguishes such a run. The
+    intended workflow is:
 
     + write the test with [~filter_off:true] and the final expectations: it
       passes on a node without the filter, which shows the operation goes
@@ -99,20 +110,9 @@
     + remove [~filter_off:true]: the test passes again and now characterises
       the expected behaviour, stage by stage.
 
-    [simulation_error] optionally asserts that the [run_operation] /
-    [simulate_operation] rejection body matches a given message (ignored when
-    [passes_simulation] is [true]). [preapply_error] does the same for the
-    [preapply/operations] rejection body (ignored when
-    [passes_preapply_operations] is [true]). These RPCs are deemed to reject
-    the operation on any non-200 answer and on any application that is not
-    [applied], whatever the reason: without the corresponding matcher, a
-    rejection unrelated to the filter under test (fees, gas, a malformed
-    input) is accepted as well, and a warning says that the reason was not
-    checked.
-
     [op] must be a manager operation ([check] fails at once otherwise: the
     simulation and forging stages only know how to read manager operations).
-    Unless [injectable] is [false], it must be, on a clean mempool, the only
+    Unless [injection] is [Rejected _], it must be, on a clean mempool, the only
     pending operation (the checker forges from an external pool holding exactly
     it).
 
@@ -134,15 +134,12 @@
     pending. *)
 val check :
   ?filter_off:bool ->
-  ?injectable:bool ->
+  ?injection:expectation ->
   ?propagated:bool ->
-  ?passes_simulation:bool ->
-  ?passes_preapply_operations:bool ->
+  ?simulation:expectation ->
+  ?preapply:expectation ->
   ?included_in_block:bool ->
   ?daemon:bool ->
-  ?injection_error:rex ->
-  ?simulation_error:rex ->
-  ?preapply_error:rex ->
   protocol:Protocol.t ->
   node:Node.t ->
   client:Client.t ->

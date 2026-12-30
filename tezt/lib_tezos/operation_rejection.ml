@@ -8,15 +8,14 @@
 (* Parametric checker shared by every test that exercises an operation the
    protocol plugin is meant to reject. The plugin may reject such operations at
    several stages of the node pipeline; each stage is asserted here against a
-   named expectation (see the [.mli]), the "allowed to progress" ones defaulting
-   to "rejected".
+   named expectation (see the [.mli]).
 
    The stages, in the order they are checked:
 
-   - injection: can the operation be injected at all ([injectable]).
+   - injection: can the operation be injected at all ([injection]).
    - simulation on top of head: the [run_operation] and [simulate_operation]
-     RPCs ([passes_simulation]) and the [preapply/operations] RPC
-     ([passes_preapply_operations]). After each such RPC the node is pinged to
+     RPCs ([simulation]) and the [preapply/operations] RPC ([preapply]). After
+     each such RPC the node is pinged to
      confirm handling the operation did not crash it.
    - propagation: after a mempool flush (triggered by baking an empty block),
      would [pre_filter] keep the operation [validated] so peers gossip it
@@ -33,6 +32,8 @@
    With [filter_off:true] the expectations are those of a node WITHOUT the
    filter under test: the operation must go through every stage a plugin
    filter acts on. See the [.mli]. *)
+
+type expectation = Accepted | Rejected of rex
 
 (* Build an external operations pool holding exactly the pending operation
    [oph], in the [{branch; contents; signature}] shape both the client's
@@ -118,16 +119,15 @@ let response_rejects (response : JSON.t RPC_core.response) =
   (not (body =~ rex {re|"status":\s*"applied"|re}))
   || body =~ rex {re|"status":\s*"(failed|backtracked|skipped)"|re}
 
-(* Run one apply-on-head [rpc] and assert [passes] against the outcome. [rpc_name]
-   labels it; [error] optionally checks the rejection body. Without [error],
-   an expected rejection is accepted whatever its reason (any non-200 answer,
-   any failed application), which is said in the log. *)
-let check_apply_rpc ~node ~what ~rpc_name ~passes ?error rpc =
+(* Run one apply-on-head [rpc] and assert [expected] against the outcome.
+   [rpc_name] labels it. An expected rejection must come with the expected
+   error in the body of the answer. *)
+let check_apply_rpc ~node ~what ~rpc_name ~expected rpc =
   let* response = Node.RPC.call_json node rpc in
   let body = JSON.encode response.body in
   let rejected = response_rejects response in
-  if passes then
-    if rejected then
+  (match (expected, rejected) with
+  | Accepted, true ->
       Test.fail
         "Expected the %s operation to pass %s, but it was rejected (HTTP %d): \
          %s"
@@ -135,38 +135,31 @@ let check_apply_rpc ~node ~what ~rpc_name ~passes ?error rpc =
         rpc_name
         response.code
         body
-    else Log.info "OK (%s): the %s operation passes." rpc_name what
-  else if not rejected then
-    Test.fail
-      "Expected the %s operation to be rejected by %s, but it passed (HTTP \
-       %d): %s"
-      what
-      rpc_name
-      response.code
-      body
-  else (
-    (match error with
-    | Some rex_ ->
-        if not (body =~ rex_) then
-          Test.fail
-            "The %s operation was rejected by %s (HTTP %d) but the error did \
-             not match the expected message. body: %s"
-            what
-            rpc_name
-            response.code
-            body
-    | None ->
-        Log.warn
-          "No expected error given for %s: the reason why the %s operation is \
-           rejected (HTTP %d) is NOT checked."
-          rpc_name
+  | Accepted, false ->
+      Log.info "OK (%s): the %s operation passes." rpc_name what
+  | Rejected _, false ->
+      Test.fail
+        "Expected the %s operation to be rejected by %s, but it passed (HTTP \
+         %d): %s"
+        what
+        rpc_name
+        response.code
+        body
+  | Rejected error, true ->
+      if not (body =~ error) then
+        Test.fail
+          "The %s operation was rejected by %s (HTTP %d) but the error did not \
+           match the expected message. body: %s"
           what
-          response.code) ;
-    Log.info
-      "OK (%s): the %s operation is rejected (HTTP %d)."
-      rpc_name
-      what
-      response.code) ;
+          rpc_name
+          response.code
+          body ;
+      Log.info
+        "OK (%s): the %s operation is rejected with the expected error (HTTP \
+         %d)."
+        rpc_name
+        what
+        response.code) ;
   (* The RPC returned; make sure it did not take the node down with it. *)
   assert_responsive ~node ~what ~stage:rpc_name
 
@@ -175,9 +168,8 @@ let check_apply_rpc ~node ~what ~rpc_name ~passes ?error rpc =
    through the plugin's simulation hook; [preapply/operations] applies with the
    protocol directly (no plugin hook), so an operation the plugin rejects at
    simulation may still be a clean -- or a genuinely aborting -- application
-   here: hence a separate [passes_preapply_operations] expectation. *)
-let check_simulation ~protocol ~node ~client ~what ?simulation_error
-    ?preapply_error ~passes_simulation ~passes_preapply_operations op =
+   here: hence a separate [preapply] expectation. *)
+let check_simulation ~protocol ~node ~client ~what ~simulation ~preapply op =
   let* run_input = Operation.make_run_operation_input op client in
   (* [run_operation] and [simulate_operation] share the same input and output;
      [simulate_operation] merely projects gas to a future block. *)
@@ -186,8 +178,7 @@ let check_simulation ~protocol ~node ~client ~what ?simulation_error
       ~node
       ~what
       ~rpc_name:"run_operation"
-      ~passes:passes_simulation
-      ?error:simulation_error
+      ~expected:simulation
       (RPC.post_chain_block_helpers_scripts_run_operation (Data run_input))
   in
   let* () =
@@ -195,8 +186,7 @@ let check_simulation ~protocol ~node ~client ~what ?simulation_error
       ~node
       ~what
       ~rpc_name:"simulate_operation"
-      ~passes:passes_simulation
-      ?error:simulation_error
+      ~expected:simulation
       (RPC.post_chain_block_helpers_scripts_simulate_operation
          ~data:(Data run_input)
          ())
@@ -209,8 +199,7 @@ let check_simulation ~protocol ~node ~client ~what ?simulation_error
     ~node
     ~what
     ~rpc_name:"preapply/operations"
-    ~passes:passes_preapply_operations
-    ?error:preapply_error
+    ~expected:preapply
     (RPC.post_chain_block_helpers_preapply_operations
        ~data:(Data (`A [preapply_input]))
        ())
@@ -600,18 +589,40 @@ let check_baker_daemon ~node ~client ~keys ~what ~oph pool_file =
   log_not_included ~stage:"baker daemon" ~what ~oph ~filtered:!filtered ;
   Lwt.return_unit
 
-let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
-    ?(passes_simulation = false) ?(passes_preapply_operations = false)
-    ?(included_in_block = false) ?(daemon = false) ?injection_error
-    ?simulation_error ?preapply_error ~protocol ~node ~client ~keys ~what op =
+(* Stage: an injection expected to be refused. [Operation.inject] is not used
+   here: without [~error] it first waits for the prevalidator to complete the
+   injection request, which never happens for a refused injection. The
+   injection RPC is spawned instead and its failure is checked on the process
+   itself, so that an accepted injection fails the test. *)
+let check_refused_injection ~client ~what ~error op =
+  let* runnable = Operation.spawn_inject op client in
+  let process = runnable.Runnable.value in
+  let* status = Process.wait process in
+  (match status with
+  | WEXITED 0 ->
+      Test.fail
+        "Expected the %s operation to be refused at injection, but it was \
+         accepted."
+        what
+  | WEXITED _ | WSIGNALED _ | WSTOPPED _ -> ()) ;
+  let* () = Process.check_error ~msg:error process in
+  Log.info
+    "OK (injection): the %s operation is refused at injection with the \
+     expected error."
+    what ;
+  Lwt.return_unit
+
+let check ?(filter_off = false) ?(injection = Accepted) ?(propagated = false)
+    ?(simulation = Accepted) ?(preapply = Accepted) ?(included_in_block = false)
+    ?(daemon = false) ~protocol ~node ~client ~keys ~what op =
   (* Without the filter under test, the stages a plugin filter acts on let the
      operation through: their expectations are overridden to "allowed to
-     progress". [injectable] and [passes_preapply_operations] are left as the
-     caller wrote them: operation validation and the application by the
-     protocol do not depend on a plugin filter, so an operation they refuse is
-     refused with or without it. *)
+     progress". [injection] and [preapply] are left as the caller wrote them:
+     operation validation and the application by the protocol do not depend on
+     a plugin filter, so an operation they refuse is refused with or without
+     it. *)
   let propagated = filter_off || propagated in
-  let passes_simulation = filter_off || passes_simulation in
+  let simulation = if filter_off then Accepted else simulation in
   let included_in_block = filter_off || included_in_block in
   (* Only manager operations are supported: the simulation stage reads the
      [status] of a manager operation result and the forging stages look the
@@ -631,36 +642,19 @@ let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
        included in a block by 'bake for'. Remove [~filter_off:true] once the \
        filter is implemented."
       what ;
-  (* (1) Injectability -- can the operation be injected at all? Local injection
+  (* (1) Injection -- can the operation be injected at all? Local injection
      uses the fast-path that bypasses [pre_filter], so an operation the plugin
      would not gossip is still typically injectable; but an operation refused by
-     operation validation itself is not. When it is not injectable there is
-     nothing downstream to check, so we assert the failure and stop.
-
-     [Operation.inject] is not used here: without [~error] it first waits for
-     the prevalidator to complete the injection request, which never happens
-     for a refused injection. The injection RPC is spawned instead and its
-     failure is checked on the process itself, so that an accepted injection
-     fails the test. *)
-  if not injectable then (
-    if Option.is_none injection_error then
-      Log.warn
-        "No [injection_error] given: the reason why the %s operation is \
-         refused at injection is NOT checked."
-        what ;
-    let* runnable = Operation.spawn_inject op client in
-    let process = runnable.Runnable.value in
-    let* status = Process.wait process in
-    (match status with
-    | WEXITED 0 ->
-        Test.fail
-          "Expected the %s operation to be refused at injection, but it was \
-           accepted."
-          what
-    | WEXITED _ | WSIGNALED _ | WSTOPPED _ -> ()) ;
-    let* () = Process.check_error ?msg:injection_error process in
-    Log.info "OK (injection): the %s operation is refused at injection." what ;
-    Lwt.return_unit)
+     operation validation itself is not. When it is expected to be refused there
+     is nothing downstream to check, so we assert the failure and stop. *)
+  let* injected =
+    match injection with
+    | Accepted -> Lwt.return_true
+    | Rejected error ->
+        let* () = check_refused_injection ~client ~what ~error op in
+        Lwt.return_false
+  in
+  if not injected then Lwt.return_unit
   else
     let* (`OpHash oph) = Operation.inject op client in
     let* mempool = Mempool.get_mempool client in
@@ -676,16 +670,7 @@ let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
     Log.info "OK (injection): the %s operation %s was injected." what oph ;
     (* (2) Simulation / preapply on top of head. *)
     let* () =
-      check_simulation
-        ~protocol
-        ~node
-        ~client
-        ~what
-        ?simulation_error
-        ?preapply_error
-        ~passes_simulation
-        ~passes_preapply_operations
-        op
+      check_simulation ~protocol ~node ~client ~what ~simulation ~preapply op
     in
     (* Snapshot the pool before any bake consumes or the flush reclassifies it. *)
     let* pool_file, pool_len = write_operations_pool ~oph client in

@@ -48,8 +48,6 @@ let test_valid_operation_passes =
   in
   Operation_rejection.check
     ~propagated:true
-    ~passes_simulation:true
-    ~passes_preapply_operations:true
     ~included_in_block:true
     ~protocol
     ~node
@@ -75,8 +73,8 @@ let test_refused_at_injection =
       client
   in
   Operation_rejection.check
-    ~injectable:false
-    ~injection_error:(rex "The operation signature is invalid")
+    ~injection:
+      (Operation_rejection.Rejected (rex "The operation signature is invalid"))
     ~protocol
     ~node
     ~client
@@ -104,8 +102,6 @@ let test_zero_fee_not_propagated_nor_included =
   in
   Operation_rejection.check
     ~propagated:false
-    ~passes_simulation:true
-    ~passes_preapply_operations:true
     ~included_in_block:false
     ~daemon:true
     ~protocol
