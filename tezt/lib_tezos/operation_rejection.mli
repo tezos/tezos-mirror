@@ -56,15 +56,22 @@
       still exercises the same [operation_selection] gate.
 
     [filter_off] (defaults to [false]) characterises the problem BEFORE its
-    filter exists. When [true], every expectation above is overridden to
-    "allowed to progress": the operation must be injectable, propagated, pass
-    the simulation and preapply RPCs and be included in a block by [bake for]
-    (the daemon stage is skipped, the operation being consumed by then). The
-    intended workflow is:
+    filter exists. When [true], the expectations of the stages a plugin filter
+    acts on are overridden to "allowed to progress", whatever the caller
+    wrote: the operation must be [propagated], pass the simulation RPCs
+    ([passes_simulation]) and be included in a block by [bake for]
+    ([included_in_block]). It does not touch [injectable] nor
+    [passes_preapply_operations], which do not go through a plugin filter (an
+    operation refused by operation validation, or whose application by the
+    protocol fails, is so with or without the filter): these keep the value
+    the caller gave. As a consequence of the overridden expectations,
+    [simulation_error] is ignored and the daemon stage is skipped (the
+    operation is consumed by [bake for]), whatever [daemon] says. A warning is
+    logged, nothing else distinguishes such a run. The intended workflow is:
 
     + write the test with [~filter_off:true] and the final expectations: it
       passes on a node without the filter, which shows the operation goes
-      through;
+      through the stages the filter is meant to act on;
     + implement the filter: the test now fails, at the first stage the filter
       acts on;
     + remove [~filter_off:true]: the test passes again and now characterises

@@ -30,8 +30,8 @@
    A final liveness check confirms the node is still responsive throughout.
 
    With [filter_off:true] the expectations are those of a node WITHOUT the
-   filter under test: the operation must go through every stage. See the
-   [.mli]. *)
+   filter under test: the operation must go through every stage a plugin
+   filter acts on. See the [.mli]. *)
 
 (* Build an external operations pool holding exactly the pending operation
    [oph], in the [{branch; contents; signature}] shape both the client's
@@ -618,12 +618,14 @@ let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
     ?(passes_simulation = false) ?(passes_preapply_operations = false)
     ?(included_in_block = false) ?(daemon = true) ?injection_error
     ?simulation_error ?preapply_error ~protocol ~node ~client ~keys ~what op =
-  (* Without the filter under test nothing stops the operation: every stage
-     expectation is overridden to "allowed to progress". *)
-  let injectable = filter_off || injectable in
+  (* Without the filter under test, the stages a plugin filter acts on let the
+     operation through: their expectations are overridden to "allowed to
+     progress". [injectable] and [passes_preapply_operations] are left as the
+     caller wrote them: operation validation and the application by the
+     protocol do not depend on a plugin filter, so an operation they refuse is
+     refused with or without it. *)
   let propagated = filter_off || propagated in
   let passes_simulation = filter_off || passes_simulation in
-  let passes_preapply_operations = filter_off || passes_preapply_operations in
   let included_in_block = filter_off || included_in_block in
   (* Only manager operations are supported: the simulation stage reads the
      [status] of a manager operation result and the forging stages look the
@@ -639,8 +641,9 @@ let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
   if filter_off then
     Log.warn
       "filter_off: characterising the %s operation WITHOUT its filter; it is \
-       expected to pass every stage and to be included in a block. Remove \
-       [~filter_off:true] once the filter is implemented."
+       expected to be propagated, to pass the simulation RPCs and to be \
+       included in a block by 'bake for'. Remove [~filter_off:true] once the \
+       filter is implemented."
       what ;
   (* (1) Injectability -- can the operation be injected at all? Local injection
      uses the fast-path that bypasses [pre_filter], so an operation the plugin
