@@ -16,7 +16,10 @@
       injection uses the fast-path that bypasses [pre_filter], so an operation
       the plugin would not propagate is still typically injectable; only an
       operation refused by operation validation itself is not. When [false], the
-      injection is asserted to fail and no further stage is checked.
+      injection is asserted to fail and no further stage is checked;
+      [injection_error] optionally asserts that the error printed by the
+      refused injection matches a given message (a warning is logged when it
+      is not given, the reason of the refusal being then unchecked).
     - [propagated]: after a mempool flush (an empty block is baked to trigger
       it, so the operation is not consumed), [pre_filter] keeps the operation
       [validated], so peers would gossip it. This is distinct from injectability:
@@ -82,6 +85,7 @@ val check :
   ?passes_preapply_operations:bool ->
   ?included_in_block:bool ->
   ?daemon:bool ->
+  ?injection_error:rex ->
   ?simulation_error:rex ->
   protocol:Protocol.t ->
   node:Node.t ->

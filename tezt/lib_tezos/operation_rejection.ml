@@ -398,8 +398,8 @@ let check_baker_daemon ~node ~client ~keys ~what ~included_in_block ~oph
 
 let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
     ?(passes_simulation = false) ?(passes_preapply_operations = false)
-    ?(included_in_block = false) ?(daemon = true) ?simulation_error ~protocol
-    ~node ~client ~keys ~what op =
+    ?(included_in_block = false) ?(daemon = true) ?injection_error
+    ?simulation_error ~protocol ~node ~client ~keys ~what op =
   (* Without the filter under test nothing stops the operation: every stage
      expectation is overridden to "allowed to progress". *)
   let injectable = filter_off || injectable in
@@ -417,18 +417,30 @@ let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
      uses the fast-path that bypasses [pre_filter], so an operation the plugin
      would not gossip is still typically injectable; but an operation refused by
      operation validation itself is not. When it is not injectable there is
-     nothing downstream to check, so we assert the failure and stop. *)
+     nothing downstream to check, so we assert the failure and stop.
+
+     [Operation.inject] is not used here: without [~error] it first waits for
+     the prevalidator to complete the injection request, which never happens
+     for a refused injection. The injection RPC is spawned instead and its
+     failure is checked on the process itself, so that an accepted injection
+     fails the test. *)
   if not injectable then (
-    let* () =
-      Lwt.catch
-        (fun () ->
-          let* _ = Operation.inject op client in
-          Test.fail
-            "Expected the %s operation to be refused at injection, but it was \
-             accepted."
-            what)
-        (fun _exn -> Lwt.return_unit)
-    in
+    if Option.is_none injection_error then
+      Log.warn
+        "No [injection_error] given: the reason why the %s operation is \
+         refused at injection is NOT checked."
+        what ;
+    let* runnable = Operation.spawn_inject op client in
+    let process = runnable.Runnable.value in
+    let* status = Process.wait process in
+    (match status with
+    | WEXITED 0 ->
+        Test.fail
+          "Expected the %s operation to be refused at injection, but it was \
+           accepted."
+          what
+    | WEXITED _ | WSIGNALED _ | WSTOPPED _ -> ()) ;
+    let* () = Process.check_error ?msg:injection_error process in
     Log.info "OK (injection): the %s operation is refused at injection." what ;
     Lwt.return_unit)
   else
