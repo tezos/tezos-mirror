@@ -194,6 +194,7 @@ let register_protocol_tests_that_use_supports_correctly () =
   Nonce_seed_revelation.register ~protocols ;
   Normalize.register ~protocols ;
   Operations_liveness.register ~protocols ;
+  Operation_rejection_test.register ~protocols ;
   Operation_size.register ~protocols ;
   Operation_size_and_gas.register ~protocols ;
   Order_in_top_level.register ~protocols ;
