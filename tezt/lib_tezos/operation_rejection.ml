@@ -432,6 +432,19 @@ let check_propagation ~node ~client ~keys ~what ~propagated ~oph =
        else "is no longer 'validated' (not gossiped)") ;
   Lwt.return_unit
 
+(* The level of the head, read from the node itself rather than from the
+   events Tezt has processed so far. *)
+let head_level client =
+  let* header = Client.RPC.call client @@ RPC.get_chain_block_header () in
+  Lwt.return JSON.(header |-> "level" |> as_int)
+
+(* How long the baker daemon is given to forge two blocks. *)
+let daemon_timeout = 90.
+
+(* How far ahead of wall-clock the head may be when the daemon starts: the
+   daemon has to wait that long before its first bake. *)
+let max_head_advance = 30.
+
 (* Stage: the [octez-baker] daemon path. Feed the daemon the same external pool
    and require the chain to keep advancing (the node survives) while the
    operation is kept out of / kept in every block it forges. *)
@@ -444,7 +457,10 @@ let check_baker_daemon ~node ~client ~keys ~what ~included_in_block ~oph
      (non-minimal) timestamp jumps the head to ~now -- but only lands at a small
      round when the activation was recent (see the [~timestamp] the daemon-
      enabled tests pass), which is why this must be paired with such an
-     activation. We bake empty blocks so the pending operation is untouched. *)
+     activation. We bake empty blocks so the pending operation is untouched.
+     A head that cannot be brought close to wall-clock is a problem of the
+     test setup: it fails here, with a message that says so, rather than as a
+     daemon that does not bake. *)
   let empty_pool = Client.empty_mempool_file () in
   let head_lag_s () =
     let* header = Client.RPC.call client @@ RPC.get_chain_block_header () in
@@ -456,29 +472,48 @@ let check_baker_daemon ~node ~client ~keys ~what ~included_in_block ~oph
   in
   let rec catch_up n =
     let* lag = head_lag_s () in
-    if lag > 2. && n < 20 then
-      let* () =
-        Client.bake_for
-          ~minimal_timestamp:false
-          ~keys
-          ~ignore_node_mempool:true
-          ~mempool:empty_pool
-          client
-      in
-      catch_up (n + 1)
+    if lag > 2. then
+      if n >= 20 then
+        Test.fail
+          "Baker daemon stage, test setup: the head still lags wall-clock by \
+           %.1fs after %d blocks baked at the real timestamp. This is \
+           unrelated to the %s operation: activate the chain only a little in \
+           the past, or pass [~daemon:false]."
+          lag
+          n
+          what
+      else
+        let* () =
+          Client.bake_for_and_wait
+            ~node
+            ~minimal_timestamp:false
+            ~keys
+            ~ignore_node_mempool:true
+            ~mempool:empty_pool
+            client
+        in
+        catch_up (n + 1)
+    else if lag < -.max_head_advance then
+      Test.fail
+        "Baker daemon stage, test setup: the head is %.1fs ahead of \
+         wall-clock, so a live daemon would not bake in the test window. This \
+         is unrelated to the %s operation: bake fewer blocks with minimal \
+         timestamps before the check, or pass [~daemon:false]."
+        (-.lag)
+        what
     else (
       Log.info
-        "OK (daemon setup): head caught up to wall-clock (lag %.1fs) after %d \
+        "OK (daemon setup): head is close to wall-clock (lag %.1fs) after %d \
          blocks."
         lag
         n ;
       Lwt.return_unit)
   in
   let* () = catch_up 0 in
-  let* start_level = Node.get_level node in
-  let* baker =
-    Agnostic_baker.init
-      ~event_level:`Notice
+  let* start_level = head_level client in
+  let* () = Node.wait_for_ready node in
+  let baker =
+    Agnostic_baker.create
       ~delegates:keys
         (* The node may run in private mode and lag the just-rebuilt binaries;
            the daemon must not refuse to start over a node-version mismatch. *)
@@ -487,37 +522,65 @@ let check_baker_daemon ~node ~client ~keys ~what ~included_in_block ~oph
       node
       client
   in
-  let target = start_level + 2 in
-  let advanced =
-    let* l = Node.wait_for_level node target in
-    Lwt.return (`Advanced l)
-  in
-  let timeout =
-    let* () = Lwt_unix.sleep 90. in
-    Lwt.return `Stuck
-  in
-  let* reached_level =
-    let* result = Lwt.pick [advanced; timeout] in
-    match result with
-    | `Advanced l -> Lwt.return l
-    | `Stuck ->
+  (* Watch, from before the daemon starts, what it says of the pool and of the
+     operation. *)
+  let pool_failure = ref None in
+  let filtered = ref false in
+  Agnostic_baker.on_event baker (fun {name; value; _} ->
+      if
+        List.exists
+          (fun (event, _message) -> name = event ^ ".v0")
+          pool_load_failures
+      then pool_failure := Some (name ^ ": " ^ JSON.encode value)
+      else if
+        name = "invalid_operation_filtered.v0"
+        && JSON.(value |-> "op" |> as_string_opt) = Some oph
+      then filtered := true) ;
+  let check_pool_loaded () =
+    Option.iter
+      (fun failure ->
         Test.fail
-          "The baker daemon did not advance the chain to level %d within 90s. \
-           The %s operation %s must not take the baker's node down nor lock it \
-           on an un-appliable proposal."
-          target
+          "The baker daemon could not load the operations pool %s (%s): it \
+           never saw the %s operation %s, so this stage says nothing."
+          pool_file
+          failure
           what
-          oph
+          oph)
+      !pool_failure
+  in
+  let* () = Agnostic_baker.run ~event_level:`Notice baker in
+  let* () = Agnostic_baker.wait_for_ready baker in
+  let target = start_level + 2 in
+  let* (_ : int) =
+    with_timeout
+      daemon_timeout
+      (Node.wait_for_level node target)
+      ~on_timeout:(fun () ->
+        check_pool_loaded () ;
+        Test.fail
+          "The baker daemon did not advance the chain to level %d within \
+           %.0fs, fed with a pool holding the %s operation %s. Either the \
+           operation took the baker's node down or locked the baker on a \
+           proposal that cannot be applied, or the daemon could not schedule a \
+           bake in that time (head too far from wall-clock, not enough voting \
+           power in [keys]): see the logs of the baker."
+          target
+          daemon_timeout
+          what
+          oph)
   in
   let* () = Agnostic_baker.terminate baker in
-  (* Inspect every block the daemon forged. *)
+  check_pool_loaded () ;
+  (* Inspect every block the daemon forged, up to the head it left behind:
+     it may have forged more than the two blocks waited for. *)
+  let* last_level = head_level client in
   let rec scan level found =
     if level <= start_level then Lwt.return found
     else
       let* ops = manager_operation_hashes ~block:(string_of_int level) client in
       scan (level - 1) (found || List.mem oph ops)
   in
-  let* included = scan reached_level false in
+  let* included = scan last_level false in
   if included_in_block && not included then
     Test.fail
       "Expected the baker daemon to include the %s operation %s in a block \
@@ -525,22 +588,30 @@ let check_baker_daemon ~node ~client ~keys ~what ~included_in_block ~oph
       what
       oph
       (start_level + 1)
-      reached_level
+      last_level
   else if (not included_in_block) && included then
     Test.fail
       "The baker daemon included the %s operation %s in a block (levels \
-       %d..%d); the plugin should have dropped it at forging."
+       %d..%d); it was expected to be left out."
       what
       oph
       (start_level + 1)
-      reached_level ;
-  Log.info
-    "OK (baker daemon): the chain advanced to level %d and the %s operation %s \
-     was %s."
-    reached_level
-    what
-    oph
-    (if included_in_block then "included" else "kept out of every block") ;
+      last_level ;
+  if included_in_block then
+    Log.info
+      "OK (baker daemon): the chain advanced to level %d and the %s operation \
+       %s was included."
+      last_level
+      what
+      oph
+  else (
+    Log.info
+      "OK (baker daemon): the chain advanced to level %d without the %s \
+       operation %s in any block."
+      last_level
+      what
+      oph ;
+    log_not_included ~stage:"baker daemon" ~what ~oph ~filtered:!filtered) ;
   Lwt.return_unit
 
 let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
