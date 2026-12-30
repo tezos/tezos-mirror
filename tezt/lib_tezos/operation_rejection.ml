@@ -21,8 +21,8 @@
    - propagation: after a mempool flush (triggered by baking an empty block),
      would [pre_filter] keep the operation [validated] so peers gossip it
      ([propagated]).
-   - forging: the synchronous [octez-client bake for] path and, unless
-     [daemon:false], the [octez-baker] daemon ([included_in_block]). Both must
+   - forging: the synchronous [octez-client bake for] path and, with
+     [daemon:true], the [octez-baker] daemon ([included_in_block]). Both must
      leave the operation out AND keep producing valid blocks -- an operation
      whose APPLICATION aborts (e.g. a proof replay raising an Irmin exception)
      would otherwise take the baker's own node down.
@@ -602,7 +602,7 @@ let check_baker_daemon ~node ~client ~keys ~what ~oph pool_file =
 
 let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
     ?(passes_simulation = false) ?(passes_preapply_operations = false)
-    ?(included_in_block = false) ?(daemon = true) ?injection_error
+    ?(included_in_block = false) ?(daemon = false) ?injection_error
     ?simulation_error ?preapply_error ~protocol ~node ~client ~keys ~what op =
   (* Without the filter under test, the stages a plugin filter acts on let the
      operation through: their expectations are overridden to "allowed to
@@ -709,13 +709,11 @@ let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
         ~oph
         pool_file
     in
-    (* (5) Forging via the baker daemon. Skipped when [daemon:false] -- a live
-     daemon cannot schedule a bake on a chain whose head has been fast-forwarded
-     far ahead of wall-clock (e.g. many cycles baked with minimal timestamps).
-     The synchronous [bake for] path above already exercised the same
-     [operation_selection] gate. Also skipped when the operation is expected
-     in a block: [bake for] has just included it, so it cannot be included
-     again. *)
+    (* (5) Forging via the baker daemon, when asked for ([daemon:true]): it
+     needs the baker executable and a head close to wall-clock, see the
+     [.mli]. The synchronous [bake for] path above already exercised the same
+     [operation_selection] gate. Skipped when the operation is expected in a
+     block: [bake for] has just included it, so it cannot be included again. *)
     let* () =
       if included_in_block then (
         Log.info
@@ -728,9 +726,8 @@ let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
         check_baker_daemon ~node ~client ~keys ~what ~oph pool_file
       else (
         Log.info
-          "SKIP (baker daemon): not exercised for the %s operation (head sits \
-           far from wall-clock, so a live daemon does not bake in the test \
-           window)."
+          "SKIP (baker daemon): not asked for the %s operation (pass \
+           [~daemon:true] to run it)."
           what ;
         Lwt.return_unit)
     in

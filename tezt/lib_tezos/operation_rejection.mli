@@ -42,8 +42,9 @@
       minting no pseudotoken) or abort here (e.g. a proof replay raising an
       exception).
     - [included_in_block]: the operation is forged into a block. When it is
-      expected to be kept out, this is checked on BOTH baking paths -- the
-      synchronous [octez-client bake for] and the [octez-baker] daemon -- each
+      expected to be kept out, this is checked on the synchronous
+      [octez-client bake for] path and, with [daemon:true], on the
+      [octez-baker] daemon as well, each
       fed with an external pool holding exactly the operation. Each path also
       asserts that the baker's own node survives (an operation whose
       application aborts must never take the node down): [bake for] must
@@ -56,19 +57,25 @@
       reported as merely not included, with a warning that the reason is
       unchecked. When the operation is expected to be included, [bake for]
       must include it and the daemon stage is skipped.
-    - [daemon] (defaults to [true]): also run the [octez-baker] daemon stage.
-      Before starting the daemon the head is baked up to wall-clock with
-      real-timestamp [bake for]s (the chain is activated in the past and
-      advanced with minimal timestamps, so a live daemon, which schedules at
-      real time, would otherwise compute a huge round and idle). For this to
-      land at a small round the test must activate the chain only a little in
-      the past (e.g. [~timestamp:(Client.Ago 25s)]); the default ~1y activation
-      would still produce an enormous round. Set to [false] for setups whose
-      head cannot be brought to wall-clock cheaply (e.g. many cycles baked with
-      minimal timestamps push it far ahead); the synchronous [bake for] path
-      still exercises the same [operation_selection] gate. A head that cannot
-      be brought close to wall-clock fails the stage with a message blaming the
-      test setup, not the operation.
+    - [daemon] (defaults to [false]): when the operation is expected to be
+      kept out of the blocks, also run the [octez-baker] daemon stage. The
+      synchronous [bake for] path, which always runs, exercises the same
+      [operation_selection] gate; the daemon stage adds the real baker, at
+      the cost of a few seconds of wall-clock time and of two requirements on
+      the test that enables it. First, the test must declare the baker
+      executable in its [~uses], e.g.
+      [~uses:(fun _protocol -> [Constant.octez_agnostic_baker])]. Second, it
+      must activate the chain only a little in the past (e.g.
+      [~timestamp:(Client.Ago (Client.Time.Span.of_seconds_exn 25.))] given
+      to [Client.init_with_protocol]) and bake few blocks before the check: a
+      live daemon schedules its bakes at real time, so before starting it the
+      head is brought up to wall-clock with [bake for]s at the real timestamp,
+      which only lands at a small round when the activation is recent (the
+      default activation, about one year in the past, would give an enormous
+      round). A head that cannot be brought close to wall-clock -- too far
+      behind, or pushed ahead by many blocks baked with minimal timestamps --
+      fails the stage with a message blaming the test setup, not the
+      operation.
 
     [filter_off] (defaults to [false]) characterises the problem BEFORE its
     filter exists. When [true], the expectations of the stages a plugin filter

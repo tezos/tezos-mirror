@@ -107,6 +107,7 @@ let test_zero_fee_not_propagated_nor_included =
     ~passes_simulation:true
     ~passes_preapply_operations:true
     ~included_in_block:false
+    ~daemon:true
     ~protocol
     ~node
     ~client
