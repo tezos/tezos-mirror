@@ -111,7 +111,96 @@ let test_zero_fee_not_propagated_nor_included =
     ~what:"zero-fee transfer"
     op
 
+(* Negative controls: the helper must FAIL when an operation goes through a
+   stage it is expected to be stopped at. [expect_check_failure ~error f] runs
+   [f] and requires it to fail with the failure message [error] of the helper.
+
+   [Test.fail] raises an exception that Tezt does not export, so it cannot be
+   matched by its constructor. Tezt registers a printer that renders it as its
+   bare message: an exception is taken for the expected failure only when it
+   prints as a message matching [error], and any other one is raised again. *)
+let expect_check_failure ~error f =
+  let* outcome =
+    Lwt.catch
+      (fun () ->
+        let* () = f () in
+        Lwt.return_none)
+      (fun exn ->
+        let message = Printexc.to_string exn in
+        if message =~ error then Lwt.return_some message else Lwt.reraise exn)
+  in
+  match outcome with
+  | None ->
+      Test.fail
+        "Operation_rejection.check returned normally, but it was expected to \
+         fail with an error matching %s."
+        (show_rex error)
+  | Some message ->
+      Log.info "OK (negative control): check failed as expected: %s" message ;
+      unit
+
+(* The injection of a valid transfer is accepted: expecting it to be refused
+   must fail, whatever the expected error. *)
+let test_accepted_injection_fails_the_check =
+  Protocol.register_test
+    ~__FILE__
+    ~title:"Operation_rejection: an accepted injection fails the check"
+    ~tags:[team; "operation_rejection"; "injection"; "negative_control"]
+  @@ fun protocol ->
+  let* node, client = init ~protocol in
+  let* op =
+    Operation.Manager.(
+      operation [make ~source:Constant.bootstrap1 (transfer ())])
+      client
+  in
+  expect_check_failure
+    ~error:
+      (rex
+         "Expected the plain transfer operation to be refused at injection, \
+          but it was accepted")
+  @@ fun () ->
+  Operation_rejection.check
+    ~injection:(Operation_rejection.Rejected (rex ".*"))
+    ~protocol
+    ~node
+    ~client
+    ~keys
+    ~what:"plain transfer"
+    op
+
+(* A valid transfer is included by [bake for]: expecting it to be left out
+   must fail. *)
+let test_inclusion_fails_the_check =
+  Protocol.register_test
+    ~__FILE__
+    ~title:"Operation_rejection: an included operation fails the check"
+    ~tags:[team; "operation_rejection"; "negative_control"]
+  @@ fun protocol ->
+  let* node, client = init ~protocol in
+  let* op =
+    Operation.Manager.(
+      operation [make ~source:Constant.bootstrap1 (transfer ())])
+      client
+  in
+  expect_check_failure
+    ~error:
+      (rex
+         "The plain transfer operation \\w+ was included by 'bake for' in the \
+          block at level \\d+; it was expected to be left out")
+  @@ fun () ->
+  Operation_rejection.check
+    ~propagated:true
+    ~included_in_block:false
+    ~protocol
+    ~node
+    ~client
+    ~keys
+    ~what:"plain transfer"
+    op
+
 let register ~protocols =
   test_valid_operation_passes protocols ;
   test_refused_at_injection protocols ;
-  test_zero_fee_not_propagated_nor_included protocols
+  test_zero_fee_not_propagated_nor_included protocols ;
+  test_accepted_injection_fails_the_check protocols ;
+  test_inclusion_fails_the_check protocols
