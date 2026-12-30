@@ -82,6 +82,9 @@ val make : branch:string -> ?signer:Account.key -> kind:kind -> JSON.u -> t
 (** [json t] gives the json representation of an unsigned operation. *)
 val json : t -> JSON.u
 
+(** [kind t] is the kind [t] was built with (see {!val:make}). *)
+val kind : t -> kind
+
 (** [hex ?(protocol=None) ?(signature=None) t client] computes the binary
     representation of an operation as a hexadecimal string. If [protocol] is
     given, the binary representation is computed using the encoding of operation
