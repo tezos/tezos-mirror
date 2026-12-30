@@ -57,6 +57,30 @@ let write_operations_pool ~oph client =
       (JSON.encode (JSON.annotate ~origin:"operations_pool" (`A entries))) ;
   Lwt.return (pool_file, List.length entries)
 
+(* [with_timeout seconds promise ~on_timeout] is [promise], or [on_timeout ()]
+   if [promise] is still pending after [seconds]. *)
+let with_timeout seconds promise ~on_timeout =
+  Lwt.pick
+    [
+      promise;
+      (let* () = Lwt_unix.sleep seconds in
+       on_timeout ());
+    ]
+
+(* Every class of the mempool, for failure messages. *)
+let show_mempool (mempool : Mempool.t) =
+  let show name hashes = sf "%s=[%s]" name (String.concat "," hashes) in
+  String.concat
+    " "
+    [
+      show "validated" mempool.validated;
+      show "branch_delayed" mempool.branch_delayed;
+      show "branch_refused" mempool.branch_refused;
+      show "refused" mempool.refused;
+      show "outdated" mempool.outdated;
+      show "unprocessed" mempool.unprocessed;
+    ]
+
 (* Return the manager-operation hashes of block [block] (default head). *)
 let manager_operation_hashes ?block client =
   let* block = Client.RPC.call client @@ RPC.get_chain_block ?block () in
@@ -242,6 +266,9 @@ let bake_empty_block ~node ~client ~keys =
     ~mempool:(Client.empty_mempool_file ())
     client
 
+(* How long the prevalidator is given to flush after a new head. *)
+let flush_timeout = 30.
+
 (* Stage: propagation -- would peers gossip the operation? An empty block is
    baked so that the mempool is flushed on a new head and [pre_filter] runs
    through the full pipeline. Only an operation still classified [validated]
@@ -249,19 +276,31 @@ let bake_empty_block ~node ~client ~keys =
    ([branch_delayed]/[refused]/...) would not. Note this differs from
    injectability: the injection fast-path can admit an operation that
    [pre_filter] later declines to propagate. The operation is not consumed, so
-   the forging stages can still be checked afterwards. *)
+   the forging stages can still be checked afterwards.
+
+   The mempool is only read once the prevalidator has completed its [Flush]
+   request: the head switch alone does not tell that the flush has run, and
+   reading earlier would show the classification of the previous head, or the
+   operation as [unprocessed]. The request completes after the operations the
+   flush kept have been classified again. *)
 let check_propagation ~node ~client ~keys ~what ~propagated ~oph =
+  let flushed = Node.wait_for_request ~request:`Flush node in
   let* () = bake_empty_block ~node ~client ~keys in
+  let* () =
+    with_timeout flush_timeout flushed ~on_timeout:(fun () ->
+        Test.fail
+          "The prevalidator of %s did not report a completed flush within \
+           %.0fs of the new head, so the propagation of the %s operation %s \
+           cannot be checked. The node must emit its events at level [info] or \
+           lower for the [prevalidator] section."
+          (Node.name node)
+          flush_timeout
+          what
+          oph)
+  in
   let* mempool = Mempool.get_mempool client in
   let still_validated = List.mem oph mempool.validated in
-  let classes () =
-    Printf.sprintf
-      "validated=[%s] branch_delayed=[%s] branch_refused=[%s] refused=[%s]"
-      (String.concat "," mempool.validated)
-      (String.concat "," mempool.branch_delayed)
-      (String.concat "," mempool.branch_refused)
-      (String.concat "," mempool.refused)
-  in
+  let classes () = show_mempool mempool in
   if propagated && not still_validated then
     Test.fail
       "Expected the %s operation %s to remain 'validated' (propagated) after \
@@ -462,14 +501,10 @@ let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
     then
       Test.fail
         "Expected the %s operation %s to be pending right after injection (the \
-         injection fast-path bypasses pre_filter). validated=[%s] \
-         branch_delayed=[%s] branch_refused=[%s] refused=[%s]"
+         injection fast-path bypasses pre_filter). %s"
         what
         oph
-        (String.concat "," mempool.validated)
-        (String.concat "," mempool.branch_delayed)
-        (String.concat "," mempool.branch_refused)
-        (String.concat "," mempool.refused) ;
+        (show_mempool mempool) ;
     Log.info "OK (injection): the %s operation %s was injected." what oph ;
     (* (2) Simulation / preapply on top of head. *)
     let* () =
