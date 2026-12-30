@@ -407,6 +407,17 @@ let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
   let passes_simulation = filter_off || passes_simulation in
   let passes_preapply_operations = filter_off || passes_preapply_operations in
   let included_in_block = filter_off || included_in_block in
+  (* Only manager operations are supported: the simulation stage reads the
+     [status] of a manager operation result and the forging stages look the
+     operation up in the manager validation pass. Any other operation would
+     pass or fail these stages for reasons unrelated to what they check. *)
+  (match Operation.kind op with
+  | Manager -> ()
+  | Consensus _ | Anonymous | Voting ->
+      Test.fail
+        "Operation_rejection.check only supports manager operations, but the \
+         %s operation is not one."
+        what) ;
   if filter_off then
     Log.warn
       "filter_off: characterising the %s operation WITHOUT its filter; it is \

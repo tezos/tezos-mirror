@@ -74,7 +74,9 @@
     [simulate_operation] rejection body matches a given message (ignored when
     [passes_simulation] is [true]).
 
-    [op] must be injectable and, on a clean mempool, be the only pending
+    [op] must be a manager operation ([check] fails at once otherwise: the
+    simulation and forging stages only know how to read manager operations).
+    It must be injectable and, on a clean mempool, be the only pending
     operation (the checker forges from an external pool holding exactly it).
     [keys] are the baker/delegate aliases used by both baking paths. *)
 val check :
