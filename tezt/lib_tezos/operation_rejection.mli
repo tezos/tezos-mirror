@@ -72,7 +72,14 @@
 
     [simulation_error] optionally asserts that the [run_operation] /
     [simulate_operation] rejection body matches a given message (ignored when
-    [passes_simulation] is [true]).
+    [passes_simulation] is [true]). [preapply_error] does the same for the
+    [preapply/operations] rejection body (ignored when
+    [passes_preapply_operations] is [true]). These RPCs are deemed to reject
+    the operation on any non-200 answer and on any application that is not
+    [applied], whatever the reason: without the corresponding matcher, a
+    rejection unrelated to the filter under test (fees, gas, a malformed
+    input) is accepted as well, and a warning says that the reason was not
+    checked.
 
     [op] must be a manager operation ([check] fails at once otherwise: the
     simulation and forging stages only know how to read manager operations).
@@ -89,6 +96,7 @@ val check :
   ?daemon:bool ->
   ?injection_error:rex ->
   ?simulation_error:rex ->
+  ?preapply_error:rex ->
   protocol:Protocol.t ->
   node:Node.t ->
   client:Client.t ->

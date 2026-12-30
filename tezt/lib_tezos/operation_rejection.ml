@@ -118,7 +118,9 @@ let response_rejects (response : JSON.t RPC_core.response) =
   || body =~ rex {re|"status":\s*"(failed|backtracked|skipped)"|re}
 
 (* Run one apply-on-head [rpc] and assert [passes] against the outcome. [rpc_name]
-   labels it; [error] optionally checks the rejection body. *)
+   labels it; [error] optionally checks the rejection body. Without [error],
+   an expected rejection is accepted whatever its reason (any non-200 answer,
+   any failed application), which is said in the log. *)
 let check_apply_rpc ~node ~what ~rpc_name ~passes ?error rpc =
   let* response = Node.RPC.call_json node rpc in
   let body = JSON.encode response.body in
@@ -142,8 +144,8 @@ let check_apply_rpc ~node ~what ~rpc_name ~passes ?error rpc =
       response.code
       body
   else (
-    Option.iter
-      (fun rex_ ->
+    (match error with
+    | Some rex_ ->
         if not (body =~ rex_) then
           Test.fail
             "The %s operation was rejected by %s (HTTP %d) but the error did \
@@ -151,8 +153,14 @@ let check_apply_rpc ~node ~what ~rpc_name ~passes ?error rpc =
             what
             rpc_name
             response.code
-            body)
-      error ;
+            body
+    | None ->
+        Log.warn
+          "No expected error given for %s: the reason why the %s operation is \
+           rejected (HTTP %d) is NOT checked."
+          rpc_name
+          what
+          response.code) ;
     Log.info
       "OK (%s): the %s operation is rejected (HTTP %d)."
       rpc_name
@@ -168,7 +176,7 @@ let check_apply_rpc ~node ~what ~rpc_name ~passes ?error rpc =
    simulation may still be a clean -- or a genuinely aborting -- application
    here: hence a separate [passes_preapply_operations] expectation. *)
 let check_simulation ~protocol ~node ~client ~what ?simulation_error
-    ~passes_simulation ~passes_preapply_operations op =
+    ?preapply_error ~passes_simulation ~passes_preapply_operations op =
   let* run_input = Operation.make_run_operation_input op client in
   (* [run_operation] and [simulate_operation] share the same input and output;
      [simulate_operation] merely projects gas to a future block. *)
@@ -201,6 +209,7 @@ let check_simulation ~protocol ~node ~client ~what ?simulation_error
     ~what
     ~rpc_name:"preapply/operations"
     ~passes:passes_preapply_operations
+    ?error:preapply_error
     (RPC.post_chain_block_helpers_preapply_operations
        ~data:(Data (`A [preapply_input]))
        ())
@@ -438,7 +447,7 @@ let check_baker_daemon ~node ~client ~keys ~what ~included_in_block ~oph
 let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
     ?(passes_simulation = false) ?(passes_preapply_operations = false)
     ?(included_in_block = false) ?(daemon = true) ?injection_error
-    ?simulation_error ~protocol ~node ~client ~keys ~what op =
+    ?simulation_error ?preapply_error ~protocol ~node ~client ~keys ~what op =
   (* Without the filter under test nothing stops the operation: every stage
      expectation is overridden to "allowed to progress". *)
   let injectable = filter_off || injectable in
@@ -514,6 +523,7 @@ let check ?(filter_off = false) ?(injectable = true) ?(propagated = false)
         ~client
         ~what
         ?simulation_error
+        ?preapply_error
         ~passes_simulation
         ~passes_preapply_operations
         op
